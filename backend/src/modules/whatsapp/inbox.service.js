@@ -1,4 +1,3 @@
-import mongoose from 'mongoose';
 import { Lead, User } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
@@ -293,4 +292,3 @@ export async function assignablePeople(ctx, numberId) {
     .map((u) => ({ id: String(u._id), name: u.name, role: u.roleId?.name }));
 }
 
-export const isObjectId = (v) => mongoose.isValidObjectId(v);
