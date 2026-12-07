@@ -36,6 +36,8 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
   const [customer, setCustomer] = useState<Customer | null>(initialCustomer || null)
   const [custErr, setCustErr] = useState('')
   const { data: techs } = useQuery({ queryKey: ['technicians'], queryFn: () => get<Tech[]>('/services/technicians'), enabled: open && can('services.assign') })
+  const { data: config } = useQuery({ queryKey: ['service-config'], queryFn: () => get<{ jobTypes: string[] }>('/service-config'), enabled: open, staleTime: 5 * 60_000 })
+  const types = kind === 'Job' && config?.jobTypes.length ? config.jobTypes : settings?.issueTypes || []
   const form = useForm<F>({ resolver: zodResolver(schema), defaultValues: { issueType: '', description: '', priority: 'Normal', technicianId: '', scheduledAt: '', charges: '', address: '' } })
   const cform = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: { name: '', company: '', phone: '', whatsapp: '', email: '', gstin: '', address: '', city: '', state: '', tags: '' } })
   useEffect(() => {
@@ -124,10 +126,10 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
         </div>
       )}
       <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Issue / job type">
+        <Field label={kind === 'Job' ? 'Job type' : 'Issue type'}>
           <Select {...form.register('issueType')}>
             <option value="">—</option>
-            {(settings?.issueTypes || []).map((t) => (
+            {types.map((t) => (
               <option key={t}>{t}</option>
             ))}
           </Select>

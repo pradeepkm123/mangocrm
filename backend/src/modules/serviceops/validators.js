@@ -1,0 +1,89 @@
+import { z } from 'zod';
+import { fields } from '../../validators/index.js';
+import { CASE_STATUSES, ISSUE_REASONS, TRANSPORT_LEGS } from './model.js';
+
+const { id, optId, str, optStr, ymd, rupees, optPhone, optEmail } = fields;
+const qty = z.coerce.number().positive('Quantity must be more than zero').max(100000);
+const qty0 = z.coerce.number().min(0).max(100000);
+const positive = rupees.refine((v) => v > 0, 'Amount must be greater than zero');
+const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'];
+const geo = { lat: z.coerce.number().min(-90).max(90), lng: z.coerce.number().min(-180).max(180), accuracy: z.coerce.number().min(0).max(100000).optional() };
+const optYmd = ymd.optional().or(z.literal('').transform(() => undefined));
+
+export const job = {
+  start: z.object({ lat: geo.lat.optional(), lng: geo.lng.optional(), accuracy: geo.accuracy, note: optStr(300) }).refine((v) => (v.lat == null) === (v.lng == null), { message: 'Send both latitude and longitude', path: ['lat'] }),
+  location: z.object(geo),
+  photos: z.object({ fileIds: z.array(id).min(1).max(10), stage: z.enum(['before', 'after']) }),
+  extra: z.object({ label: str(160).min(1, 'Describe the charge'), amount: positive }),
+  discountRequest: z.object({ amount: positive, reason: str(500).min(3, 'Give a reason for the discount') }),
+  discountDecision: z.object({ approve: z.boolean(), amount: rupees.optional(), note: optStr(500) }),
+  signature: z.object({ fileId: id, name: str(100).min(1, 'Name of the person signing') }),
+  done: z.object({ resolution: str(4000).min(3, 'Describe the work done') }),
+  pending: z.object({ reason: str(500).min(3, 'Give a reason') }),
+  settle: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), note: optStr(300) }),
+  review: z.object({ rating: z.coerce.number().int().min(1).max(5), comment: optStr(1000) }),
+  workbill: z.object({ gst: z.boolean().default(true), notes: optStr(2000) }),
+  jobs: z.object({ tab: z.enum(['today', 'upcoming', 'open', 'new', 'in_progress', 'pending', 'awaiting', 'done']).optional(), role: z.enum(['all', 'tech', 'helper']).optional(), q: optStr(100) }),
+};
+
+export const material = {
+  request: z.object({
+    items: z.array(z.object({ productId: optId, name: optStr(160), qty, bought: z.boolean().optional(), note: optStr(300) })
+      .refine((v) => v.productId || v.name, { message: 'Pick a product or type a name', path: ['name'] })).min(1).max(30),
+  }),
+  issue: z.object({ items: z.array(z.object({ productId: id, qty, rate: rupees.optional(), chargeable: z.boolean().optional() })).min(1).max(30) }),
+  approve: z.object({ productId: optId, qty: qty.optional(), rate: rupees.optional(), chargeable: z.boolean().optional(), note: optStr(300) }),
+  reject: z.object({ note: optStr(300) }),
+  usage: z.object({ items: z.array(z.object({ id, used: qty0 })).min(1).max(60) }),
+  price: z.object({ rate: rupees.optional(), chargeable: z.boolean().optional() }),
+  returns: z.object({ items: z.array(z.object({ id, qty })).min(1).max(60), note: optStr(300) }),
+  products: z.object({ q: optStr(100), all: z.enum(['true', 'false']).optional() }),
+};
+
+export const issue = {
+  list: z.object({ status: z.enum(['open', 'closed']).optional(), q: optStr(100) }),
+  reason: z.object({ kind: z.enum(ISSUE_REASONS), note: str(500).min(3, 'Explain what happened') }),
+  receive: z.object({ qty, note: optStr(300) }),
+  decide: z.object({
+    action: z.enum(['write_off', 'deduct']),
+    deductions: z.array(z.object({ userId: id, amount: positive })).max(5).optional(),
+    note: optStr(500),
+  }).refine((v) => v.action !== 'deduct' || v.deductions?.length, { message: 'Add at least one salary deduction', path: ['deductions'] }),
+};
+
+const caseBase = {
+  kind: z.enum(['Warranty', 'Repair']).optional(),
+  item: str(160).min(1, 'What product is it?'),
+  brand: optStr(80), model: optStr(80), serial: optStr(80),
+  qty: z.coerce.number().int().min(1).max(1000).optional(),
+  problem: optStr(2000), accessories: optStr(300), purchaseDate: optYmd, receivedOn: optYmd,
+  handling: z.enum(['undecided', 'onsite', 'offsite']).optional(),
+  engineerId: optId, partnerId: optId, docketNo: optStr(80), expectedBackOn: optYmd,
+  chargeType: z.enum(['free', 'paid']).optional(), customerCharge: rupees.optional(), partnerCharge: rupees.optional(),
+};
+const partnerBase = {
+  name: str(140).min(1, 'Name is required'), company: optStr(140), phone: optPhone, email: optEmail, address: optStr(500),
+  handles: optStr(300), turnaroundDays: z.coerce.number().int().min(1).max(365).optional().or(z.literal('').transform(() => undefined)), notes: optStr(2000),
+};
+export const warranty = {
+  list: z.object({ tab: z.enum(['open', 'overdue', 'closed', 'all', ...CASE_STATUSES]).optional(), q: optStr(100), partnerId: id.optional(), handling: z.enum(['undecided', 'onsite', 'offsite']).optional(), serviceId: id.optional(), page: z.coerce.number().optional(), limit: z.coerce.number().optional() }),
+  create: z.object({ ...caseBase, customerId: id, serviceId: optId, photoIds: z.array(id).max(8).optional() }),
+  update: z.object(caseBase).partial(),
+  status: z.object({ status: z.enum(CASE_STATUSES), note: optStr(500), date: optYmd }),
+  note: z.object({ text: str(1000).min(1) }),
+  transport: z.object({ leg: z.enum(TRANSPORT_LEGS), date: ymd, mode: z.enum(['courier', 'hand']).optional(), courier: optStr(80), docket: optStr(80), person: optStr(80), note: optStr(300) }),
+  photos: z.object({ fileIds: z.array(id).min(1).max(8) }),
+  customerPayment: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), receivedAt: z.coerce.date().optional() }),
+  partnerPayment: z.object({ amount: positive, mode: z.enum(MODES).optional(), reference: optStr(120), paidOn: ymd, note: optStr(300), caseId: optId }),
+  partner: { create: z.object(partnerBase), update: z.object({ ...partnerBase, active: z.boolean() }).partial() },
+};
+
+export const ops = {
+  settings: z.object({
+    jobTypes: z.array(str(60).min(1)).max(60).optional(),
+    productIds: z.array(id).max(100).optional(),
+    overdueDays: z.coerce.number().int().min(1).max(180).optional(),
+  }),
+  crew: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM').optional() }),
+  confirm: z.object({ ids: z.array(id).min(1).max(200) }),
+};

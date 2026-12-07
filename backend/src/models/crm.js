@@ -85,6 +85,48 @@ leadSchema.virtual('name').get(function name() { return [this.firstName, this.la
 export const Lead = model('Lead', leadSchema);
 
 // ---------- Service ticket / Job ----------
+const geoSchema = new Schema({ lat: Number, lng: Number, accuracy: Number, at: Date, by: { type: ObjectId, ref: 'User' } }, { _id: false });
+
+/**
+ * Material on a job. Stock leaves the store when it is issued (custody of the technician),
+ * `used` is consumed at the site, `returned` comes back to the store. Whatever is left
+ * (issued − used − returned) after work is done becomes a material issue (modules/serviceops).
+ */
+const jobMaterialSchema = new Schema({
+  productId: { type: ObjectId, ref: 'Product' },
+  name: { type: String, required: true, trim: true, maxlength: 160 },
+  unit: { type: String, default: 'Nos', maxlength: 12 },
+  status: { type: String, enum: ['requested', 'issued', 'rejected'], default: 'requested' },
+  bought: { type: Boolean, default: false }, // bought by the technician on site: no stock movement
+  requested: { type: Number, default: 0, min: 0 },
+  issued: { type: Number, default: 0, min: 0 },
+  used: { type: Number, default: 0, min: 0 },
+  returned: { type: Number, default: 0, min: 0 },
+  rate: { type: Number, default: 0, min: 0 }, // paise per unit charged to the customer (GST inclusive)
+  gstRate: { type: Number, default: 18 },
+  unitCost: { type: Number, default: 0, min: 0 }, // paise, purchase cost for valuation
+  chargeable: { type: Boolean, default: true },
+  charged: { type: Number, default: 0 }, // part of Service.charges this line contributes (used × rate)
+  note: { type: String, maxlength: 300 },
+  decisionNote: { type: String, maxlength: 300 },
+  requestedBy: { type: ObjectId, ref: 'User' },
+  requestedByName: String,
+  requestedAt: Date,
+  issuedBy: { type: ObjectId, ref: 'User' },
+  issuedByName: String,
+  issuedAt: Date,
+});
+jobMaterialSchema.plugin(toJsonPlugin);
+
+const extraChargeSchema = new Schema({
+  label: { type: String, required: true, maxlength: 160 },
+  amount: { type: Number, required: true, min: 1 }, // paise
+  by: { type: ObjectId, ref: 'User' },
+  byName: String,
+  at: { type: Date, default: Date.now },
+});
+extraChargeSchema.plugin(toJsonPlugin);
+
 const serviceSchema = new Schema({
   ticketNo: { type: Number, required: true },
   kind: { type: String, enum: ['Service', 'Job'], default: 'Service' },
@@ -107,12 +149,32 @@ const serviceSchema = new Schema({
   createdBy: { type: ObjectId, ref: 'User' },
   notes: [noteSchema],
   history: [historySchema],
+  // ---- Job workflow (modules/serviceops). `charges` stays the grand total: base charge + extras + charged materials.
+  startLocation: geoSchema, // where the technician was when work started
+  siteLocation: geoSchema, // customer site pin
+  photos: [{ _id: false, fileId: { type: ObjectId, ref: 'FileObject' }, stage: { type: String, enum: ['before', 'after'] }, by: { type: ObjectId, ref: 'User' }, at: { type: Date, default: Date.now } }],
+  materials: [jobMaterialSchema],
+  extras: [extraChargeSchema],
+  discountRequest: {
+    amount: Number, reason: String, status: { type: String, enum: ['pending', 'approved', 'rejected', 'withdrawn'] },
+    requestedBy: { type: ObjectId, ref: 'User' }, requestedByName: String, requestedAt: Date,
+    approvedAmount: Number, note: String, decidedBy: { type: ObjectId, ref: 'User' }, decidedByName: String, decidedAt: Date,
+  },
+  signature: { fileId: { type: ObjectId, ref: 'FileObject' }, name: String, by: { type: ObjectId, ref: 'User' }, at: Date },
+  pendingReason: { type: String, maxlength: 500 },
+  doneAt: Date,
+  doneBy: { type: ObjectId, ref: 'User' },
+  review: { rating: { type: Number, min: 1, max: 5 }, comment: { type: String, maxlength: 1000 }, by: { type: ObjectId, ref: 'User' }, byName: String, at: Date },
+  billDocId: { type: ObjectId, ref: 'BillingDoc' },
 }, { timestamps: true });
 applyCommon(serviceSchema);
 serviceSchema.index({ tenantId: 1, ticketNo: 1 }, { unique: true });
 serviceSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
 serviceSchema.index({ tenantId: 1, technicianId: 1, status: 1 });
 serviceSchema.index({ tenantId: 1, customerId: 1 });
+serviceSchema.index({ tenantId: 1, helperId: 1, status: 1 });
+serviceSchema.index({ tenantId: 1, 'discountRequest.status': 1 });
+serviceSchema.index({ tenantId: 1, 'materials.status': 1 });
 export const Service = model('Service', serviceSchema);
 
 // ---------- Product ----------

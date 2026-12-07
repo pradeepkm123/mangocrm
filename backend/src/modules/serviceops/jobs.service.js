@@ -1,0 +1,461 @@
+import mongoose from 'mongoose';
+import { Service, Payment, BillingDoc, Customer, Product } from '../../models/index.js';
+import * as desk from '../../services/service.service.js';
+import * as billing from '../../services/billing.service.js';
+import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
+import { resolveRange } from '../../services/helpers.js';
+import { audit } from '../../services/audit.service.js';
+import { notify } from '../../services/notification.service.js';
+import { can, assertId } from '../../middleware/auth.js';
+import { ApiError } from '../../utils/errors.js';
+import { escapeRegex } from '../../utils/query.js';
+import { computeTotals } from '../../utils/money.js';
+import { emitToTenant } from '../../realtime/socket.js';
+import { MaterialIssue, FieldCollection, WarrantyCase } from './model.js';
+import { raiseIssues } from './materials.service.js';
+import { OPEN_WORK, due, outstanding, loadTicket, isCrew, assertCrewOr, assertOpen, history, notifyPerm, rupeesText } from './common.js';
+
+const ORDER = { 'In Progress': 0, Assigned: 1, 'Work Pending': 2 };
+const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
+const mine = (ctx) => ({ $or: [{ technicianId: ctx.userId }, { helperId: ctx.userId }] });
+const CARD_POP = [
+  { path: 'customerId', select: 'name company phone whatsapp address city' },
+  { path: 'technicianId', select: 'name phone' },
+  { path: 'helperId', select: 'name phone' },
+];
+
+/** Compact job card for the technician's lists. */
+function card(ctx, s) {
+  const o = s.toJSON();
+  return {
+    id: o.id, ticketNo: o.ticketNo, kind: o.kind, status: o.status, priority: o.priority, issueType: o.issueType, description: o.description,
+    scheduledAt: o.scheduledAt, startedAt: o.startedAt, doneAt: o.doneAt, createdAt: o.createdAt, address: o.address,
+    customer: o.customerId, technician: o.technicianId, helper: o.helperId, siteLocation: o.siteLocation,
+    role: String(s.technicianId?._id || s.technicianId) === String(ctx.userId) ? 'tech' : 'helper',
+    charges: o.charges, discount: o.discount, paid: o.paid, due: due(s), pendingReason: o.pendingReason,
+    discountPending: o.discountRequest?.status === 'pending',
+    custody: (s.materials || []).reduce((a, m) => a + (outstanding(m) > 0 ? 1 : 0), 0),
+  };
+}
+
+// ---------------- Technician dashboard & My Jobs ----------------
+
+export async function dashboard(ctx) {
+  const today = resolveRange({ range: 'today' });
+  const month = resolveRange({ range: 'month' });
+  const m = mine(ctx);
+  const doneIn = (r) => ({ $or: [{ doneAt: { $gte: r.from, $lt: r.to } }, { doneAt: null, status: 'Resolved', completedAt: { $gte: r.from, $lt: r.to } }] });
+  const [byStatus, doneToday, doneMonth, todayJobs, upcoming, collected, withMe, custodyRows, openIssues, myDiscounts, toDecide, myRequests] = await Promise.all([
+    Service.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...m } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
+    Service.countDocuments({ tenantId: ctx.tenantId, $and: [m, doneIn(today)] }),
+    Service.countDocuments({ tenantId: ctx.tenantId, $and: [m, doneIn(month)] }),
+    Service.find({ tenantId: ctx.tenantId, ...m, status: { $in: OPEN_WORK }, $and: [{ $or: [{ scheduledAt: null }, { scheduledAt: { $lt: today.to } }, { status: 'In Progress' }] }] })
+      .sort({ status: 1, scheduledAt: 1, createdAt: 1 }).limit(50).populate(CARD_POP),
+    Service.find({ tenantId: ctx.tenantId, ...m, status: { $in: ['Assigned', 'Work Pending'] }, scheduledAt: { $gte: today.to, $lt: new Date(today.to.getTime() + 14 * 864e5) } })
+      .sort({ scheduledAt: 1 }).limit(30).populate(CARD_POP),
+    Payment.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, receivedBy: ctx.userId, receivedAt: { $gte: today.from, $lt: today.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
+    FieldCollection.aggregate([
+      { $match: { tenantId: ctx.tenantId, deletedAt: null, userId: ctx.userId, status: 'with_collector' } },
+      { $lookup: { from: 'payments', localField: 'paymentId', foreignField: '_id', as: 'p' } },
+      { $match: { 'p.0': { $exists: true }, 'p.deletedAt': null } },
+      { $group: { _id: '$mode', total: { $sum: '$amount' }, n: { $sum: 1 } } },
+    ]),
+    Service.find({ tenantId: ctx.tenantId, ...m, 'materials.status': 'issued' }).select('ticketNo status materials').limit(200),
+    MaterialIssue.countDocuments({ tenantId: ctx.tenantId, status: { $ne: 'closed' }, ...m }),
+    Service.find({ tenantId: ctx.tenantId, ...m, 'discountRequest.status': 'pending' }).select('ticketNo discountRequest').limit(20),
+    can(ctx, 'services.assign') ? Service.countDocuments({ tenantId: ctx.tenantId, 'discountRequest.status': 'pending' }) : 0,
+    Service.countDocuments({ tenantId: ctx.tenantId, ...m, materials: { $elemMatch: { status: 'requested', requestedBy: ctx.userId } } }),
+  ]);
+  const counts = Object.fromEntries(byStatus.map((r) => [r._id, r.n]));
+  const custody = custodyRows.flatMap((s) => s.materials.filter((x) => outstanding(x) > 0).map((x) => ({ serviceId: String(s._id), ticketNo: s.ticketNo, name: x.name, qty: outstanding(x), unit: x.unit })));
+  return {
+    date: today.today,
+    counts: {
+      new: counts.Assigned || 0, inProgress: counts['In Progress'] || 0, pending: counts['Work Pending'] || 0,
+      awaiting: counts['Awaiting Payment'] || 0, doneToday, doneMonth, doneTotal: counts.Resolved || 0,
+    },
+    today: todayJobs.map((s) => card(ctx, s)).sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9)),
+    upcoming: upcoming.map((s) => card(ctx, s)),
+    collections: { today: collected[0]?.total || 0, todayCount: collected[0]?.n || 0, withMe: withMe.reduce((a, r) => a + r.total, 0), withMeByMode: withMe.map((r) => ({ mode: r._id, total: r.total, n: r.n })) },
+    custody,
+    openIssues,
+    discounts: { mine: myDiscounts.map((s) => ({ serviceId: String(s._id), ticketNo: s.ticketNo, amount: s.discountRequest.amount, reason: s.discountRequest.reason, at: s.discountRequest.requestedAt })), toDecide },
+    materialRequests: myRequests,
+  };
+}
+
+export async function myJobs(ctx, { tab = 'open', role = 'all', q }) {
+  const today = resolveRange({ range: 'today' });
+  const TAB = {
+    today: { status: { $in: OPEN_WORK }, $or: [{ scheduledAt: null }, { scheduledAt: { $lt: today.to } }, { status: 'In Progress' }] },
+    upcoming: { status: { $in: ['Assigned', 'Work Pending'] }, scheduledAt: { $gte: today.to } },
+    open: { status: { $in: [...OPEN_WORK, 'Awaiting Payment'] } },
+    new: { status: 'Assigned' },
+    in_progress: { status: 'In Progress' },
+    pending: { status: 'Work Pending' },
+    awaiting: { status: 'Awaiting Payment' },
+    done: { status: 'Resolved' },
+  }[tab];
+  const { $or: tabOr, ...tabRest } = TAB;
+  const base = { tenantId: ctx.tenantId, ...tabRest };
+  const and = tabOr ? [{ $or: tabOr }] : [];
+  if (q) {
+    const rx = new RegExp(escapeRegex(q), 'i');
+    const custIds = (await Customer.find({ tenantId: ctx.tenantId, $or: [{ name: rx }, { phone: rx }, { company: rx }] }).limit(200).select('_id')).map((c) => c._id);
+    and.push({ $or: [{ customerId: { $in: custIds } }, { issueType: rx }, ...(/^\d+$/.test(q) ? [{ ticketNo: Number(q) }] : [])] });
+  }
+  const who = role === 'tech' ? { technicianId: ctx.userId } : role === 'helper' ? { helperId: ctx.userId } : mine(ctx);
+  const sort = tab === 'done' ? { completedAt: -1 } : tab === 'upcoming' ? { scheduledAt: 1 } : { scheduledAt: 1, createdAt: -1 };
+  const [rows, tech, helper] = await Promise.all([
+    Service.find({ ...base, $and: [...and, who] }).sort(sort).limit(100).populate(CARD_POP).select('-notes -history -photos'),
+    Service.countDocuments({ ...base, $and: [...and, { technicianId: ctx.userId }] }),
+    Service.countDocuments({ ...base, $and: [...and, { helperId: ctx.userId }] }),
+  ]);
+  const data = rows.map((s) => card(ctx, s));
+  if (tab === 'today' || tab === 'open') data.sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9)); // stable: keeps visit-time order within a status
+  return { data, roles: { tech, helper } };
+}
+
+// ---------------- Ticket workflow block ----------------
+
+export async function jobDetail(ctx, id) {
+  const s = await loadTicket(ctx, id);
+  const [photos, sign, issues, cases, collections, previous] = await Promise.all([
+    loadFiles(ctx, s.photos.map((p) => p.fileId)),
+    s.signature?.fileId ? loadFiles(ctx, [s.signature.fileId]) : [],
+    MaterialIssue.find({ tenantId: ctx.tenantId, serviceId: s._id }).sort({ createdAt: -1 }),
+    can(ctx, 'warranty.view') ? WarrantyCase.find({ tenantId: ctx.tenantId, $or: [{ serviceId: s._id }, { convertedServiceId: s._id }] }).select('caseNo item status partnerId serviceId').populate({ path: 'partnerId', select: 'name' }) : [],
+    FieldCollection.find({ tenantId: ctx.tenantId, serviceId: s._id }).populate({ path: 'userId', select: 'name' }),
+    Service.countDocuments({ tenantId: ctx.tenantId, customerId: s.customerId, _id: { $ne: s._id } }),
+  ]);
+  const byId = new Map(photos.map((f) => [f.id, f]));
+  const crew = isCrew(ctx, s);
+  return {
+    photos: s.photos.map((p) => byId.get(String(p.fileId)) && { ...byId.get(String(p.fileId)), stage: p.stage, at: p.at, by: String(p.by || '') }).filter(Boolean),
+    signature: sign[0] ? { ...sign[0], name: s.signature.name, at: s.signature.at } : null,
+    parts: desk.chargeParts(s),
+    issues,
+    cases,
+    collections,
+    previous,
+    custody: s.materials.filter((m) => outstanding(m) > 0).map((m) => ({ id: String(m._id), name: m.name, qty: outstanding(m), unit: m.unit })),
+    can: {
+      crew,
+      work: crew || can(ctx, 'services.assign'),
+      decide: can(ctx, 'services.assign'),
+      issue: can(ctx, 'materials.approve'),
+      request: can(ctx, 'materials.use') && (crew || can(ctx, 'materials.approve')),
+      price: can(ctx, 'materials.approve') || can(ctx, 'services.assign'),
+      collect: can(ctx, 'payments.create') || (crew && can(ctx, 'services.edit')),
+      bill: can(ctx, 'billing.create'),
+      warranty: can(ctx, 'warranty.create'),
+    },
+  };
+}
+
+export async function start(ctx, id, { lat, lng, accuracy, note }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  if (s.status === 'In Progress') throw ApiError.conflict('Work has already started');
+  if (!['Assigned', 'Work Pending'].includes(s.status)) throw ApiError.badRequest(`A ticket that is "${s.status}" cannot be started`);
+  const resumed = s.status === 'Work Pending';
+  const point = lat != null ? { lat, lng, accuracy, at: new Date(), by: ctx.userId } : null;
+  const where = point ? `at ${lat.toFixed(5)}, ${lng.toFixed(5)}${accuracy ? ` (±${Math.round(accuracy)} m)` : ''}` : '(location not shared)';
+  await desk.changeStatus(ctx, id, { status: 'In Progress', note: [resumed ? `Work resumed ${where}` : `Work started ${where}`, note].filter(Boolean).join(' — ') });
+  const set = {};
+  if (point && (!s.startLocation?.lat || resumed)) set.startLocation = point;
+  if (point && !s.siteLocation?.lat) set.siteLocation = point; // first visit pins the customer site
+  await Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, { ...(Object.keys(set).length ? { $set: set } : {}), $unset: { pendingReason: 1 } });
+  return desk.get(ctx, id);
+}
+
+export async function pinLocation(ctx, id, { lat, lng, accuracy }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  s.siteLocation = { lat, lng, accuracy, at: new Date(), by: ctx.userId };
+  history(ctx, s, `Customer location pinned (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
+  await s.save();
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+export async function addPhotos(ctx, id, { fileIds, stage }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  if (s.status === 'Cancelled') throw ApiError.badRequest('This ticket is cancelled');
+  const files = await assertFiles(ctx, fileIds, { purpose: 'service.photo' });
+  if (files.some((f) => !f.mime.startsWith('image/'))) throw ApiError.badRequest('Only photos can be added here');
+  const have = new Set(s.photos.map((p) => String(p.fileId)));
+  const fresh = files.filter((f) => !have.has(String(f._id)));
+  if (s.photos.length + fresh.length > 30) throw ApiError.badRequest('A job can have up to 30 photos');
+  for (const f of fresh) s.photos.push({ fileId: f._id, stage, by: ctx.userId, at: new Date() });
+  await s.save();
+  await linkFiles(ctx, fresh, { kind: 'Service', id: s._id });
+  changed(ctx);
+  return jobDetail(ctx, id);
+}
+
+export async function removePhoto(ctx, id, fileId) {
+  const s = await loadTicket(ctx, id);
+  const p = s.photos.find((x) => String(x.fileId) === String(fileId));
+  if (!p) throw ApiError.notFound('Photo not found');
+  if (String(p.by) !== String(ctx.userId) && !can(ctx, 'services.assign')) throw ApiError.forbidden('Only the person who added the photo can remove it');
+  s.photos = s.photos.filter((x) => String(x.fileId) !== String(fileId));
+  await s.save();
+  changed(ctx);
+  return jobDetail(ctx, id);
+}
+
+export async function addExtra(ctx, id, { label, amount }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  assertOpen(s);
+  s.extras.push({ label, amount, by: ctx.userId, byName: ctx.userName, at: new Date() });
+  s.charges += amount;
+  history(ctx, s, `Extra charge: ${label} ${rupeesText(amount)}`);
+  await s.save();
+  await audit(ctx, 'service.extra', { entity: 'Service', entityId: s._id, summary: `Extra charge ${rupeesText(amount)} on #${s.ticketNo}: ${label}` });
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+export async function removeExtra(ctx, id, extraId) {
+  const s = await loadTicket(ctx, id);
+  assertOpen(s);
+  const e = s.extras.id(assertId(extraId));
+  if (!e) throw ApiError.notFound('Charge not found');
+  if (String(e.by) !== String(ctx.userId) && !can(ctx, 'services.assign')) throw ApiError.forbidden('Only the person who added the charge can remove it');
+  if (s.charges - e.amount - s.discount < s.paid) throw ApiError.conflict('Payments already received exceed the total without this charge');
+  if (s.charges - e.amount < s.discount) throw ApiError.conflict('The approved discount is more than the total without this charge');
+  s.charges -= e.amount;
+  history(ctx, s, `Extra charge removed: ${e.label} ${rupeesText(e.amount)}`);
+  s.extras.pull(e._id);
+  await s.save();
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+// ---------------- Discounts: technician asks, a services.assign holder decides ----------------
+
+export async function requestDiscount(ctx, id, { amount, reason }) {
+  const s = await loadTicket(ctx, id);
+  if (!isCrew(ctx, s)) throw ApiError.forbidden('Only the technician or helper on this job can ask for a discount');
+  assertOpen(s);
+  if (s.discountRequest?.status === 'pending') throw ApiError.conflict('A discount request is already waiting for a decision');
+  if (amount > due(s)) throw ApiError.badRequest(`The discount cannot be more than the balance due (${rupeesText(due(s))})`);
+  s.discountRequest = { amount, reason, status: 'pending', requestedBy: ctx.userId, requestedByName: ctx.userName, requestedAt: new Date() };
+  history(ctx, s, `Discount of ${rupeesText(amount)} requested: ${reason}`);
+  await s.save();
+  await notifyPerm(ctx, 'services.assign', { type: 'service.discount', title: `Discount request on #${s.ticketNo}: ${rupeesText(amount)}`, body: `${ctx.userName}: ${reason}`, link: `/services/${s._id}` }, { exclude: [ctx.userId] });
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+export async function withdrawDiscount(ctx, id) {
+  const s = await loadTicket(ctx, id);
+  if (s.discountRequest?.status !== 'pending') throw ApiError.conflict('There is no waiting discount request');
+  if (String(s.discountRequest.requestedBy) !== String(ctx.userId)) throw ApiError.forbidden('Only the person who asked can withdraw it');
+  s.discountRequest.status = 'withdrawn';
+  history(ctx, s, 'Discount request withdrawn');
+  await s.save();
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+export async function decideDiscount(ctx, id, { approve, amount, note }) {
+  const s = await loadTicket(ctx, id);
+  const dr = s.discountRequest;
+  if (dr?.status !== 'pending') throw ApiError.conflict('There is no discount request waiting for a decision');
+  if (approve) {
+    const value = amount ?? dr.amount;
+    if (!(value > 0)) throw ApiError.badRequest('Approved amount must be more than zero');
+    if (value > due(s)) throw ApiError.badRequest(`The discount cannot be more than the balance due (${rupeesText(due(s))})`);
+    s.discount += value;
+    Object.assign(dr, { status: 'approved', approvedAmount: value });
+  } else {
+    dr.status = 'rejected';
+  }
+  Object.assign(dr, { note, decidedBy: ctx.userId, decidedByName: ctx.userName, decidedAt: new Date() });
+  history(ctx, s, approve ? `Discount approved: ${rupeesText(dr.approvedAmount)}${note ? ` — ${note}` : ''}` : `Discount declined${note ? `: ${note}` : ''}`);
+  await s.save();
+  await audit(ctx, 'service.discount', { entity: 'Service', entityId: s._id, summary: `${approve ? 'Approved' : 'Declined'} discount on #${s.ticketNo}` });
+  await notify(ctx.tenantId, dr.requestedBy, {
+    type: 'service.discount', title: approve ? `Discount of ${rupeesText(dr.approvedAmount)} approved on #${s.ticketNo}` : `Discount declined on #${s.ticketNo}`,
+    body: note || (approve ? 'Collect the reduced amount.' : 'Collect the full amount.'), link: `/services/${s._id}`,
+  });
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+export async function pendingDiscounts(ctx) {
+  const rows = await Service.find({ tenantId: ctx.tenantId, 'discountRequest.status': 'pending' }).sort({ 'discountRequest.requestedAt': 1 }).limit(100)
+    .populate([{ path: 'customerId', select: 'name' }]).select('ticketNo status customerId charges discount paid discountRequest');
+  return rows.map((s) => ({ serviceId: String(s._id), ticketNo: s.ticketNo, status: s.status, customer: s.customerId?.name, due: due(s), request: s.toJSON().discountRequest }));
+}
+
+// ---------------- Signature, work done, pending, review ----------------
+
+export async function sign(ctx, id, { fileId, name }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  if (s.status === 'Cancelled') throw ApiError.badRequest('This ticket is cancelled');
+  const [f] = await assertFiles(ctx, [fileId], { purpose: 'service.signature' });
+  if (!/^image\/(png|jpeg|webp)$/.test(f.mime)) throw ApiError.badRequest('The signature must be an image');
+  s.signature = { fileId: f._id, name, by: ctx.userId, at: new Date() };
+  history(ctx, s, `Signed by ${name}`);
+  await s.save();
+  await linkFiles(ctx, [f], { kind: 'Service', id: s._id });
+  changed(ctx);
+  return jobDetail(ctx, id);
+}
+
+export async function done(ctx, id, { resolution }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  if (s.status !== 'In Progress') throw ApiError.badRequest('Start the work before marking it done');
+  if (s.materials.some((m) => m.status === 'requested')) throw ApiError.conflict('A material request is still waiting. Wait for it or withdraw it.');
+  if (s.discountRequest?.status === 'pending') throw ApiError.conflict('A discount request is waiting for a decision');
+  s.doneAt = new Date();
+  s.doneBy = ctx.userId;
+  s.resolution = resolution;
+  await s.save();
+  const raised = await raiseIssues(ctx, s);
+  const open = raised.length > 0 || Boolean(await MaterialIssue.exists({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } }));
+  const to = due(s) <= 0 && !open ? 'Resolved' : 'Awaiting Payment';
+  await desk.changeStatus(ctx, id, { status: to, note: raised.length ? `Work done — ${raised.length} material item(s) not returned` : 'Work done', resolution });
+  return { service: await desk.get(ctx, id), issues: raised.length, status: to };
+}
+
+export async function markPending(ctx, id, { reason }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  if (s.status !== 'In Progress') throw ApiError.badRequest('Only work in progress can be put on hold');
+  await desk.changeStatus(ctx, id, { status: 'Work Pending', note: reason });
+  await Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, { $set: { pendingReason: reason } });
+  return desk.get(ctx, id);
+}
+
+export async function review(ctx, id, { rating, comment }) {
+  const s = await loadTicket(ctx, id);
+  assertCrewOr(ctx, s, 'services.assign');
+  if (!['In Progress', 'Awaiting Payment', 'Resolved'].includes(s.status)) throw ApiError.badRequest('Record the customer review once work has started');
+  s.review = { rating, comment, by: ctx.userId, byName: ctx.userName, at: new Date() };
+  history(ctx, s, `Customer rated ${rating}/5${comment ? `: ${comment}` : ''}`.slice(0, 500));
+  await s.save();
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+// ---------------- Payment collection ----------------
+
+/**
+ * Record a payment for the ticket. Accounts staff (payments.create) record office receipts; the
+ * technician or helper on the job records what they collected on site, which stays "with the
+ * collector" until accounts confirm the hand-over. A fully paid ticket waiting for payment resolves.
+ */
+export async function settle(ctx, id, { amount, mode, reference, note }) {
+  const s = await loadTicket(ctx, id);
+  const office = can(ctx, 'payments.create');
+  const crew = isCrew(ctx, s) && can(ctx, 'services.edit');
+  if (!office && !crew) throw ApiError.forbidden('Only the technician on this job or the accounts team can record a payment');
+  if (['New', 'Cancelled'].includes(s.status)) throw ApiError.badRequest(`Payments cannot be recorded on a ${s.status.toLowerCase()} ticket`);
+  if (amount > due(s)) throw ApiError.badRequest(`Amount exceeds the balance due of ${rupeesText(due(s))}`);
+  let docId;
+  if (s.billDocId) {
+    const d = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: s.billDocId });
+    if (d && d.status !== 'Cancelled' && d.totals.grandTotal - d.amountPaid >= amount) docId = String(d._id);
+  }
+  const payment = await billing.recordPayment(ctx, {
+    serviceId: String(s._id), docId, amount, mode, reference,
+    note: note || (office ? `Ticket #${s.ticketNo}` : `Collected on site by ${ctx.userName} (ticket #${s.ticketNo})`),
+  });
+  if (!office) await FieldCollection.create({ tenantId: ctx.tenantId, paymentId: payment._id, serviceId: s._id, ticketNo: s.ticketNo, userId: ctx.userId, amount, mode, reference });
+  await Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, { $push: { history: { from: s.status, to: s.status, by: ctx.userId, byName: ctx.userName, note: `${office ? 'Payment received' : 'Collected on site'}: ${rupeesText(amount)} by ${mode}` } } });
+  const fresh = await Service.findOne({ tenantId: ctx.tenantId, _id: s._id });
+  let resolved = false, message;
+  if (fresh.status === 'Awaiting Payment' && due(fresh) <= 0) {
+    if (await MaterialIssue.exists({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } })) {
+      message = 'Payment saved. The ticket resolves once its material issue is closed.';
+    } else {
+      await desk.changeStatus(ctx, id, { status: 'Resolved', note: 'Paid in full' });
+      resolved = true;
+    }
+  }
+  if (!office) await notifyPerm(ctx, 'payments.create', { type: 'service.collection', title: `${ctx.userName} collected ${rupeesText(amount)} (${mode})`, body: `Ticket #${s.ticketNo}`, link: '/payments?tab=collections' }, { exclude: [ctx.userId] });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'collections' });
+  changed(ctx);
+  return { payment, resolved, message, service: await desk.get(ctx, id) };
+}
+
+// ---------------- Previous jobs for the customer ----------------
+
+export async function previous(ctx, id) {
+  const s = await loadTicket(ctx, id);
+  const rows = await Service.find({ tenantId: ctx.tenantId, customerId: s.customerId, _id: { $ne: s._id } }).sort({ createdAt: -1 }).limit(20)
+    .populate([{ path: 'technicianId', select: 'name' }, { path: 'helperId', select: 'name' }])
+    .select('ticketNo kind issueType description status technicianId helperId createdAt doneAt completedAt resolution charges discount paid materials review');
+  return rows.map((p) => ({
+    id: String(p._id), ticketNo: p.ticketNo, kind: p.kind, issueType: p.issueType, description: p.description, status: p.status,
+    technician: p.technicianId?.name, helper: p.helperId?.name, createdAt: p.createdAt, doneAt: p.doneAt || p.completedAt, resolution: p.resolution,
+    total: p.charges - p.discount, paid: p.paid, rating: p.review?.rating,
+    materials: (p.materials || []).filter((m) => m.status === 'issued' && m.used > 0).map((m) => ({ name: m.name, used: m.used, unit: m.unit })),
+  }));
+}
+
+// ---------------- Work bill (GST invoice from the ticket) ----------------
+
+const invoiceStatus = (paid, total) => (paid <= 0 ? 'Unpaid' : paid >= total ? 'Paid' : 'Partially Paid');
+
+/**
+ * Turn the ticket into a GST invoice through billing.createDoc: charged materials, extra charges
+ * and the service charge become line items (ticket amounts are GST inclusive, so unit prices are
+ * back-calculated). Payments already received on the ticket are linked to the new invoice.
+ */
+export async function workbill(ctx, id, { gst = true, notes }) {
+  const s = await loadTicket(ctx, id);
+  if (s.status === 'Cancelled') throw ApiError.badRequest('This ticket is cancelled');
+  const existing = await BillingDoc.findOne({ tenantId: ctx.tenantId, type: 'invoice', status: { $ne: 'Cancelled' }, $or: [{ _id: s.billDocId || null }, { serviceId: s._id }] }).select('number');
+  if (existing) throw ApiError.conflict(`Invoice ${existing.number} already exists for this ticket`);
+  const parts = desk.chargeParts(s);
+  const svcRate = gst ? 18 : 0;
+  const excl = (amount, rate) => (rate ? Math.round((amount * 100) / (100 + rate)) : amount);
+  const pids = s.materials.filter((m) => m.productId).map((m) => m.productId);
+  const products = new Map((await Product.find({ tenantId: ctx.tenantId, _id: { $in: pids } }).select('hsn')).map((p) => [String(p._id), p]));
+  const items = [];
+  for (const m of s.materials) {
+    if (!(m.charged > 0) || !(m.used > 0)) continue;
+    const rate = gst ? m.gstRate ?? 18 : 0;
+    items.push({ productId: m.productId ? String(m.productId) : undefined, name: m.name, hsn: products.get(String(m.productId))?.hsn, qty: m.used, unit: m.unit, unitPrice: excl(m.rate, rate), gstRate: rate });
+  }
+  for (const e of s.extras) items.push({ name: e.label, qty: 1, unit: 'Job', unitPrice: excl(e.amount, svcRate), gstRate: svcRate });
+  if (parts.base > 0) items.push({ name: `Service charges — ${s.issueType || s.kind} (ticket #${s.ticketNo})`, qty: 1, unit: 'Job', unitPrice: excl(parts.base, svcRate), gstRate: svcRate });
+  if (!items.length) throw ApiError.badRequest('Nothing to bill yet: add a service charge, extra charges or chargeable material');
+  const preview = computeTotals(items, { extraDiscount: s.discount }).totals.grandTotal;
+  if (preview < s.paid) throw ApiError.conflict('Payments on this ticket are more than the invoice total. Check the charges first.');
+
+  const doc = await billing.createDoc(ctx, { type: 'invoice', customerId: String(s.customerId), serviceId: String(s._id), items, extraDiscount: s.discount, notes: notes || `Work bill for ${s.kind.toLowerCase()} #${s.ticketNo}` });
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const prior = await Payment.find({ tenantId: ctx.tenantId, serviceId: s._id, docId: null }).session(session);
+      const sum = prior.reduce((a, p) => a + p.amount, 0);
+      if (prior.length) {
+        await Payment.updateMany({ tenantId: ctx.tenantId, _id: { $in: prior.map((p) => p._id) } }, { $set: { docId: doc._id } }, { session });
+        await BillingDoc.updateOne({ tenantId: ctx.tenantId, _id: doc._id }, { $set: { amountPaid: sum, status: invoiceStatus(sum, doc.totals.grandTotal) } }, { session });
+      }
+      const t = await Service.findOne({ tenantId: ctx.tenantId, _id: s._id }).session(session);
+      t.billDocId = doc._id;
+      const net = t.charges - t.discount;
+      const diff = doc.totals.grandTotal - net;
+      if (diff) t.charges += diff; // follow the invoice's rupee rounding
+      t.history.push({ from: t.status, to: t.status, by: ctx.userId, byName: ctx.userName, note: `Invoice ${doc.number} created (${rupeesText(doc.totals.grandTotal)})${diff ? `; total rounded by ${rupeesText(diff)}` : ''}` });
+      await t.save({ session });
+    });
+  } finally {
+    await session.endSession();
+  }
+  await audit(ctx, 'service.workbill', { entity: 'Service', entityId: s._id, summary: `Work bill ${doc.number} for #${s.ticketNo}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  changed(ctx);
+  return { doc: { id: String(doc._id), number: doc.number, total: doc.totals.grandTotal }, service: await desk.get(ctx, id) };
+}

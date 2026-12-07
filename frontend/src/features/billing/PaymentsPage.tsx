@@ -1,17 +1,40 @@
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useMemo, useState, type ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { api, qs } from '@/lib/api'
 import type { Page, Payment } from '@/lib/types'
 import { addDays, fmtDateTime, inr, ymd } from '@/lib/utils'
-import { Input, Select } from '@/components/ui/form'
+import { Field, Input, Segmented, Select } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel } from '@/components/ui/misc'
+import { useAuth } from '@/store/auth'
+import { CollectionsPanel } from '../services/CollectionsPanel'
 
 type R = Page<Payment> & { meta: Page<Payment>['meta'] & { byMode: { _id: string; total: number; n: number }[] } }
 const ref = <T,>(v: unknown) => (v && typeof v === 'object' ? (v as T) : null)
 
 export default function PaymentsPage() {
+  const [sp, setSp] = useSearchParams()
+  const service = useAuth((s) => !!s.profile && (s.profile.platformRole === 'superadmin' || s.profile.features.includes('service')))
+  const tab = service && sp.get('tab') === 'collections' ? 'collections' : 'received'
+  const tabs = service && (
+    <Segmented
+      value={tab}
+      onChange={(v) => setSp(v === 'collections' ? { tab: v } : {}, { replace: true })}
+      options={[{ value: 'received', label: 'Payments received' }, { value: 'collections', label: 'Service collections' }]}
+    />
+  )
+  if (tab === 'collections')
+    return (
+      <div className="page-in">
+        <PageHeader kicker="Payments" title="Service collections" subtitle="Money technicians collected on site until accounts confirm the hand-over, and finished work still awaiting payment." actions={tabs} />
+        <CollectionsPanel />
+      </div>
+    )
+  return <Received tabs={tabs} />
+}
+
+function Received({ tabs }: { tabs: ReactNode }) {
   const [from, setFrom] = useState(addDays(ymd(), -30))
   const [to, setTo] = useState(ymd())
   const [mode, setMode] = useState('')
@@ -33,7 +56,7 @@ export default function PaymentsPage() {
   )
   return (
     <div className="page-in">
-      <PageHeader kicker="Payments" title="Payments received" subtitle={data ? `${inr(total)} from ${data.meta.total} payment(s) in this period` : undefined} />
+      <PageHeader kicker="Payments" title="Payments received" subtitle={data ? `${inr(total)} from ${data.meta.total} payment(s) in this period` : undefined} actions={tabs} />
       {data && data.meta.byMode.length > 0 && (
         <div className="mb-4 flex flex-wrap gap-2">
           {data.meta.byMode.map((m) => (
@@ -53,13 +76,15 @@ export default function PaymentsPage() {
               columns={columns}
               loading={isLoading}
               toolbar={<>
-                <Input type="date" className="w-auto" value={from} max={to} onChange={(e) => { setFrom(e.target.value); setPage(1) }} aria-label="From" />
+                <Field><Input type="date" className="w-auto" value={from} max={to} onChange={(e) => { setFrom(e.target.value); setPage(1) }} aria-label="From" /></Field>
                 <span className="text-faint">→</span>
-                <Input type="date" className="w-auto" value={to} min={from} onChange={(e) => { setTo(e.target.value); setPage(1) }} aria-label="To" />
-                <Select className="w-auto" value={mode} onChange={(e) => { setMode(e.target.value); setPage(1) }} aria-label="Mode">
-                  <option value="">All modes</option>
-                  {['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'].map((m) => <option key={m}>{m}</option>)}
-                </Select>
+                <Field><Input type="date" className="w-auto" value={to} min={from} onChange={(e) => { setTo(e.target.value); setPage(1) }} aria-label="To" /></Field>
+                <Field>
+                  <Select className="w-auto" value={mode} onChange={(e) => { setMode(e.target.value); setPage(1) }} aria-label="Mode">
+                    <option value="">All modes</option>
+                    {['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'].map((m) => <option key={m}>{m}</option>)}
+                  </Select>
+                </Field>
               </>}
               empty={<Empty title="No payments in this period" />}
             />
