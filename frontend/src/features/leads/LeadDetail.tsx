@@ -14,6 +14,7 @@ import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { errMsg, useOrgSettings } from '../shared'
 import { LeadForm } from './LeadForm'
 import { TaskForm } from '../tasks/TaskForm'
+import { RecordCollab } from '../projects/RecordCollab'
 
 export default function LeadDetail() {
   const { id = '' } = useParams()
@@ -205,6 +206,7 @@ export default function LeadDetail() {
           </ol>
         </Panel>
       </div>
+      <RecordCollab kind="lead" id={lead.id} />
       <LeadForm open={edit} onOpenChange={setEdit} lead={lead} />
       <ConvertDialog open={convert} onOpenChange={setConvert} lead={lead} onDone={refresh} />
       <TaskForm open={todo} onOpenChange={setTodo} related={{ kind: 'lead', id: lead.id, label: `lead #${lead.leadNo} ${name}` }} date={lead.followUp || undefined} />
