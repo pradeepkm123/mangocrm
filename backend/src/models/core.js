@@ -10,7 +10,11 @@ const ObjectId = Schema.Types.ObjectId;
 const tenantSchema = new Schema({
   name: { type: String, required: true, trim: true, maxlength: 120 },
   slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  status: { type: String, enum: ['active', 'suspended'], default: 'active' },
+  status: { type: String, enum: ['active', 'suspended', 'deletion_requested'], default: 'active' },
+  // Set when a Tenant Admin deletes the organization: logins stop at once and the data is purged
+  // after 30 days, unless the platform owner restores it first (see modules/data).
+  deletionRequestedAt: Date,
+  deletionRequestedBy: { type: ObjectId, ref: 'User' },
   plan: { type: String, enum: Object.keys(PLANS), default: 'trial' },
   settings: {
     currency: { type: String, default: 'INR' },

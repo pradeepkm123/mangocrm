@@ -3,16 +3,17 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { toast } from 'sonner'
 import { api, patch, qs } from '@/lib/api'
 import { fmtDate } from '@/lib/utils'
-import { Settings2 } from 'lucide-react'
+import { Plus, Settings2 } from 'lucide-react'
 import { Input } from '@/components/ui/form'
 import { Button } from '@/components/ui/button'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { useConfirm } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
+import { DeletionActions, NewCompanyDialog } from '../data/DataControls'
 import { ManagePlanDialog, PlanSettingsSheet, RenewalRequests, planSummary, type Entitlement } from './PlanAdmin'
 
 type T = {
-  id: string; name: string; slug: string; status: 'active' | 'suspended'; plan: string; createdAt: string
+  id: string; name: string; slug: string; status: 'active' | 'suspended' | 'deletion_requested'; deletionRequestedAt?: string; plan: string; createdAt: string
   entitlement: Entitlement; subscription?: { until?: string; seats?: number; modules?: string[] }
   usage: { users: number; leads: number; services: number; documents: number }
 }
@@ -26,6 +27,7 @@ export default function CompaniesPage() {
   const confirm = useConfirm()
   const [manage, setManage] = useState<T | null>(null)
   const [settings, setSettings] = useState(false)
+  const [newCo, setNewCo] = useState(false)
   const { data, error, refetch, isLoading } = useQuery({ queryKey: ['platform', q, page], queryFn: () => api<{ data: T[]; totals: Totals; meta: { total: number; page: number; pages: number } }>(`/platform/tenants${qs({ q, page })}`), placeholderData: keepPreviousData })
   const upd = useMutation({ mutationFn: ({ id, ...b }: { id: string; status?: string; plan?: string }) => patch(`/platform/tenants/${id}`, b), onSuccess: () => { toast.success('Organization updated'); qc.invalidateQueries({ queryKey: ['platform'] }) }, onError: errMsg })
   const totals = data?.totals
@@ -35,7 +37,7 @@ export default function CompaniesPage() {
         kicker="Platform owner"
         title="Companies"
         subtitle="Every company on the platform — users, plan and status."
-        actions={<Button variant="secondary" onClick={() => setSettings(true)}><Settings2 className="h-4 w-4" /> Plan prices & invoices</Button>}
+        actions={<><Button variant="secondary" onClick={() => setSettings(true)}><Settings2 className="h-4 w-4" /> Plan prices & invoices</Button><Button onClick={() => setNewCo(true)}><Plus className="h-4 w-4" /> New company</Button></>}
       />
       {totals && (
         <div className="mb-4 grid grid-cols-3 gap-2.5">
@@ -70,9 +72,11 @@ export default function CompaniesPage() {
                       </button>
                     </td>
                     <td className="py-2.5">
+                      {t.status === 'deletion_requested' ? <DeletionActions tenant={t} /> : (
                       <button onClick={async () => { const next = t.status === 'active' ? 'suspended' : 'active'; if ((await confirm({ title: `${next === 'suspended' ? 'Suspend' : 'Reactivate'} ${t.name}?`, body: next === 'suspended' ? 'All its users are blocked from signing in until reactivated.' : undefined, confirm: next === 'suspended' ? 'Suspend' : 'Reactivate', danger: next === 'suspended' })).ok) upd.mutate({ id: t.id, status: next }) }}>
                         <Badge tone={t.status === 'active' ? 'ok' : 'bad'}>{t.status}</Badge>
                       </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -84,6 +88,7 @@ export default function CompaniesPage() {
       </Panel>
       {manage && <ManagePlanDialog tenant={manage} onClose={() => setManage(null)} />}
       <PlanSettingsSheet open={settings} onOpenChange={setSettings} />
+      <NewCompanyDialog open={newCo} onOpenChange={setNewCo} />
     </div>
   )
 }

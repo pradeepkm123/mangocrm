@@ -80,6 +80,7 @@ Suggested layout inside the folder:
 | Module settings and secrets | `getSetting / setSetting / getSecret / setSecret / hasSecret` (`services/settings.service.js`). Secrets are AES-256-GCM encrypted, and never returned to clients. |
 | Stock changes | `moveStock(ctx, { productId, qty, kind, ref })` (`services/stock.service.js`) is the only way to change `Product.stock`. It refuses to go negative and logs a `StockMove`. |
 | Salary deductions / bonuses | `addPayAdjustment(ctx, { userId, month, kind, amount, reason, ref })`. Payroll applies these to the month's slip. |
+| "Delete old data" | Add `wipe: [{ key, label, models: ['YourModel'], fileKinds: [] }]` to the module object. A key that already exists (`services`, `billing`, `leads`…) gains your models. Files whose `ref.kind` is one of the models (or `fileKinds`) are deleted with them |
 | Plan check in code | `hasFeature(ctx, 'whatsapp')`. What a tenant may use (modules, seats, trial or paid period) is decided in one place: `entitlement(tenant, cfg)` in `services/plan.service.js` |
 | Sequence numbers | `nextSeq(tenantId, key)` (`models/core.js`) |
 | CSV | `toCsv / parseCsv` (`services/helpers.js`) |

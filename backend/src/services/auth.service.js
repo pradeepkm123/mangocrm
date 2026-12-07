@@ -61,7 +61,11 @@ async function consumeToken(token, purpose) {
 /** In non-production, return links so flows can be exercised without SMTP. Never in production. */
 const devLink = (path) => (env.isProd ? undefined : `${env.APP_URL}${path}`);
 
-export async function registerOrganization({ organization, name, email, password, phone }, meta) {
+/**
+ * Creates an organization with the system roles and its first Tenant Admin, in one transaction.
+ * Used by self sign-up and by the platform owner's "New company".
+ */
+export async function createOrganization({ organization, name, email, password, phone, emailVerified = false }) {
   const exists = await User.findOne({ email }).setOptions(X);
   if (exists) throw ApiError.conflict('An account with this email already exists');
 
@@ -77,11 +81,16 @@ export async function registerOrganization({ organization, name, email, password
       const [tenant] = await Tenant.create([{ name: organization, slug, plan: 'trial', subscription, settings: { leadSources: DEFAULT_LEAD_SOURCES, issueTypes: ['Installation', 'Repair', 'Maintenance', 'Inspection'] } }], { session });
       const roles = await Role.insertMany(SYSTEM_ROLES.map((r) => ({ ...r, tenantId: tenant._id, system: true })), { session });
       const adminRole = roles.find((r) => r.key === 'tenant_admin');
-      [user] = await User.create([{ tenantId: tenant._id, name, email, phone, passwordHash: await hashPassword(password), roleId: adminRole._id, status: 'active' }], { session });
+      [user] = await User.create([{ tenantId: tenant._id, name, email, phone, passwordHash: await hashPassword(password), roleId: adminRole._id, status: 'active', emailVerified }], { session });
     });
   } finally {
     await session.endSession();
   }
+  return user;
+}
+
+export async function registerOrganization({ organization, name, email, password, phone }, meta) {
+  const user = await createOrganization({ organization, name, email, password, phone });
 
   const token = await createOneTimeToken(user, 'verify_email', 48);
   const link = `${env.APP_URL}/verify-email?token=${token}`;
@@ -114,7 +123,10 @@ export async function login({ email, password }, meta) {
   }
   if (user.status !== 'active') { await record(false, `status_${user.status}`); throw ApiError.forbidden('Your account is not active. Contact your administrator.'); }
   const tenant = await Tenant.findById(user.tenantId);
-  if (tenant?.status !== 'active' && user.platformRole !== 'superadmin') { await record(false, 'tenant_suspended'); throw ApiError.forbidden('Your organization is suspended'); }
+  if (tenant?.status !== 'active' && user.platformRole !== 'superadmin') {
+    await record(false, `tenant_${tenant?.status}`);
+    throw ApiError.forbidden(tenant?.status === 'deletion_requested' ? 'This organization has been deleted' : 'Your organization is suspended');
+  }
 
   user.failedLogins = 0; user.lockedUntil = null; user.lastLoginAt = new Date();
   await user.save();

@@ -27,7 +27,7 @@ export async function buildContext(token) {
     platformConfig(),
   ]);
   if (!tenant) throw ApiError.unauthorized();
-  if (tenant.status !== 'active' && user.platformRole !== 'superadmin') throw ApiError.forbidden('Your organization is suspended');
+  if (tenant.status !== 'active' && user.platformRole !== 'superadmin') throw ApiError.forbidden(tenant.status === 'deletion_requested' ? 'This organization has been deleted' : 'Your organization is suspended');
 
   let teamIds = [];
   if (role?.scope === 'team') {

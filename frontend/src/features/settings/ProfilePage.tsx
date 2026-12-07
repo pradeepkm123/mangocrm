@@ -15,6 +15,7 @@ import { Field, Input, Segmented } from '@/components/ui/form'
 import { Avatar, Badge, PageHeader, Panel } from '@/components/ui/misc'
 import { applyServerErrors, errMsg } from '../shared'
 import { useSession } from '../auth/session'
+import { DeleteAccountPanel } from '../data/DataControls'
 
 type Sess = { id: string; ip?: string; userAgent?: string; createdAt: string }
 
@@ -192,6 +193,7 @@ export default function ProfilePage() {
             ))}
           </ul>
         </Panel>
+        <DeleteAccountPanel />
       </div>
     </div>
   )
