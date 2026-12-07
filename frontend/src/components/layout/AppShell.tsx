@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { Suspense, useEffect, useState, type ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Sun, Monitor, UserCog } from 'lucide-react'
@@ -10,12 +10,13 @@ import { useUi } from '@/store/ui'
 import { disconnectSocket } from '@/lib/socket'
 import type { Notification } from '@/lib/types'
 import { visibleNav, navLabel, NAV } from './nav'
-import { Avatar } from '@/components/ui/misc'
+import { Avatar, SkeletonRows } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel } from '@/components/ui/menu'
 import { CommandPalette } from './CommandPalette'
 import { QuickCreate } from './QuickCreate'
 import { PlanBanner } from '@/features/plan/PlanBanner'
 import { BackupReminder } from '@/features/backup/Backup'
+import { PageBoundary } from '@/components/PageBoundary'
 
 export function Logo({ size = 36 }: { size?: number }) {
   return (
@@ -242,6 +243,7 @@ function BottomNav() {
 }
 
 export function AppShell({ children }: { children?: ReactNode }) {
+  const { pathname } = useLocation()
   const collapsed = useUi((s) => s.collapsed)
   const setPalette = useUi((s) => s.setPalette)
   useEffect(() => {
@@ -261,7 +263,9 @@ export function AppShell({ children }: { children?: ReactNode }) {
         <Topbar />
         <main className="mx-auto max-w-[1500px] px-4 pb-28 md:px-7 md:pb-16">
           <PlanBanner />
-          {children ?? <Outlet />}
+          <PageBoundary resetKey={pathname}>
+            <Suspense fallback={<SkeletonRows />}>{children ?? <Outlet />}</Suspense>
+          </PageBoundary>
         </main>
       </div>
       <BottomNav />

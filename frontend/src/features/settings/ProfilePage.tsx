@@ -152,7 +152,7 @@ export default function ProfilePage() {
   return (
     <div className="page-in">
       <PageHeader kicker="Account" title="Profile" />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="About you">
           <div className="mb-5 flex items-center gap-4">
             <PhotoControl name={profile.user.name} src={profile.user.photoUrl} onChanged={reloadProfile} />

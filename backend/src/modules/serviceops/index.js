@@ -19,6 +19,10 @@ if (!statusGuards.includes(statusGuard)) statusGuards.push(statusGuard);
  */
 export default {
   key: 'serviceops',
+  wipe: [
+    { key: 'services', models: ['MaterialIssue', 'FieldCollection'] }, // with "Tickets, jobs & customers"
+    { key: 'warranty', label: 'Warranty & service — cases, partners and their payments', models: ['WarrantyCase', 'ServicePartner', 'PartnerPayment'] },
+  ],
   feature: 'service',
   paths: ['/tech', '/mat-requests', '/svc-products', '/mat-issues', '/discount-requests', '/warranty', '/service-config', '/crew', '/collections'],
   routes(r) {

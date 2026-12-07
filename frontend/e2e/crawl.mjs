@@ -1,62 +1,65 @@
-// Dev helper: signs in, visits every page, reports console errors / failed API calls and saves screenshots.
-// Usage: DEMO_PASSWORD=... node e2e/crawl.mjs [outDir] [email]
+// Visual + health crawl of every page each role can reach. Pages come from the role's own
+// sidebar (so new modules are covered automatically), opened at desktop and phone widths.
+//
+//   DEMO_PASSWORD=... node e2e/crawl.mjs [out-dir] [email,email,...]
+//
+// Reports console errors, page crashes, failed API calls (4xx/5xx), horizontal overflow, and the
+// error screen of a crashed page. Screenshots go to out-dir. Exit code 1 when anything is found.
 import { chromium } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 
 const base = process.env.BASE_URL || 'http://localhost:5173'
 const out = process.argv[2] || 'e2e-shots'
-const email = process.argv[3] || 'admin@demo.local'
+const emails = (process.argv[3] || 'admin@demo.local,manager@demo.local,sales@demo.local,tech@demo.local').split(',')
 const password = process.env.DEMO_PASSWORD
 if (!password) throw new Error('Set DEMO_PASSWORD')
 mkdirSync(out, { recursive: true })
 
-const browser = await chromium.launch()
-const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+const VIEWPORTS = [['desk', { width: 1440, height: 900 }], ['phone', { width: 375, height: 812 }]]
+// A page refusing a role (403/402) or a missing record (404) is expected behaviour, not a fault.
+const EXPECTED = new Set([401, 402, 403, 404])
 const problems = []
-page.on('console', (m) => m.type() === 'error' && problems.push(`console: ${m.text()} @ ${page.url()}`))
-page.on('pageerror', (e) => problems.push(`pageerror: ${e.message} @ ${page.url()}`))
-page.on('response', (r) => r.url().includes('/api/') && r.status() >= 400 && problems.push(`http ${r.status()} ${r.request().method()} ${r.url()}`))
+const browser = await chromium.launch()
 
-await page.goto(`${base}/login`)
-await page.getByLabel('Email').fill(email)
-await page.getByLabel('Password').fill(password)
-await page.getByRole('button', { name: /sign in/i }).click()
-await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
+for (const email of emails) {
+  const who = email.split('@')[0]
+  const ctx = await browser.newContext({ viewport: VIEWPORTS[0][1] })
+  const page = await ctx.newPage()
+  let where = ''
+  page.on('console', (m) => m.type() === 'error' && !/status of (401|402|403|404)/.test(m.text()) && problems.push(`[${who}] console: ${m.text()} @ ${where}`))
+  page.on('pageerror', (e) => problems.push(`[${who}] pageerror: ${e.message} @ ${where}`))
+  page.on('response', (r) => r.url().includes('/api/') && r.status() >= 400 && !EXPECTED.has(r.status()) && problems.push(`[${who}] http ${r.status()} ${r.request().method()} ${new URL(r.url()).pathname} @ ${where}`))
 
-const routes = ['/dashboard', '/todo', '/leads', '/customers', '/services', '/billing', '/billing/new', '/payments', '/team', '/reports', '/settings', '/audit', '/profile', '/does-not-exist']
-for (const r of routes) {
-  await page.goto(base + r)
+  await page.goto(`${base}/login`)
+  await page.getByLabel('Email').fill(email)
+  await page.getByLabel('Password').fill(password)
+  await page.getByRole('button', { name: /sign in/i }).click()
+  await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
   await page.waitForLoadState('networkidle')
-  await page.waitForTimeout(300)
-  await page.screenshot({ path: `${out}/${r.replace(/\//g, '_') || 'root'}.png`, fullPage: true })
+
+  const links = await page.locator('nav[aria-label="Main"] a').evaluateAll((as) => [...new Set(as.map((a) => new URL(a.href).pathname))])
+  const routes = [...links, '/does-not-exist']
+  console.log(`${who}: ${links.length} pages — ${links.join(' ')}`)
+
+  for (const [vp, size] of VIEWPORTS) {
+    await page.setViewportSize(size)
+    for (const r of routes) {
+      where = `${r} (${vp})`
+      await page.goto(base + r)
+      await page.waitForLoadState('networkidle')
+      await page.waitForTimeout(250)
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+      if (overflow > 1) problems.push(`[${who}] horizontal overflow ${overflow}px @ ${where}`)
+      if (await page.getByText('This page could not be shown').count()) problems.push(`[${who}] page crashed @ ${where}`)
+      await page.screenshot({ path: `${out}/${who}_${vp}${r.replace(/\//g, '_')}.png`, fullPage: vp === 'desk' })
+    }
+  }
+  await ctx.close()
 }
-for (const list of ['/leads', '/customers', '/services', '/billing']) {
-  await page.goto(base + list)
-  await page.waitForLoadState('networkidle')
-  const row = page.locator('tbody tr').first()
-  if (!(await row.count())) { problems.push(`no rows on ${list}`); continue }
-  await row.click()
-  await page.waitForURL((u) => u.pathname.startsWith(list + '/'), { timeout: 5000 }).catch(() => problems.push(`row click did not open a record on ${list}`))
-  await page.waitForLoadState('networkidle')
-  await page.waitForTimeout(300)
-  await page.screenshot({ path: `${out}/${list.slice(1)}_detail.png`, fullPage: true })
-}
-// Leads board view
-await page.goto(`${base}/leads?view=board`)
-await page.waitForLoadState('networkidle')
-await page.screenshot({ path: `${out}/leads_board.png` })
-// Dark mode dashboard + mobile
-await page.evaluate(() => document.documentElement.classList.add('dark'))
-await page.goto(`${base}/dashboard`)
-await page.waitForLoadState('networkidle')
-await page.evaluate(() => document.documentElement.classList.add('dark'))
-await page.waitForTimeout(300)
-await page.screenshot({ path: `${out}/dashboard_dark.png`, fullPage: true })
-await page.setViewportSize({ width: 390, height: 844 })
-await page.evaluate(() => document.documentElement.classList.remove('dark'))
-await page.goto(`${base}/todo`)
-await page.waitForLoadState('networkidle')
-await page.screenshot({ path: `${out}/todo_mobile.png`, fullPage: true })
-
-console.log(problems.length ? problems.join('\n') : 'NO PROBLEMS')
 await browser.close()
+
+if (problems.length) {
+  console.log(`\n${problems.length} PROBLEM(S):\n${[...new Set(problems)].join('\n')}`)
+  process.exit(1)
+}
+console.log('\nNO PROBLEMS')

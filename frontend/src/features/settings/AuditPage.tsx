@@ -28,7 +28,7 @@ export default function AuditPage() {
                 <li key={a.id} className="flex flex-wrap items-center gap-3 py-2.5 text-[13px]">
                   <span className="w-40 shrink-0 text-xs text-faint">{fmtDateTime(a.createdAt)}</span>
                   <Badge tone={a.action.includes('delete') ? 'bad' : a.action.includes('export') ? 'warn' : 'neutral'}>{a.action}</Badge>
-                  <span className="min-w-0 flex-1">{a.summary}</span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{a.summary}</span>
                   <span className="text-xs font-semibold text-dim">{a.userName}</span>
                 </li>
               ))}
