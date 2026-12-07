@@ -24,17 +24,18 @@ const read = <T,>(k: string, d: T): T => {
 export function applyTheme(t: Theme) {
   const dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.classList.toggle('dark', dark)
-  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#0a0a12' : '#f5f4fb')
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#08081a' : '#e6e8f5')
 }
 
 export const useUi = create<Ui>((set) => ({
-  collapsed: read('ui:collapsed', false),
+  // The sidebar is an icon rail by default; people can widen it to show labels.
+  collapsed: !read('ui:rail-expanded', false),
   theme: read<Theme>('ui:theme', 'system'),
   paletteOpen: false,
   quick: null,
   toggleCollapsed: () =>
     set((s) => {
-      localStorage.setItem('ui:collapsed', JSON.stringify(!s.collapsed))
+      localStorage.setItem('ui:rail-expanded', JSON.stringify(s.collapsed))
       return { collapsed: !s.collapsed }
     }),
   setTheme: (theme) => {

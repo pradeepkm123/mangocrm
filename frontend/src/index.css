@@ -1,52 +1,63 @@
 @import 'tailwindcss';
 
 /*
- * Design tokens. Values follow the reference application's visual language
- * (soft lavender canvas, dark sidebar, violet accent, large radii) under our own brand.
+ * Design tokens. The look follows the dashboard reference the client chose: a lavender backdrop,
+ * one large rounded white canvas, a periwinkle-violet icon rail, navy headings, airy white cards
+ * with very soft shadows and big radii, pastel chips. Brand and code are our own.
  * Every component reads these variables, so themes are swapped by changing tokens only.
+ * Accent #5f5ce8 keeps white button text at 5:1 contrast.
  */
 :root {
-  --accent: #6d4aff;
-  --accent-2: #ff5c93;
+  --accent: #5f5ce8;
+  --accent-2: #ff6b8b;
   --accent-fg: #ffffff;
-  --tint: color-mix(in srgb, var(--accent) 12%, transparent);
-  --ring: color-mix(in srgb, var(--accent) 35%, transparent);
-  --bg: #f5f4fb;
+  --ink: #17173c; /* navy: headings and dark buttons */
+  --art: #17173c; /* line-drawing illustrations */
+  --ink-fg: #ffffff;
+  --tint: color-mix(in srgb, var(--accent) 10%, transparent);
+  --ring: color-mix(in srgb, var(--accent) 30%, transparent);
+  --frame: #e6e8f5; /* backdrop around the canvas */
+  --bg: #f8f8fd; /* the canvas */
   --surface: #ffffff;
-  --s2: #f1f0f8;
-  --hover: #e9e7f5;
-  --border: #e7e5f1;
-  --text: #15141f;
-  --dim: #5f5d73;
-  --faint: #9a98ad;
-  --ok: #12a36b;
-  --ok-d: #dcf6ea;
-  --bad: #e5334d;
-  --bad-d: #fde4e8;
+  --s2: #f3f3fb;
+  --hover: #ececf8;
+  --border: #ebebf5;
+  --card-border: transparent;
+  --text: #17173c;
+  --dim: #5d607e;
+  --faint: #9b9eb6;
+  --ok: #12a37a;
+  --ok-d: #dcf5ec;
+  --bad: #e5484d;
+  --bad-d: #ffe6ea;
   --warn: #c27a06;
-  --warn-d: #fff1d6;
-  --info: #2f6fe4;
-  --info-d: #e2ecff;
-  --sb: #0c0b16;
-  --sb-text: #a3a2bb;
-  --shadow: 0 1px 2px rgba(30, 20, 70, 0.05), 0 6px 20px rgba(30, 20, 70, 0.06);
-  --shadow-lg: 0 20px 50px rgba(30, 20, 70, 0.22);
-  --radius: 20px;
-  /* Chart series (validated: dataviz palette slot 1, light ≥3:1 on #fff) */
-  --series-1: #257de0;
+  --warn-d: #fff2d9;
+  --info: #3b6fe0;
+  --info-d: #e5edff;
+  --sb: #6261ec; /* the icon rail */
+  --sb-text: rgba(255, 255, 255, 0.82);
+  --shadow: 0 1px 2px rgba(23, 23, 60, 0.03), 0 10px 30px rgba(76, 74, 180, 0.06);
+  --shadow-lg: 0 24px 60px rgba(23, 23, 60, 0.18);
+  --radius: 26px;
+  /* Single-series charts use the theme violet (5:1 on white; dark value 5.6:1 on the dark card). */
+  --series-1: #5f5ce8;
   --grid: #ecebf3;
   color-scheme: light;
 }
 
 .dark {
-  --bg: #0a0a12;
-  --surface: #14141f;
-  --s2: #1b1b29;
-  --hover: #232335;
+  --ink: #34346a;
+  --art: #c9c9f2;
+  --frame: #08081a;
+  --bg: #11112a;
+  --surface: #1a1a36;
+  --s2: #222244;
+  --hover: #2a2a50;
   --border: rgba(255, 255, 255, 0.08);
-  --text: #f4f4fb;
-  --dim: #a6a5bd;
-  --faint: #6f6e86;
+  --card-border: rgba(255, 255, 255, 0.06);
+  --text: #f2f2fb;
+  --dim: #a9abc8;
+  --faint: #7375a0;
   --ok: #3be39a;
   --ok-d: rgba(59, 227, 154, 0.13);
   --bad: #ff6b82;
@@ -55,10 +66,10 @@
   --warn-d: rgba(255, 193, 90, 0.14);
   --info: #7fb0ff;
   --info-d: rgba(127, 176, 255, 0.15);
-  --sb: #07070d;
+  --sb: #4b49c9;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
-  --series-1: #338ced;
+  --series-1: #8b89f7;
   --grid: rgba(255, 255, 255, 0.07);
   color-scheme: dark;
 }
@@ -68,6 +79,10 @@
   --color-accent: var(--accent);
   --color-accent-2: var(--accent-2);
   --color-accent-fg: var(--accent-fg);
+  --color-ink: var(--ink);
+  --color-ink-fg: var(--ink-fg);
+  --color-frame: var(--frame);
+  --color-card-line: var(--card-border);
   --color-tint: var(--tint);
   --color-bg: var(--bg);
   --color-surface: var(--surface);
@@ -123,36 +138,32 @@ input[type='date']::-webkit-calendar-picker-indicator {
   filter: invert(1);
 }
 
-/* Page heading: small uppercase kicker + large title with an emphasised last word. */
+/* Page heading: a quiet kicker over a large navy title. */
 .kick {
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--accent);
+  color: var(--faint);
 }
 .page-title em {
   font-style: normal;
-  color: var(--accent);
 }
 
-/* Stat tabs: coloured top bar + count, used across Leads/Services/Billing. */
+/* Stat tabs: white tiles with a coloured dot; the selected one is tinted with its colour. */
 .stat-tab {
   --c: var(--accent);
-  position: relative;
-  overflow: hidden;
 }
-.stat-tab::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 3px;
+.stat-tab .dot {
   background: var(--c);
-  opacity: 0.85;
 }
 .stat-tab[data-on='true'] {
-  background: color-mix(in srgb, var(--c) 10%, var(--surface));
-  border-color: color-mix(in srgb, var(--c) 45%, transparent);
+  background: color-mix(in srgb, var(--c) 9%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--c) 45%, transparent);
+}
+
+/* Dashed "add" placeholders (add card, add assignment). */
+.dash-box {
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent) 3%, var(--s2));
 }
 
 .scrollbar-thin {
@@ -175,5 +186,16 @@ input[type='date']::-webkit-calendar-picker-indicator {
   }
   body {
     background: #fff;
+  }
+  /* The app frame scrolls inside a fixed-height canvas on screen; print the whole page instead. */
+  .app-frame,
+  .app-shell,
+  .app-canvas {
+    height: auto !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #fff !important;
   }
 }

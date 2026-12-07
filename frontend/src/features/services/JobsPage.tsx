@@ -24,7 +24,7 @@ type Tab = (typeof TABS)[number][0]
 function Tile({ icon, label, value, sub, tone, onClick }: { icon: ReactNode; label: string; value: ReactNode; sub?: ReactNode; tone: string; onClick?: () => void }) {
   const Comp = onClick ? 'button' : 'div'
   return (
-    <Comp type={onClick ? 'button' : undefined} onClick={onClick} className={cn('rounded-panel border border-line bg-surface p-3.5 text-left shadow-panel', onClick && 'transition hover:-translate-y-0.5')}>
+    <Comp type={onClick ? 'button' : undefined} onClick={onClick} className={cn('rounded-panel border border-card-line bg-surface p-3.5 text-left shadow-panel', onClick && 'transition hover:-translate-y-0.5')}>
       <div className="flex items-center gap-2">
         <span className="grid h-8 w-8 place-items-center rounded-xl" style={{ background: `color-mix(in srgb, ${tone} 14%, transparent)`, color: tone }}>{icon}</span>
         <span className="text-[12px] font-bold text-dim">{label}</span>

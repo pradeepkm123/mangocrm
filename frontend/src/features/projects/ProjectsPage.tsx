@@ -16,7 +16,7 @@ function Card({ p }: { p: ProjectCard }) {
   const pct = progressOf(p.tasks)
   const who = p.customer?.name || p.contact.company || p.contact.name
   return (
-    <Link to={`/projects/${p.id}`} className="group flex flex-col rounded-panel border border-line bg-surface p-4 shadow-panel transition hover:border-accent/50">
+    <Link to={`/projects/${p.id}`} className="group flex flex-col rounded-panel border border-card-line bg-surface p-4 shadow-panel transition hover:border-accent/50">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <p className="text-[11px] font-bold text-faint">

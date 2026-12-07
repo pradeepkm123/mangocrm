@@ -8,13 +8,14 @@ const button = cva(
   {
     variants: {
       variant: {
-        primary: 'bg-accent text-accent-fg hover:brightness-110 shadow-[0_6px_16px_color-mix(in_srgb,var(--accent)_28%,transparent)]',
-        secondary: 'bg-surface text-fg border border-line hover:bg-hover',
+        primary: 'bg-accent text-accent-fg hover:brightness-110 shadow-[0_8px_18px_color-mix(in_srgb,var(--accent)_30%,transparent)]',
+        dark: 'bg-ink text-ink-fg hover:brightness-125 shadow-[0_8px_20px_rgba(23,23,60,0.2)]',
+        secondary: 'bg-[color-mix(in_srgb,var(--accent)_10%,var(--surface))] text-fg hover:bg-[color-mix(in_srgb,var(--accent)_16%,var(--surface))]',
         ghost: 'text-dim hover:bg-hover hover:text-fg',
         danger: 'bg-bad text-white hover:brightness-110',
         soft: 'bg-tint text-accent hover:brightness-95',
       },
-      size: { sm: 'h-8 px-3 text-xs rounded-lg', md: 'h-10 px-4 text-[13px] rounded-xl', lg: 'h-11 px-5 text-sm rounded-xl', icon: 'h-9 w-9 rounded-xl' },
+      size: { sm: 'h-8 px-3 text-xs rounded-[10px]', md: 'h-10 px-4 text-[13px] rounded-xl', lg: 'h-12 px-6 text-sm rounded-2xl', icon: 'h-10 w-10 rounded-xl' },
     },
     defaultVariants: { variant: 'primary', size: 'md' },
   },

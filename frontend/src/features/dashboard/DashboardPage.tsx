@@ -1,14 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, CalendarClock, CheckCircle2, ClipboardList, Hammer, IndianRupee, PhoneCall, Target, TrendingUp, Trophy, Wallet, Wrench } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ClipboardList, Hammer, IndianRupee, PhoneCall, Target, TrendingUp, Trophy, Wallet, Wrench } from 'lucide-react'
 import { get, qs } from '@/lib/api'
-import { cn, inr, inrShort, ago, ymd, greet } from '@/lib/utils'
-import { useAuth } from '@/store/auth'
-import { Panel, PageHeader, Skeleton, ErrorState, Badge } from '@/components/ui/misc'
+import { cn, inr, inrShort, ago, ymd } from '@/lib/utils'
+import { useAuth, useCan } from '@/store/auth'
+import { Panel, Skeleton, ErrorState } from '@/components/ui/misc'
 import { Input } from '@/components/ui/form'
 import { ColumnChart, HBarChart } from '@/components/charts'
 import type { AuditEntry } from '@/lib/types'
+import { AddCard, AssignmentsPanel, Hero, NextMeeting, NotificationsPanel, PromoCard, RingCard, Shortcuts, TodayTasks, WeekCalendar } from './widgets'
 
 type Dash = {
   range: { from: string; to: string; key: string }
@@ -40,10 +41,10 @@ function Kpi({ icon, label, value, sub, tone = 'accent', to }: { icon: ReactNode
     <button
       type="button"
       onClick={() => to && navigate(to)}
-      className={cn('rounded-panel border border-line bg-surface p-4 text-left shadow-panel transition', to ? 'cursor-pointer hover:-translate-y-0.5 hover:border-accent/30' : 'cursor-default')}
+      className={cn('rounded-[22px] border border-card-line bg-surface p-4 text-left shadow-panel transition md:p-5', to ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-pop' : 'cursor-default')}
     >
       <div className="flex items-center gap-2.5">
-        <span className={cn('grid h-9 w-9 place-items-center rounded-xl', toneCls)}>{icon}</span>
+        <span className={cn('grid h-10 w-10 place-items-center rounded-2xl', toneCls)}>{icon}</span>
         <span className="text-[12px] font-bold text-dim">{label}</span>
       </div>
       <div className="mt-2.5 text-[26px] font-extrabold leading-none tracking-tight">{value}</div>
@@ -62,23 +63,61 @@ export default function DashboardPage() {
   const { data, isLoading, error, refetch } = useQuery({ queryKey: ['dashboard', params], queryFn: () => get<Dash>(`/dashboard${qs(params)}`), refetchInterval: 60_000 })
   const rangeLabel = RANGES.find((r) => r[0] === range)?.[1].toLowerCase()
 
+  const can = useCan()
+  const sub = data
+    ? [`You have ${data.tasks.pending} open to-do${data.tasks.pending === 1 ? '' : 's'}`, data.leads ? `${data.leads.followUpsToday} lead follow-up${data.leads.followUpsToday === 1 ? '' : 's'} today` : null, data.services ? `${data.services.unassigned} job${data.services.unassigned === 1 ? '' : 's'} waiting for a technician` : null].filter(Boolean).join(' · ') + '.'
+    : `Everything at ${profile?.tenant.name} in one place.`
+  const jobsPct = data?.services?.created ? (data.services.resolved / data.services.created) * 100 : 0
+
   return (
     <div className="page-in">
-      <PageHeader kicker="Overview" title={`${greet()}, ${profile?.user.name.split(' ')[0]}`} subtitle={`Live overview of ${profile?.tenant.name}`} />
+      <section className="mb-6 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,0.75fr)_repeat(3,minmax(0,1fr))]">
+        <div className="col-span-2 xl:col-span-1"><Hero sub={sub} /></div>
+        <AddCard />
+        <Shortcuts />
+      </section>
 
-      <div className="mb-5 flex flex-wrap items-center gap-2" role="toolbar" aria-label="Date range">
-        {RANGES.map(([k, l]) => (
-          <button key={k} onClick={() => setRange(k)} className={cn('h-8 rounded-lg px-3 text-xs font-bold transition', range === k ? 'bg-accent text-white' : 'bg-surface text-dim hover:bg-hover border border-line')}>
-            {l}
-          </button>
-        ))}
-        {range === 'custom' && (
-          <div className="flex items-center gap-2">
-            <Input type="date" className="h-8 w-auto text-xs" value={custom.from} max={custom.to} onChange={(e) => setCustom({ ...custom, from: e.target.value })} aria-label="From" />
-            <span className="text-faint">→</span>
-            <Input type="date" className="h-8 w-auto text-xs" value={custom.to} min={custom.from} onChange={(e) => setCustom({ ...custom, to: e.target.value })} aria-label="To" />
+      <section className="mb-6 grid gap-4 lg:grid-cols-3">
+        <NotificationsPanel />
+        {can('tasks.view') && <AssignmentsPanel />}
+        {can('tasks.view') && <WeekCalendar />}
+      </section>
+
+      <section className="mb-10 grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,0.62fr)_minmax(0,1.15fr)]">
+        {can('tasks.view') && <TodayTasks />}
+        <PromoCard />
+        <div className="grid content-start gap-4">
+          {data && (data.leads || data.services) && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {data.leads && <RingCard kicker="Leads" title="Win rate" value={data.leads.conversion} note={`${data.leads.won} won, ${data.leads.lost} lost ${rangeLabel}`} to="/leads?stage=Closed%20Won" action="Check" />}
+              {data.services && <RingCard kicker="Service" title="Jobs resolved" value={jobsPct} note={`${data.services.resolved} resolved of ${data.services.created} new ${rangeLabel}`} to="/services?tab=resolved" action="Check" />}
+            </div>
+          )}
+          {data && <NextMeeting meetings={data.tasks.todayMeetings} />}
+        </div>
+      </section>
+
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-[22px] font-extrabold tracking-tight">Business overview</h2>
+          <p className="text-[13.5px] text-dim">Live figures for {profile?.tenant.name}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Date range">
+          <div className="flex flex-wrap rounded-2xl bg-surface p-1 shadow-panel">
+            {RANGES.map(([k, l]) => (
+              <button key={k} onClick={() => setRange(k)} aria-pressed={range === k} className={cn('h-8 rounded-xl px-3 text-xs font-bold transition', range === k ? 'bg-accent text-white shadow-[0_6px_14px_color-mix(in_srgb,var(--accent)_35%,transparent)]' : 'text-dim hover:text-fg')}>
+                {l}
+              </button>
+            ))}
           </div>
-        )}
+          {range === 'custom' && (
+            <div className="flex items-center gap-2">
+              <Input type="date" className="h-9 w-auto text-xs" value={custom.from} max={custom.to} onChange={(e) => setCustom({ ...custom, from: e.target.value })} aria-label="From" />
+              <span className="text-faint">→</span>
+              <Input type="date" className="h-9 w-auto text-xs" value={custom.to} min={custom.from} onChange={(e) => setCustom({ ...custom, to: e.target.value })} aria-label="To" />
+            </div>
+          )}
+        </div>
       </div>
 
       {error ? (
@@ -126,28 +165,6 @@ export default function DashboardPage() {
                 <ColumnChart ariaLabel="Payments collected per month" data={data.revenue.trend.map((t) => ({ label: monthLabel(t.month), value: t.total }))} format={inrShort} />
               </Panel>
             )}
-            <Panel title="Today" actions={<Link to="/todo" className="text-xs font-bold text-accent">Open to-do</Link>}>
-              <div className="mb-3 flex items-center gap-3 rounded-xl bg-s2 p-3">
-                <CalendarClock className="h-5 w-5 text-accent" />
-                <div>
-                  <b className="block">{data.tasks.pending} open to-do item(s)</b>
-                  <span className="text-xs text-dim">Due today or overdue</span>
-                </div>
-              </div>
-              <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-faint">Meetings & calls</p>
-              {data.tasks.todayMeetings.length ? (
-                <ul className="space-y-1.5">
-                  {data.tasks.todayMeetings.map((m) => (
-                    <li key={m.id} className="flex items-center gap-2 text-[13px]">
-                      <Badge tone="accent">{m.time || 'Any time'}</Badge>
-                      <span className="truncate">{m.title}</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-[13px] text-faint">Nothing scheduled.</p>
-              )}
-            </Panel>
             {data.leads && (
               <Panel title="Lead pipeline by stage">
                 <HBarChart ariaLabel="Number of leads in each stage" data={data.leads.funnel.map((f) => ({ label: f.stage, value: f.n }))} />

@@ -18,7 +18,7 @@ export const useDevices = () => useQuery({ queryKey: ['calls', 'devices'], query
 export function CompanionNote({ compact, onSetup }: { compact?: boolean; onSetup?: () => void }) {
   if (compact)
     return (
-      <div className="mb-4 flex flex-wrap items-center gap-3 rounded-panel border border-line bg-surface px-4 py-3 text-[13px] shadow-panel">
+      <div className="mb-4 flex flex-wrap items-center gap-3 rounded-panel border border-card-line bg-surface px-4 py-3 text-[13px] shadow-panel">
         <Smartphone className="h-5 w-5 shrink-0 text-accent" />
         <p className="min-w-0 flex-1 text-dim">
           <b className="text-fg">No phone is sending calls yet.</b> A web page cannot read a phone’s call log — automatic capture needs the companion app on each staff phone. Until then, log calls by hand.

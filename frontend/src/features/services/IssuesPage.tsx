@@ -65,7 +65,7 @@ function IssueCard({ i, canDecide }: { i: MaterialIssue; canDecide: boolean }) {
   const st = ISSUE_STATUS[i.status]
   const open = i.status !== 'closed'
   return (
-    <article className="flex flex-col rounded-panel border border-line bg-surface p-4 shadow-panel">
+    <article className="flex flex-col rounded-panel border border-card-line bg-surface p-4 shadow-panel">
       <div className="flex flex-wrap items-center gap-2">
         <b className="text-[14px]">{i.name} × {qty(open ? missing : i.qty)} {i.unit}</b>
         <Badge color={st.color}>{st.label}</Badge>

@@ -17,7 +17,7 @@ export function JobCard({ job }: { job: Card }) {
   const maps = mapsFor(job.siteLocation, address)
   const wa = waLink(c.whatsapp || c.phone, `Hello ${c.name}, this is regarding your ${job.kind.toLowerCase()} #${job.ticketNo}.`)
   return (
-    <article className="flex flex-col rounded-panel border border-line bg-surface p-4 shadow-panel">
+    <article className="flex flex-col rounded-panel border border-card-line bg-surface p-4 shadow-panel">
       <Link to={`/services/${job.id}`} className="group flex items-start gap-3">
         <Avatar name={c.name} />
         <div className="min-w-0 flex-1">

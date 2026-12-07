@@ -90,7 +90,7 @@ export default function InboxPage() {
           )}
           <div
             className={cn(
-              'grid min-h-[480px] grid-cols-1 overflow-hidden rounded-panel border border-line bg-surface shadow-panel md:mt-0 md:h-[calc(100dvh-200px)] md:grid-cols-[minmax(280px,360px)_1fr]',
+              'grid min-h-[480px] grid-cols-1 overflow-hidden rounded-panel border border-card-line bg-surface shadow-panel md:mt-0 md:h-[calc(100dvh-200px)] md:grid-cols-[minmax(280px,360px)_1fr]',
               t ? 'mt-2 h-[calc(100dvh-160px)]' : 'h-[calc(100dvh-230px)]',
             )}
           >

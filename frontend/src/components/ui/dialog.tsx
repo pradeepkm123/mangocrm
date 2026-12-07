@@ -11,10 +11,10 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] data-[state=open]:animate-in" />
+        <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.35)] backdrop-blur-[3px] data-[state=open]:animate-in" />
         <D.Content
           className={cn(
-            'fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-[22px] border border-line bg-surface shadow-pop outline-none',
+            'fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-[28px] border border-card-line bg-surface shadow-pop outline-none',
             className,
           )}
         >
@@ -40,8 +40,8 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-black/30" />
-        <D.Content className={cn('fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col border-l border-line bg-bg shadow-pop outline-none', className)}>
+        <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.3)] backdrop-blur-[2px]" />
+        <D.Content className={cn('fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col bg-bg shadow-pop outline-none md:inset-y-3 md:right-3 md:overflow-hidden md:rounded-[30px]', className)}>
           <div className="flex items-start gap-3 border-b border-line bg-surface px-6 py-4">
             <div className="min-w-0 flex-1">
               <D.Title className="truncate text-lg font-extrabold tracking-tight">{title}</D.Title>

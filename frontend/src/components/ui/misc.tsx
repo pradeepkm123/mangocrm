@@ -5,10 +5,10 @@ import { Button } from './button'
 
 export function Panel({ children, className, title, actions, pad = true }: { children: ReactNode; className?: string; title?: ReactNode; actions?: ReactNode; pad?: boolean }) {
   return (
-    <section className={cn('rounded-panel border border-line bg-surface shadow-panel', pad && 'p-5', className)}>
+    <section className={cn('rounded-panel border border-card-line bg-surface shadow-panel', pad && 'p-5 md:p-6', className)}>
       {(title || actions) && (
-        <div className={cn('mb-4 flex flex-wrap items-center gap-2', !pad && 'px-5 pt-5')}>
-          {title && <h3 className="flex-1 text-[15px] font-extrabold tracking-tight">{title}</h3>}
+        <div className={cn('mb-4 flex flex-wrap items-center gap-2', !pad && 'px-5 pt-5 md:px-6 md:pt-6')}>
+          {title && <h3 className="flex-1 text-[17px] font-extrabold tracking-tight">{title}</h3>}
           {actions}
         </div>
       )}
@@ -29,7 +29,7 @@ export type Tone = keyof typeof tones
 export function Badge({ children, tone = 'neutral', className, color }: { children: ReactNode; tone?: Tone; className?: string; color?: string }) {
   return (
     <span
-      className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-0.5 text-[11.5px] font-extrabold', !color && tones[tone], className)}
+      className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-0.5 text-[11.5px] font-bold', !color && tones[tone], className)}
       style={color ? { background: `color-mix(in srgb, ${color} 14%, transparent)`, color } : undefined}
     >
       {children}
@@ -92,18 +92,14 @@ export function Avatar({ name, size = 'md', className, src }: { name?: string; s
   )
 }
 
-/** Page heading: kicker, large title (last word emphasised), subtitle and actions. */
+/** Page heading: a quiet kicker, a large navy title, subtitle and actions. */
 export function PageHeader({ kicker, title, subtitle, actions }: { kicker?: string; title: string; subtitle?: ReactNode; actions?: ReactNode }) {
-  const parts = title.split(' ')
-  const last = parts.length > 1 ? parts.pop() : null
   return (
-    <div className="mb-5 mt-2 flex flex-wrap items-end justify-between gap-3">
+    <div className="mb-6 mt-2 flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
-        {kicker && <div className="kick mb-0.5">{kicker}</div>}
-        <h1 className="page-title text-[28px] font-extrabold leading-tight tracking-tight">
-          {parts.join(' ')} {last && <em>{last}</em>}
-        </h1>
-        {subtitle && <p className="mt-1 text-[13.5px] text-dim">{subtitle}</p>}
+        {kicker && <div className="kick mb-1">{kicker}</div>}
+        <h1 className="page-title text-[27px] font-extrabold leading-[1.15] tracking-tight md:text-[32px]">{title}</h1>
+        {subtitle && <p className="mt-1.5 text-[14px] text-dim">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -121,10 +117,10 @@ export function StatTabs({ items, active, onSelect }: { items: StatTabItem[]; ac
           onClick={() => onSelect(t.key)}
           data-on={active === t.key}
           style={{ ['--c' as string]: t.color || 'var(--accent)' }}
-          className="stat-tab min-w-[112px] shrink-0 rounded-[18px] border border-line bg-surface px-3.5 pb-3.5 pt-3 text-left transition hover:-translate-y-0.5"
+          className="stat-tab min-w-[120px] shrink-0 rounded-[20px] border border-card-line bg-surface px-4 pb-3.5 pt-3 text-left shadow-panel transition hover:-translate-y-0.5"
         >
-          <small className="block truncate text-[11.5px] font-bold text-dim">{t.label}</small>
-          <b className="mt-0.5 block text-[22px] font-extrabold leading-tight tracking-tight">{t.value}</b>
+          <small className="flex items-center gap-1.5 truncate text-[12px] font-bold text-dim"><span className="dot h-2 w-2 shrink-0 rounded-full" />{t.label}</small>
+          <b className="mt-1 block text-[24px] font-extrabold leading-tight tracking-tight">{t.value}</b>
         </button>
       ))}
     </div>

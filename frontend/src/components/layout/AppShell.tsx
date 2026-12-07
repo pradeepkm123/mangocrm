@@ -1,7 +1,7 @@
-import { Suspense, useEffect, useState, type ReactNode } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Sun, Monitor, UserCog } from 'lucide-react'
+import { Bell, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Settings, Sun, Monitor, UserCog } from 'lucide-react'
 import { Sheet } from '@/components/ui/dialog'
 import { cn, APP_NAME, ago } from '@/lib/utils'
 import { api, get, post } from '@/lib/api'
@@ -12,57 +12,80 @@ import type { Notification } from '@/lib/types'
 import { visibleNav, navLabel, NAV } from './nav'
 import { Avatar, SkeletonRows } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel } from '@/components/ui/menu'
+import { Tip, TipProvider } from '@/components/ui/tooltip'
 import { CommandPalette } from './CommandPalette'
 import { QuickCreate } from './QuickCreate'
 import { PlanBanner } from '@/features/plan/PlanBanner'
 import { BackupReminder } from '@/features/backup/Backup'
 import { PageBoundary } from '@/components/PageBoundary'
 
-export function Logo({ size = 36 }: { size?: number }) {
+/** Brand mark. `light` is the white tile used on the violet rail. */
+export function Logo({ size = 36, light = false }: { size?: number; light?: boolean }) {
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden>
-      <rect width="64" height="64" rx="16" fill="var(--accent)" />
-      <circle cx="32" cy="32" r="13" fill="none" stroke="#fff" strokeWidth="5" />
+      <rect width="64" height="64" rx="18" fill={light ? '#fff' : 'var(--accent)'} />
+      <circle cx="32" cy="32" r="13" fill="none" stroke={light ? 'var(--accent)' : '#fff'} strokeWidth="5" />
       <circle cx="48" cy="18" r="6" fill="var(--accent-2)" />
     </svg>
   )
 }
 
+/** Violet rail inside the canvas: icons with tooltips, or icons with labels when widened. */
 function Sidebar() {
   const profile = useAuth((s) => s.profile)
+  const { pathname } = useLocation()
   const { collapsed, toggleCollapsed } = useUi()
   const items = visibleNav(profile)
+  // Longest matching entry is the active one (so /whatsapp/bulk does not also light up /whatsapp).
+  const activeTo = items.filter((n) => pathname === n.to || pathname.startsWith(n.to + '/')).sort((a, b) => b.to.length - a.to.length)[0]?.to
+  const rail = useRef<HTMLElement>(null)
+  // Keep the current page's icon visible when the rail scrolls (long menus on short screens).
+  useEffect(() => {
+    rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+  }, [activeTo, collapsed])
   return (
-    <aside className={cn('no-print fixed inset-y-0 left-0 z-30 hidden flex-col bg-sb px-3 py-4 transition-[width] duration-200 md:flex', collapsed ? 'w-[76px]' : 'w-[236px]')}>
-      <div className={cn('mb-4 flex items-center gap-2.5 px-2', collapsed && 'justify-center px-0')}>
-        <Logo />
-        {!collapsed && <span className="truncate text-[15px] font-extrabold tracking-tight text-white">{APP_NAME}</span>}
+    <aside className={cn('no-print hidden shrink-0 py-4 pl-4 transition-[width] duration-200 md:flex', collapsed ? 'w-[96px]' : 'w-[252px]')}>
+      <div className="flex min-h-0 flex-1 flex-col rounded-[30px] bg-sb px-3 py-5 shadow-[0_18px_40px_color-mix(in_srgb,var(--sb)_32%,transparent)]">
+        <div className={cn('mb-6 flex items-center gap-2.5', collapsed ? 'justify-center' : 'px-1.5')}>
+          <Logo light size={40} />
+          {!collapsed && <span className="truncate text-[15px] font-extrabold tracking-tight text-white">{APP_NAME}</span>}
+        </div>
+        <nav ref={rail} className="-mx-1 flex flex-1 flex-col gap-1.5 overflow-y-auto px-1 py-1 [scrollbar-width:none]" aria-label="Main">
+          {items.map((n) => {
+            const label = navLabel(n, profile)
+            const active = n.to === activeTo
+            // A plain className string: the tooltip trigger merges classes as text, so no function form here.
+            const link = (
+              <Link
+                to={n.to}
+                aria-label={collapsed ? label : undefined}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  'flex h-11 shrink-0 items-center gap-3 rounded-2xl text-[13.5px] font-bold transition',
+                  collapsed ? 'mx-auto w-11 justify-center' : 'px-3',
+                  active ? 'bg-white text-accent shadow-[0_10px_22px_rgba(20,20,70,0.2)]' : 'text-sb-text hover:bg-white/15 hover:text-white',
+                )}
+              >
+                <n.icon className="h-5 w-5 shrink-0" />
+                {!collapsed && <span className="truncate">{label}</span>}
+              </Link>
+            )
+            return collapsed ? <Tip key={n.to} label={label}>{link}</Tip> : <Fragment key={n.to}>{link}</Fragment>
+          })}
+        </nav>
+        <button
+          onClick={toggleCollapsed}
+          className={cn('mt-3 flex h-10 items-center justify-center gap-2 rounded-2xl text-xs font-bold text-sb-text hover:bg-white/15 hover:text-white', collapsed && 'mx-auto w-11')}
+          aria-label={collapsed ? 'Show menu labels' : 'Hide menu labels'}
+        >
+          {collapsed ? <ChevronsRight className="h-4 w-4" /> : <><ChevronsLeft className="h-4 w-4" /> Collapse</>}
+        </button>
       </div>
-      <nav className="scrollbar-thin flex flex-1 flex-col gap-0.5 overflow-y-auto" aria-label="Main">
-        {items.map((n) => (
-          <NavLink
-            key={n.to}
-            to={n.to}
-            title={collapsed ? navLabel(n, profile) : undefined}
-            className={({ isActive }) =>
-              cn(
-                'flex h-10 shrink-0 items-center gap-3 rounded-xl px-3 text-[13.5px] font-bold text-sb-text transition hover:bg-white/5 hover:text-white',
-                isActive && 'bg-white/10 text-white',
-                collapsed && 'justify-center px-0',
-              )
-            }
-          >
-            <n.icon className="h-[18px] w-[18px] shrink-0" />
-            {!collapsed && <span className="truncate">{navLabel(n, profile)}</span>}
-          </NavLink>
-        ))}
-      </nav>
-      <button onClick={toggleCollapsed} className="mt-2 flex h-9 items-center justify-center gap-2 rounded-xl text-xs font-bold text-sb-text hover:bg-white/5 hover:text-white" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
-        {collapsed ? <ChevronsRight className="h-4 w-4" /> : <><ChevronsLeft className="h-4 w-4" /> Collapse</>}
-      </button>
     </aside>
   )
 }
+
+const iconBtn = 'relative grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-dim transition hover:bg-surface hover:text-fg hover:shadow-panel'
 
 function Bell_() {
   const navigate = useNavigate()
@@ -76,9 +99,9 @@ function Bell_() {
   return (
     <Menu>
       <MenuTrigger asChild>
-        <button className="relative grid h-10 w-10 place-items-center rounded-xl text-dim hover:bg-hover hover:text-fg" aria-label={`Notifications${data?.unread ? `, ${data.unread} unread` : ''}`}>
+        <button className={iconBtn} aria-label={`Notifications${data?.unread ? `, ${data.unread} unread` : ''}`}>
           <Bell className="h-5 w-5" />
-          {!!data?.unread && <span className="absolute right-1.5 top-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-bad px-1 text-[10px] font-extrabold text-white">{data.unread > 9 ? '9+' : data.unread}</span>}
+          {!!data?.unread && <span className="absolute right-2 top-2 grid h-4 min-w-4 place-items-center rounded-full bg-bad px-1 text-[10px] font-extrabold text-white">{data.unread > 9 ? '9+' : data.unread}</span>}
         </button>
       </MenuTrigger>
       <MenuContent className="w-[340px] max-w-[calc(100vw-24px)]">
@@ -124,7 +147,7 @@ function UserMenu() {
   return (
     <Menu>
       <MenuTrigger asChild>
-        <button className="rounded-full" aria-label="Account menu">
+        <button className="shrink-0 rounded-full ring-4 ring-transparent transition hover:ring-tint" aria-label="Account menu">
           <Avatar name={profile?.user.name} src={profile?.user.photoUrl} />
         </button>
       </MenuTrigger>
@@ -154,6 +177,27 @@ function UserMenu() {
   )
 }
 
+/** Light / Dark pill switch (System stays available in the account menu). */
+function ThemeSwitch() {
+  const { theme, setTheme } = useUi()
+  const dark = theme === 'dark' || (theme === 'system' && typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+  return (
+    <div className="hidden shrink-0 rounded-2xl bg-s2 p-1 lg:flex" role="radiogroup" aria-label="Theme">
+      {([['light', Sun, 'Light'], ['dark', Moon, 'Dark']] as const).map(([k, I, l]) => {
+        const on = k === 'dark' ? dark : !dark
+        return (
+          <button key={k} role="radio" aria-checked={on} onClick={() => setTheme(k)} className={cn('flex h-9 items-center gap-1.5 rounded-xl px-3 text-[13px] font-bold transition', on ? 'bg-accent text-white shadow-[0_6px_14px_color-mix(in_srgb,var(--accent)_35%,transparent)]' : 'text-dim hover:text-fg')}>
+            <I className="h-4 w-4" /> {l}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Up to three favourite places as top tabs (whichever of these the person can open). */
+const TOP_TABS = ['/dashboard', '/todo', '/chat', '/leads', '/services']
+
 function Topbar() {
   const { pathname } = useLocation()
   const setPalette = useUi((s) => s.setPalette)
@@ -162,6 +206,9 @@ function Topbar() {
   const profile = useAuth((s) => s.profile)
   // Longest matching prefix, so /billing/new does not match a shorter unrelated entry.
   const current = NAV.filter((n) => pathname === n.to || pathname.startsWith(n.to + '/')).sort((a, b) => b.to.length - a.to.length)[0]
+  const visible = visibleNav(profile)
+  const tabs = TOP_TABS.map((to) => visible.find((n) => n.to === to)).filter((n): n is NonNullable<typeof n> => !!n).slice(0, 3)
+  const settingsTo = can('settings.manage') ? '/settings' : '/profile'
   const creates = [
     can('leads.create') && (['lead', 'New lead'] as const),
     can('services.create') && (['service', 'New service ticket'] as const),
@@ -170,26 +217,37 @@ function Topbar() {
     can('billing.create') && (['quotation', 'New quotation'] as const),
   ].filter(Boolean) as [NonNullable<ReturnType<typeof useUi.getState>['quick']>, string][]
   return (
-    <header className="no-print sticky top-0 z-20 flex items-center gap-2 bg-[color-mix(in_srgb,var(--bg)_78%,transparent)] px-4 py-3 backdrop-blur-xl md:px-7">
+    <header className="no-print sticky top-0 z-20 flex items-center gap-2 bg-[color-mix(in_srgb,var(--bg)_86%,transparent)] px-4 py-3 backdrop-blur-xl md:gap-3 md:px-8 md:pb-3 md:pt-6">
       <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
-        <Logo size={30} />
+        <Logo size={32} />
         <span className="truncate font-extrabold">{current ? navLabel(current, profile) : APP_NAME}</span>
       </div>
-      <button onClick={() => setPalette(true)} className="hidden h-10 max-w-md flex-1 items-center gap-2.5 rounded-xl border border-line bg-surface px-3 text-[13px] text-faint shadow-panel hover:border-accent/40 md:flex" aria-label="Search (Ctrl+K)">
+      <nav className="mr-2 hidden shrink-0 items-center gap-6 xl:flex" aria-label="Favourites">
+        {tabs.map((n) => (
+          <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('relative flex items-center gap-2 py-2 text-[15px] font-bold transition', isActive ? 'text-fg after:absolute after:inset-x-0 after:-bottom-0.5 after:h-[3px] after:rounded-full after:bg-ink dark:after:bg-accent' : 'text-dim hover:text-fg')}>
+            <n.icon className="h-[18px] w-[18px]" /> {navLabel(n, profile)}
+          </NavLink>
+        ))}
+      </nav>
+      <button onClick={() => setPalette(true)} className="hidden h-11 min-w-0 flex-1 items-center gap-2.5 rounded-2xl border border-line bg-surface px-4 text-[13px] text-faint transition hover:border-accent/40 md:flex md:max-w-[320px]" aria-label="Search (Ctrl+K)">
         <Search className="h-[18px] w-[18px]" />
-        <span className="flex-1 text-left">Jump to…</span>
-        <kbd className="rounded-md border border-line bg-s2 px-1.5 py-0.5 text-[11px] font-bold text-dim">{navigator.platform.includes('Mac') ? '⌘K' : 'Ctrl K'}</kbd>
+        <span className="flex-1 truncate text-left">Search or type command</span>
+        <kbd className="rounded-md bg-s2 px-1.5 py-0.5 text-[11px] font-bold text-dim">{navigator.platform.includes('Mac') ? '⌘K' : 'Ctrl K'}</kbd>
       </button>
       <div className="hidden flex-1 md:block" />
-      <button onClick={() => setPalette(true)} className="grid h-10 w-10 place-items-center rounded-xl text-dim hover:bg-hover md:hidden" aria-label="Search">
+      <button onClick={() => setPalette(true)} className={cn(iconBtn, 'md:hidden')} aria-label="Search">
         <Search className="h-5 w-5" />
       </button>
+      <ThemeSwitch />
       <Bell_ />
+      <NavLink to={settingsTo} className={cn(iconBtn, 'hidden sm:grid')} aria-label="Settings">
+        <Settings className="h-5 w-5" />
+      </NavLink>
       {creates.length > 0 && (
         <Menu>
           <MenuTrigger asChild>
-            <button className="grid h-10 w-10 place-items-center rounded-xl bg-accent text-white hover:brightness-110" aria-label="Create new">
-              <Plus className="h-5 w-5" />
+            <button className="flex h-11 shrink-0 items-center gap-2 rounded-2xl bg-ink px-3 text-[13px] font-bold text-ink-fg shadow-[0_10px_24px_rgba(23,23,60,0.22)] transition hover:brightness-125 sm:px-5" aria-label="Create new">
+              <Plus className="h-5 w-5 sm:h-4 sm:w-4" /> <span className="hidden sm:inline">Create new</span>
             </button>
           </MenuTrigger>
           <MenuContent>
@@ -214,24 +272,29 @@ function BottomNav() {
   const items = all.filter((n) => n.mobile).slice(0, 4)
   const rest = all.filter((n) => !items.includes(n))
   useEffect(() => setMoreOpen(false), [pathname])
+  const tab = (active: boolean) => cn('flex flex-1 flex-col items-center gap-1 py-2 text-[10.5px] font-bold text-faint', active && 'text-accent')
   return (
     <>
-      <nav className="no-print fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Mobile">
+      <nav className="no-print fixed inset-x-0 bottom-0 z-30 flex rounded-t-[26px] bg-surface/95 px-2 pb-[env(safe-area-inset-bottom)] shadow-[0_-10px_30px_rgba(76,74,180,0.1)] backdrop-blur md:hidden" aria-label="Mobile">
         {items.map((n) => (
-          <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('flex flex-1 flex-col items-center gap-0.5 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
-            <n.icon className="h-5 w-5" />
-            {navLabel(n, profile).replace(' list', '')}
+          <NavLink key={n.to} to={n.to} className={({ isActive }) => tab(isActive)}>
+            {({ isActive }) => (
+              <>
+                <span className={cn('grid h-8 w-12 place-items-center rounded-2xl transition', isActive && 'bg-tint')}><n.icon className="h-5 w-5" /></span>
+                {navLabel(n, profile).replace(' list', '')}
+              </>
+            )}
           </NavLink>
         ))}
-        <button onClick={() => setMoreOpen(true)} className={cn('flex flex-1 flex-col items-center gap-0.5 py-2 text-[10.5px] font-bold text-faint', rest.some((n) => pathname.startsWith(n.to)) && 'text-accent')} aria-haspopup="dialog">
-          <LayoutGrid className="h-5 w-5" />
+        <button onClick={() => setMoreOpen(true)} className={tab(rest.some((n) => pathname.startsWith(n.to)))} aria-haspopup="dialog">
+          <span className="grid h-8 w-12 place-items-center rounded-2xl"><LayoutGrid className="h-5 w-5" /></span>
           More
         </button>
       </nav>
       <Sheet open={moreOpen} onOpenChange={setMoreOpen} title="All pages">
         <div className="grid grid-cols-3 gap-2">
           {rest.map((n) => (
-            <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('flex flex-col items-center gap-1.5 rounded-xl border border-line p-3 text-center text-xs font-bold', isActive ? 'border-accent text-accent' : 'text-dim hover:bg-s2')}>
+            <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('flex flex-col items-center gap-1.5 rounded-2xl p-3 text-center text-xs font-bold transition', isActive ? 'bg-accent text-white' : 'bg-s2 text-dim hover:bg-hover')}>
               <n.icon className="h-5 w-5" />
               {navLabel(n, profile)}
             </NavLink>
@@ -242,10 +305,14 @@ function BottomNav() {
   )
 }
 
+/**
+ * Desktop: a lavender backdrop with one large rounded canvas holding the violet rail and the
+ * scrolling page. Phones: full-width page with a bottom tab bar.
+ */
 export function AppShell({ children }: { children?: ReactNode }) {
   const { pathname } = useLocation()
-  const collapsed = useUi((s) => s.collapsed)
   const setPalette = useUi((s) => s.setPalette)
+  const canvas = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -256,22 +323,31 @@ export function AppShell({ children }: { children?: ReactNode }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [setPalette])
+  // A new page starts at the top (the canvas, not the window, scrolls on desktop).
+  useEffect(() => {
+    canvas.current?.scrollTo(0, 0)
+    window.scrollTo(0, 0)
+  }, [pathname])
   return (
-    <div className="min-h-full">
-      <Sidebar />
-      <div className={cn('transition-[padding] duration-200', collapsed ? 'md:pl-[76px]' : 'md:pl-[236px]')}>
-        <Topbar />
-        <main className="mx-auto max-w-[1500px] px-4 pb-28 md:px-7 md:pb-16">
-          <PlanBanner />
-          <PageBoundary resetKey={pathname}>
-            <Suspense fallback={<SkeletonRows />}>{children ?? <Outlet />}</Suspense>
-          </PageBoundary>
-        </main>
+    <TipProvider>
+      <div className="app-frame min-h-full bg-bg md:h-screen md:bg-frame md:p-4">
+        <div className="app-shell md:flex md:h-full md:overflow-hidden md:rounded-[36px] md:bg-bg md:shadow-[0_30px_80px_rgba(60,60,140,0.12)]">
+          <Sidebar />
+          <div ref={canvas} className="app-canvas min-w-0 flex-1 md:h-full md:overflow-y-auto">
+            <Topbar />
+            <main className="mx-auto max-w-[1500px] px-4 pb-28 md:px-8 md:pb-12">
+              <PlanBanner />
+              <PageBoundary resetKey={pathname}>
+                <Suspense fallback={<SkeletonRows />}>{children ?? <Outlet />}</Suspense>
+              </PageBoundary>
+            </main>
+          </div>
+        </div>
+        <BottomNav />
+        <CommandPalette />
+        <QuickCreate />
+        <BackupReminder />
       </div>
-      <BottomNav />
-      <CommandPalette />
-      <QuickCreate />
-      <BackupReminder />
-    </div>
+    </TipProvider>
   )
 }

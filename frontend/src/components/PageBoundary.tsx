@@ -32,7 +32,7 @@ export class PageBoundary extends Component<Props, State> {
     if (!error) return this.props.children
     const update = isChunkError(error)
     return (
-      <div role="alert" className="mx-auto mt-10 max-w-md rounded-panel border border-line bg-surface p-6 text-center shadow-panel">
+      <div role="alert" className="mx-auto mt-10 max-w-md rounded-panel border border-card-line bg-surface p-6 text-center shadow-panel">
         <h2 className="text-lg font-extrabold">{update ? 'A new version is available' : 'This page could not be shown'}</h2>
         <p className="mt-1 text-[13.5px] text-dim">{update ? 'The app was updated. Reload to get the latest version.' : 'Something went wrong on this page. Reloading usually fixes it; other pages still work.'}</p>
         <Button className="mt-4" onClick={() => window.location.reload()}><RefreshCw className="h-4 w-4" /> Reload</Button>

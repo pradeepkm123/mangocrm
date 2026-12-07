@@ -49,7 +49,7 @@ export function LeadListsView({ openId, onOpen }: { openId: string | null; onOpe
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {lists.data.map((l) => (
-            <button key={l.id} type="button" onClick={() => onOpen(l.id)} className="rounded-panel border border-line bg-surface p-4 text-left shadow-panel transition hover:-translate-y-0.5 hover:border-accent/40">
+            <button key={l.id} type="button" onClick={() => onOpen(l.id)} className="rounded-panel border border-card-line bg-surface p-4 text-left shadow-panel transition hover:-translate-y-0.5 hover:border-accent/40">
               <div className="flex items-start gap-2">
                 <p className="min-w-0 flex-1 font-extrabold">{l.name}</p>
                 {l.progress.done === l.progress.total && <Badge tone="ok">Done</Badge>}

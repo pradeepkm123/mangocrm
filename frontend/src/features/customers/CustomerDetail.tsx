@@ -100,7 +100,7 @@ export default function CustomerDetail() {
           ['Outstanding', inr(data.summary.outstanding), data.summary.outstanding ? 'text-bad' : ''],
           ['Tickets', `${data.summary.openTickets} open / ${data.summary.tickets}`, ''],
         ].map(([k, v, cls]) => (
-          <div key={k} className="rounded-panel border border-line bg-surface p-4 shadow-panel">
+          <div key={k} className="rounded-panel border border-card-line bg-surface p-4 shadow-panel">
             <p className="text-xs font-bold text-dim">{k}</p>
             <p className={cn('mt-1 text-xl font-extrabold tabular-nums', cls)}>{v}</p>
           </div>

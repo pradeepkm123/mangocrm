@@ -5,7 +5,7 @@ test.describe('admin', () => {
 
   test('every module page loads without errors', async ({ page, problems }) => {
     const pages: [string, RegExp][] = [
-      ['/dashboard', /Good (morning|afternoon|evening)/],
+      ['/dashboard', /Hi, .+! What are your plans for today\?/],
       ['/todo', /Here’s your day|Looking back|Plan ahead/],
       ['/leads', /Leads/],
       ['/customers', /Customers/],

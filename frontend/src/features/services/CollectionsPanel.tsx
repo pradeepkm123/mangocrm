@@ -21,7 +21,7 @@ type Overview = {
 
 function Stat({ icon, label, value, sub }: { icon: ReactNode; label: string; value: string; sub?: string }) {
   return (
-    <div className="rounded-panel border border-line bg-surface p-4 shadow-panel">
+    <div className="rounded-panel border border-card-line bg-surface p-4 shadow-panel">
       <p className="flex items-center gap-2 text-xs font-bold text-dim"><span className="grid h-7 w-7 place-items-center rounded-lg bg-tint text-accent">{icon}</span>{label}</p>
       <p className="mt-2 text-[22px] font-extrabold leading-none tabular-nums">{value}</p>
       {sub && <p className="mt-1 text-xs text-faint">{sub}</p>}

@@ -4,29 +4,58 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import { CheckCircle2 } from 'lucide-react'
+import { BellRing, CalendarClock, Check, CheckCircle2, FileText, MapPin, Plus, Target } from 'lucide-react'
 import { post } from '@/lib/api'
 import { APP_NAME } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
 import { Logo } from '@/components/layout/AppShell'
+import { LineArt } from '@/components/ui/art'
 import { applyServerErrors } from '../shared'
 import { useSession } from './session'
 
+const FEATURES = [
+  { title: 'Never miss a follow-up', sub: 'Reminders for every lead', icon: Target, a: BellRing, b: Check },
+  { title: 'Bill with GST in a minute', sub: 'Quotes, invoices, payments', icon: FileText, a: Check, b: Plus },
+  { title: 'Know your team’s day', sub: 'Jobs, visits, attendance', icon: MapPin, a: CalendarClock, b: Check },
+]
+
+/** Sign-in style pages: the same lavender frame and rounded canvas as the app, brand panel + form. */
 function AuthCard({ title, subtitle, children, footer }: { title: string; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   return (
-    <div className="grid min-h-full place-items-center px-4 py-10">
-      <div className="w-full max-w-[420px]">
-        <div className="mb-6 flex items-center justify-center gap-2.5">
-          <Logo size={40} />
-          <span className="text-xl font-extrabold tracking-tight">{APP_NAME}</span>
-        </div>
-        <div className="rounded-[24px] border border-line bg-surface p-7 shadow-panel">
-          <h1 className="text-[22px] font-extrabold tracking-tight">{title}</h1>
-          {subtitle && <p className="mt-1 text-[13.5px] text-dim">{subtitle}</p>}
-          <div className="mt-6">{children}</div>
-        </div>
-        {footer && <div className="mt-5 text-center text-[13px] text-dim">{footer}</div>}
+    <div className="min-h-full bg-bg md:bg-frame md:p-4">
+      <div className="mx-auto grid min-h-[100vh] max-w-[1320px] overflow-hidden md:min-h-[calc(100vh-32px)] md:rounded-[36px] md:bg-bg md:shadow-[0_30px_80px_rgba(60,60,140,0.12)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <aside className="relative m-4 hidden flex-col justify-between overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex">
+          <div className="flex items-center gap-2.5">
+            <Logo light size={42} />
+            <span className="text-lg font-extrabold tracking-tight">{APP_NAME}</span>
+          </div>
+          <div>
+            <h2 className="max-w-md text-[38px] font-extrabold leading-[1.12] tracking-tight">Everything your team does, in one place.</h2>
+            <p className="mt-3 max-w-md text-[15px] leading-relaxed text-white/80">Leads, service jobs, GST billing, attendance and team chat — on any phone or computer.</p>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            {FEATURES.map((f) => (
+              <div key={f.title} className="rounded-[22px] bg-white p-4 text-[#17173c] shadow-[0_16px_36px_rgba(20,20,70,0.22)] [--art:#17173c]">
+                <LineArt icon={f.icon} a={f.a} b={f.b} className="mx-auto origin-top scale-[0.72] -mb-6" />
+                <b className="block text-[13.5px] leading-tight">{f.title}</b>
+                <small className="block text-[11.5px] text-[#9b9eb6]">{f.sub}</small>
+              </div>
+            ))}
+          </div>
+        </aside>
+        <main className="flex items-center justify-center px-5 py-10 md:px-10">
+          <div className="w-full max-w-[420px]">
+            <div className="mb-8 flex items-center gap-2.5 lg:hidden">
+              <Logo size={40} />
+              <span className="text-xl font-extrabold tracking-tight">{APP_NAME}</span>
+            </div>
+            <h1 className="text-[30px] font-extrabold leading-tight tracking-tight">{title}</h1>
+            {subtitle && <p className="mt-1.5 text-[14px] text-dim">{subtitle}</p>}
+            <div className="mt-7">{children}</div>
+            {footer && <div className="mt-6 text-[13px] text-dim">{footer}</div>}
+          </div>
+        </main>
       </div>
     </div>
   )
