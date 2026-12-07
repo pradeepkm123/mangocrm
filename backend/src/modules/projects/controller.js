@@ -1,0 +1,31 @@
+import { ok } from '../../utils/errors.js';
+import * as S from './service.js';
+
+export const list = async (req, res) => res.json(await S.list(req.ctx, req.valid.query));
+export const stats = async (req, res) => ok(res, await S.stats(req.ctx));
+export const create = async (req, res) => ok(res, await S.create(req.ctx, req.body).then((p) => S.get(req.ctx, p._id)), undefined, 201);
+export const get = async (req, res) => ok(res, await S.get(req.ctx, req.params.id));
+export const update = async (req, res) => ok(res, await S.update(req.ctx, req.params.id, req.body));
+export const remove = async (req, res) => { await S.remove(req.ctx, req.params.id); res.status(204).end(); };
+export const forRecord = async (req, res) => ok(res, await S.forRecord(req.ctx, req.params.kind, req.params.id));
+export const fromRecord = async (req, res) => {
+  const r = await S.createFromRecord(req.ctx, req.params.kind, req.params.id, req.body);
+  return ok(res, r, undefined, r.existed ? 200 : 201);
+};
+export const candidates = async (req, res) => ok(res, await S.candidates(req.ctx, req.params.id));
+export const members = async (req, res) => ok(res, await S.setMembers(req.ctx, req.params.id, req.body));
+export const tasks = async (req, res) => ok(res, await S.tasks(req.ctx, req.params.id));
+export const createTask = async (req, res) => ok(res, await S.createTask(req.ctx, req.params.id, req.body), undefined, 201);
+export const updateTask = async (req, res) => ok(res, await S.updateTask(req.ctx, req.params.id, req.body));
+export const removeTask = async (req, res) => { await S.removeTask(req.ctx, req.params.id); res.status(204).end(); };
+export const addFiles = async (req, res) => ok(res, await S.addFiles(req.ctx, req.params.id, req.body), undefined, 201);
+export const removeFile = async (req, res) => { await S.removeFile(req.ctx, req.params.id, req.params.fileId); res.status(204).end(); };
+export const services = async (req, res) => ok(res, await S.services(req.ctx, req.params.id));
+export const linkService = async (req, res) => ok(res, await S.linkService(req.ctx, req.params.id, req.body.serviceId));
+export const unlinkService = async (req, res) => { await S.unlinkService(req.ctx, req.params.id, req.params.serviceId); res.status(204).end(); };
+export const finance = async (req, res) => ok(res, await S.finance(req.ctx, req.params.id));
+export const linkDoc = async (req, res) => ok(res, await S.linkDoc(req.ctx, req.params.id, req.body.docId));
+export const unlinkDoc = async (req, res) => { await S.unlinkDoc(req.ctx, req.params.id, req.params.docId); res.status(204).end(); };
+export const linkable = async (req, res) => ok(res, await S.linkable(req.ctx, req.params.id));
+export const history = async (req, res) => ok(res, await S.history(req.ctx, req.params.id));
+export const report = async (req, res) => ok(res, await S.report(req.ctx, req.params.id));

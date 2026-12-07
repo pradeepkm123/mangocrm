@@ -13,6 +13,7 @@ import { Badge, ErrorState, KV, Panel, SkeletonRows } from '@/components/ui/misc
 import { useConfirm } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
 import { PaymentDialog } from '../billing/PaymentDialog'
+import { RecordCollab } from '../projects/RecordCollab'
 
 type Tech = { id: string; name: string; openJobs: number }
 const ACTION: Partial<Record<ServiceStatus, string>> = { 'In Progress': '▶ Start work', 'Work Pending': '⏸ Work pending', 'Awaiting Payment': '💵 Work done — collect payment', Resolved: '✅ Resolve', Cancelled: 'Cancel ticket', New: 'Reopen', Assigned: 'Back to assigned' }
@@ -169,6 +170,7 @@ export default function ServiceDetail() {
           </Panel>
         </div>
       </div>
+      <RecordCollab kind="service" id={s.id} />
       <PaymentDialog open={pay} onOpenChange={setPay} serviceId={s.id} max={due} onDone={refresh} />
     </div>
   )
