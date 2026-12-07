@@ -27,6 +27,7 @@ const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'))
 const ProfilePage = lazy(() => import('@/features/settings/ProfilePage'))
 const AuditPage = lazy(() => import('@/features/settings/AuditPage'))
 const CompaniesPage = lazy(() => import('@/features/platform/CompaniesPage'))
+const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').then((m) => ({ default: m.SubscriptionInvoice })))
 
 const Spinner = () => (
   <div className="grid min-h-[50vh] place-items-center text-faint">
@@ -108,6 +109,14 @@ export default function App() {
             element={
               <Gate superadmin>
                 <CompaniesPage />
+              </Gate>
+            }
+          />
+          <Route
+            path="/companies/invoices/:id"
+            element={
+              <Gate superadmin>
+                <SubscriptionInvoice platform />
               </Gate>
             }
           />

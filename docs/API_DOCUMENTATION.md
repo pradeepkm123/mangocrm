@@ -18,7 +18,9 @@ The spec is generated from the router itself: request bodies come from the Zod v
 | Scope | List and detail endpoints filter by the role's scope: `all`, `team` (own records plus direct reports') or `own` |
 | Rate limit | 600 requests per minute per IP on `/api`; 30 requests per 15 minutes on the sign-in, registration and password endpoints |
 
-## Endpoints (94)
+## Endpoints
+
+This table is a map. The OpenAPI spec at `/api/v1/openapi.json` is the complete, generated list.
 
 | Group | Endpoints |
 |---|---|
@@ -36,7 +38,12 @@ The spec is generated from the router itself: request bodies come from the Zod v
 | Payments | `GET /payments?from&to&mode&page` (returns `meta.byMode`) · `POST /payments` · `DELETE /payments/:id` |
 | Team & roles | `GET /users/people` · `GET\|POST /users` · `PATCH\|DELETE /users/:id` · `POST /users/:id/reset-password` · `/resend-invite` · `GET\|POST /roles` · `PUT\|DELETE /roles/:id` |
 | Settings & audit | `GET\|PATCH /settings/organization` · `GET /audit-logs?q&entity&page` |
-| Platform (super admin) | `GET /platform/tenants?q&page` · `PATCH /platform/tenants/:id` (status, plan) |
+| Files | `POST /files` (multipart) · `GET\|DELETE /files/:id` · `GET /files/:id/raw?exp&sig` (signed link, no session) |
+| Photos | `PUT\|DELETE /users/me/photo` · `PUT\|DELETE /users/:id/photo` (needs `team.edit`) |
+| Push | `GET /push/key` · `POST /push/subscribe` · `/push/unsubscribe` · `/push/test` |
+| Notes & reminders | `GET\|POST /notes` (day, q, user=me\|sent\|<userId>) · `GET\|PATCH\|DELETE /notes/:id` · `POST /reminders/parse` (text → title, date, time) |
+| Plan & subscription (`settings.manage`) | `GET /subscription` (entitlement, prices, invoices, open request) · `POST /subscription/order` (Razorpay order; 409 `PAYMENTS_NOT_CONFIGURED` without keys) · `POST /subscription/verify` (checkout signature) · `POST /subscription/request` · `DELETE /subscription/request/:id` · `GET /subscription/invoices/:id` · `POST /subscription/webhook` (Razorpay, no session, `X-Razorpay-Signature`) |
+| Platform (super admin) | `GET /platform/tenants?q&page` (with `entitlement` per company and `totals`) · `PATCH /platform/tenants/:id` (status, plan) · `PUT /platform/tenants/:id/plan` (plan, modules, seats, until; records no payment) · `GET /platform/tenants/:id/payments` · `GET\|PUT /platform/plan-config` (prices, trial days, free users, seller, invoice prefix) · `GET /platform/renewals?status` · `POST /platform/renewals/:id/approve` (amount, reference) · `/reject` · `GET /platform/invoices/:id` |
 
 ## Real-time (Socket.IO, path `/socket.io`)
 

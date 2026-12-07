@@ -46,7 +46,9 @@ npm run dev
 | `tech@demo.local` / `tech2@demo.local` | Technician |
 | `support@demo.local` | Support Executive |
 
-The platform super admin (Companies console) is created from `SUPERADMIN_EMAIL` and `SUPERADMIN_PASSWORD`.
+The platform super admin (Companies console) is created from `SUPERADMIN_EMAIL` and `SUPERADMIN_PASSWORD`. In the console, **Plan prices & invoices** sets the prices, trial length and the seller printed on subscription invoices. Online plan payments need `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` (and `RAZORPAY_WEBHOOK_SECRET` for the webhook at `/api/v1/subscription/webhook`). Without them, organizations send renewal requests, which the owner records once paid.
+
+To run the plan e2e test, also export `E2E_OWNER_EMAIL` and `E2E_OWNER_PASSWORD` (the super admin login). Without them that test is skipped.
 
 In-memory data resets on every restart. To keep data, set `MONGO_URI` to a **replica set**, because transactions require one. Then load the demo with `npm run seed`, or set `SEED_DEMO=true` together with `DEMO_PASSWORD`.
 

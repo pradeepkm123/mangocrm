@@ -2,7 +2,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import env from '../config/env.js';
 import { User, Role, Tenant } from '../models/index.js';
-import { PLANS } from '../config/permissions.js';
+import { FEATURES } from '../config/permissions.js';
+import { entitlement, platformConfig } from '../services/plan.service.js';
 import { ApiError } from '../utils/errors.js';
 import { tenantStore } from '../utils/tenantContext.js';
 
@@ -20,9 +21,10 @@ export async function buildContext(token) {
   }
   const user = await User.findOne({ _id: payload.sub, tenantId: payload.tid });
   if (!user || user.status !== 'active') throw ApiError.unauthorized('Account is not active');
-  const [role, tenant] = await Promise.all([
+  const [role, tenant, cfg] = await Promise.all([
     Role.findOne({ _id: user.roleId, tenantId: user.tenantId }),
     Tenant.findById(user.tenantId),
+    platformConfig(),
   ]);
   if (!tenant) throw ApiError.unauthorized();
   if (tenant.status !== 'active' && user.platformRole !== 'superadmin') throw ApiError.forbidden('Your organization is suspended');
@@ -38,8 +40,9 @@ export async function buildContext(token) {
     tenantId: user.tenantId,
     tenantName: tenant.name,
     plan: tenant.plan,
-    // Plan features (leads, service, billing, attendance, field, whatsapp…). The platform tenant has everything.
-    features: new Set(user.platformRole === 'superadmin' ? Object.values(PLANS).flatMap((p) => p.modules) : PLANS[tenant.plan]?.modules || []),
+    // Plan features (leads, service, billing, attendance, field, whatsapp…) that are on today; an ended
+    // trial or paid period leaves only the free plan. The platform owner has everything.
+    features: new Set(user.platformRole === 'superadmin' ? FEATURES : entitlement(tenant, cfg).modules),
     roleId: role?._id,
     roleName: role?.name,
     roleKey: role?.key,

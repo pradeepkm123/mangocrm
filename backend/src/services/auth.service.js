@@ -8,6 +8,7 @@ import { SYSTEM_ROLES, DEFAULT_LEAD_SOURCES, PLANS } from '../config/permissions
 import { ApiError } from '../utils/errors.js';
 import { sendMail } from '../utils/mailer.js';
 import { audit } from './audit.service.js';
+import { addDays, entitlement, platformConfig, todayIst } from './plan.service.js';
 
 const X = { crossTenant: true }; // lookups by globally-unique keys (email, token hash) before tenant is known
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -64,13 +65,16 @@ export async function registerOrganization({ organization, name, email, password
   const exists = await User.findOne({ email }).setOptions(X);
   if (exists) throw ApiError.conflict('An account with this email already exists');
 
+  // The trial runs for the platform's trial length, ending on the last included day.
+  const { trialDays } = await platformConfig();
+  const subscription = trialDays ? { until: addDays(todayIst(), trialDays - 1) } : {};
   const session = await mongoose.startSession();
   let user;
   try {
     await session.withTransaction(async () => {
       let slug = slugify(organization);
       if (await Tenant.exists({ slug }).session(session)) slug = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
-      const [tenant] = await Tenant.create([{ name: organization, slug, settings: { leadSources: DEFAULT_LEAD_SOURCES, issueTypes: ['Installation', 'Repair', 'Maintenance', 'Inspection'] } }], { session });
+      const [tenant] = await Tenant.create([{ name: organization, slug, plan: 'trial', subscription, settings: { leadSources: DEFAULT_LEAD_SOURCES, issueTypes: ['Installation', 'Repair', 'Maintenance', 'Inspection'] } }], { session });
       const roles = await Role.insertMany(SYSTEM_ROLES.map((r) => ({ ...r, tenantId: tenant._id, system: true })), { session });
       const adminRole = roles.find((r) => r.key === 'tenant_admin');
       [user] = await User.create([{ tenantId: tenant._id, name, email, phone, passwordHash: await hashPassword(password), roleId: adminRole._id, status: 'active' }], { session });
@@ -205,13 +209,17 @@ export async function acceptInvite(token, password, meta) {
 }
 
 export async function profile(ctx) {
-  const [user, tenant] = await Promise.all([
+  const [user, tenant, cfg] = await Promise.all([
     User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId }),
     Tenant.findById(ctx.tenantId),
+    platformConfig(),
   ]);
+  const ent = entitlement(tenant, cfg);
   return {
     user: user.toJSON(),
     tenant: { id: String(tenant._id), name: tenant.name, slug: tenant.slug, plan: tenant.plan, planInfo: PLANS[tenant.plan], settings: tenant.settings },
+    // Plan period for the banner and Plan page (kind, until, daysLeft, expired, seats).
+    subscription: ctx.platformRole === 'superadmin' ? null : { kind: ent.kind, was: ent.was, plan: ent.plan, until: ent.until, daysLeft: ent.daysLeft, expired: ent.expired, seats: ent.seats, all: ent.all },
     role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: ctx.scope },
     permissions: [...ctx.permissions],
     features: [...(ctx.features || [])],

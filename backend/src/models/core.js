@@ -29,6 +29,16 @@ const tenantSchema = new Schema({
     // Permission catalogue version this tenant's system roles were last upgraded to (see migrations.service.js).
     permVersion: { type: Number, default: PERM_VERSION },
   },
+  // Paid or trial period (see services/plan.service.js). `until` is the last included day (IST,
+  // YYYY-MM-DD); with no `until` the plan never ends. After it ends only the free plan applies.
+  subscription: {
+    until: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+    seats: { type: Number, min: 1 },
+    modules: { type: [String], default: undefined }, // for plan 'custom'
+    lastPaidAt: Date,
+    bill: { name: String, gstin: String, address: String }, // remembered for the next renewal
+    remindedFor: String, // `${until}:${daysLeft}` of the last expiry reminder, so each is sent once
+  },
 }, { timestamps: true });
 applyCommon(tenantSchema, { tenant: false, soft: false });
 export const Tenant = model('Tenant', tenantSchema);

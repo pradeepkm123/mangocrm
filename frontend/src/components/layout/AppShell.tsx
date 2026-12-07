@@ -14,6 +14,7 @@ import { Avatar } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel } from '@/components/ui/menu'
 import { CommandPalette } from './CommandPalette'
 import { QuickCreate } from './QuickCreate'
+import { PlanBanner } from '@/features/plan/PlanBanner'
 
 export function Logo({ size = 36 }: { size?: number }) {
   return (
@@ -257,7 +258,10 @@ export function AppShell({ children }: { children?: ReactNode }) {
       <Sidebar />
       <div className={cn('transition-[padding] duration-200', collapsed ? 'md:pl-[76px]' : 'md:pl-[236px]')}>
         <Topbar />
-        <main className="mx-auto max-w-[1500px] px-4 pb-28 md:px-7 md:pb-16">{children ?? <Outlet />}</main>
+        <main className="mx-auto max-w-[1500px] px-4 pb-28 md:px-7 md:pb-16">
+          <PlanBanner />
+          {children ?? <Outlet />}
+        </main>
       </div>
       <BottomNav />
       <CommandPalette />

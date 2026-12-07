@@ -3,12 +3,20 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { toast } from 'sonner'
 import { api, patch, qs } from '@/lib/api'
 import { fmtDate } from '@/lib/utils'
-import { Input, Select } from '@/components/ui/form'
+import { Settings2 } from 'lucide-react'
+import { Input } from '@/components/ui/form'
+import { Button } from '@/components/ui/button'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { useConfirm } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
+import { ManagePlanDialog, PlanSettingsSheet, RenewalRequests, planSummary, type Entitlement } from './PlanAdmin'
 
-type T = { id: string; name: string; slug: string; status: 'active' | 'suspended'; plan: string; createdAt: string; usage: { users: number; leads: number; services: number; documents: number } }
+type T = {
+  id: string; name: string; slug: string; status: 'active' | 'suspended'; plan: string; createdAt: string
+  entitlement: Entitlement; subscription?: { until?: string; seats?: number; modules?: string[] }
+  usage: { users: number; leads: number; services: number; documents: number }
+}
+type Totals = { companies: number; activeUsers: number; paid: number }
 
 /** Platform super admin: manage all tenant organizations (counts only — no tenant business data). */
 export default function CompaniesPage() {
@@ -16,11 +24,30 @@ export default function CompaniesPage() {
   const [page, setPage] = useState(1)
   const qc = useQueryClient()
   const confirm = useConfirm()
-  const { data, error, refetch, isLoading } = useQuery({ queryKey: ['platform', q, page], queryFn: () => api<{ data: T[]; meta: { total: number; page: number; pages: number } }>(`/platform/tenants${qs({ q, page })}`), placeholderData: keepPreviousData })
+  const [manage, setManage] = useState<T | null>(null)
+  const [settings, setSettings] = useState(false)
+  const { data, error, refetch, isLoading } = useQuery({ queryKey: ['platform', q, page], queryFn: () => api<{ data: T[]; totals: Totals; meta: { total: number; page: number; pages: number } }>(`/platform/tenants${qs({ q, page })}`), placeholderData: keepPreviousData })
   const upd = useMutation({ mutationFn: ({ id, ...b }: { id: string; status?: string; plan?: string }) => patch(`/platform/tenants/${id}`, b), onSuccess: () => { toast.success('Organization updated'); qc.invalidateQueries({ queryKey: ['platform'] }) }, onError: errMsg })
+  const totals = data?.totals
   return (
     <div className="page-in">
-      <PageHeader kicker="Platform owner" title="Companies" subtitle={data ? `${data.meta.total} organizations on the platform` : undefined} />
+      <PageHeader
+        kicker="Platform owner"
+        title="Companies"
+        subtitle="Every company on the platform — users, plan and status."
+        actions={<Button variant="secondary" onClick={() => setSettings(true)}><Settings2 className="h-4 w-4" /> Plan prices & invoices</Button>}
+      />
+      {totals && (
+        <div className="mb-4 grid grid-cols-3 gap-2.5">
+          {([['Companies', totals.companies], ['Active users', totals.activeUsers], ['Paid companies', totals.paid]] as const).map(([k, v]) => (
+            <div key={k} className="rounded-[18px] border border-line bg-surface px-3.5 pb-3.5 pt-3">
+              <small className="block text-[11.5px] font-bold text-dim">{k}</small>
+              <b className="mt-0.5 block text-[22px] font-extrabold leading-tight tracking-tight tabular-nums">{v}</b>
+            </div>
+          ))}
+        </div>
+      )}
+      <RenewalRequests />
       <Panel>
         <Input type="search" className="mb-3 max-w-sm" placeholder="Search organizations…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1) }} />
         {error ? <ErrorState error={error} onRetry={refetch} /> : isLoading && !data ? <SkeletonRows /> : !data?.data.length ? <Empty title="No organizations" /> : (
@@ -36,7 +63,12 @@ export default function CompaniesPage() {
                     <td className="py-2.5 text-right tabular-nums">{t.usage.leads}</td>
                     <td className="py-2.5 text-right tabular-nums">{t.usage.services}</td>
                     <td className="py-2.5 text-right tabular-nums">{t.usage.documents}</td>
-                    <td className="py-2.5 pl-4"><Select className="h-8 w-auto text-xs" value={t.plan} onChange={(e) => upd.mutate({ id: t.id, plan: e.target.value })}>{['trial', 'starter', 'growth', 'enterprise'].map((p) => <option key={p} value={p}>{p}</option>)}</Select></td>
+                    <td className="py-2.5 pl-4">
+                      <button className="text-left hover:text-accent" onClick={() => setManage(t)} aria-label={`Manage plan of ${t.name}`}>
+                        <b className="block text-[12.5px] capitalize">{t.plan}</b>
+                        <span className={`block text-xs ${t.entitlement.expired ? 'text-bad' : 'text-faint'}`}>{planSummary(t.entitlement)}</span>
+                      </button>
+                    </td>
                     <td className="py-2.5">
                       <button onClick={async () => { const next = t.status === 'active' ? 'suspended' : 'active'; if ((await confirm({ title: `${next === 'suspended' ? 'Suspend' : 'Reactivate'} ${t.name}?`, body: next === 'suspended' ? 'All its users are blocked from signing in until reactivated.' : undefined, confirm: next === 'suspended' ? 'Suspend' : 'Reactivate', danger: next === 'suspended' })).ok) upd.mutate({ id: t.id, status: next }) }}>
                         <Badge tone={t.status === 'active' ? 'ok' : 'bad'}>{t.status}</Badge>
@@ -50,6 +82,8 @@ export default function CompaniesPage() {
           </div>
         )}
       </Panel>
+      {manage && <ManagePlanDialog tenant={manage} onClose={() => setManage(null)} />}
+      <PlanSettingsSheet open={settings} onOpenChange={setSettings} />
     </div>
   )
 }

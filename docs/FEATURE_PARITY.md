@@ -19,8 +19,10 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | Multi-tenant isolation | spec | ✅ | `tenantId` comes from the session. A Mongoose guard rejects unscoped or foreign-tenant queries. Tests cover cross-tenant reads and writes |
 | Roles: Tenant Admin, Sales Manager, Team Leader, Sales Exec, Support Exec, Technician, Read-only, Custom | spec + ref | ✅ | Seven system roles plus custom roles. Record visibility: all / team / own |
 | Granular permissions, enforced by the backend | spec | ✅ | 13 modules × actions. UI gates mirror the API, but the API is the authority |
-| Platform super admin: Companies | ref `owner` | ✅ | Lists orgs with usage counts; suspend/reactivate; change plan. No access to tenant business data |
-| Plans and seat limits | ref plan gating | 🟡 | User seat limits are enforced. Feature gating per plan is not yet implemented |
+| Platform super admin: Companies | ref `owner` | ✅ | Totals (companies, active users, paid companies); per-company usage, plan and period; suspend/reactivate; set plan, modules, users and last day; renewal requests (record payment or decline); payment history and invoices. No access to tenant business data |
+| Plans, trial and seat limits | ref plan gating, `renewOpen` | ✅ | New sign-ups get a trial (length set by the owner). When a trial or paid period ends, only the free plan stays on (attendance for a few users); data is kept. Menus and APIs follow the plan (402 `PLAN_UPGRADE_REQUIRED`); user seats are enforced |
+| Plan & billing page, renewal | ref Profile → Plan | ✅ | Modules on, period, prices, invoices. Choose whole CRM or modules, users and months, with GST bill details. Pays through Razorpay Checkout when `RAZORPAY_KEY_ID`/`SECRET` are set (signature checked, payment fetched and captured, webhook as backup); otherwise sends a renewal request to the owner, with WhatsApp/email links if the owner set contacts. Trial strip, ended strip, "ends in N days" reminder in the app and as notifications |
+| Subscription GST invoices | ref `/api/pay/invoice` | ✅ | Numbered per financial year (`SUB/2026-27/0001`); CGST+SGST or IGST from the GSTIN state codes; printable |
 | Audit log | spec | ✅ | Create/update/delete/export/permission changes, filterable |
 | **Navigation & UX** | | | |
 | Sidebar in reference order, collapsible | ref | ✅ | |

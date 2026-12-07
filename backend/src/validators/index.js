@@ -147,7 +147,7 @@ export const settings = {
 };
 
 export const platform = {
-  updateTenant: z.object({ status: z.enum(['active', 'suspended']).optional(), plan: z.enum(['trial', 'starter', 'growth', 'enterprise']).optional() }),
+  updateTenant: z.object({ status: z.enum(['active', 'suspended']).optional(), plan: z.enum(['trial', 'starter', 'growth', 'enterprise', 'free']).optional() }),
 };
 
 export const range = z.object({

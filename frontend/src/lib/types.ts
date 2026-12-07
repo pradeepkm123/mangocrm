@@ -8,7 +8,21 @@ export type Profile = {
   permissions: string[]
   /** Plan features: leads, service, billing, attendance, field, whatsapp, automation, ai. */
   features: string[]
+  /** Plan period (null for the platform owner). kind 'none' = assigned plan with no end date. */
+  subscription?: PlanState | null
   platformRole: 'superadmin' | null
+}
+
+export type PlanState = {
+  kind: 'trial' | 'paid' | 'free' | 'none'
+  /** What the plan was before it ended (free after expiry). */
+  was: 'trial' | 'paid' | null
+  plan: string
+  until: string | null
+  daysLeft: number | null
+  expired: boolean
+  seats: number
+  all: boolean
 }
 
 /** A stored file as returned by the API. `url` is a signed, time-limited link usable in <img>/<audio>. */

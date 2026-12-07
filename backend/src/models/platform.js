@@ -77,3 +77,26 @@ const payAdjustmentSchema = new Schema({
 applyCommon(payAdjustmentSchema);
 payAdjustmentSchema.index({ tenantId: 1, userId: 1, month: 1 });
 export const PayAdjustment = model('PayAdjustment', payAdjustmentSchema);
+
+/**
+ * Platform-wide settings edited by the platform owner (one document, key 'main'): plan prices,
+ * the seller shown on subscription invoices, and how customers reach the owner. Not tenant data.
+ * Prices are in paise per user per month; a price of 0 means "not set" and selling is disabled.
+ */
+const platformConfigSchema = new Schema({
+  key: { type: String, required: true, unique: true, default: 'main' },
+  pricing: {
+    perModule: { type: Number, default: 0, min: 0 },
+    attendance: { type: Number, default: 0, min: 0 },
+    wholeCrm: { type: Number, default: 0, min: 0 },
+    gstRate: { type: Number, default: 18, min: 0, max: 28 },
+    months: { type: [Number], default: [1, 3, 6, 12] },
+  },
+  freeUsers: { type: Number, default: 5, min: 1 },
+  trialDays: { type: Number, default: 14, min: 0, max: 365 },
+  seller: { name: String, gstin: String, address: String, state: String, email: String, phone: String },
+  invoicePrefix: { type: String, default: 'SUB', maxlength: 10 },
+  invoiceSeq: { type: Number, default: 0 },
+}, { timestamps: true, minimize: false });
+platformConfigSchema.set('toJSON', { versionKey: false, transform(_d, ret) { delete ret._id; delete ret.invoiceSeq; return ret; } });
+export const PlatformConfig = model('PlatformConfig', platformConfigSchema);

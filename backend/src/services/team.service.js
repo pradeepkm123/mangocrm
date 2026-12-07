@@ -6,6 +6,7 @@ import { assertId } from '../middleware/auth.js';
 import { findScoped, assertTenantUser } from './helpers.js';
 import { hashPassword, createInvite } from './auth.service.js';
 import { audit } from './audit.service.js';
+import { entitlement, platformConfig } from './plan.service.js';
 
 const X = { crossTenant: true };
 
@@ -21,9 +22,9 @@ export async function people(ctx) {
 
 export async function createUser(ctx, input) {
   const tenant = await Tenant.findById(ctx.tenantId);
-  const limit = PLANS[tenant.plan]?.maxUsers ?? 5;
+  const ent = entitlement(tenant, await platformConfig());
   const count = await User.countDocuments({ tenantId: ctx.tenantId, status: { $ne: 'disabled' } });
-  if (count >= limit) throw ApiError.forbidden(`Your ${PLANS[tenant.plan].name} plan allows ${limit} users. Upgrade to add more.`);
+  if (count >= ent.seats) throw ApiError.forbidden(`Your ${ent.kind === 'free' ? 'free' : PLANS[ent.plan].name} plan allows ${ent.seats} users. Add users on the Plan page.`);
   if (await User.exists({ email: input.email }).setOptions(X)) throw ApiError.conflict('This email is already registered');
   const role = await Role.findOne({ tenantId: ctx.tenantId, _id: assertId(input.roleId) });
   if (!role) throw ApiError.badRequest('Role not found');

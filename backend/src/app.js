@@ -17,17 +17,20 @@ export function createApp() {
   const app = express();
   app.set('trust proxy', 1); // behind Render / load balancer
   app.disable('x-powered-by');
+  // Razorpay Checkout (plan payments) loads its script and payment frame from razorpay.com; allowed only when configured.
+  const rzp = env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET;
   app.use(helmet({
     contentSecurityPolicy: {
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
+        scriptSrc: ["'self'", ...(rzp ? ['https://checkout.razorpay.com'] : [])],
+        frameSrc: ["'self'", ...(rzp ? ['https://api.razorpay.com', 'https://checkout.razorpay.com'] : [])],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
         // Map tiles for field visits / attendance locations come from OpenStreetMap.
-        imgSrc: ["'self'", 'data:', 'blob:', 'https://tile.openstreetmap.org', 'https://*.tile.openstreetmap.org'],
+        imgSrc: ["'self'", 'data:', 'blob:', 'https://tile.openstreetmap.org', 'https://*.tile.openstreetmap.org', ...(rzp ? ['https://*.razorpay.com'] : [])],
         mediaSrc: ["'self'", 'blob:', 'data:'],
-        connectSrc: ["'self'", ...env.corsOrigins],
+        connectSrc: ["'self'", ...env.corsOrigins, ...(rzp ? ['https://api.razorpay.com', 'https://lumberjack.razorpay.com'] : [])],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],
         upgradeInsecureRequests: env.isProd ? [] : null,
@@ -41,7 +44,8 @@ export function createApp() {
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
   }));
   if (!env.isTest) app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/api/v1/health' } }));
-  app.use(express.json({ limit: '1mb' }));
+  // Keep the raw bytes as well: provider webhooks (e.g. WhatsApp X-Hub-Signature-256) sign the exact body.
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
   app.use(cookieParser());
   app.use(sanitize);
   app.use('/api', rateLimit({ windowMs: 60_000, limit: env.isTest ? 100000 : 600, standardHeaders: 'draft-7', legacyHeaders: false }));

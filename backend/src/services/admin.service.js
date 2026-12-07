@@ -5,6 +5,7 @@ import { assertId } from '../middleware/auth.js';
 import { parsePaging, pageMeta, escapeRegex } from '../utils/query.js';
 import { audit } from './audit.service.js';
 import { lastMonths, resolveRange } from './helpers.js';
+import { entitlement, platformConfig } from './plan.service.js';
 
 // ---------- Organization settings (tenant admin) ----------
 export async function getOrg(ctx) {
@@ -72,11 +73,19 @@ export async function platformTenants(q) {
   const ids = tenants.map((t) => t._id);
   const X = { crossTenant: true };
   const count = (Model) => Model.aggregate([{ $match: { tenantId: { $in: ids }, deletedAt: null } }, { $group: { _id: '$tenantId', n: { $sum: 1 } } }]).option(X);
-  const [users, leads, services, docs] = await Promise.all([count(User), count(Lead), count(Service), count(BillingDoc)]);
+  const [users, leads, services, docs, cfg, everyPlan, activeUsers] = await Promise.all([
+    count(User), count(Lead), count(Service), count(BillingDoc), platformConfig(),
+    Tenant.find({}, 'plan subscription status'), User.countDocuments({ status: 'active' }).setOptions(X),
+  ]);
   const mk = (rows) => new Map(rows.map((r) => [String(r._id), r.n]));
   const [u, l, s, d] = [mk(users), mk(leads), mk(services), mk(docs)];
-  const data = tenants.map((t) => ({ ...t.toJSON(), settings: undefined, usage: { users: u.get(String(t._id)) || 0, leads: l.get(String(t._id)) || 0, services: s.get(String(t._id)) || 0, documents: d.get(String(t._id)) || 0 } }));
-  return { data, meta: pageMeta(total, paging) };
+  const data = tenants.map((t) => ({
+    ...t.toJSON(), settings: undefined,
+    entitlement: entitlement(t, cfg),
+    usage: { users: u.get(String(t._id)) || 0, leads: l.get(String(t._id)) || 0, services: s.get(String(t._id)) || 0, documents: d.get(String(t._id)) || 0 },
+  }));
+  const totals = { companies: everyPlan.length, activeUsers, paid: everyPlan.filter((t) => entitlement(t, cfg).kind === 'paid').length };
+  return { data, totals, meta: pageMeta(total, paging) };
 }
 
 export async function platformUpdateTenant(ctx, id, data) {

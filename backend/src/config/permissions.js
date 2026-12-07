@@ -130,4 +130,18 @@ export const PLANS = {
   starter: { name: 'Starter', maxUsers: 10, modules: ['leads', 'service', 'billing'] },
   growth: { name: 'Growth', maxUsers: 50, modules: ['leads', 'service', 'billing', 'attendance', 'field', 'automation'] },
   enterprise: { name: 'Enterprise', maxUsers: 1000, modules: FEATURES },
+  // What remains after a trial or paid period ends: attendance for a few users (see PlatformConfig.freeUsers).
+  free: { name: 'Free', maxUsers: 5, modules: ['attendance'] },
+  // Bought module by module: the modules and seats live on tenant.subscription.
+  custom: { name: 'Custom', maxUsers: 5, modules: [] },
 };
+
+/** Modules an organization can buy one by one on the Plan page (the rest come with "Whole CRM"). */
+export const SELLABLE = [
+  { key: 'leads', label: 'Leads & sales', detail: 'Leads, call leads, follow-ups and projects' },
+  { key: 'service', label: 'Service desk', detail: 'Service tickets, payments, warranty and technician jobs' },
+  { key: 'billing', label: 'GST billing', detail: 'Invoices, quotations, purchases and stock' },
+  { key: 'attendance', label: 'Attendance & payroll', detail: 'Attendance, leave, holidays and salary' },
+  { key: 'field', label: 'Field sales', detail: 'Field visits with location' },
+  { key: 'whatsapp', label: 'WhatsApp & mail', detail: 'Team inbox, bulk WhatsApp, templates and mail' },
+];
