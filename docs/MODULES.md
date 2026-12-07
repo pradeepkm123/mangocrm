@@ -118,6 +118,7 @@ export default {
 - **Access:**
   - `perm` may be an array; any one of them grants access.
   - `labelFor(profile)` sets a role-dependent label, such as "Payroll" vs "My Salary".
+  - `when(profile)` adds a menu-only visibility rule, such as "My Jobs" for `profile.role.key === 'technician'`.
 - **Phones:** every page is reachable from the bottom bar's **More** sheet.
 
 ### Building blocks

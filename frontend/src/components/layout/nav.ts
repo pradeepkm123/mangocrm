@@ -34,6 +34,8 @@ export type NavItem = {
   mobile?: boolean
   /** Label that depends on the user, e.g. "Payroll" for managers and "My Salary" for everyone else. */
   labelFor?: (p: Profile) => string
+  /** Extra visibility rule for the menu only, e.g. "My Jobs" is shown to technicians (p.role.key === 'technician'). */
+  when?: (p: Profile) => boolean
 }
 
 export type Access = { perm?: string | string[]; feature?: string; superadmin?: boolean }
@@ -72,7 +74,7 @@ export const NAV: NavItem[] = [...CORE, ...MODULES.flatMap((m) => m.nav || [])].
 
 export const navLabel = (n: NavItem, p: Profile | null) => (p && n.labelFor ? n.labelFor(p) : n.label)
 
-export const visibleNav = (p: Profile | null) => NAV.filter((n) => allowed(p, n))
+export const visibleNav = (p: Profile | null) => NAV.filter((n) => allowed(p, n) && (!n.when || (p !== null && n.when(p))))
 
 export const homePath = (p: Profile | null) => {
   const v = visibleNav(p)
