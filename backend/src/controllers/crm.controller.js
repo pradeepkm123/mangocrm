@@ -74,16 +74,17 @@ export const task = {
 
 export const bill = {
   products: async (req, res) => sent(res, await billing.listProducts(req.ctx, req.query)),
-  createProduct: async (req, res) => ok(res, await billing.createProduct(req.ctx, req.body), undefined, 201),
-  updateProduct: async (req, res) => ok(res, await billing.updateProduct(req.ctx, req.params.id, req.body)),
+  createProduct: async (req, res) => ok(res, (await billing.productsOut(req.ctx, [await billing.createProduct(req.ctx, req.body)]))[0], undefined, 201),
+  updateProduct: async (req, res) => ok(res, (await billing.productsOut(req.ctx, [await billing.updateProduct(req.ctx, req.params.id, req.body)]))[0]),
   removeProduct: async (req, res) => { await billing.removeProduct(req.ctx, req.params.id); res.status(204).end(); },
   docs: async (req, res) => sent(res, await billing.listDocs(req.ctx, req.query)),
   counts: async (req, res) => ok(res, await billing.docCounts(req.ctx)),
   doc: async (req, res) => ok(res, await billing.getDoc(req.ctx, req.params.id)),
-  createDoc: async (req, res) => ok(res, await billing.createDoc(req.ctx, req.body), undefined, 201),
+  // Invoices made through the API go through customer credit control.
+  createDoc: async (req, res) => ok(res, await billing.createDoc(req.ctx, req.body, { creditCheck: req.body.type === 'invoice' }), undefined, 201),
   updateDoc: async (req, res) => ok(res, await billing.updateDoc(req.ctx, req.params.id, req.body)),
   status: async (req, res) => ok(res, await billing.setDocStatus(req.ctx, req.params.id, req.body)),
-  convert: async (req, res) => ok(res, await billing.convertDoc(req.ctx, req.params.id, req.body), undefined, 201),
+  convert: async (req, res) => ok(res, await billing.convertDoc(req.ctx, req.params.id, req.body, { creditCheck: req.body.to === 'invoice' }), undefined, 201),
   removeDoc: async (req, res) => { await billing.removeDoc(req.ctx, req.params.id); res.status(204).end(); },
   exportCsv: async (req, res) => csv(res, 'billing', await billing.exportDocsCsv(req.ctx, req.query)),
   payments: async (req, res) => sent(res, await billing.listPayments(req.ctx, req.query)),

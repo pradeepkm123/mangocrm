@@ -1,0 +1,97 @@
+import { z } from 'zod';
+import { fields } from '../../validators/index.js';
+
+const { id, optId, str, optStr, optEmail, optPhone, ymd, rupees } = fields;
+
+const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'];
+/** Signed rupee amount → integer paise (opening balances may be negative). */
+const signedRupees = z.coerce.number().min(-1e10).max(1e10).transform((v) => Math.round(v * 100));
+const positiveRupees = rupees.refine((v) => v > 0, 'Amount must be greater than zero');
+const gstin = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined));
+const gstRate = z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate');
+const date = z.coerce.date();
+
+export const range = z.object({ from: ymd.optional(), to: ymd.optional() });
+export const listQuery = z.object({
+  q: optStr(100), status: optStr(30), from: ymd.optional(), to: ymd.optional(), vendorId: id.optional(), category: optStr(60),
+  accountId: id.optional(), page: z.coerce.number().optional(), limit: z.coerce.number().optional(),
+});
+
+const vendorBase = {
+  name: str(140).min(1, 'Name is required'), company: optStr(140), contactPerson: optStr(100), phone: optPhone, email: optEmail, gstin,
+  address: optStr(500), city: optStr(80), state: optStr(80), openingBalance: signedRupees.optional(), notes: optStr(2000), active: z.boolean().optional(),
+};
+export const vendor = { create: z.object(vendorBase), update: z.object(vendorBase).partial() };
+
+const line = z.object({
+  productId: optId, name: str(200).min(1), hsn: optStr(12), qty: z.coerce.number().positive().max(1e6), unit: optStr(12),
+  unitPrice: rupees, discountPct: z.coerce.number().min(0).max(100).optional(), gstRate: z.coerce.number().min(0).max(28),
+});
+const purchaseBase = {
+  vendorId: id, billNo: optStr(60), date: date.optional(), dueDate: date.optional().nullable(), items: z.array(line).min(1).max(200),
+  extraDiscount: rupees.optional(), notes: optStr(2000), interState: z.boolean().optional(), attachmentIds: z.array(id).max(5).optional(),
+  // Update each product's purchase price to the cost on this bill (default on).
+  updateCost: z.boolean().optional(),
+};
+export const purchase = {
+  create: z.object(purchaseBase),
+  update: z.object(purchaseBase).partial(),
+  pay: z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), paidAt: date.optional(), accountId: optId, note: optStr(500) }),
+};
+export const vendorPay = z.object({ vendorId: id, amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), paidAt: date.optional(), accountId: optId, note: optStr(500) });
+
+const expenseBase = {
+  date: date.optional(), category: str(60).min(1, 'Choose a category'), payee: optStr(140), description: optStr(500), amount: positiveRupees,
+  gstRate: gstRate.optional(), interState: z.boolean().optional(), supplierGstin: gstin, vendorId: optId, mode: z.enum(MODES).optional(),
+  accountId: optId, reference: optStr(120), receiptIds: z.array(id).max(5).optional(),
+};
+export const expense = { create: z.object(expenseBase), update: z.object(expenseBase).partial() };
+export const categories = z.object({ categories: z.array(str(60).min(1)).min(1).max(60) });
+
+const accountBase = {
+  name: str(80).min(1, 'Name is required'), kind: z.enum(['cash', 'bank']), bankName: optStr(80), accountNo: optStr(34),
+  ifsc: z.string().trim().toUpperCase().regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'Enter a valid IFSC').optional().or(z.literal('').transform(() => undefined)),
+  openingBalance: signedRupees.optional(), isDefault: z.boolean().optional(), active: z.boolean().optional(),
+};
+export const account = {
+  create: z.object(accountBase),
+  update: z.object(accountBase).omit({ kind: true }).partial(),
+  entry: z.object({
+    kind: z.enum(['receipt', 'payment', 'contra']), date: date.optional(), accountId: id, toAccountId: optId, amount: positiveRupees, party: optStr(140), note: optStr(500),
+  }).refine((v) => v.kind !== 'contra' || (v.toAccountId && v.toAccountId !== v.accountId), { message: 'Choose a different account to transfer to', path: ['toAccountId'] }),
+};
+
+export const inventory = {
+  list: z.object({ q: optStr(100), stock: z.enum(['in', 'low', 'out']).optional(), category: optStr(80), brand: optStr(80) }),
+  adjust: z.object({
+    productId: id, mode: z.enum(['add', 'remove', 'set']), qty: z.coerce.number().min(0).max(1e7), reason: str(300).min(2, 'Give a reason'),
+    unitCost: rupees.optional(),
+  }),
+  bulk: z.object({ reason: str(300).min(2, 'Give a reason'), items: z.array(z.object({ productId: id, stock: z.coerce.number().min(0).max(1e7) })).min(1).max(500) }),
+};
+
+export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditDays: z.coerce.number().int().min(0).max(365).optional() });
+export const credit = {
+  check: z.object({ customerId: id, amount: z.coerce.number().min(0).max(1e10).optional() }),
+  request: z.object({ customerId: id, amount: rupees.optional(), note: optStr(500) }),
+  decide: z.object({ approve: z.boolean(), note: optStr(500) }),
+  list: z.object({ status: z.enum(['pending', 'approved', 'rejected', 'used']).optional() }),
+};
+
+const bank = z.object({ label: optStr(60), holder: optStr(120), bankName: optStr(80), accountNo: optStr(34), ifsc: optStr(11), branch: optStr(120) });
+export const settings = z.object({
+  banks: z.array(bank).max(5).optional(),
+  upiId: z.string().trim().regex(/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/, 'Enter a UPI ID like name@bank').optional().or(z.literal('')),
+  upiName: optStr(80).or(z.literal('')),
+  terms: z.partialRecord(z.enum(['invoice', 'quotation', 'proforma', 'challan', 'credit_note', 'purchase']), z.string().max(4000)).optional(),
+  logoId: optId, signatureId: optId, signName: optStr(80).or(z.literal('')),
+  template: z.enum(['classic', 'modern', 'thermal']).optional(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1f6f5c').optional(),
+  allowNegativeStock: z.boolean().optional(),
+  credit: z.object({ enforceLimit: z.boolean().optional(), blockOverdue: z.boolean().optional(), defaultDays: z.coerce.number().int().min(0).max(365).optional(), graceDays: z.coerce.number().int().min(0).max(90).optional() }).optional(),
+});
+
+export const csvBody = z.object({ csv: z.string().min(1, 'The file is empty').max(900_000, 'The file is too large (max ~5,000 rows)') });
+export const reportQuery = z.object({ from: ymd.optional(), to: ymd.optional(), format: z.enum(['json', 'csv']).optional() });
+export const pdfQuery = z.object({ template: z.enum(['classic', 'modern', 'thermal']).optional() });
+export const insightsQuery = z.object({ from: ymd.optional(), to: ymd.optional() });

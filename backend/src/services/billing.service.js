@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { BillingDoc, Product, Customer, Payment, Service, Tenant, nextSeq } from '../models/index.js';
+import { BillingDoc, Product, Customer, Payment, Service, Tenant, FileObject, nextSeq } from '../models/index.js';
 import { DOC_PREFIX } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { computeTotals } from '../utils/money.js';
@@ -7,35 +7,102 @@ import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
 import { can, assertId } from '../middleware/auth.js';
 import { findScoped, assertTenantRef, toCsv } from './helpers.js';
 import { audit } from './audit.service.js';
+import { moveStock } from './stock.service.js';
+import { assertFiles, linkFiles, loadFiles, signedUrl } from './files.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
+import { BillingAccount } from '../modules/billing-plus/model.js';
+import { docStockPlan, syncRefStock, assertStockAvailable, loggedEffect } from '../modules/billing-plus/stock-sync.js';
+import { getBillingSettings, termsFor } from '../modules/billing-plus/settings.js';
+import { creditDaysFor, enforceCredit, markApprovalUsed } from '../modules/billing-plus/credit.js';
+
+/** Run fn(session) in a MongoDB transaction. */
+export async function withTxn(fn) {
+  const session = await mongoose.startSession();
+  try {
+    let out;
+    await session.withTransaction(async () => { out = await fn(session); });
+    return out;
+  } finally {
+    await session.endSession();
+  }
+}
 
 // ---------------- Products ----------------
-export async function listProducts(ctx, q) {
+const stockState = (p) => (!p.trackStock ? null : p.stock <= 0 ? 'out' : p.stock <= (p.lowStockAt || 0) ? 'low' : 'in');
+
+/** Products with their photo URL and stock state for responses. */
+export async function productsOut(ctx, products) {
+  const ids = products.map((p) => p.photoId).filter(Boolean);
+  const files = ids.length ? await FileObject.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('_id') : [];
+  const have = new Set(files.map((f) => String(f._id)));
+  return products.map((p) => {
+    const j = p.toJSON ? p.toJSON() : p;
+    return { ...j, stockState: stockState(p), photo: p.photoId && have.has(String(p.photoId)) ? { id: String(p.photoId), url: signedUrl(p.photoId) } : null };
+  });
+}
+
+export function productFilter(ctx, q) {
   const f = { tenantId: ctx.tenantId };
-  if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ name: rx }, { sku: rx }, { category: rx }, { hsn: rx }]; }
+  if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ name: rx }, { sku: rx }, { category: rx }, { hsn: rx }, { brand: rx }]; }
   if (q.active === 'true') f.active = true;
+  if (q.category) f.category = String(q.category);
+  if (q.brand) f.brand = String(q.brand);
+  if (q.tracked === 'true') f.trackStock = true;
+  if (q.stock === 'out') Object.assign(f, { trackStock: true, stock: { $lte: 0 } });
+  if (q.stock === 'low') Object.assign(f, { trackStock: true, stock: { $gt: 0 }, $expr: { $lte: ['$stock', '$lowStockAt'] } });
+  if (q.stock === 'in') Object.assign(f, { trackStock: true, stock: { $gt: 0 }, $expr: { $gt: ['$stock', '$lowStockAt'] } });
+  return f;
+}
+
+export async function listProducts(ctx, q) {
+  const f = productFilter(ctx, q);
   const paging = parsePaging(q, { defaultLimit: 50, maxLimit: 200 });
-  const [data, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(paging.skip).limit(paging.limit), Product.countDocuments(f)]);
-  return { data, meta: pageMeta(total, paging) };
+  const [rows, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(paging.skip).limit(paging.limit), Product.countDocuments(f)]);
+  return { data: await productsOut(ctx, rows), meta: pageMeta(total, paging) };
 }
+
+async function checkPhoto(ctx, photoId) {
+  if (!photoId) return;
+  await assertFiles(ctx, [photoId], { purpose: 'product.photo', ownOnly: false });
+}
+
 export async function createProduct(ctx, data) {
-  const p = await Product.create({ ...data, tenantId: ctx.tenantId });
+  const { openingStock, photoId, ...rest } = data;
+  await checkPhoto(ctx, photoId);
+  const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId });
+  if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
+  if (p.trackStock && Number(openingStock) > 0) {
+    await moveStock(ctx, { productId: p._id, qty: Number(openingStock), kind: 'opening', unitCost: p.purchasePrice || 0, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: 'Opening stock' });
+  }
   await audit(ctx, 'product.create', { entity: 'Product', entityId: p._id, summary: `Created product ${p.name}` });
-  return p;
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'products' });
+  return Product.findOne({ tenantId: ctx.tenantId, _id: p._id });
 }
+
 export async function updateProduct(ctx, id, data) {
   const p = await findScoped(Product, ctx, id);
-  Object.assign(p, data);
+  const { photoId, ...rest } = data;
+  if (photoId !== undefined && String(photoId || '') !== String(p.photoId || '')) {
+    await checkPhoto(ctx, photoId);
+    if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
+    p.photoId = photoId || null;
+  }
+  delete rest.stock; // stock only changes through the stock ledger
+  delete rest.openingStock;
+  Object.assign(p, rest);
   await p.save();
   await audit(ctx, 'product.update', { entity: 'Product', entityId: p._id, summary: `Updated product ${p.name}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'products' });
   return p;
 }
+
 export async function removeProduct(ctx, id) {
   const p = await findScoped(Product, ctx, id);
   p.deletedAt = new Date(); p.deletedBy = ctx.userId;
   await p.save();
   await audit(ctx, 'product.delete', { entity: 'Product', entityId: p._id, summary: `Archived product ${p.name}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'products' });
 }
 
 // ---------------- Documents ----------------
@@ -46,25 +113,34 @@ export function fyLabel(d = new Date()) {
   return `${y}-${String((y + 1) % 100).padStart(2, '0')}`;
 }
 
-async function buildDoc(ctx, input, existing) {
+const ISSUED = ['Issued', 'Sent'];
+
+async function buildDoc(ctx, input, existing, settings) {
   const customer = await assertTenantRef(Customer, ctx, input.customerId ?? existing?.customerId, 'Customer');
   if (input.serviceId) await assertTenantRef(Service, ctx, input.serviceId, 'Service');
   const tenant = await Tenant.findById(ctx.tenantId);
   const items = input.items ?? existing.items.map((i) => i.toObject());
-  // Validate product references belong to this tenant.
-  const pids = items.map((i) => i.productId).filter(Boolean);
+  // Validate product references belong to this tenant and capture their cost for profit reports.
+  const pids = [...new Set(items.map((i) => i.productId).filter(Boolean).map(String))];
+  const cost = new Map();
   if (pids.length) {
-    const n = await Product.countDocuments({ tenantId: ctx.tenantId, _id: { $in: pids.map(assertId) } });
-    if (n !== new Set(pids.map(String)).size) throw ApiError.badRequest('One or more products were not found');
+    const prods = await Product.find({ tenantId: ctx.tenantId, _id: { $in: pids.map(assertId) } }).select('purchasePrice hsn unit');
+    if (prods.length !== pids.length) throw ApiError.badRequest('One or more products were not found');
+    for (const p of prods) cost.set(String(p._id), p);
   }
   const interState = input.interState ?? (customer.state && tenant.settings?.state
     ? customer.state.trim().toLowerCase() !== tenant.settings.state.trim().toLowerCase()
     : existing?.interState ?? false);
-  const { lines, totals } = computeTotals(items, { interState, extraDiscount: input.extraDiscount ?? existing?.extraDiscount ?? 0 });
+  const { lines, totals } = computeTotals(items.map((i) => {
+    const p = i.productId ? cost.get(String(i.productId)) : null;
+    // Lines remember the product's cost (for profit reports) and fall back to its HSN/unit when left blank.
+    return { ...i, hsn: i.hsn || p?.hsn || '', unit: i.unit || p?.unit, costPrice: p?.purchasePrice || 0 };
+  }), { interState, extraDiscount: input.extraDiscount ?? existing?.extraDiscount ?? 0 });
+  const type = input.type ?? existing?.type;
   return {
     customer, interState, items: lines, totals,
     customerSnapshot: { name: customer.name, company: customer.company, gstin: customer.gstin, address: customer.address, state: customer.state, phone: customer.phone, email: customer.email },
-    terms: input.terms ?? existing?.terms ?? tenant.settings?.invoiceTerms,
+    terms: input.terms ?? existing?.terms ?? termsFor(settings, type, tenant.settings?.invoiceTerms),
   };
 }
 
@@ -73,6 +149,8 @@ function docFilter(ctx, q) {
   if (q.type) f.type = { $in: String(q.type).split(',') };
   if (q.status) f.status = q.status;
   if (q.customerId) f.customerId = assertId(q.customerId);
+  if (q.from || q.to) f.date = { ...(q.from ? { $gte: new Date(`${q.from}T00:00:00+05:30`) } : {}), ...(q.to ? { $lt: new Date(new Date(`${q.to}T00:00:00+05:30`).getTime() + 864e5) } : {}) };
+  if (q.overdue === 'true') Object.assign(f, { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: new Date() } });
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
     f.$or = [{ number: rx }, { 'customerSnapshot.name': rx }, { 'customerSnapshot.company': rx }, { 'customerSnapshot.phone': rx }];
@@ -97,20 +175,103 @@ export async function docCounts(ctx) {
 
 export async function getDoc(ctx, id) {
   const d = await findScoped(BillingDoc, ctx, id);
-  const payments = d.type === 'invoice' ? await Payment.find({ tenantId: ctx.tenantId, docId: d._id }).sort({ receivedAt: -1 }) : [];
-  return { ...d.toJSON(), payments };
+  const [payments, creditNotes, against, source, photos, signature] = await Promise.all([
+    d.type === 'invoice' ? Payment.find({ tenantId: ctx.tenantId, docId: d._id }).sort({ receivedAt: -1 }).populate({ path: 'accountId', select: 'name kind' }) : [],
+    d.type === 'invoice' ? BillingDoc.find({ tenantId: ctx.tenantId, type: 'credit_note', againstDocId: d._id }).select('number date status totals.grandTotal') : [],
+    d.againstDocId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: d.againstDocId }).select('number type') : null,
+    d.sourceDocId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: d.sourceDocId }).select('number type') : null,
+    d.delivery?.photoIds?.length ? loadFiles(ctx, d.delivery.photoIds) : [],
+    d.delivery?.signatureId ? loadFiles(ctx, [d.delivery.signatureId]) : [],
+  ]);
+  const j = d.toJSON();
+  if (j.delivery) j.delivery = { ...j.delivery, photos, signature: signature[0] || null };
+  return { ...j, payments, creditNotes, againstDoc: against, sourceDoc: source };
 }
 
-export async function createDoc(ctx, input) {
-  const built = await buildDoc(ctx, input);
-  const fy = fyLabel(input.date || new Date());
-  const seq = await nextSeq(ctx.tenantId, `doc:${input.type}:${fy}`);
-  const number = `${DOC_PREFIX[input.type]}/${fy}/${String(seq).padStart(4, '0')}`;
-  const doc = await BillingDoc.create({
-    ...input, ...built, customerId: built.customer._id, tenantId: ctx.tenantId, seq, number, createdBy: ctx.userId,
-    status: input.type === 'invoice' ? 'Unpaid' : 'Draft',
+const invoiceStatus = (doc) => {
+  const settled = (doc.amountPaid || 0) + (doc.amountCredited || 0);
+  return settled <= 0 ? 'Unpaid' : settled >= doc.totals.grandTotal ? 'Paid' : 'Partially Paid';
+};
+
+/** Re-apply a document's stock effect (see modules/billing-plus/stock-sync.js). */
+async function applyDocStock(ctx, doc, settings, session, why) {
+  const { kind, want } = docStockPlan(doc);
+  await syncRefStock(ctx, { ref: { kind: 'BillingDoc', id: doc._id, label: doc.number }, kind, want, note: why, allowNegative: settings.allowNegativeStock, session });
+}
+
+/** Credit notes reduce the balance of the invoice they are raised against. */
+async function recomputeCredited(ctx, invoiceId, session) {
+  if (!invoiceId) return;
+  const [r] = await BillingDoc.aggregate([
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, type: 'credit_note', againstDocId: invoiceId, status: { $in: ISSUED } } },
+    { $group: { _id: null, t: { $sum: '$totals.grandTotal' } } },
+  ]).session(session || null);
+  const inv = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: invoiceId }).session(session || null);
+  if (!inv) return;
+  inv.amountCredited = r?.t || 0;
+  if (inv.status !== 'Cancelled') inv.status = invoiceStatus(inv);
+  await inv.save({ session });
+}
+
+/** The invoice a credit note is raised against: same customer, not cancelled, room left to credit. */
+async function checkAgainst(ctx, againstId, customerId, total, selfId) {
+  if (!againstId) return null;
+  const inv = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: assertId(String(againstId)) });
+  if (!inv || inv.type !== 'invoice') throw ApiError.badRequest('Invoice not found for this credit note');
+  if (inv.status === 'Cancelled') throw ApiError.badRequest('This invoice is cancelled');
+  if (String(inv.customerId) !== String(customerId)) throw ApiError.badRequest('The credit note must be for the invoice’s customer');
+  const [r] = await BillingDoc.aggregate([
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, type: 'credit_note', againstDocId: inv._id, status: { $in: ISSUED }, ...(selfId ? { _id: { $ne: selfId } } : {}) } },
+    { $group: { _id: null, t: { $sum: '$totals.grandTotal' } } },
+  ]);
+  const room = inv.totals.grandTotal - (r?.t || 0);
+  if (total > room) throw ApiError.badRequest(`Credit notes cannot exceed the invoice total: ₹${(room / 100).toLocaleString('en-IN')} can still be credited on ${inv.number}`);
+  return inv;
+}
+
+const addDaysDate = (d, n) => new Date(new Date(d).getTime() + n * 864e5);
+
+/**
+ * Create a quotation / proforma / invoice / challan / credit note.
+ * input.issue: create a challan or credit note already issued (stock moves) instead of a draft.
+ * input.stockMode: 'none' to skip stock movement (e.g. a service bill whose material was issued on the job).
+ * opts.creditCheck: enforce customer credit control (the API sets this for invoices).
+ */
+export async function createDoc(ctx, input, opts = {}) {
+  const settings = await getBillingSettings(ctx);
+  const built = await buildDoc(ctx, input, null, settings);
+  const type = input.type;
+  const against = type === 'credit_note' ? await checkAgainst(ctx, input.againstDocId, built.customer._id, built.totals.grandTotal) : null;
+  const status = type === 'invoice' ? 'Unpaid' : ['challan', 'credit_note'].includes(type) && input.issue ? 'Issued' : 'Draft';
+  const date = input.date || new Date();
+  let dueDate = input.dueDate;
+  let approval = null;
+  if (type === 'invoice') {
+    if (!dueDate) {
+      const days = await creditDaysFor(ctx, built.customer._id, settings);
+      if (days > 0) dueDate = addDaysDate(date, days);
+    }
+    if (opts.creditCheck) approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings });
+  }
+  const stockMode = input.stockMode || 'auto';
+  const { want } = docStockPlan({ type, status, items: built.items, stockMode, deletedAt: null });
+  await assertStockAvailable(ctx, want, { allowNegative: settings.allowNegativeStock });
+
+  const fy = fyLabel(date);
+  const seq = await nextSeq(ctx.tenantId, `doc:${type}:${fy}`);
+  const number = `${DOC_PREFIX[type]}/${fy}/${String(seq).padStart(4, '0')}`;
+  const { issue: _issue, ...rest } = input;
+  const doc = await withTxn(async (session) => {
+    const [d] = await BillingDoc.create([{
+      ...rest, ...built, date, dueDate, stockMode, customerId: built.customer._id, tenantId: ctx.tenantId, seq, number, createdBy: ctx.userId, status,
+      againstDocId: against?._id, creditApprovalId: approval?._id,
+    }], { session });
+    await applyDocStock(ctx, d, settings, session, `${number} issued`);
+    if (against && ISSUED.includes(status)) await recomputeCredited(ctx, against._id, session);
+    await markApprovalUsed(approval, d, session);
+    return d;
   });
-  await audit(ctx, 'billing.create', { entity: 'BillingDoc', entityId: doc._id, summary: `Created ${input.type.replace('_', ' ')} ${number}` });
+  await audit(ctx, 'billing.create', { entity: 'BillingDoc', entityId: doc._id, summary: `Created ${type.replace('_', ' ')} ${number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return doc;
 }
@@ -118,11 +279,21 @@ export async function createDoc(ctx, input) {
 export async function updateDoc(ctx, id, input) {
   const doc = await findScoped(BillingDoc, ctx, id);
   if (['Cancelled', 'Converted', 'Paid'].includes(doc.status) || doc.amountPaid > 0) throw ApiError.conflict(`A ${doc.status.toLowerCase()} document cannot be edited`);
+  if (doc.amountCredited > 0) throw ApiError.conflict('This invoice has credit notes against it and cannot be edited');
   if (doc.status === 'Approved' && !can(ctx, 'billing.approve')) throw ApiError.forbidden('Approved documents can only be edited by an approver');
-  const built = await buildDoc(ctx, input, doc);
-  Object.assign(doc, input, { ...built, customerId: built.customer._id });
+  const settings = await getBillingSettings(ctx);
+  const built = await buildDoc(ctx, input, doc, settings);
+  const { issue: _issue, type: _type, againstDocId: _a, ...rest } = input;
+  if (doc.type === 'credit_note' && doc.againstDocId) await checkAgainst(ctx, doc.againstDocId, built.customer._id, built.totals.grandTotal, doc._id);
+  const next = { type: doc.type, status: doc.status, items: built.items, stockMode: rest.stockMode || doc.stockMode, deletedAt: null };
+  await assertStockAvailable(ctx, docStockPlan(next).want, { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, { kind: 'BillingDoc', id: doc._id }) });
+  Object.assign(doc, rest, { ...built, customerId: built.customer._id });
   if (doc.type === 'quotation' && doc.status === 'Approved') doc.status = 'Draft'; // edits require re-approval
-  await doc.save();
+  await withTxn(async (session) => {
+    await doc.save({ session });
+    await applyDocStock(ctx, doc, settings, session, `${doc.number} edited`);
+    if (doc.againstDocId) await recomputeCredited(ctx, doc.againstDocId, session);
+  });
   await audit(ctx, 'billing.update', { entity: 'BillingDoc', entityId: doc._id, summary: `Edited ${doc.number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return doc;
@@ -135,33 +306,65 @@ export async function setDocStatus(ctx, id, { status }) {
     if (!can(ctx, 'billing.approve')) throw ApiError.forbidden('You cannot approve quotations');
     doc.approvedBy = ctx.userId; doc.approvedAt = new Date();
   }
+  if (status === 'Issued') {
+    if (!['challan', 'credit_note'].includes(doc.type)) throw ApiError.badRequest('Only challans and credit notes are issued');
+    if (doc.status !== 'Draft') throw ApiError.conflict(`This ${doc.type.replace('_', ' ')} is already ${doc.status.toLowerCase()}`);
+  }
   if (status === 'Cancelled' && doc.amountPaid > 0) throw ApiError.conflict('Remove the payments before cancelling this invoice');
+  if (status === 'Cancelled' && doc.type === 'invoice') {
+    const n = await BillingDoc.countDocuments({ tenantId: ctx.tenantId, type: 'credit_note', againstDocId: doc._id, status: { $in: ISSUED } });
+    if (n) throw ApiError.conflict('Cancel the credit notes raised against this invoice first');
+  }
   if (doc.status === 'Converted' || doc.status === 'Cancelled') throw ApiError.conflict(`Document is already ${doc.status.toLowerCase()}`);
   if (status === 'Sent' && doc.type === 'invoice') throw ApiError.badRequest('Invoices track payment status instead');
+  const settings = await getBillingSettings(ctx);
   const from = doc.status;
   doc.status = status;
-  await doc.save();
+  if (doc.type === 'credit_note' && doc.againstDocId && ISSUED.includes(status) && !ISSUED.includes(from)) await checkAgainst(ctx, doc.againstDocId, doc.customerId, doc.totals.grandTotal, doc._id);
+  await assertStockAvailable(ctx, docStockPlan(doc).want, { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, { kind: 'BillingDoc', id: doc._id }) });
+  await withTxn(async (session) => {
+    await doc.save({ session });
+    await applyDocStock(ctx, doc, settings, session, `${doc.number}: ${from} → ${status}`);
+    if (doc.againstDocId) await recomputeCredited(ctx, doc.againstDocId, session);
+  });
   await audit(ctx, 'billing.status', { entity: 'BillingDoc', entityId: doc._id, summary: `${doc.number}: ${from} → ${status}` });
   if (status === 'Approved') emitEvent('quotation.approved', ctx, { docId: String(doc._id) });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return doc;
 }
 
-/** Convert a quotation/proforma into an invoice (or challan). Prevents double conversion. */
-export async function convertDoc(ctx, id, { to }) {
+/**
+ * Convert a quotation/proforma into an invoice, proforma or challan, or a challan into an
+ * invoice. Prevents double conversion. An invoice made from a challan does not move stock
+ * again: the challan already took the goods out.
+ */
+export async function convertDoc(ctx, id, { to }, opts = {}) {
   const src = await findScoped(BillingDoc, ctx, id);
-  if (!['quotation', 'proforma'].includes(src.type)) throw ApiError.badRequest('Only quotations and proformas can be converted');
+  const allowed = { quotation: ['invoice', 'proforma', 'challan'], proforma: ['invoice', 'challan'], challan: ['invoice'] }[src.type];
+  if (!allowed) throw ApiError.badRequest('Only quotations, proformas and challans can be converted');
+  if (!allowed.includes(to)) throw ApiError.badRequest(`A ${src.type.replace('_', ' ')} cannot be converted to a ${to.replace('_', ' ')}`);
   if (src.status === 'Converted') throw ApiError.conflict('This document has already been converted');
+  if (src.status === 'Cancelled') throw ApiError.conflict('This document is cancelled');
   if (src.type === 'quotation' && to === 'invoice' && src.status !== 'Approved') throw ApiError.badRequest('Approve the quotation before invoicing it');
+  const fromChallan = src.type === 'challan';
+  const settings = await getBillingSettings(ctx);
+  if (fromChallan) {
+    // A draft challan takes the goods out now, as it becomes the delivery record of the invoice.
+    await assertStockAvailable(ctx, docStockPlan({ ...src.toObject(), status: 'Converted' }).want, { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, { kind: 'BillingDoc', id: src._id }) });
+  }
   const doc = await createDoc(ctx, {
     type: to, customerId: String(src.customerId), serviceId: src.serviceId ? String(src.serviceId) : undefined, leadId: src.leadId ? String(src.leadId) : undefined,
     items: src.items.map((i) => ({ productId: i.productId ? String(i.productId) : undefined, name: i.name, hsn: i.hsn, qty: i.qty, unit: i.unit, unitPrice: i.unitPrice, discountPct: i.discountPct, gstRate: i.gstRate })),
     extraDiscount: src.extraDiscount, notes: src.notes, terms: src.terms, interState: src.interState,
-  });
+    stockMode: fromChallan || src.stockMode === 'none' ? 'none' : 'auto',
+  }, opts);
   doc.sourceDocId = src._id;
   await doc.save();
   src.status = 'Converted';
-  await src.save();
+  await withTxn(async (session) => {
+    await src.save({ session });
+    if (fromChallan) await applyDocStock(ctx, src, settings, session, `${src.number} converted to ${doc.number}`);
+  });
   await audit(ctx, 'billing.convert', { entity: 'BillingDoc', entityId: src._id, summary: `${src.number} converted to ${doc.number}` });
   return doc;
 }
@@ -170,16 +373,53 @@ export async function removeDoc(ctx, id) {
   const doc = await findScoped(BillingDoc, ctx, id);
   if (doc.amountPaid > 0) throw ApiError.conflict('Documents with payments cannot be deleted');
   if (doc.type === 'invoice' && doc.status !== 'Cancelled') throw ApiError.conflict('Cancel the invoice before deleting it (invoice numbers must stay continuous)');
+  const settings = await getBillingSettings(ctx);
   doc.deletedAt = new Date(); doc.deletedBy = ctx.userId;
-  await doc.save();
+  await withTxn(async (session) => {
+    await doc.save({ session });
+    await applyDocStock(ctx, doc, settings, session, `${doc.number} deleted`);
+    if (doc.againstDocId) await recomputeCredited(ctx, doc.againstDocId, session);
+  });
   await audit(ctx, 'billing.delete', { entity: 'BillingDoc', entityId: doc._id, summary: `Deleted ${doc.number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
 }
 
-// ---------------- Payments ----------------
-const invoiceStatus = (doc) => (doc.amountPaid <= 0 ? 'Unpaid' : doc.amountPaid >= doc.totals.grandTotal ? 'Paid' : 'Partially Paid');
+/** Delivery details of a challan or invoice: vehicle, driver, receiver, photos and signature. */
+export async function setDelivery(ctx, id, input) {
+  const doc = await findScoped(BillingDoc, ctx, id);
+  if (!['challan', 'invoice'].includes(doc.type)) throw ApiError.badRequest('Delivery details are recorded on challans and invoices');
+  if (doc.status === 'Cancelled') throw ApiError.conflict('This document is cancelled');
+  const photoIds = input.photoIds ?? (doc.delivery?.photoIds || []).map(String);
+  const signatureId = input.signatureId === undefined ? doc.delivery?.signatureId : input.signatureId;
+  const fresh = [...photoIds, ...(signatureId ? [String(signatureId)] : [])].filter((f) => ![...(doc.delivery?.photoIds || []), doc.delivery?.signatureId].filter(Boolean).map(String).includes(String(f)));
+  if (fresh.length) await assertFiles(ctx, fresh, { purpose: 'billing.delivery' });
+  doc.delivery = {
+    ...(doc.delivery?.toObject?.() || {}), ...input, photoIds, signatureId: signatureId || null, updatedBy: ctx.userId,
+    deliveredAt: input.deliveredAt === undefined ? doc.delivery?.deliveredAt : input.deliveredAt,
+  };
+  await doc.save();
+  await linkFiles(ctx, [...photoIds, ...(signatureId ? [signatureId] : [])], { kind: 'BillingDoc', id: doc._id });
+  await audit(ctx, 'billing.delivery', { entity: 'BillingDoc', entityId: doc._id, summary: `Updated delivery details of ${doc.number}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  return getDoc(ctx, id);
+}
 
-/** Record a payment against an invoice and/or service ticket, atomically updating balances. */
+// ---------------- Payments ----------------
+/** The account a payment goes into: the one chosen, else the default cash (Cash) or bank account. */
+export async function resolveAccount(ctx, { accountId, mode }, session) {
+  if (accountId) {
+    const a = await BillingAccount.findOne({ tenantId: ctx.tenantId, _id: assertId(String(accountId)), active: true }).session(session || null);
+    if (!a) throw ApiError.badRequest('Account not found');
+    return a;
+  }
+  const kind = mode === 'Cash' ? 'cash' : 'bank';
+  return BillingAccount.findOne({ tenantId: ctx.tenantId, kind, active: true }).sort({ isDefault: -1, createdAt: 1 }).session(session || null);
+}
+
+/**
+ * Record a payment against an invoice and/or service ticket, atomically updating balances.
+ * input.accountId (optional) is the cash/bank account the money went into.
+ */
 export async function recordPayment(ctx, input) {
   const session = await mongoose.startSession();
   let payment;
@@ -192,8 +432,8 @@ export async function recordPayment(ctx, input) {
         if (!doc) throw ApiError.badRequest('Invoice not found');
         if (doc.type !== 'invoice') throw ApiError.badRequest('Payments can only be recorded against invoices');
         if (doc.status === 'Cancelled') throw ApiError.badRequest('This invoice is cancelled');
-        const balance = doc.totals.grandTotal - doc.amountPaid;
-        if (input.amount > balance) throw ApiError.badRequest(`Amount exceeds the balance of ₹${(balance / 100).toLocaleString('en-IN')}`);
+        const balance = doc.totals.grandTotal - doc.amountPaid - (doc.amountCredited || 0);
+        if (input.amount > balance) throw ApiError.badRequest(`Amount exceeds the balance of ₹${(Math.max(0, balance) / 100).toLocaleString('en-IN')}`);
         customerId = doc.customerId;
       }
       if (input.serviceId) {
@@ -208,7 +448,8 @@ export async function recordPayment(ctx, input) {
       if (!customerId) throw ApiError.badRequest('Customer is required');
       const cust = await Customer.findOne({ tenantId: ctx.tenantId, _id: customerId }).session(session);
       if (!cust) throw ApiError.badRequest('Customer not found');
-      [payment] = await Payment.create([{ ...input, tenantId: ctx.tenantId, customerId, docId: doc?._id, serviceId: svc?._id, receivedBy: ctx.userId }], { session });
+      const account = await resolveAccount(ctx, input, session);
+      [payment] = await Payment.create([{ ...input, tenantId: ctx.tenantId, customerId, docId: doc?._id, serviceId: svc?._id, receivedBy: ctx.userId, accountId: account?._id || null }], { session });
       if (doc) { doc.amountPaid += input.amount; doc.status = invoiceStatus(doc); await doc.save({ session }); }
       if (svc) { svc.paid += input.amount; await svc.save({ session }); }
     });
@@ -228,7 +469,7 @@ export async function removePayment(ctx, id) {
       if (!p) throw ApiError.notFound('Payment not found');
       if (p.docId) {
         const doc = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: p.docId }).session(session);
-        if (doc) { doc.amountPaid = Math.max(0, doc.amountPaid - p.amount); doc.status = invoiceStatus(doc); await doc.save({ session }); }
+        if (doc) { doc.amountPaid = Math.max(0, doc.amountPaid - p.amount); if (doc.status !== 'Cancelled') doc.status = invoiceStatus(doc); await doc.save({ session }); }
       }
       if (p.serviceId) {
         const s = await Service.findOne({ tenantId: ctx.tenantId, _id: p.serviceId }).session(session);
@@ -248,9 +489,11 @@ export async function listPayments(ctx, q) {
   const f = { tenantId: ctx.tenantId };
   if (q.from || q.to) f.receivedAt = { ...(q.from ? { $gte: new Date(q.from) } : {}), ...(q.to ? { $lt: new Date(q.to) } : {}) };
   if (q.mode) f.mode = q.mode;
+  if (q.accountId) f.accountId = q.accountId === 'none' ? null : assertId(q.accountId);
+  if (q.customerId) f.customerId = assertId(q.customerId);
   const paging = parsePaging(q);
   const [data, total, sum] = await Promise.all([
-    Payment.find(f).sort({ receivedAt: -1 }).skip(paging.skip).limit(paging.limit).populate([{ path: 'customerId', select: 'name phone' }, { path: 'docId', select: 'number' }, { path: 'serviceId', select: 'ticketNo' }, { path: 'receivedBy', select: 'name' }]),
+    Payment.find(f).sort({ receivedAt: -1 }).skip(paging.skip).limit(paging.limit).populate([{ path: 'customerId', select: 'name phone' }, { path: 'docId', select: 'number' }, { path: 'serviceId', select: 'ticketNo' }, { path: 'receivedBy', select: 'name' }, { path: 'accountId', select: 'name kind' }]),
     Payment.countDocuments(f),
     Payment.aggregate([{ $match: { ...f, deletedAt: null } }, { $group: { _id: '$mode', total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
   ]);
@@ -266,5 +509,6 @@ export async function exportDocsCsv(ctx, q) {
     { label: 'Customer', get: (d) => d.customerSnapshot?.name }, { label: 'GSTIN', get: (d) => d.customerSnapshot?.gstin }, { label: 'Status', get: (d) => d.status },
     { label: 'Taxable', get: (d) => r(d.totals?.taxable) }, { label: 'CGST', get: (d) => r(d.totals?.cgst) }, { label: 'SGST', get: (d) => r(d.totals?.sgst) },
     { label: 'IGST', get: (d) => r(d.totals?.igst) }, { label: 'Total', get: (d) => r(d.totals?.grandTotal) }, { label: 'Paid', get: (d) => r(d.amountPaid) },
+    { label: 'Credited', get: (d) => r(d.amountCredited) },
   ]);
 }

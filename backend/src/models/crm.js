@@ -131,6 +131,9 @@ const productSchema = new Schema({
   stock: { type: Number, default: 0 },
   lowStockAt: { type: Number, default: 0 },
   purchasePrice: { type: Number, default: 0, min: 0 }, // paise, excl. GST
+  brand: { type: String, trim: true, maxlength: 80 },
+  photoId: { type: ObjectId, ref: 'FileObject', default: null }, // purpose product.photo
+  description: { type: String, trim: true, maxlength: 1000 },
 }, { timestamps: true });
 applyCommon(productSchema);
 productSchema.index({ tenantId: 1, sku: 1 }, { unique: true, partialFilterExpression: { sku: { $type: 'string' }, deletedAt: null } });
@@ -148,6 +151,19 @@ const lineSchema = new Schema({
   discountPct: { type: Number, default: 0, min: 0, max: 100 },
   gstRate: { type: Number, default: 18, min: 0, max: 28 },
   amount: Number, discount: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, total: Number,
+  costPrice: { type: Number, default: 0 }, // paise per unit, captured from Product.purchasePrice for profit reports
+}, { _id: false });
+
+const deliverySchema = new Schema({
+  vehicle: { type: String, trim: true, maxlength: 40 },
+  driver: { type: String, trim: true, maxlength: 80 },
+  driverPhone: { type: String, trim: true, maxlength: 20 },
+  deliveredTo: { type: String, trim: true, maxlength: 120 },
+  deliveredAt: Date,
+  note: { type: String, trim: true, maxlength: 500 },
+  photoIds: [{ type: ObjectId, ref: 'FileObject' }], // purpose billing.delivery
+  signatureId: { type: ObjectId, ref: 'FileObject', default: null },
+  updatedBy: { type: ObjectId, ref: 'User' },
 }, { _id: false });
 
 const billingDocSchema = new Schema({
@@ -162,12 +178,23 @@ const billingDocSchema = new Schema({
   serviceId: { type: ObjectId, ref: 'Service' },
   leadId: { type: ObjectId, ref: 'Lead' },
   sourceDocId: { type: ObjectId, ref: 'BillingDoc' },
-  status: { type: String, enum: ['Draft', 'Sent', 'Approved', 'Rejected', 'Unpaid', 'Partially Paid', 'Paid', 'Cancelled', 'Converted'], default: 'Draft' },
+  // Challans and credit notes are 'Issued' when they take effect (stock moves, invoice credit).
+  status: { type: String, enum: ['Draft', 'Sent', 'Issued', 'Approved', 'Rejected', 'Unpaid', 'Partially Paid', 'Paid', 'Cancelled', 'Converted'], default: 'Draft' },
   interState: { type: Boolean, default: false },
   items: { type: [lineSchema], validate: [(v) => v.length > 0, 'At least one line item is required'] },
   extraDiscount: { type: Number, default: 0, min: 0 },
   totals: { subTotal: Number, discount: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, roundOff: Number, grandTotal: Number },
   amountPaid: { type: Number, default: 0 },
+  // Sum of issued credit notes raised against this invoice (reduces its balance).
+  amountCredited: { type: Number, default: 0 },
+  // Credit note → the invoice it is raised against.
+  againstDocId: { type: ObjectId, ref: 'BillingDoc' },
+  // 'auto': issued invoices/challans take goods out of stock and credit notes bring them back.
+  // 'none': no stock movement (e.g. invoice made from a challan that already moved the goods,
+  // service bills whose material was issued on the job, price-only credit notes).
+  stockMode: { type: String, enum: ['auto', 'none'], default: 'auto' },
+  delivery: deliverySchema,
+  creditApprovalId: { type: ObjectId, ref: 'CreditApproval' },
   notes: String,
   terms: String,
   createdBy: { type: ObjectId, ref: 'User' },
@@ -178,7 +205,8 @@ applyCommon(billingDocSchema);
 billingDocSchema.index({ tenantId: 1, type: 1, number: 1 }, { unique: true });
 billingDocSchema.index({ tenantId: 1, type: 1, date: -1 });
 billingDocSchema.index({ tenantId: 1, customerId: 1 });
-billingDocSchema.virtual('balance').get(function balance() { return (this.totals?.grandTotal || 0) - (this.amountPaid || 0); });
+billingDocSchema.index({ tenantId: 1, againstDocId: 1 });
+billingDocSchema.virtual('balance').get(function balance() { return Math.max(0, (this.totals?.grandTotal || 0) - (this.amountPaid || 0) - (this.amountCredited || 0)); });
 export const BillingDoc = model('BillingDoc', billingDocSchema);
 
 // ---------- Payment ----------
@@ -192,8 +220,10 @@ const paymentSchema = new Schema({
   receivedAt: { type: Date, default: Date.now },
   receivedBy: { type: ObjectId, ref: 'User' },
   note: String,
+  accountId: { type: ObjectId, ref: 'BillingAccount', default: null }, // cash/bank account the money went into
 }, { timestamps: true });
 applyCommon(paymentSchema);
+paymentSchema.index({ tenantId: 1, accountId: 1, receivedAt: 1 });
 paymentSchema.index({ tenantId: 1, receivedAt: -1 });
 paymentSchema.index({ tenantId: 1, docId: 1 });
 export const Payment = model('Payment', paymentSchema);
