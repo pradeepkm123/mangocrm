@@ -1,0 +1,78 @@
+import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import { Settings2 } from 'lucide-react'
+import { get } from '@/lib/api'
+import { ymd } from '@/lib/utils'
+import { useAuth, useCan } from '@/store/auth'
+import { Button } from '@/components/ui/button'
+import { Field, Input, Segmented } from '@/components/ui/form'
+import { ErrorState, PageHeader, SkeletonRows } from '@/components/ui/misc'
+import { DayPanel } from './DayPanel'
+import { MonthView, PersonSelect, PlansView, ReportView, TeamView } from './views'
+import { SettingsDialog } from './dialogs'
+import type { FieldMeta } from './types'
+
+type Tab = 'day' | 'team' | 'plans' | 'month' | 'report'
+
+export default function FieldVisitsPage() {
+  const can = useCan()
+  const me = useAuth((s) => s.profile?.user.id)
+  const [sp, setSp] = useSearchParams()
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const team = can('field.view_team')
+  const self = can('field.use')
+  const meta = useQuery({ queryKey: ['field', 'meta'], queryFn: () => get<FieldMeta>('/field/meta'), staleTime: 60_000 })
+  const tab = (sp.get('tab') as Tab) || (self ? 'day' : 'team')
+  const date = sp.get('date') || ymd()
+  const user = sp.get('user') || ''
+  const set = (p: Record<string, string | undefined>) => {
+    const n = new URLSearchParams(sp)
+    for (const [k, v] of Object.entries(p)) v ? n.set(k, v) : n.delete(k)
+    setSp(n, { replace: true })
+  }
+  const openPerson = (userId: string, d?: string) => set({ tab: 'day', user: userId === me ? undefined : userId, date: d && d !== ymd() ? d : undefined })
+
+  const tabs = [
+    { value: 'day' as const, label: user ? 'Person' : 'My day' },
+    ...(team ? [{ value: 'team' as const, label: 'Team' }] : []),
+    { value: 'plans' as const, label: 'Plans' },
+    { value: 'month' as const, label: 'Month' },
+    ...(team ? [{ value: 'report' as const, label: 'Report' }] : []),
+  ]
+
+  return (
+    <div className="page-in">
+      <PageHeader
+        kicker="Field sales"
+        title="Field Visits"
+        subtitle={tab === 'team' ? 'Your field team today — status, location, visits, kilometres and allowance' : 'Start the day, check in at every customer, and the route and kilometres are recorded'}
+        actions={can('field.manage') && meta.data ? <Button variant="secondary" onClick={() => setSettingsOpen(true)}><Settings2 className="h-4 w-4" /> Km &amp; rate</Button> : undefined}
+      />
+      <div className="scrollbar-thin -mx-1 mb-4 overflow-x-auto px-1 pb-1">
+        <Segmented value={tab} onChange={(t) => set({ tab: t, ...(t === 'day' ? {} : { date: undefined }) })} options={tabs} />
+      </div>
+      {meta.error ? <ErrorState error={meta.error} onRetry={meta.refetch} /> : !meta.data ? <SkeletonRows /> : (
+        <>
+          {tab === 'day' && (
+            <div className="space-y-4">
+              {(team || date !== ymd()) && (
+                <div className="flex flex-wrap items-end gap-3">
+                  {team && meta.data.staff.length > 0 && <PersonSelect meta={meta.data} value={user} onChange={(u) => set({ user: u || undefined })} />}
+                  <Field label="Date"><Input type="date" value={date} max={ymd()} onChange={(e) => set({ date: e.target.value && e.target.value !== ymd() ? e.target.value : undefined })} className="w-auto" /></Field>
+                  {date !== ymd() && <Button variant="ghost" size="sm" onClick={() => set({ date: undefined })}>Back to today</Button>}
+                </div>
+              )}
+              <DayPanel meta={meta.data} userId={user || undefined} date={date} />
+            </div>
+          )}
+          {tab === 'team' && team && <TeamView date={date} onDate={(d) => set({ date: d === ymd() ? undefined : d })} onOpen={(u) => openPerson(u, date)} />}
+          {tab === 'plans' && <PlansView meta={meta.data} canPlan={team} />}
+          {tab === 'month' && <MonthView meta={meta.data} userId={user} onUser={(u) => set({ user: u || undefined })} onOpenDay={(d) => set({ tab: 'day', date: d === ymd() ? undefined : d })} />}
+          {tab === 'report' && team && <ReportView onOpen={(u) => set({ tab: 'month', user: u === me ? undefined : u })} />}
+          {can('field.manage') && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={meta.data.settings} />}
+        </>
+      )}
+    </div>
+  )
+}
