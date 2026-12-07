@@ -1,0 +1,209 @@
+import { Product, Tenant, nextSeq } from '../../models/index.js';
+import { ApiError } from '../../utils/errors.js';
+import { computeTotals } from '../../utils/money.js';
+import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
+import { assertId } from '../../middleware/auth.js';
+import { findScoped, assertTenantRef } from '../../services/helpers.js';
+import { audit } from '../../services/audit.service.js';
+import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
+import { emitToTenant } from '../../realtime/socket.js';
+import { fyLabel, resolveAccount, withTxn } from '../../services/billing.service.js';
+import { Purchase, Vendor, VendorPayment } from './model.js';
+import { linesEffect, syncRefStock, assertStockAvailable, loggedEffect } from './stock-sync.js';
+import { getBillingSettings } from './settings.js';
+import { ymdBounds } from './util.js';
+
+const status = (p) => (p.status === 'Cancelled' ? 'Cancelled' : p.amountPaid <= 0 ? 'Unpaid' : p.amountPaid >= p.totals.grandTotal ? 'Paid' : 'Partially Paid');
+const ref = (p) => ({ kind: 'Purchase', id: p._id, label: p.billNo ? `${p.number} (bill ${p.billNo})` : p.number });
+const wantOf = (p) => (p.deletedAt || p.status === 'Cancelled' ? new Map() : linesEffect(p.items, 1));
+/** Landed unit cost per product: taxable value / qty (excl. GST, after discount). */
+const unitCosts = (items) => new Map(items.filter((i) => i.productId && i.qty > 0).map((i) => [String(i.productId), Math.round(i.taxable / i.qty)]));
+
+async function sync(ctx, p, settings, session, note) {
+  await syncRefStock(ctx, { ref: ref(p), kind: 'purchase', want: wantOf(p), unitCosts: unitCosts(p.items), note, allowNegative: settings.allowNegativeStock, reversalCanGoNegative: false, session });
+}
+
+async function build(ctx, input, existing) {
+  const vendor = await assertTenantRef(Vendor, ctx, input.vendorId ?? existing?.vendorId, 'Vendor');
+  const tenant = await Tenant.findById(ctx.tenantId);
+  const items = input.items ?? existing.items.map((i) => i.toObject());
+  const pids = [...new Set(items.map((i) => i.productId).filter(Boolean).map(String))];
+  if (pids.length) {
+    const n = await Product.countDocuments({ tenantId: ctx.tenantId, _id: { $in: pids.map(assertId) } });
+    if (n !== pids.length) throw ApiError.badRequest('One or more products were not found');
+  }
+  // Input GST: IGST when the vendor is in another state, else CGST + SGST.
+  const interState = input.interState ?? (vendor.state && tenant.settings?.state
+    ? vendor.state.trim().toLowerCase() !== tenant.settings.state.trim().toLowerCase()
+    : existing?.interState ?? false);
+  const { lines, totals } = computeTotals(items, { interState, extraDiscount: input.extraDiscount ?? existing?.extraDiscount ?? 0 });
+  return { vendor, interState, items: lines, totals, vendorSnapshot: { name: vendor.name, company: vendor.company, gstin: vendor.gstin, address: vendor.address, state: vendor.state, phone: vendor.phone } };
+}
+
+async function updateCosts(ctx, items, session) {
+  for (const [id, cost] of unitCosts(items)) await Product.updateOne({ tenantId: ctx.tenantId, _id: id }, { $set: { purchasePrice: cost } }).session(session);
+}
+
+export function purchaseFilter(ctx, q) {
+  const f = { tenantId: ctx.tenantId };
+  if (q.status) f.status = q.status;
+  if (q.vendorId) f.vendorId = assertId(q.vendorId);
+  if (q.from || q.to) {
+    const b = ymdBounds(q, { defaultFrom: null });
+    f.date = { ...(b.from ? { $gte: b.from } : {}), $lt: b.to };
+  }
+  if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ number: rx }, { billNo: rx }, { 'vendorSnapshot.name': rx }, { 'vendorSnapshot.company': rx }, { 'vendorSnapshot.gstin': rx }]; }
+  return f;
+}
+
+export async function listPurchases(ctx, q) {
+  const f = purchaseFilter(ctx, q);
+  const paging = parsePaging(q);
+  const [data, total, sum] = await Promise.all([
+    Purchase.find(f).sort({ date: -1, seq: -1 }).skip(paging.skip).limit(paging.limit).select('-items'),
+    Purchase.countDocuments(f),
+    Purchase.aggregate([{ $match: { ...f, deletedAt: null, status: { $ne: 'Cancelled' } } }, { $group: { _id: null, total: { $sum: '$totals.grandTotal' }, paid: { $sum: '$amountPaid' }, n: { $sum: 1 } } }]),
+  ]);
+  return { data, meta: { ...pageMeta(total, paging), amount: sum[0]?.total || 0, paid: sum[0]?.paid || 0 } };
+}
+
+export async function getPurchase(ctx, id) {
+  const p = await findScoped(Purchase, ctx, id);
+  const [payments, attachments] = await Promise.all([
+    VendorPayment.find({ tenantId: ctx.tenantId, purchaseId: p._id }).sort({ paidAt: -1 }).populate({ path: 'accountId', select: 'name kind' }),
+    loadFiles(ctx, p.attachmentIds || []),
+  ]);
+  return { ...p.toJSON(), payments, attachments };
+}
+
+export async function createPurchase(ctx, input) {
+  const settings = await getBillingSettings(ctx);
+  const built = await build(ctx, input);
+  if (input.attachmentIds?.length) await assertFiles(ctx, input.attachmentIds, { purpose: 'purchase.bill' });
+  const date = input.date || new Date();
+  const fy = fyLabel(date);
+  const seq = await nextSeq(ctx.tenantId, `purchase:${fy}`);
+  const number = `PUR/${fy}/${String(seq).padStart(4, '0')}`;
+  const { updateCost, ...rest } = input;
+  const p = await withTxn(async (session) => {
+    const [doc] = await Purchase.create([{ ...rest, ...built, vendorId: built.vendor._id, date, number, seq, tenantId: ctx.tenantId, createdBy: ctx.userId, status: 'Unpaid' }], { session });
+    await sync(ctx, doc, settings, session, `Purchase ${number}`);
+    if (updateCost !== false) await updateCosts(ctx, doc.items, session);
+    return doc;
+  });
+  if (input.attachmentIds?.length) await linkFiles(ctx, input.attachmentIds, { kind: 'Purchase', id: p._id });
+  await audit(ctx, 'purchase.create', { entity: 'Purchase', entityId: p._id, summary: `Recorded purchase ${number} from ${built.vendor.name} (₹${(p.totals.grandTotal / 100).toLocaleString('en-IN')})` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  return p;
+}
+
+export async function updatePurchase(ctx, id, input) {
+  const p = await findScoped(Purchase, ctx, id);
+  if (p.status === 'Cancelled') throw ApiError.conflict('A cancelled purchase cannot be edited');
+  const settings = await getBillingSettings(ctx);
+  const built = await build(ctx, input, p);
+  if (built.totals.grandTotal < p.amountPaid) throw ApiError.badRequest('The new total is less than what has already been paid to the vendor');
+  const fresh = (input.attachmentIds || []).filter((f) => !(p.attachmentIds || []).map(String).includes(f));
+  if (fresh.length) await assertFiles(ctx, fresh, { purpose: 'purchase.bill' });
+  const { updateCost, ...rest } = input;
+  await assertStockAvailable(ctx, linesEffect(built.items, 1), { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, ref(p)) });
+  Object.assign(p, rest, { ...built, vendorId: built.vendor._id });
+  p.status = status(p);
+  await withTxn(async (session) => {
+    await p.save({ session });
+    await sync(ctx, p, settings, session, `Purchase ${p.number} edited`);
+    if (updateCost !== false) await updateCosts(ctx, p.items, session);
+  });
+  if (fresh.length) await linkFiles(ctx, fresh, { kind: 'Purchase', id: p._id });
+  await audit(ctx, 'purchase.update', { entity: 'Purchase', entityId: p._id, summary: `Edited purchase ${p.number}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  return p;
+}
+
+async function takeBack(ctx, p, settings, what) {
+  await assertStockAvailable(ctx, new Map(), { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, ref(p)) }).catch((e) => {
+    throw ApiError.conflict(`${e.message}. Some of these goods were already sold or used, so the purchase cannot be ${what}.`);
+  });
+}
+
+export async function cancelPurchase(ctx, id) {
+  const p = await findScoped(Purchase, ctx, id);
+  if (p.status === 'Cancelled') throw ApiError.conflict('This purchase is already cancelled');
+  if (p.amountPaid > 0) throw ApiError.conflict('Remove the payments to the vendor before cancelling this purchase');
+  const settings = await getBillingSettings(ctx);
+  await takeBack(ctx, p, settings, 'cancelled');
+  p.status = 'Cancelled';
+  await withTxn(async (session) => {
+    await p.save({ session });
+    await sync(ctx, p, settings, session, `Purchase ${p.number} cancelled`);
+  });
+  await audit(ctx, 'purchase.cancel', { entity: 'Purchase', entityId: p._id, summary: `Cancelled purchase ${p.number}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  return p;
+}
+
+export async function removePurchase(ctx, id) {
+  const p = await findScoped(Purchase, ctx, id);
+  if (p.amountPaid > 0) throw ApiError.conflict('Purchases with payments cannot be deleted');
+  const settings = await getBillingSettings(ctx);
+  await takeBack(ctx, p, settings, 'deleted');
+  p.deletedAt = new Date(); p.deletedBy = ctx.userId;
+  await withTxn(async (session) => {
+    await p.save({ session });
+    await sync(ctx, p, settings, session, `Purchase ${p.number} deleted`);
+  });
+  await audit(ctx, 'purchase.delete', { entity: 'Purchase', entityId: p._id, summary: `Deleted purchase ${p.number}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+}
+
+/** Pay a vendor, against a purchase bill or on account. */
+export async function payVendor(ctx, input) {
+  let pay;
+  await withTxn(async (session) => {
+    let purchase = null;
+    let vendorId = input.vendorId ? assertId(input.vendorId) : null;
+    if (input.purchaseId) {
+      purchase = await Purchase.findOne({ tenantId: ctx.tenantId, _id: assertId(String(input.purchaseId)) }).session(session);
+      if (!purchase) throw ApiError.notFound('Purchase not found');
+      if (purchase.status === 'Cancelled') throw ApiError.badRequest('This purchase is cancelled');
+      const balance = purchase.totals.grandTotal - purchase.amountPaid;
+      if (input.amount > balance) throw ApiError.badRequest(`Amount exceeds the balance of ₹${(balance / 100).toLocaleString('en-IN')}`);
+      vendorId = purchase.vendorId;
+    }
+    const vendor = await Vendor.findOne({ tenantId: ctx.tenantId, _id: vendorId }).session(session);
+    if (!vendor) throw ApiError.badRequest('Vendor not found');
+    const account = await resolveAccount(ctx, { accountId: input.accountId, mode: input.mode || 'Bank transfer' }, session);
+    [pay] = await VendorPayment.create([{ ...input, vendorId: vendor._id, purchaseId: purchase?._id, tenantId: ctx.tenantId, paidBy: ctx.userId, accountId: account?._id || null }], { session });
+    if (purchase) { purchase.amountPaid += input.amount; purchase.status = status(purchase); await purchase.save({ session }); }
+  });
+  await audit(ctx, 'purchase.pay', { entity: 'VendorPayment', entityId: pay._id, summary: `Paid vendor ₹${(pay.amount / 100).toLocaleString('en-IN')} (${pay.mode})` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  return pay;
+}
+
+export async function removeVendorPayment(ctx, id) {
+  await withTxn(async (session) => {
+    const pay = await VendorPayment.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).session(session);
+    if (!pay) throw ApiError.notFound('Payment not found');
+    if (pay.purchaseId) {
+      const p = await Purchase.findOne({ tenantId: ctx.tenantId, _id: pay.purchaseId }).session(session);
+      if (p) { p.amountPaid = Math.max(0, p.amountPaid - pay.amount); p.status = status(p); await p.save({ session }); }
+    }
+    pay.deletedAt = new Date(); pay.deletedBy = ctx.userId;
+    await pay.save({ session });
+  });
+  await audit(ctx, 'purchase.unpay', { entity: 'VendorPayment', entityId: assertId(id), summary: 'Deleted a payment to a vendor' });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+}
+
+export async function listVendorPayments(ctx, q) {
+  const f = { tenantId: ctx.tenantId };
+  if (q.vendorId) f.vendorId = assertId(q.vendorId);
+  if (q.from || q.to) { const b = ymdBounds(q, { defaultFrom: null }); f.paidAt = { ...(b.from ? { $gte: b.from } : {}), $lt: b.to }; }
+  const paging = parsePaging(q);
+  const [data, total] = await Promise.all([
+    VendorPayment.find(f).sort({ paidAt: -1 }).skip(paging.skip).limit(paging.limit).populate([{ path: 'vendorId', select: 'name' }, { path: 'purchaseId', select: 'number billNo' }, { path: 'accountId', select: 'name kind' }]),
+    VendorPayment.countDocuments(f),
+  ]);
+  return { data, meta: pageMeta(total, paging) };
+}

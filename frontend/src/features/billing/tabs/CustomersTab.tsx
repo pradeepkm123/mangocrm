@@ -1,0 +1,158 @@
+import { useEffect, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { BookOpen, ShieldCheck } from 'lucide-react'
+import { api, get, put, qs } from '@/lib/api'
+import type { Page } from '@/lib/types'
+import { toRupees } from '@/lib/utils'
+import { useCan } from '@/store/auth'
+import { Button, buttonClass } from '@/components/ui/button'
+import { Field, Input, Segmented } from '@/components/ui/form'
+import { DataTable, type Column } from '@/components/ui/data-table'
+import { Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
+import { Dialog } from '@/components/ui/dialog'
+import { errMsg } from '../../shared'
+import { ExportButton, ImportButton, SearchBox, Stat, money, refreshBilling, rupeeInput, signedInput } from '../kit'
+import type { BillingCustomer, CreditProfile } from '../types'
+
+type Meta = Page<BillingCustomer>['meta'] & { receivable?: number }
+
+/** Customers with what they were billed, paid and still owe, plus credit terms and ledgers. */
+export default function CustomersTab() {
+  const can = useCan()
+  const navigate = useNavigate()
+  const [f, setF] = useState({ q: '', status: '', page: 1 })
+  const [terms, setTerms] = useState<BillingCustomer | null>(null)
+  const list = useQuery({ queryKey: ['billing', 'customers', f], queryFn: () => api<{ data: BillingCustomer[]; meta: Meta }>(`/billing/customers${qs({ ...f, limit: 50 })}`), placeholderData: keepPreviousData })
+  const canTerms = can('customers.edit') && can('billing.approve')
+  const columns: Column<BillingCustomer>[] = [
+    { key: 'name', header: 'Customer', fixed: true, cell: (c) => <div className="min-w-0"><b className="block truncate">{c.name}</b><span className="block truncate text-xs text-dim">{[c.company, c.phone, c.gstin].filter(Boolean).join(' · ')}</span></div> },
+    { key: 'billed', header: 'Billed', className: 'text-right', cell: (c) => <span className="tabular-nums">{money(c.billed)}</span> },
+    { key: 'received', header: 'Received', className: 'text-right', cell: (c) => <span className="tabular-nums text-dim">{money(c.received)}</span> },
+    { key: 'credited', header: 'Credit notes', className: 'text-right', cell: (c) => <span className="tabular-nums text-dim">{money(c.credited)}</span>, hidden: true },
+    { key: 'balance', header: 'Balance', className: 'text-right', cell: (c) => <b className={`tabular-nums ${c.balance > 0 ? 'text-bad' : c.balance < 0 ? 'text-ok' : ''}`}>{money(c.balance)}</b> },
+    { key: 'limit', header: 'Credit limit', className: 'text-right', cell: (c) => (c.creditLimit ? <span className={`tabular-nums ${c.balance > c.creditLimit ? 'font-bold text-bad' : 'text-dim'}`}>{money(c.creditLimit)}</span> : <span className="text-faint">—</span>) },
+    { key: 'days', header: 'Credit days', className: 'text-right', cell: (c) => (c.creditDays ? `${c.creditDays} days` : <span className="text-faint">—</span>), hidden: true },
+    {
+      key: 'x',
+      header: '',
+      fixed: true,
+      cell: (c) => (
+        <div className="flex justify-end gap-1">
+          <Link to={`/billing/ledger/customer/${c.id}`} onClick={(e) => e.stopPropagation()} className={buttonClass({ variant: 'ghost', size: 'sm' })}>
+            <BookOpen className="h-4 w-4" /> Ledger
+          </Link>
+          {canTerms && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={(e) => {
+                e.stopPropagation()
+                setTerms(c)
+              }}
+            >
+              <ShieldCheck className="h-4 w-4" /> Terms
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ]
+  const m = list.data?.meta
+  return (
+    <div className="space-y-3">
+      {m?.receivable !== undefined && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <Stat label="Total receivable" value={money(m.receivable)} tone={m.receivable ? 'bad' : undefined} sub="Across all customers" />
+        </div>
+      )}
+      <Panel>
+        {list.error ? (
+          <ErrorState error={list.error} onRetry={list.refetch} />
+        ) : (
+          <>
+            <DataTable
+              id="billing-customers"
+              rows={list.data?.data}
+              columns={columns}
+              loading={list.isLoading}
+              onRowClick={(c) => navigate(`/customers/${c.id}`)}
+              toolbar={
+                <div className="flex w-full flex-wrap items-center gap-2">
+                  <Segmented
+                    value={f.status || 'all'}
+                    onChange={(v) => setF({ ...f, status: v === 'all' ? '' : v, page: 1 })}
+                    options={[
+                      { value: 'all', label: 'All' },
+                      { value: 'due', label: 'Owing money' },
+                    ]}
+                  />
+                  <SearchBox value={f.q} onChange={(q) => setF({ ...f, q, page: 1 })} placeholder="Search name, phone, GSTIN…" />
+                  {can('customers.create') && <ImportButton kind="customers" />}
+                  {can('customers.export') && <ExportButton path="/billing/customers/export" filename="customers.csv" />}
+                </div>
+              }
+              empty={<Empty title={f.status ? 'Nobody owes you money' : 'No customers found'} />}
+            />
+            {list.data && <Pagination page={list.data.meta.page} pages={list.data.meta.pages} total={list.data.meta.total} onPage={(page) => setF({ ...f, page })} />}
+          </>
+        )}
+      </Panel>
+      <TermsDialog customer={terms} onOpenChange={(o) => !o && setTerms(null)} />
+    </div>
+  )
+}
+
+/** Opening balance, credit limit and credit days of one customer. */
+export function TermsDialog({ customer, onOpenChange }: { customer: { id: string; name: string } | null; onOpenChange: (o: boolean) => void }) {
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['billing', 'profile', customer?.id], queryFn: () => get<CreditProfile>(`/billing/customers/${customer!.id}/profile`), enabled: !!customer })
+  const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '' })
+  useEffect(() => {
+    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '' })
+  }, [q.data])
+  const m = useMutation({
+    mutationFn: () => put(`/billing/customers/${customer!.id}/profile`, { openingBalance: Number(v.openingBalance || 0), creditLimit: Number(v.creditLimit || 0), creditDays: Number(v.creditDays || 0) }),
+    onSuccess: () => {
+      toast.success('Billing terms saved')
+      refreshBilling(qc)
+      onOpenChange(false)
+    },
+    onError: errMsg,
+  })
+  return (
+    <Dialog
+      open={!!customer}
+      onOpenChange={onOpenChange}
+      title={`Billing terms · ${customer?.name || ''}`}
+      description="Invoices that take the customer over the limit need approval."
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button loading={m.isPending} disabled={q.isLoading} onClick={() => m.mutate()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      {q.isLoading ? (
+        <SkeletonRows rows={3} />
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Credit limit (₹)" hint="0 = no limit">
+            <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
+          </Field>
+          <Field label="Credit days" hint="Sets the invoice due date; 0 = organization default">
+            <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '') })} />
+          </Field>
+          <Field label="Opening balance (₹)" hint="Owed before you started billing here (negative = advance)" className="sm:col-span-2">
+            <Input inputMode="decimal" value={v.openingBalance} onChange={(e) => setV({ ...v, openingBalance: signedInput(e.target.value) })} />
+          </Field>
+        </div>
+      )}
+    </Dialog>
+  )
+}

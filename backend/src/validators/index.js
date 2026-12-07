@@ -102,10 +102,17 @@ export const service = {
   note: z.object({ text: str(5000).min(1) }),
 };
 
-export const product = {
-  create: z.object({ name: str(160).min(1), sku: optStr(60), hsn: optStr(12), category: optStr(80), unit: optStr(12), price: rupees, gstRate: z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate').optional(), active: z.boolean().optional() }),
+const productBase = {
+  name: str(160).min(1), sku: optStr(60), hsn: optStr(12), category: optStr(80), unit: optStr(12), price: rupees,
+  gstRate: z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate').optional(), active: z.boolean().optional(),
+  brand: optStr(80), description: optStr(1000), purchasePrice: rupees.optional(), trackStock: z.boolean().optional(),
+  lowStockAt: z.coerce.number().min(0).max(1e7).optional(), photoId: optId,
 };
-product.update = product.create.partial();
+export const product = {
+  // openingStock: initial quantity for a stock-tracked product (logged as an 'opening' stock move).
+  create: z.object({ ...productBase, openingStock: z.coerce.number().min(0).max(1e7).optional() }),
+  update: z.object(productBase).partial(),
+};
 
 const line = z.object({
   productId: optId, name: str(200).min(1), hsn: optStr(12), qty: z.coerce.number().positive().max(1e6), unit: optStr(12),
@@ -115,16 +122,27 @@ export const billing = {
   create: z.object({
     type: z.enum(DOC_TYPES), customerId: id, date: z.coerce.date().optional(), dueDate: z.coerce.date().optional().nullable(), validUntil: z.coerce.date().optional().nullable(),
     serviceId: optId, leadId: optId, items: z.array(line).min(1).max(200), extraDiscount: rupees.optional(), notes: optStr(2000), terms: optStr(4000), interState: z.boolean().optional(),
+    // Challans / credit notes: issue immediately (stock moves) instead of saving a draft.
+    issue: z.boolean().optional(),
+    // 'none' = this document does not move stock (price-only credit note, goods already issued elsewhere).
+    stockMode: z.enum(['auto', 'none']).optional(),
+    // Credit note: the invoice it is raised against.
+    againstDocId: optId,
   }),
-  status: z.object({ status: z.enum(['Sent', 'Approved', 'Rejected', 'Cancelled']) }),
+  status: z.object({ status: z.enum(['Sent', 'Issued', 'Approved', 'Rejected', 'Cancelled']) }),
+  delivery: z.object({
+    vehicle: optStr(40), driver: optStr(80), driverPhone: optPhone, deliveredTo: optStr(120), deliveredAt: z.coerce.date().optional().nullable(), note: optStr(500),
+    photoIds: z.array(id).max(6).optional(), signatureId: optId,
+  }),
   convert: z.object({ to: z.enum(['invoice', 'proforma', 'challan']) }),
 };
-billing.update = billing.create.omit({ type: true }).partial();
+billing.update = billing.create.omit({ type: true, againstDocId: true, issue: true }).partial();
 
 export const payment = {
   create: z.object({
     customerId: optId, docId: optId, serviceId: optId, amount: rupees.refine((v) => v > 0, 'Amount must be greater than zero'),
     mode: z.enum(['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']).optional(), reference: optStr(120), receivedAt: z.coerce.date().optional(), note: optStr(500),
+    accountId: optId, // cash / bank account the money went into (default: by mode)
   }).refine((v) => v.customerId || v.docId || v.serviceId, { message: 'Link the payment to a customer, document or service', path: ['customerId'] }),
 };
 

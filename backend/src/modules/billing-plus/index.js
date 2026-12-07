@@ -1,0 +1,117 @@
+import { requirePerm as P } from '../../middleware/auth.js';
+import { validate } from '../../middleware/common.js';
+import { ApiError } from '../../utils/errors.js';
+import { billing as coreBilling } from '../../validators/index.js';
+import { C } from './controller.js';
+import * as V from './validators.js';
+import { KINDS } from './csv.js';
+import { seed } from './seed.js';
+
+/** Any one of the permissions (e.g. account picker used by several payment forms). */
+const anyOf = (...perms) => {
+  const mw = (req, _res, next) => (perms.some((p) => req.ctx?.permissions.has(p)) ? next() : next(ApiError.forbidden(`Missing permission: one of ${perms.join(', ')}`)));
+  mw.permissions = perms;
+  return mw;
+};
+/** CSV import permission follows the kind: products.create / customers.create / vendors.create. */
+const importPerm = (req, _res, next) => {
+  const kind = req.params.kind;
+  if (!KINDS.includes(kind)) return next(ApiError.notFound('Unknown import type'));
+  const perm = `${kind}.create`;
+  return req.ctx?.permissions.has(perm) ? next() : next(ApiError.forbidden(`Missing permission: ${perm}`));
+};
+
+/**
+ * Billing & inventory: purchases, vendors, expenses, cash/bank accounts, stock, ledgers,
+ * credit control, reports, print templates and PDFs. Core documents (quotations, invoices,
+ * challans, credit notes) and payments stay in services/billing.service.js.
+ */
+export default {
+  key: 'billing-plus',
+  feature: 'billing',
+  paths: ['/billing'],
+  routes(r) {
+    r.get('/billing/overview', P('billing.view'), C.overview);
+    r.get('/billing/insights', P('billing.view'), validate({ query: V.insightsQuery }), C.insights);
+    r.get('/billing/tab-counts', P('billing.view'), C.tabCounts);
+
+    // Documents: PDF, print extras (logo, bank, UPI QR), delivery details
+    r.get('/billing/docs/:id/pdf', P('billing.view'), validate({ query: V.pdfQuery }), C.docPdf);
+    r.get('/billing/docs/:id/print-data', P('billing.view'), C.printData);
+    r.post('/billing/docs/:id/delivery', P('billing.edit'), validate({ body: coreBilling.delivery }), C.delivery);
+
+    // Credit control
+    r.get('/billing/credit-check', P('billing.create'), validate({ query: V.credit.check }), C.creditCheck);
+    r.get('/billing/credit-approvals', P('billing.view'), validate({ query: V.credit.list }), C.approvals);
+    r.post('/billing/credit-approvals', P('billing.create'), validate({ body: V.credit.request }), C.requestApproval);
+    r.post('/billing/credit-approvals/:id/decide', P('billing.approve'), validate({ body: V.credit.decide }), C.decideApproval);
+
+    // Settings
+    r.get('/billing/settings', P('billing.view'), C.settings);
+    r.put('/billing/settings', P('settings.manage'), validate({ body: V.settings }), C.saveSettings);
+
+    // Customers (billing view), credit terms, ledgers
+    r.get('/billing/customers', P('billing.view', 'customers.view'), validate({ query: V.listQuery }), C.customers);
+    r.get('/billing/customers/export', P('customers.export'), C.exportKind('customers'));
+    r.get('/billing/customers/:id/profile', P('billing.view'), C.profile);
+    r.put('/billing/customers/:id/profile', P('customers.edit', 'billing.approve'), validate({ body: V.profile }), C.setProfile);
+    r.get('/billing/ledger/customer/:id', P('billing.view'), validate({ query: V.range }), C.customerLedger);
+
+    // Vendors
+    r.get('/billing/vendors', P('vendors.view'), validate({ query: V.listQuery }), C.vendors);
+    r.get('/billing/vendors/export', P('vendors.view', 'billing.export'), C.exportKind('vendors'));
+    r.post('/billing/vendors', P('vendors.create'), validate({ body: V.vendor.create }), C.createVendor);
+    r.get('/billing/vendors/:id', P('vendors.view'), C.vendor);
+    r.patch('/billing/vendors/:id', P('vendors.edit'), validate({ body: V.vendor.update }), C.updateVendor);
+    r.delete('/billing/vendors/:id', P('vendors.delete'), C.removeVendor);
+    r.get('/billing/ledger/vendor/:id', P('vendors.view'), validate({ query: V.range }), C.vendorLedger);
+
+    // Purchases and payments to vendors
+    r.get('/billing/purchases', P('purchases.view'), validate({ query: V.listQuery }), C.purchases);
+    r.post('/billing/purchases', P('purchases.create'), validate({ body: V.purchase.create }), C.createPurchase);
+    r.get('/billing/purchases/:id', P('purchases.view'), C.purchase);
+    r.get('/billing/purchases/:id/pdf', P('purchases.view'), validate({ query: V.pdfQuery }), C.purchasePdf);
+    r.patch('/billing/purchases/:id', P('purchases.edit'), validate({ body: V.purchase.update }), C.updatePurchase);
+    r.post('/billing/purchases/:id/cancel', P('purchases.edit'), C.cancelPurchase);
+    r.delete('/billing/purchases/:id', P('purchases.delete'), C.removePurchase);
+    r.post('/billing/purchases/:id/payments', P('purchases.edit'), validate({ body: V.purchase.pay }), C.payPurchase);
+    r.get('/billing/vendor-payments', P('purchases.view'), validate({ query: V.listQuery }), C.vendorPayments);
+    r.post('/billing/vendor-payments', P('purchases.edit'), validate({ body: V.vendorPay }), C.payVendor);
+    r.delete('/billing/vendor-payments/:id', P('purchases.edit'), C.removeVendorPayment);
+
+    // Expenses
+    r.get('/billing/expenses', P('expenses.view'), validate({ query: V.listQuery }), C.expenses);
+    r.post('/billing/expenses', P('expenses.create'), validate({ body: V.expense.create }), C.createExpense);
+    r.patch('/billing/expenses/:id', P('expenses.edit'), validate({ body: V.expense.update }), C.updateExpense);
+    r.delete('/billing/expenses/:id', P('expenses.delete'), C.removeExpense);
+    r.get('/billing/expense-categories', P('expenses.view'), C.categories);
+    r.put('/billing/expense-categories', P('expenses.edit'), validate({ body: V.categories }), C.setCategories);
+
+    // Cash & bank accounts
+    r.get('/billing/accounts', P('accounts.view'), C.accounts);
+    r.get('/billing/accounts/pick', anyOf('accounts.view', 'payments.create', 'purchases.edit', 'expenses.create', 'expenses.edit'), C.pickAccounts);
+    r.post('/billing/accounts', P('accounts.manage'), validate({ body: V.account.create }), C.createAccount);
+    r.patch('/billing/accounts/:id', P('accounts.manage'), validate({ body: V.account.update }), C.updateAccount);
+    r.delete('/billing/accounts/:id', P('accounts.manage'), C.removeAccount);
+    r.get('/billing/accounts/:id/statement', P('accounts.view'), validate({ query: V.range }), C.statement);
+    r.post('/billing/account-entries', P('accounts.manage'), validate({ body: V.account.entry }), C.addEntry);
+    r.delete('/billing/account-entries/:id', P('accounts.manage'), C.removeEntry);
+
+    // Inventory
+    r.get('/billing/inventory', P('inventory.view'), validate({ query: V.inventory.list }), C.inventory);
+    r.get('/billing/inventory/:id/log', P('inventory.view'), C.stockLog);
+    r.post('/billing/inventory/adjust', P('inventory.adjust'), validate({ body: V.inventory.adjust }), C.adjust);
+    r.post('/billing/inventory/bulk', P('inventory.adjust'), validate({ body: V.inventory.bulk }), C.bulk);
+
+    // Reports
+    r.get('/billing/reports', P('reports.view'), C.reportList);
+    r.get('/billing/reports/:key', P('reports.view'), validate({ query: V.reportQuery }), C.report);
+
+    // CSV import / export
+    r.get('/billing/products/export', P('products.view', 'billing.export'), C.exportKind('products'));
+    r.get('/billing/import/:kind/template', importPerm, C.importTemplate);
+    r.post('/billing/import/:kind/preview', importPerm, validate({ body: V.csvBody }), C.importPreview);
+    r.post('/billing/import/:kind/commit', importPerm, validate({ body: V.csvBody }), C.importCommit);
+  },
+  seed,
+};

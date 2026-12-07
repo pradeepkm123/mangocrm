@@ -1,0 +1,82 @@
+import { BillingDoc, Payment } from '../../models/index.js';
+import { BillingProfile, Purchase, Vendor, VendorPayment } from './model.js';
+
+/**
+ * Customer and vendor balances, computed from the documents (never stored twice).
+ *
+ * Customer (receivable) = opening balance + issued invoices − issued credit notes − payments
+ *   received against invoices or on account. Payments for service tickets that have no invoice
+ *   belong to the service desk and are not part of the billing ledger.
+ * Vendor (payable) = opening balance + purchase bills − payments made.
+ */
+export const LEDGER_PAYMENT = { $or: [{ docId: { $ne: null } }, { serviceId: null }] };
+const ACTIVE_SALES = { type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] } };
+
+export async function customerBalances(ctx, customerIds = null, { before } = {}) {
+  const t = { tenantId: ctx.tenantId, deletedAt: null };
+  const ids = customerIds ? { customerId: { $in: customerIds } } : {};
+  const [docs, pays, profiles] = await Promise.all([
+    BillingDoc.aggregate([
+      { $match: { ...t, ...ids, ...ACTIVE_SALES, ...(before ? { date: { $lt: before } } : {}) } },
+      { $group: { _id: { c: '$customerId', t: '$type' }, total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } },
+    ]),
+    Payment.aggregate([
+      { $match: { ...t, ...ids, ...LEDGER_PAYMENT, ...(before ? { receivedAt: { $lt: before } } : {}) } },
+      { $group: { _id: '$customerId', total: { $sum: '$amount' } } },
+    ]),
+    BillingProfile.find({ tenantId: ctx.tenantId, ...ids }).select('customerId openingBalance creditLimit creditDays'),
+  ]);
+  const out = new Map();
+  const row = (id) => {
+    const k = String(id);
+    if (!out.has(k)) out.set(k, { opening: 0, billed: 0, invoices: 0, credited: 0, received: 0, balance: 0, creditLimit: 0, creditDays: 0 });
+    return out.get(k);
+  };
+  for (const p of profiles) Object.assign(row(p.customerId), { opening: p.openingBalance || 0, creditLimit: p.creditLimit || 0, creditDays: p.creditDays || 0 });
+  for (const d of docs) {
+    const r = row(d._id.c);
+    if (d._id.t === 'invoice') { r.billed += d.total; r.invoices += d.n; } else r.credited += d.total;
+  }
+  for (const p of pays) row(p._id).received += p.total;
+  for (const r of out.values()) r.balance = r.opening + r.billed - r.credited - r.received;
+  return out;
+}
+
+export async function customerBalance(ctx, customerId) {
+  const m = await customerBalances(ctx, [customerId]);
+  return m.get(String(customerId)) || { opening: 0, billed: 0, invoices: 0, credited: 0, received: 0, balance: 0, creditLimit: 0, creditDays: 0 };
+}
+
+/** Open invoices whose due date (plus grace days) has passed. */
+export async function overdueInvoices(ctx, customerId, { graceDays = 0 } = {}) {
+  const cutoff = new Date(Date.now() - graceDays * 864e5);
+  return BillingDoc.find({ tenantId: ctx.tenantId, customerId, type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: cutoff } })
+    .select('number date dueDate totals amountPaid amountCredited').sort({ dueDate: 1 }).limit(50);
+}
+
+export async function vendorBalances(ctx, vendorIds = null, { before } = {}) {
+  const t = { tenantId: ctx.tenantId, deletedAt: null };
+  const ids = vendorIds ? { vendorId: { $in: vendorIds } } : {};
+  const [bills, pays, vendors] = await Promise.all([
+    Purchase.aggregate([
+      { $match: { ...t, ...ids, status: { $ne: 'Cancelled' }, ...(before ? { date: { $lt: before } } : {}) } },
+      { $group: { _id: '$vendorId', total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } },
+    ]),
+    VendorPayment.aggregate([
+      { $match: { ...t, ...ids, ...(before ? { paidAt: { $lt: before } } : {}) } },
+      { $group: { _id: '$vendorId', total: { $sum: '$amount' } } },
+    ]),
+    Vendor.find({ tenantId: ctx.tenantId, ...(vendorIds ? { _id: { $in: vendorIds } } : {}) }).select('openingBalance'),
+  ]);
+  const out = new Map();
+  const row = (id) => {
+    const k = String(id);
+    if (!out.has(k)) out.set(k, { opening: 0, purchased: 0, bills: 0, paid: 0, balance: 0 });
+    return out.get(k);
+  };
+  for (const v of vendors) row(v._id).opening = v.openingBalance || 0;
+  for (const b of bills) Object.assign(row(b._id), { purchased: b.total, bills: b.n });
+  for (const p of pays) row(p._id).paid = p.total;
+  for (const r of out.values()) r.balance = r.opening + r.purchased - r.paid;
+  return out;
+}

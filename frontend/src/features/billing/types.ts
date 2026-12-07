@@ -1,0 +1,297 @@
+import type { BillingDoc, FileRef, Id, LineItem, Payment, Product, Totals } from '@/lib/types'
+
+/** Billing & inventory API shapes (amounts are integer paise). */
+
+export type StockState = 'in' | 'low' | 'out'
+export type BProduct = Product & {
+  brand?: string
+  description?: string
+  purchasePrice?: number
+  trackStock?: boolean
+  stock: number
+  lowStockAt?: number
+  photoId?: Id | null
+  photo?: { id: Id; url: string } | null
+  stockState?: StockState | null
+  value?: number
+}
+
+export type StockMove = {
+  id: Id
+  qty: number
+  balance: number
+  kind: string
+  unitCost?: number
+  note?: string
+  ref?: { kind: string; id: Id; label?: string }
+  by?: { id: Id; name: string } | null
+  at: string
+}
+
+export type Delivery = {
+  vehicle?: string
+  driver?: string
+  driverPhone?: string
+  deliveredTo?: string
+  deliveredAt?: string
+  note?: string
+  photoIds?: Id[]
+  signatureId?: Id | null
+  photos?: FileRef[]
+  signature?: FileRef | null
+}
+
+type AccountRef = { id: Id; name: string; kind: 'cash' | 'bank' } | null
+export type BPayment = Payment & { accountId?: AccountRef | Id }
+
+export type BDoc = Omit<BillingDoc, 'payments'> & {
+  amountCredited?: number
+  againstDocId?: Id | null
+  stockMode?: 'auto' | 'none'
+  delivery?: Delivery | null
+  creditApprovalId?: Id | null
+  serviceId?: Id | null
+  payments?: BPayment[]
+  creditNotes?: { id: Id; number: string; date: string; status: string; totals: { grandTotal: number } }[]
+  againstDoc?: { id: Id; number: string; type: string } | null
+  sourceDoc?: { id: Id; number: string; type: string } | null
+}
+
+export type Vendor = {
+  id: Id
+  name: string
+  company?: string
+  contactPerson?: string
+  phone?: string
+  email?: string
+  gstin?: string
+  address?: string
+  city?: string
+  state?: string
+  openingBalance?: number
+  notes?: string
+  active: boolean
+  purchased?: number
+  paid?: number
+  balance?: number
+  bills?: number
+}
+
+export type Purchase = {
+  id: Id
+  number: string
+  billNo?: string
+  date: string
+  dueDate?: string | null
+  vendorId: Id
+  vendorSnapshot: { name: string; company?: string; gstin?: string; address?: string; state?: string; phone?: string }
+  interState: boolean
+  items: (LineItem & { productId?: Id | null })[]
+  extraDiscount: number
+  totals: Totals
+  amountPaid: number
+  balance: number
+  status: 'Unpaid' | 'Partially Paid' | 'Paid' | 'Cancelled'
+  notes?: string
+  attachmentIds?: Id[]
+  attachments?: FileRef[]
+  payments?: VendorPayment[]
+}
+
+export type VendorPayment = {
+  id: Id
+  vendorId: Id | { id: Id; name: string }
+  purchaseId?: Id | { id: Id; number: string; billNo?: string } | null
+  amount: number
+  mode: string
+  reference?: string
+  paidAt: string
+  accountId?: AccountRef | Id
+  note?: string
+}
+
+export type Expense = {
+  id: Id
+  date: string
+  category: string
+  payee?: string
+  description?: string
+  amount: number
+  gstRate: number
+  interState: boolean
+  cgst: number
+  sgst: number
+  igst: number
+  total: number
+  supplierGstin?: string
+  vendorId?: { id: Id; name: string } | Id | null
+  mode: string
+  accountId?: AccountRef | Id
+  reference?: string
+  receiptIds?: Id[]
+  receipts?: FileRef[]
+}
+
+export type Account = {
+  id: Id
+  name: string
+  kind: 'cash' | 'bank'
+  bankName?: string
+  accountNo?: string
+  ifsc?: string
+  openingBalance: number
+  isDefault: boolean
+  active: boolean
+  in?: number
+  out?: number
+  balance?: number
+}
+export type AccountsList = { accounts: Account[]; total: number; cash: number; bank: number; unassigned: { amount: number; n: number } }
+export type StatementRow = { id: Id; source: string; date: string; kind: string; party?: string; ref: string; refId: Id | null; note: string; in: number; out: number; balance: number }
+export type Statement = { account: Account; from: string; to: string; opening: number; rows: StatementRow[]; closing: number; totals: { in: number; out: number } }
+
+export type LedgerRow = { date: string; kind: string; ref: string; refId: Id | null; note: string; debit: number; credit: number; balance: number }
+export type Ledger = {
+  party: { id: Id; name: string; company?: string; phone?: string; gstin?: string; address?: string; state?: string; kind: 'customer' | 'vendor' }
+  from: string | null
+  to: string
+  opening: number
+  rows: LedgerRow[]
+  closing: number
+  totals: { debit: number; credit: number }
+}
+
+export type BillingCustomer = {
+  id: Id
+  name: string
+  company?: string
+  phone?: string
+  email?: string
+  gstin?: string
+  city?: string
+  state?: string
+  opening: number
+  billed: number
+  invoices: number
+  credited: number
+  received: number
+  balance: number
+  creditLimit: number
+  creditDays: number
+}
+export type CreditProfile = { customerId: Id; openingBalance: number; creditLimit: number; creditDays: number }
+
+export type CreditCheck = {
+  customerId: Id
+  customerName: string
+  amount: number
+  outstanding: number
+  creditLimit: number
+  creditDays: number
+  available: number | null
+  overdue: { n: number; amount: number; bills: { id: Id; number: string; dueDate: string; balance: number }[] }
+  overLimit: boolean
+  overdueBlock: boolean
+  blocked: boolean
+  pending: { id: Id; requestedByName?: string; createdAt: string } | null
+  approved: { id: Id; decidedByName?: string; expiresAt: string } | null
+}
+export type CreditApproval = {
+  id: Id
+  customerId: Id
+  customerName: string
+  amount: number
+  outstanding: number
+  creditLimit: number
+  overdue: number
+  note?: string
+  status: 'pending' | 'approved' | 'rejected' | 'used'
+  requestedByName?: string
+  decidedByName?: string
+  decidedAt?: string
+  decideNote?: string
+  expiresAt?: string
+  createdAt: string
+}
+
+export type BankDetails = { label?: string; holder?: string; bankName?: string; accountNo?: string; ifsc?: string; branch?: string }
+export type Template = 'classic' | 'modern' | 'thermal'
+export type BillingSettings = {
+  banks: BankDetails[]
+  upiId: string
+  upiName: string
+  terms: Partial<Record<'invoice' | 'quotation' | 'proforma' | 'challan' | 'credit_note' | 'purchase', string>>
+  logoId: Id | null
+  signatureId: Id | null
+  signName: string
+  template: Template
+  color: string
+  allowNegativeStock: boolean
+  credit: { enforceLimit: boolean; blockOverdue: boolean; defaultDays: number; graceDays: number }
+  expenseCategories: string[]
+  logo: FileRef | null
+  signature: FileRef | null
+}
+
+export type PrintData = {
+  template: Template
+  color: string
+  banks: BankDetails[]
+  upiId: string
+  signName: string
+  logo: FileRef | null
+  signature: FileRef | null
+  upi: { link: string; qr: string; amount: number } | null
+}
+
+export type ReportColumn = { key: string; label: string; type: 'text' | 'money' | 'num' | 'pct' | 'date' }
+export type ReportRow = Record<string, unknown> & { id?: string; link?: string; bold?: boolean; indent?: boolean; muted?: boolean }
+export type Report = { key: string; title: string; from: string; to: string; columns: ReportColumn[]; rows: ReportRow[]; totals: Record<string, unknown> | null; notes?: string; summary?: Record<string, number> }
+
+export type Overview = {
+  today: string
+  sales?: {
+    month: number
+    invoices: number
+    received: number
+    modes: { mode: string; amount: number; n: number }[]
+    receivable: number
+    overdue: number
+    aging: { bucket: string; amount: number; n: number }[]
+    topDues: { id: Id; name: string; phone?: string; balance: number }[]
+  }
+  trend?: { month: string; sales?: number; received?: number; purchases?: number; expenses?: number }[]
+  payables?: { total: number; overdue: number; overdueBills: number; purchasedThisMonth: number; bills: number }
+  expenses?: { month: number; n: number }
+  accounts?: { total: number; cash: number; bank: number; list: { id: Id; name: string; kind: string; balance: number }[] }
+  stock?: { out: number; low: number; items: { id: Id; name: string; stock: number; unit?: string; lowStockAt?: number }[] }
+  pendingApprovals?: number
+}
+
+export type Insights = {
+  from: string
+  to: string
+  previous: { from: string; to: string; sales: number; received: number; purchases: number; expenses: number; invoices: number }
+  totals: { sales: number; invoices: number; received: number; purchases: number; expenses: number }
+  change: { sales: number | null; received: number | null; purchases: number | null; expenses: number | null }
+  collectionEfficiency: number | null
+  dso: number | null
+  avgInvoice: number
+  receivable: number
+  series: { month: string; sales?: number; received?: number; purchases?: number; expenses?: number }[]
+  topProducts: { name: string; amount: number; units: number; orders: number }[]
+  topCustomers: { id: Id; name: string; amount: number; invoices: number }[]
+  show: { purchases: boolean; expenses: boolean }
+}
+
+export type CsvKind = 'products' | 'customers' | 'vendors'
+export type CsvPreview = {
+  kind: CsvKind
+  total: number
+  valid: number
+  invalid: number
+  duplicates: number
+  columns: string[]
+  rows: { row: number; data: Record<string, unknown>; errors: string[]; duplicate: boolean }[]
+}
+export type CsvCommit = { created: number; skipped: number; invalid: number; errors: { row: number; message: string }[] }
