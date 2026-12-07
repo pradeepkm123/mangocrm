@@ -1,0 +1,146 @@
+import { z } from 'zod';
+import { fields } from '../../validators/index.js';
+
+const { id, ymd, str, optStr, rupees } = fields;
+const hm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM (24-hour)');
+const optHm = hm.optional().or(z.literal('').transform(() => undefined));
+const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
+const positive = rupees.refine((v) => v > 0, 'Enter an amount greater than zero');
+const bool = z.boolean();
+
+// ---------- Attendance ----------
+export const punch = z.object({
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+  accuracy: z.number().min(0).max(100000).optional(),
+  selfieId: id.optional(),
+}).refine((v) => (v.lat === undefined) === (v.lng === undefined), { message: 'Send both latitude and longitude', path: ['lat'] });
+
+export const settings = z.object({
+  offices: z.array(z.object({
+    id: optStr(24),
+    name: str(80).min(2, 'Name the office'),
+    lat: z.number().min(-90).max(90),
+    lng: z.number().min(-180).max(180),
+    radius: z.coerce.number().int().min(20).max(5000),
+  })).max(20).optional(),
+  geofence: z.enum(['flag', 'block']).optional(),
+  selfie: z.enum(['off', 'optional', 'required']).optional(),
+  shiftStart: hm.optional(),
+  shiftEnd: hm.optional(),
+  graceMinutes: z.coerce.number().int().min(0).max(240).optional(),
+  halfDayHours: z.coerce.number().min(0).max(12).optional(),
+  weeklyOff: z.array(z.number().int().min(0).max(6)).max(6).optional(),
+  leaveTypes: z.array(z.object({ name: str(60).min(2), paid: bool })).min(1, 'Keep at least one leave type').max(20).optional(),
+});
+
+export const correction = z.object({
+  userId: id,
+  date: ymd,
+  checkIn: hm.optional().or(z.literal('')),
+  checkOut: hm.optional().or(z.literal('')),
+  status: z.enum(['auto', 'present', 'half', 'absent', 'leave', 'holiday', 'weekoff']).optional(),
+  reason: str(300).min(3, 'Give a reason for the correction'),
+}).refine((v) => v.checkIn !== undefined || v.checkOut !== undefined || v.status !== undefined, { message: 'Change a time or the day status', path: ['status'] });
+
+export const monthQuery = z.object({ month: month.optional(), userId: id.optional() });
+export const dateQuery = z.object({ date: ymd.optional() });
+
+// ---------- Leave & permission ----------
+export const apply = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('leave'),
+    leaveType: str(60).min(1, 'Choose a leave type'),
+    from: ymd,
+    to: ymd.optional(),
+    half: z.enum(['first', 'second']).optional(),
+    reason: str(500).min(3, 'Write the reason'),
+  }),
+  z.object({
+    kind: z.literal('permission'),
+    date: ymd,
+    fromTime: hm,
+    toTime: hm,
+    reason: str(500).min(3, 'Write the reason'),
+  }),
+]);
+export const decide = z.object({ status: z.enum(['approved', 'rejected']), note: optStr(300) });
+export const cancel = z.object({ reason: optStr(300) });
+export const cancelDecide = z.object({ approve: bool, note: optStr(300) });
+export const leaveList = z.object({
+  scope: z.enum(['mine', 'team']).optional(),
+  status: z.enum(['pending', 'approved', 'rejected', 'cancelled', 'waiting']).optional(),
+  month: month.optional(),
+  userId: id.optional(),
+});
+
+export const companyLeave = z.object({
+  kind: z.enum(['leave', 'permission']),
+  from: ymd,
+  to: ymd.optional().or(z.literal('').transform(() => undefined)),
+  fromTime: optHm,
+  toTime: optHm,
+  reason: str(300).min(3, 'Write the reason, e.g. Deepavali'),
+  everyone: bool,
+  userIds: z.array(id).max(1000).optional(),
+});
+export const companyCancel = z.object({ userIds: z.array(id).max(1000).optional() });
+export const yearQuery = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
+
+// ---------- Payroll ----------
+const ifsc = z.string().trim().toUpperCase().regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'Enter a valid 11-character IFSC');
+export const employee = z.object({
+  employeeCode: optStr(30),
+  dob: ymd.optional().or(z.literal('')),
+  joinDate: ymd.optional().or(z.literal('')),
+  salary: z.object({
+    basic: rupees, hra: rupees, allowances: rupees,
+    pfEnabled: bool, pfCapped: bool, esiEnabled: bool, ptEnabled: bool,
+    tds: rupees,
+  }).optional(),
+  bank: z.object({
+    accountName: optStr(120),
+    bankName: optStr(120),
+    // Write-only: omit to keep the stored number, send '' to remove it.
+    accountNumber: z.string().trim().regex(/^\d{6,20}$/, 'Account number must be 6–20 digits').optional().or(z.literal('')),
+    ifsc: ifsc.optional().or(z.literal('').transform(() => undefined)),
+    branch: optStr(120),
+    upi: z.string().trim().regex(/^[\w.-]{2,64}@[A-Za-z]{2,32}$/, 'Enter a UPI ID like name@bank').optional().or(z.literal('').transform(() => undefined)),
+  }).optional(),
+});
+
+export const paySettings = z.object({
+  pfRate: z.coerce.number().min(0).max(100).optional(),
+  pfWageCap: rupees.optional(),
+  esiRate: z.coerce.number().min(0).max(10).optional(),
+  esiLimit: rupees.optional(),
+  ptSlabs: z.array(z.object({ upTo: rupees.nullable(), amount: rupees })).min(1).max(15).optional(),
+});
+
+export const runBody = z.object({ month });
+export const adjustment = z.object({
+  userId: id,
+  month,
+  kind: z.enum(['bonus', 'deduction', 'reimbursement']),
+  amount: positive,
+  reason: str(300).min(3, 'Write the reason'),
+});
+export const adjustmentList = z.object({ month: month.optional() });
+export const myQuery = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
+
+// ---------- Advances ----------
+export const advance = z.object({
+  userId: id,
+  amount: positive,
+  givenOn: ymd,
+  perMonth: positive,
+  startMonth: month,
+  note: optStr(300),
+}).refine((v) => v.perMonth <= v.amount, { message: 'Monthly recovery cannot be more than the advance', path: ['perMonth'] });
+export const advanceUpdate = z.object({
+  perMonth: positive.optional(),
+  startMonth: month.optional(),
+  status: z.enum(['active', 'paused', 'cancelled']).optional(),
+  note: optStr(300),
+});
+export const advanceList = z.object({ userId: id.optional(), status: z.enum(['active', 'paused', 'cancelled', 'open']).optional() });
