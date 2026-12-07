@@ -1,7 +1,7 @@
 import { Lead, Service, BillingDoc, Payment, Task, AuditLog } from '../models/index.js';
 import { OPEN_LEAD_STAGES, OPEN_SERVICE_STATUSES, LEAD_STAGES } from '../config/permissions.js';
 import { can, scopeFilter } from '../middleware/auth.js';
-import { resolveRange } from './helpers.js';
+import { lastMonths, resolveRange } from './helpers.js';
 import { performance } from './team.service.js';
 
 /**
@@ -62,6 +62,7 @@ export async function overview(ctx, q) {
   if (can(ctx, 'billing.view') || can(ctx, 'payments.view')) {
     const m = { tenantId: t, deletedAt: null };
     const dayStart = resolveRange({ range: 'today' });
+    const months = lastMonths(12);
     jobs.push(Promise.all([
       Payment.aggregate([{ $match: { ...m, receivedAt: { $gte: r.from, $lt: r.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
       Payment.aggregate([{ $match: { ...m, receivedAt: { $gte: dayStart.from, $lt: dayStart.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
@@ -69,7 +70,7 @@ export async function overview(ctx, q) {
       BillingDoc.aggregate([{ $match: { ...m, type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } } }, { $group: { _id: null, due: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 }, overdue: { $sum: { $cond: [{ $lt: ['$dueDate', new Date()] }, { $subtract: ['$totals.grandTotal', '$amountPaid'] }, 0] } } } }]),
       // 12-month revenue trend (payments received), IST months
       Payment.aggregate([
-        { $match: { ...m, receivedAt: { $gte: new Date(Date.now() - 365 * 864e5) } } },
+        { $match: { ...m, receivedAt: { $gte: months.from } } },
         { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$receivedAt', timezone: 'Asia/Kolkata' } }, total: { $sum: '$amount' } } },
         { $sort: { _id: 1 } },
       ]),
@@ -77,7 +78,7 @@ export async function overview(ctx, q) {
       out.revenue = {
         collected: collected[0]?.total || 0, payments: collected[0]?.n || 0, collectedToday: today[0]?.total || 0, paymentsToday: today[0]?.n || 0,
         billed: billed[0]?.billed || 0, invoices: billed[0]?.n || 0, outstanding: due[0]?.due || 0, overdue: due[0]?.overdue || 0, unpaidInvoices: due[0]?.n || 0,
-        trend: trend.map((x) => ({ month: x._id, total: x.total })),
+        trend: months.keys.map((k) => ({ month: k, total: trend.find((x) => x._id === k)?.total || 0 })),
       };
     }));
   }

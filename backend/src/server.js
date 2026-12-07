@@ -10,7 +10,9 @@ import { logger } from './utils/logger.js';
 async function main() {
   await connectDb();
   await ensureSuperAdmin();
-  if (!env.MONGO_URI && !env.isProd && process.env.SEED_DEMO !== 'false') await seedDemo();
+  // Demo data: automatic for the throwaway in-memory dev DB; elsewhere only on explicit opt-in with a set password.
+  const optIn = process.env.SEED_DEMO === 'true' && !!process.env.DEMO_PASSWORD;
+  if ((!env.MONGO_URI && !env.isProd && process.env.SEED_DEMO !== 'false') || optIn) await seedDemo();
 
   const server = http.createServer(createApp());
   initSocket(server);

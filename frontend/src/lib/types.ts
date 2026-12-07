@@ -1,0 +1,225 @@
+export type Id = string
+export type Ref = { id: Id; name: string; phone?: string } | null
+
+export type Profile = {
+  user: { id: Id; name: string; email: string; phone?: string; title?: string; emailVerified: boolean; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string } }
+  tenant: { id: Id; name: string; slug: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
+  role: { id: Id; name: string; key: string; scope: 'all' | 'team' | 'own' }
+  permissions: string[]
+  platformRole: 'superadmin' | null
+}
+
+export type OrgSettings = {
+  gstin?: string
+  legalName?: string
+  address?: string
+  state?: string
+  phone?: string
+  email?: string
+  invoiceTerms?: string
+  leadSources?: string[]
+  issueTypes?: string[]
+  leadAutoAssign?: 'off' | 'round_robin'
+}
+
+export type Page<T> = { data: T[]; meta: { total: number; page: number; limit: number; pages: number } }
+
+export type Note = { id: Id; text: string; byName?: string; at: string }
+export type History = { from?: string | null; to: string; byName?: string; at: string; note?: string }
+
+export const LEAD_STAGES = ['New Enquiry', 'Contacted', 'Site Visit', 'Quotation', 'Negotiation', 'Closed Won', 'Closed Lost'] as const
+export type LeadStage = (typeof LEAD_STAGES)[number]
+export const STAGE_COLOR: Record<LeadStage, string> = {
+  'New Enquiry': '#4a6fd1',
+  Contacted: '#2fa38a',
+  'Site Visit': '#8a63d2',
+  Quotation: '#b07d0e',
+  Negotiation: '#e07b2e',
+  'Closed Won': '#2e9e6a',
+  'Closed Lost': '#d9363e',
+}
+
+export type Lead = {
+  id: Id
+  leadNo: number
+  title?: string
+  firstName: string
+  lastName?: string
+  name?: string
+  company?: string
+  email?: string
+  phone?: string
+  whatsapp?: string
+  location?: string
+  source?: string
+  industry?: string
+  interest?: string
+  value: number
+  priority: 'Hot' | 'Warm' | 'Cold'
+  stage: LeadStage
+  score: number
+  followUp?: string | null
+  lostReason?: string
+  assigneeId?: Ref
+  tags?: string[]
+  notes?: Note[]
+  history?: History[]
+  convertedAt?: string
+  customerId?: { id: Id; name: string } | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type Customer = {
+  id: Id
+  name: string
+  company?: string
+  email?: string
+  phone?: string
+  whatsapp?: string
+  gstin?: string
+  address?: string
+  city?: string
+  state?: string
+  tags?: string[]
+  notes?: Note[]
+  tickets?: number
+  due?: number
+  createdAt: string
+}
+
+export const SERVICE_STATUSES = ['New', 'Assigned', 'In Progress', 'Work Pending', 'Awaiting Payment', 'Resolved', 'Cancelled'] as const
+export type ServiceStatus = (typeof SERVICE_STATUSES)[number]
+export const SERVICE_COLOR: Record<ServiceStatus, string> = {
+  New: '#4a6fd1',
+  Assigned: '#8a63d2',
+  'In Progress': '#e07b2e',
+  'Work Pending': '#b07d0e',
+  'Awaiting Payment': '#d9363e',
+  Resolved: '#2e9e6a',
+  Cancelled: '#8b8a9b',
+}
+/** Valid next statuses, mirroring the server's workflow. */
+export const SERVICE_FLOW: Record<ServiceStatus, ServiceStatus[]> = {
+  New: ['Assigned', 'Cancelled'],
+  Assigned: ['In Progress', 'New', 'Cancelled'],
+  'In Progress': ['Work Pending', 'Awaiting Payment', 'Resolved', 'Cancelled'],
+  'Work Pending': ['In Progress', 'Cancelled'],
+  'Awaiting Payment': ['Resolved', 'In Progress'],
+  Resolved: ['In Progress'],
+  Cancelled: ['New'],
+}
+
+export type Service = {
+  id: Id
+  ticketNo: number
+  kind: 'Service' | 'Job'
+  customerId: { id: Id; name: string; company?: string; phone?: string; address?: string }
+  issueType?: string
+  description?: string
+  priority: 'Low' | 'Normal' | 'High' | 'Urgent'
+  status: ServiceStatus
+  technicianId?: Ref
+  helperId?: Ref
+  scheduledAt?: string
+  address?: string
+  charges: number
+  discount: number
+  paid: number
+  resolution?: string
+  cancelReason?: string
+  notes?: Note[]
+  history?: History[]
+  payments?: Payment[]
+  createdAt: string
+}
+
+export const DOC_TYPES = ['quotation', 'proforma', 'invoice', 'challan', 'credit_note'] as const
+export type DocType = (typeof DOC_TYPES)[number]
+export const DOC_LABEL: Record<DocType, string> = { quotation: 'Quotation', proforma: 'Proforma', invoice: 'Invoice', challan: 'Delivery challan', credit_note: 'Credit note' }
+
+export type LineItem = {
+  productId?: Id | null
+  name: string
+  hsn?: string
+  qty: number
+  unit?: string
+  unitPrice: number
+  discountPct?: number
+  gstRate: number
+  amount?: number
+  taxable?: number
+  cgst?: number
+  sgst?: number
+  igst?: number
+  total?: number
+}
+export type Totals = { subTotal: number; discount: number; taxable: number; cgst: number; sgst: number; igst: number; roundOff: number; grandTotal: number }
+export type BillingDoc = {
+  id: Id
+  type: DocType
+  number: string
+  date: string
+  dueDate?: string
+  validUntil?: string
+  customerId: Id
+  customerSnapshot: { name: string; company?: string; gstin?: string; address?: string; state?: string; phone?: string; email?: string }
+  status: string
+  interState: boolean
+  items: LineItem[]
+  extraDiscount: number
+  totals: Totals
+  amountPaid: number
+  balance: number
+  notes?: string
+  terms?: string
+  payments?: Payment[]
+  sourceDocId?: Id
+}
+
+export type Product = { id: Id; name: string; sku?: string; hsn?: string; category?: string; unit?: string; price: number; gstRate: number; active: boolean }
+
+export type Payment = {
+  id: Id
+  amount: number
+  mode: string
+  reference?: string
+  receivedAt: string
+  note?: string
+  customerId?: { id: Id; name: string; phone?: string } | Id
+  docId?: { id: Id; number: string } | Id | null
+  serviceId?: { id: Id; ticketNo: number } | Id | null
+  receivedBy?: { id: Id; name: string } | Id
+}
+
+export type Task = {
+  id: Id
+  title: string
+  description?: string
+  date: string
+  time?: string
+  priority: 'Low' | 'Normal' | 'High'
+  type: 'Task' | 'Call' | 'Meeting' | 'Follow-up'
+  assigneeId: Ref | Id
+  done: boolean
+  recurrence: 'none' | 'daily' | 'weekly' | 'monthly'
+  related?: { kind: 'lead' | 'customer' | 'service'; id: Id; label: string } | null
+}
+
+export type Member = {
+  id: Id
+  name: string
+  email: string
+  phone?: string
+  title?: string
+  status: 'invited' | 'active' | 'disabled'
+  roleId: { id: Id; name: string; key: string; scope: string }
+  managerId?: { id: Id; name: string } | null
+  lastLoginAt?: string
+}
+
+export type Role = { id: Id; key: string; name: string; system: boolean; scope: 'all' | 'team' | 'own'; permissions: string[]; users: number }
+
+export type Notification = { id: Id; type: string; title: string; body?: string; link?: string; readAt?: string | null; createdAt: string }
+export type AuditEntry = { id: Id; userName?: string; action: string; entity?: string; entityId?: Id; summary?: string; createdAt: string; changes?: unknown }
+export type SearchHit = { kind: string; id: Id; title: string; sub: string; link: string }

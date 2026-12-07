@@ -1,0 +1,23 @@
+# Development roadmap
+
+The phases follow the master specification. A phase is closed only when its automated tests pass and it has been checked in a real browser, and each closed phase gets a git checkpoint. See [DEVELOPMENT_STATUS.md](../DEVELOPMENT_STATUS.md) for the current state.
+
+| Phase | Scope | State |
+|---|---|---|
+| 1. Foundation | Repo layout, env config, Mongo connection, logging, error envelope, OpenAPI, security middleware | ✅ |
+| 2. Identity & tenancy | Org registration, JWT access + rotating refresh, email verification, reset, invites, lockout, sessions; tenant guard; roles & permissions with scopes; audit log; platform super admin | ✅ |
+| 3. Core CRM | Leads (list, board, import/export, duplicates, assignment, conversion), customers (360° view, merge), service desk, to-dos, dashboard with real aggregations, global search, notifications | ✅ |
+| 4. Billing | Products; GST quotations, proforma, invoices, challans, credit notes; approval & conversion; payments; printable documents | ✅ (server-side PDF moved to phase 7) |
+| — Frontend & delivery | Pages for phases 1–4, design system, dark mode, mobile nav; Docker, compose, CI, Render blueprint; Playwright e2e | ✅ |
+| 5. Sales depth | Deals as a separate entity with multiple pipelines and custom stages; companies ↔ multiple contacts; calendar week/month views; lead scoring rules | ⏳ next |
+| 6. Communications | Provider-agnostic email (SMTP / API), WhatsApp Cloud API, SMS, click-to-call logging; templates; bulk sends with per-recipient status; inbound webhooks; calls/messages dashboard charts. Each channel is disabled until its provider is configured and **never reports a fake success** | ⏳ |
+| 7. Accounts | Server-side PDF (Classic / Modern / Thermal), email invoice; purchases, expenses, vendors; inventory & stock with low-stock alerts; branches; GST sales/purchase summaries, HSN summary, sales & purchase registers, P&L | ⏳ |
+| 8. Automation & AI | Redis + BullMQ job queue (replacing the in-process scheduler); workflow rules (trigger → conditions → actions); AI assistant through Ollama or OpenAI in English, Tamil and Hindi, calling the same permission-checked services as the API, so it **can never see or change what the user can't** | ⏳ |
+| 9. Platform polish | 2FA (TOTP), custom fields & form builder on the existing `custom` maps, plan-based feature gating, PWA install & offline shell, i18n of the UI | ⏳ |
+| 10. Reference HR & field modules | Attendance (check-in/out, leave & permission requests, holidays), payroll (PF/ESI/PT/TDS), field visits, internal chat, projects, warranty & AMC, issues | ⏳ (behaviour designed from requirements; the reference screens were not observable) |
+
+## Architecture notes for upcoming phases
+
+- **Queue:** `REDIS_URL` is already in the env schema. The event bus (`jobs/events.js`) is where BullMQ producers will attach.
+- **Communication providers:** each channel will be an adapter with `isConfigured()` and `send()` returning `{ delivered, providerId?, error? }`. The UI will show "not configured" states rather than disabled-looking fake buttons.
+- **AI:** tools exposed to the model will be thin wrappers over the existing service functions with the caller's `ctx`, so tenant isolation and scope checks apply unchanged.

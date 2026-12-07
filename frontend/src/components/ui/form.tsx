@@ -1,0 +1,97 @@
+import { createContext, forwardRef, useContext, useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { cn } from '@/lib/utils'
+
+const base =
+  'w-full rounded-xl border border-line bg-surface px-3 text-[13.5px] text-fg placeholder:text-faint outline-none transition focus:border-accent focus:ring-4 focus:ring-[var(--ring)] disabled:opacity-60 aria-[invalid=true]:border-bad'
+
+/** Set by <Field> so the controls inside it are named by its label and described by its hint/error. */
+const FieldCtx = createContext<{ labelId?: string; descId?: string; invalid?: boolean } | null>(null)
+type A11y = Pick<InputHTMLAttributes<HTMLInputElement>, 'id' | 'aria-label' | 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'>
+function useFieldProps(p: A11y): A11y {
+  const f = useContext(FieldCtx)
+  if (!f) return {}
+  const named = p.id || p['aria-label'] || p['aria-labelledby']
+  return {
+    'aria-labelledby': named ? p['aria-labelledby'] : f.labelId,
+    'aria-describedby': p['aria-describedby'] ?? f.descId,
+    'aria-invalid': p['aria-invalid'] ?? (f.invalid || undefined),
+  }
+}
+
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(({ className, ...p }, ref) => (
+  <input ref={ref} className={cn(base, 'h-10', className)} {...p} {...useFieldProps(p)} />
+))
+Input.displayName = 'Input'
+
+export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(({ className, ...p }, ref) => (
+  <textarea ref={ref} className={cn(base, 'min-h-20 py-2 leading-relaxed', className)} {...p} {...useFieldProps(p)} />
+))
+Textarea.displayName = 'Textarea'
+
+export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(({ className, children, ...p }, ref) => (
+  <select ref={ref} className={cn(base, 'h-10 pr-8 cursor-pointer', className)} {...p} {...useFieldProps(p)}>
+    {children}
+  </select>
+))
+Select.displayName = 'Select'
+
+export function Label({ children, htmlFor, className, id }: { children: ReactNode; htmlFor?: string; className?: string; id?: string }) {
+  return (
+    <label id={id} htmlFor={htmlFor} className={cn('mb-1.5 block text-xs font-bold text-dim', className)}>
+      {children}
+    </label>
+  )
+}
+
+/** Label + control + error/hint. */
+export function Field({ label, error, hint, children, className, htmlFor }: { label?: ReactNode; error?: string; hint?: ReactNode; children: ReactNode; className?: string; htmlFor?: string }) {
+  const uid = useId()
+  const labelId = label && !htmlFor ? `${uid}-l` : undefined
+  const descId = error || hint ? `${uid}-d` : undefined
+  return (
+    <FieldCtx.Provider value={{ labelId, descId, invalid: !!error }}>
+      <div className={className}>
+        {label && <Label id={labelId} htmlFor={htmlFor}>{label}</Label>}
+        {children}
+        {error ? <p id={descId} role="alert" className="mt-1 text-xs font-semibold text-bad">{error}</p> : hint ? <p id={descId} className="mt-1 text-xs text-faint">{hint}</p> : null}
+      </div>
+    </FieldCtx.Provider>
+  )
+}
+
+/** Segmented control (reference uses these for priority and view switches). */
+export function Segmented<T extends string>({ value, onChange, options, className }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode }[]; className?: string }) {
+  return (
+    <div className={cn('inline-flex rounded-xl border border-line bg-s2 p-1', className)} role="radiogroup">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={cn('flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-dim transition', value === o.value && 'bg-surface text-fg shadow-panel')}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function Checkbox({ checked, onChange, label, className, indeterminate }: { checked: boolean; onChange: (v: boolean) => void; label?: ReactNode; className?: string; indeterminate?: boolean }) {
+  return (
+    <label className={cn('inline-flex cursor-pointer items-center gap-2 text-[13px]', className)} onClick={(e) => e.stopPropagation()}>
+      <input
+        type="checkbox"
+        className="h-4 w-4 cursor-pointer accent-[var(--accent)]"
+        checked={checked}
+        ref={(el) => {
+          if (el) el.indeterminate = !!indeterminate
+        }}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      {label}
+    </label>
+  )
+}

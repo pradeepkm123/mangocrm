@@ -5,9 +5,11 @@ import { ok } from '../utils/errors.js';
 const COOKIE = 'rt';
 const cookieOpts = () => ({
   httpOnly: true,
-  secure: env.isProd,
+  // Secure by default in production; COOKIE_SECURE=false only for plain-http local container runs.
+  secure: process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE === 'true' : env.isProd,
   // Cross-site deployments (frontend and API on different sites) need SameSite=None; Secure.
-  sameSite: process.env.COOKIE_SAMESITE || (env.isProd ? 'none' : 'lax'),
+  // Same-origin deployments (STATIC_DIR) use lax; a separately hosted SPA needs none (HTTPS only).
+  sameSite: process.env.COOKIE_SAMESITE || (env.isProd && !env.STATIC_DIR ? 'none' : 'lax'),
   path: '/api/v1/auth',
   maxAge: env.REFRESH_TOKEN_TTL_DAYS * 864e5,
 });

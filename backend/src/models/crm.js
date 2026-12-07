@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { applyCommon } from './plugins.js';
+import { applyCommon, toJsonPlugin } from './plugins.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES } from '../config/permissions.js';
 
 const { Schema, model } = mongoose;
@@ -11,6 +11,7 @@ const noteSchema = new Schema({
   byName: String,
   at: { type: Date, default: Date.now },
 });
+noteSchema.plugin(toJsonPlugin);
 
 const historySchema = new Schema({
   from: String,

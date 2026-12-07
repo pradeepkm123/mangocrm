@@ -1,0 +1,33 @@
+import { io, type Socket } from 'socket.io-client'
+import type { QueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import type { Notification } from './types'
+
+let socket: Socket | null = null
+
+const ENTITY_KEYS: Record<string, string[][]> = {
+  lead: [['leads'], ['lead'], ['dashboard'], ['tasks']],
+  customer: [['customers'], ['customer']],
+  service: [['services'], ['service'], ['dashboard'], ['customer']],
+  billing: [['billing'], ['doc'], ['payments'], ['dashboard'], ['customer'], ['service']],
+  task: [['tasks'], ['dashboard']],
+}
+
+/** Connects with the current access token; server rooms are derived from the verified token. */
+export function connectSocket(token: string, qc: QueryClient) {
+  socket?.disconnect()
+  socket = io(import.meta.env.VITE_API_URL || '', { path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] })
+  socket.on('notification', (n: Notification) => {
+    qc.invalidateQueries({ queryKey: ['notifications'] })
+    toast(n.title, { description: n.body })
+  })
+  socket.on('changed', ({ entity }: { entity: string }) => {
+    for (const key of ENTITY_KEYS[entity] || []) qc.invalidateQueries({ queryKey: key })
+  })
+  return socket
+}
+
+export function disconnectSocket() {
+  socket?.disconnect()
+  socket = null
+}

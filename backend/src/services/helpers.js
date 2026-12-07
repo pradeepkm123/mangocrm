@@ -63,6 +63,13 @@ export function resolveRange({ range = 'month', from, to } = {}, tz = 'Asia/Kolk
   return { from: atLocalMidnight(a), to: atLocalMidnight(b), fromYmd: a, toYmd: addDays(b, -1), today };
 }
 
+/** The last n calendar months (IST) as 'YYYY-MM' keys, oldest first, plus the instant the first one starts. */
+export function lastMonths(n = 12, tz = 'Asia/Kolkata') {
+  const [y, m] = localDate(tz).split('-').map(Number);
+  const keys = Array.from({ length: n }, (_, i) => new Date(Date.UTC(y, m - n + i, 1)).toISOString().slice(0, 7));
+  return { keys, from: resolveRange({ range: 'custom', from: `${keys[0]}-01`, to: `${keys[0]}-01` }, tz).from };
+}
+
 /** Minimal RFC 4180 CSV helpers. */
 export function toCsv(rows, columns) {
   const cell = (v) => {
@@ -76,7 +83,8 @@ export function toCsv(rows, columns) {
 export function parseCsv(text) {
   const rows = [];
   let row = [], field = '', q = false;
-  const s = String(text).replace(/^﻿/, '');
+  const raw = String(text);
+  const s = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw; // strip UTF-8 BOM (Excel exports)
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (q) {

@@ -1,0 +1,95 @@
+import { useAuth } from '@/store/auth'
+
+const BASE = (import.meta.env.VITE_API_URL || '') + '/api/v1'
+
+export class ApiError extends Error {
+  status: number
+  code: string
+  details?: { fieldErrors?: Record<string, string[] | string>; duplicates?: unknown[] } & Record<string, unknown>
+  constructor(status: number, code: string, message: string, details?: ApiError['details']) {
+    super(message)
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+  /** First error message per field, for react-hook-form. */
+  fieldErrors(): Record<string, string> {
+    const fe = this.details?.fieldErrors || {}
+    return Object.fromEntries(Object.entries(fe).map(([k, v]) => [k, Array.isArray(v) ? v[0] : String(v)]))
+  }
+}
+
+let refreshing: Promise<string | null> | null = null
+
+/** Single-flight refresh: concurrent 401s share one refresh request. */
+export function refreshSession(): Promise<string | null> {
+  refreshing ??= fetch(`${BASE}/auth/refresh`, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'crm' } })
+    .then(async (r) => {
+      if (!r.ok) return null
+      const body = await r.json()
+      useAuth.getState().setToken(body.data.accessToken)
+      return body.data.accessToken as string
+    })
+    .catch(() => null)
+    .finally(() => setTimeout(() => (refreshing = null), 0))
+  return refreshing
+}
+
+type Opts = { method?: string; body?: unknown; form?: FormData; raw?: boolean; signal?: AbortSignal }
+
+export async function api<T = unknown>(path: string, opts: Opts = {}, retry = true): Promise<T> {
+  const token = useAuth.getState().token
+  const headers: Record<string, string> = { 'X-Requested-With': 'crm' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+  let res: Response
+  try {
+    res = await fetch(BASE + path, {
+      method: opts.method || (opts.body !== undefined || opts.form ? 'POST' : 'GET'),
+      headers,
+      credentials: 'include',
+      body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
+      signal: opts.signal,
+    })
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e
+    throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check your connection and try again.')
+  }
+  if (res.status === 401 && retry && !path.startsWith('/auth/login')) {
+    const t = await refreshSession()
+    if (t) return api<T>(path, opts, false)
+    useAuth.getState().clear()
+  }
+  if (opts.raw) {
+    if (!res.ok) throw new ApiError(res.status, 'ERROR', 'Download failed')
+    return res as unknown as T
+  }
+  if (res.status === 204) return undefined as T
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const e = body.error || {}
+    throw new ApiError(res.status, e.code || 'ERROR', e.message || `Request failed (${res.status})`, e.details)
+  }
+  return body as T
+}
+
+/** Unwraps `{ data }`. */
+export const get = async <T,>(path: string, signal?: AbortSignal) => (await api<{ data: T }>(path, { signal })).data
+export const post = async <T,>(path: string, body?: unknown) => (await api<{ data: T }>(path, { method: 'POST', body: body ?? {} })).data
+export const patch = async <T,>(path: string, body: unknown) => (await api<{ data: T }>(path, { method: 'PATCH', body })).data
+export const put = async <T,>(path: string, body: unknown) => (await api<{ data: T }>(path, { method: 'PUT', body })).data
+export const del = (path: string) => api<void>(path, { method: 'DELETE' })
+
+export const qs = (o: Record<string, unknown>) => {
+  const p = new URLSearchParams()
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v))
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
+export async function download(path: string, filename: string) {
+  const res = await api<Response>(path, { raw: true })
+  const blob = await res.blob()
+  const { downloadBlob } = await import('./utils')
+  downloadBlob(blob, filename)
+}

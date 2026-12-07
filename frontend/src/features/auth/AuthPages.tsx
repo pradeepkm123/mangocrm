@@ -1,0 +1,252 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useForm } from 'react-hook-form'
+import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
+import { toast } from 'sonner'
+import { CheckCircle2 } from 'lucide-react'
+import { post } from '@/lib/api'
+import { APP_NAME } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Field, Input } from '@/components/ui/form'
+import { Logo } from '@/components/layout/AppShell'
+import { applyServerErrors } from '../shared'
+import { useSession } from './session'
+
+function AuthCard({ title, subtitle, children, footer }: { title: string; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
+  return (
+    <div className="grid min-h-full place-items-center px-4 py-10">
+      <div className="w-full max-w-[420px]">
+        <div className="mb-6 flex items-center justify-center gap-2.5">
+          <Logo size={40} />
+          <span className="text-xl font-extrabold tracking-tight">{APP_NAME}</span>
+        </div>
+        <div className="rounded-[24px] border border-line bg-surface p-7 shadow-panel">
+          <h1 className="text-[22px] font-extrabold tracking-tight">{title}</h1>
+          {subtitle && <p className="mt-1 text-[13.5px] text-dim">{subtitle}</p>}
+          <div className="mt-6">{children}</div>
+        </div>
+        {footer && <div className="mt-5 text-center text-[13px] text-dim">{footer}</div>}
+      </div>
+    </div>
+  )
+}
+
+const pw = z.string().min(8, 'At least 8 characters').regex(/[A-Za-z]/, 'Include a letter').regex(/[0-9]/, 'Include a number')
+
+export function LoginPage() {
+  const { start } = useSession()
+  const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const schema = z.object({ email: z.string().trim().email('Enter your email'), password: z.string().min(1, 'Enter your password') })
+  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema), defaultValues: { email: '', password: '' } })
+  const submit = handleSubmit(async (v) => {
+    try {
+      const r = await post<{ accessToken: string }>('/auth/login', v)
+      await start(r.accessToken)
+      navigate(params.get('next') || '/', { replace: true })
+    } catch (e) {
+      applyServerErrors(e, setError)
+    }
+  })
+  return (
+    <AuthCard
+      title="Sign in"
+      subtitle="Welcome back. Sign in to your workspace."
+      footer={
+        <>
+          New here?{' '}
+          <Link to="/register" className="font-bold text-accent">
+            Create an organization
+          </Link>
+        </>
+      }
+    >
+      <form className="space-y-4" onSubmit={submit} noValidate>
+        <Field label="Email" error={errors.email?.message} htmlFor="email">
+          <Input id="email" type="email" autoComplete="username" autoFocus {...register('email')} aria-invalid={!!errors.email} />
+        </Field>
+        <Field
+          label={
+            <span className="flex justify-between">
+              Password
+              <Link to="/forgot-password" className="font-bold text-accent">
+                Forgot?
+              </Link>
+            </span>
+          }
+          error={errors.password?.message}
+          htmlFor="password"
+        >
+          <Input id="password" type="password" autoComplete="current-password" {...register('password')} aria-invalid={!!errors.password} />
+        </Field>
+        <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
+          Sign in
+        </Button>
+      </form>
+    </AuthCard>
+  )
+}
+
+export function RegisterPage() {
+  const { start } = useSession()
+  const navigate = useNavigate()
+  const schema = z.object({
+    organization: z.string().trim().min(2, 'Enter your business name').max(120),
+    name: z.string().trim().min(2, 'Enter your name').max(100),
+    email: z.string().trim().email('Enter a valid email'),
+    phone: z.string().trim().regex(/^(\+?[0-9\s-]{6,20})?$/, 'Enter a valid phone'),
+    password: pw,
+  })
+  const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema), defaultValues: { organization: '', name: '', email: '', phone: '', password: '' } })
+  const submit = handleSubmit(async (v) => {
+    try {
+      const r = await post<{ accessToken: string; emailDelivered: boolean; devVerifyLink?: string }>('/auth/register', { ...v, phone: v.phone || undefined })
+      await start(r.accessToken)
+      toast.success('Your organization is ready', { description: r.emailDelivered ? 'Check your inbox to verify your email.' : 'Email is not configured on this server, so no verification email was sent.' })
+      if (r.devVerifyLink) console.info('[dev] verify email:', r.devVerifyLink)
+      navigate('/dashboard', { replace: true })
+    } catch (e) {
+      applyServerErrors(e, setError)
+    }
+  })
+  return (
+    <AuthCard
+      title="Create your organization"
+      subtitle="You’ll be the Tenant Admin. Invite your team after signing up."
+      footer={
+        <>
+          Already have an account?{' '}
+          <Link to="/login" className="font-bold text-accent">
+            Sign in
+          </Link>
+        </>
+      }
+    >
+      <form className="space-y-4" onSubmit={submit} noValidate>
+        <Field label="Business name" error={errors.organization?.message}>
+          <Input autoFocus {...register('organization')} aria-invalid={!!errors.organization} />
+        </Field>
+        <Field label="Your name" error={errors.name?.message}>
+          <Input autoComplete="name" {...register('name')} aria-invalid={!!errors.name} />
+        </Field>
+        <Field label="Work email" error={errors.email?.message}>
+          <Input type="email" autoComplete="email" {...register('email')} aria-invalid={!!errors.email} />
+        </Field>
+        <Field label="Phone (optional)" error={errors.phone?.message}>
+          <Input inputMode="tel" {...register('phone')} />
+        </Field>
+        <Field label="Password" error={errors.password?.message} hint="At least 8 characters with a letter and a number">
+          <Input type="password" autoComplete="new-password" {...register('password')} aria-invalid={!!errors.password} />
+        </Field>
+        <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
+          Create organization
+        </Button>
+      </form>
+    </AuthCard>
+  )
+}
+
+export function ForgotPage() {
+  const [sent, setSent] = useState<string | null>(null)
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(z.object({ email: z.string().trim().email('Enter your email') })), defaultValues: { email: '' } })
+  const submit = handleSubmit(async (v) => {
+    try {
+      const r = await post<{ message: string; devResetLink?: string }>('/auth/forgot-password', v)
+      if (r.devResetLink) console.info('[dev] reset link:', r.devResetLink)
+      setSent(r.message)
+    } catch (e) {
+      applyServerErrors(e)
+    }
+  })
+  return (
+    <AuthCard title="Reset your password" subtitle="We’ll email you a link to choose a new password." footer={<Link to="/login" className="font-bold text-accent">Back to sign in</Link>}>
+      {sent ? (
+        <p className="flex gap-2 rounded-xl bg-ok-d p-3 text-[13.5px] font-semibold text-ok">
+          <CheckCircle2 className="h-5 w-5 shrink-0" /> {sent}
+        </p>
+      ) : (
+        <form className="space-y-4" onSubmit={submit} noValidate>
+          <Field label="Email" error={errors.email?.message}>
+            <Input type="email" autoFocus {...register('email')} />
+          </Field>
+          <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
+            Send reset link
+          </Button>
+        </form>
+      )}
+    </AuthCard>
+  )
+}
+
+function SetPasswordPage({ mode }: { mode: 'reset' | 'invite' }) {
+  const [params] = useSearchParams()
+  const token = params.get('token') || ''
+  const navigate = useNavigate()
+  const { start } = useSession()
+  const schema = z.object({ password: pw, confirm: z.string() }).refine((v) => v.password === v.confirm, { message: 'Passwords do not match', path: ['confirm'] })
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema), defaultValues: { password: '', confirm: '' } })
+  const submit = handleSubmit(async (v) => {
+    try {
+      if (mode === 'reset') {
+        await post('/auth/reset-password', { token, password: v.password })
+        toast.success('Password changed. Please sign in.')
+        navigate('/login', { replace: true })
+      } else {
+        const r = await post<{ accessToken: string }>('/auth/accept-invite', { token, password: v.password })
+        await start(r.accessToken)
+        navigate('/', { replace: true })
+      }
+    } catch (e) {
+      applyServerErrors(e)
+    }
+  })
+  return (
+    <AuthCard title={mode === 'reset' ? 'Choose a new password' : 'Join your team'} subtitle={mode === 'invite' ? 'Set a password to activate your account.' : undefined}>
+      {!token ? (
+        <p className="text-[13.5px] text-bad">This link is missing its token. Open the link from your email again.</p>
+      ) : (
+        <form className="space-y-4" onSubmit={submit} noValidate>
+          <Field label="New password" error={errors.password?.message} hint="At least 8 characters with a letter and a number">
+            <Input type="password" autoComplete="new-password" autoFocus {...register('password')} />
+          </Field>
+          <Field label="Confirm password" error={errors.confirm?.message}>
+            <Input type="password" autoComplete="new-password" {...register('confirm')} />
+          </Field>
+          <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
+            {mode === 'reset' ? 'Change password' : 'Activate account'}
+          </Button>
+        </form>
+      )}
+    </AuthCard>
+  )
+}
+export const ResetPage = () => <SetPasswordPage mode="reset" />
+export const AcceptInvitePage = () => <SetPasswordPage mode="invite" />
+
+export function VerifyEmailPage() {
+  const [params] = useSearchParams()
+  const [state, setState] = useState<'pending' | 'ok' | 'error'>('pending')
+  const [msg, setMsg] = useState('')
+  useEffect(() => {
+    const token = params.get('token')
+    if (!token) {
+      setState('error')
+      setMsg('This link is missing its token.')
+      return
+    }
+    post('/auth/verify-email', { token })
+      .then(() => setState('ok'))
+      .catch((e) => {
+        setState('error')
+        setMsg(e.message)
+      })
+  }, [params])
+  return (
+    <AuthCard title="Email verification" footer={<Link to="/" className="font-bold text-accent">Continue to the app</Link>}>
+      {state === 'pending' && <p className="text-dim">Verifying…</p>}
+      {state === 'ok' && <p className="font-semibold text-ok">Your email is verified. Thank you!</p>}
+      {state === 'error' && <p className="font-semibold text-bad">{msg}</p>}
+    </AuthCard>
+  )
+}

@@ -18,6 +18,8 @@ const schema = z.object({
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().default('CRM <no-reply@localhost>'),
   LOG_LEVEL: z.string().default('info'),
+  // Optional: folder with the built SPA (frontend/dist). When set, the API also serves the app on the same origin.
+  STATIC_DIR: z.string().optional(),
   SUPERADMIN_EMAIL: z.string().optional(),
   SUPERADMIN_PASSWORD: z.string().optional(),
 });

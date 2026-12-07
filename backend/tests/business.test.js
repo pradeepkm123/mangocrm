@@ -59,6 +59,16 @@ describe('lead lifecycle', () => {
     expect((await api.post(`/api/v1/leads/${l.id}/stage`).set(org.auth).send({ stage: 'Closed Lost', lostReason: 'Budget' })).status).toBe(200);
   });
 
+  it('serialises notes with an id', async () => {
+    const l = (await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Noted' })).body.data;
+    const r = await api.post(`/api/v1/leads/${l.id}/notes`).set(org.auth).send({ text: 'Called, will revert' });
+    expect(r.status).toBeLessThan(300);
+    const lead = (await api.get(`/api/v1/leads/${l.id}`).set(org.auth)).body.data;
+    expect(lead.notes.at(-1)).toMatchObject({ text: 'Called, will revert' });
+    expect(lead.notes.at(-1).id).toMatch(/^[a-f0-9]{24}$/);
+    expect(lead.notes.at(-1)._id).toBeUndefined();
+  });
+
   it('converts a lead to a customer exactly once', async () => {
     const l = (await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Convert', lastName: 'Me', phone: '9988776655', value: 5000 })).body.data;
     const c = await api.post(`/api/v1/leads/${l.id}/convert`).set(org.auth).send({ createService: true, issueType: 'Installation' });
@@ -170,6 +180,12 @@ describe('quotations, invoices and payments', () => {
     expect(dash.revenue.billed).toBe(1180000);
     expect(dash.revenue.collected).toBe(500000);
     expect(dash.revenue.outstanding).toBe(680000);
+    // Monthly series are continuous: 12 IST months, oldest first, current month last
+    expect(dash.revenue.trend).toHaveLength(12);
+    expect(dash.revenue.trend.at(-1).total).toBe(500000);
+    const rep = (await api.get('/api/v1/reports?range=year').set(org.auth)).body.data;
+    expect(rep.monthly.map((m) => m.month)).toEqual(dash.revenue.trend.map((t) => t.month));
+    expect(rep.monthly.at(-1).billed).toBe(1180000);
   });
 });
 

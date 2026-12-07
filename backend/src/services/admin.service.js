@@ -1,10 +1,10 @@
 import { Tenant, User, Lead, Service, BillingDoc, AuditLog } from '../models/index.js';
-import { PLANS } from '../config/permissions.js';
+import { OPEN_LEAD_STAGES, PLANS } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { parsePaging, pageMeta, escapeRegex } from '../utils/query.js';
 import { audit } from './audit.service.js';
-import { resolveRange } from './helpers.js';
+import { lastMonths, resolveRange } from './helpers.js';
 
 // ---------- Organization settings (tenant admin) ----------
 export async function getOrg(ctx) {
@@ -38,6 +38,7 @@ export async function reports(ctx, q) {
   const r = resolveRange(q);
   const t = ctx.tenantId;
   const m = { tenantId: t, deletedAt: null };
+  const months = lastMonths(12);
   const [funnel, sources, lostReasons, aging, monthly] = await Promise.all([
     Lead.aggregate([{ $match: { ...m, createdAt: { $gte: r.from, $lt: r.to } } }, { $group: { _id: '$stage', n: { $sum: 1 }, value: { $sum: '$value' } } }]),
     Lead.aggregate([{ $match: { ...m, createdAt: { $gte: r.from, $lt: r.to } } }, { $group: { _id: { $ifNull: ['$source', 'Unknown'] }, n: { $sum: 1 }, won: { $sum: { $cond: [{ $eq: ['$stage', 'Closed Won'] }, 1, 0] } }, value: { $sum: { $cond: [{ $eq: ['$stage', 'Closed Won'] }, '$value', 0] } } } }, { $sort: { n: -1 } }]),
@@ -48,7 +49,7 @@ export async function reports(ctx, q) {
       { $group: { _id: '$stage', avgDays: { $avg: '$days' }, maxDays: { $max: '$days' }, n: { $sum: 1 } } },
     ]),
     BillingDoc.aggregate([
-      { $match: { ...m, type: 'invoice', status: { $ne: 'Cancelled' }, date: { $gte: new Date(Date.now() - 366 * 864e5) } } },
+      { $match: { ...m, type: 'invoice', status: { $ne: 'Cancelled' }, date: { $gte: months.from } } },
       { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date', timezone: 'Asia/Kolkata' } }, billed: { $sum: '$totals.grandTotal' }, tax: { $sum: { $add: ['$totals.cgst', '$totals.sgst', '$totals.igst'] } }, paid: { $sum: '$amountPaid' } } },
       { $sort: { _id: 1 } },
     ]),
@@ -58,8 +59,8 @@ export async function reports(ctx, q) {
     funnel: funnel.map((f) => ({ stage: f._id, n: f.n, value: f.value })),
     sources: sources.map((s) => ({ source: s._id, n: s.n, won: s.won, value: s.value, conversion: s.n ? Math.round((s.won / s.n) * 100) : 0 })),
     lostReasons: lostReasons.map((l) => ({ reason: l._id, n: l.n })),
-    aging: aging.map((a) => ({ stage: a._id, avgDays: Math.round(a.avgDays || 0), maxDays: a.maxDays, n: a.n })),
-    monthly: monthly.map((x) => ({ month: x._id, billed: x.billed, tax: x.tax, paid: x.paid })),
+    aging: aging.sort((x, y) => OPEN_LEAD_STAGES.indexOf(x._id) - OPEN_LEAD_STAGES.indexOf(y._id)).map((a) => ({ stage: a._id, avgDays: Math.round(a.avgDays || 0), maxDays: a.maxDays, n: a.n })),
+    monthly: months.keys.map((k) => { const x = monthly.find((v) => v._id === k); return { month: k, billed: x?.billed || 0, tax: x?.tax || 0, paid: x?.paid || 0 }; }),
   };
 }
 

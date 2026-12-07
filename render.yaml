@@ -1,0 +1,37 @@
+# Render Blueprint: one Docker web service (API + SPA on one origin) using MongoDB Atlas.
+# Secrets marked sync:false are entered in the Render dashboard; nothing secret lives in this file.
+services:
+  - type: web
+    name: orbit-crm
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/v1/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI # Atlas connection string (replica set — required for transactions)
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY # 64 hex characters
+        sync: false
+      - key: APP_URL # e.g. https://orbit-crm.onrender.com
+        sync: false
+      - key: CORS_ORIGINS # same as APP_URL
+        sync: false
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: SMTP_URL
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: SUPERADMIN_EMAIL
+        sync: false
+      - key: SUPERADMIN_PASSWORD
+        sync: false
+      - key: REDIS_URL
+        sync: false

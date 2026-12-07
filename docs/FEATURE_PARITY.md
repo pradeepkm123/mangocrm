@@ -1,0 +1,77 @@
+# Feature parity matrix
+
+The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and the master specification with what is implemented in this repository.
+
+**Legend:**
+- ✅ **done:** implemented, and covered by an automated test or verified in the browser.
+- 🟡 **partial:** some of the feature works; the gap is stated.
+- ⏳ **planned:** not started; the phase is in [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md).
+- ⛔ **not verified in reference:** the reference screen was not observable.
+
+| Area | Reference / spec | Status | Notes |
+|---|---|---|---|
+| **Platform** | | | |
+| Organization sign-up, login, logout | ✓ | ✅ | Registration runs in a transaction; the org admin gets the Tenant Admin role |
+| Access + refresh tokens, rotation, reuse detection | spec | ✅ | Refresh token is an HttpOnly cookie scoped to `/api/v1/auth`. If a rotated token is reused, the whole session family is revoked |
+| Email verification, forgot/reset password, invitations | spec | ✅ | Real email only when `SMTP_URL` is set. Otherwise it reports `emailDelivered:false` and never pretends to send |
+| Account lockout, login history, active sessions, sign out everywhere | spec | ✅ | Locks after 5 failed attempts |
+| 2FA | spec | ⏳ | Phase 9 |
+| Multi-tenant isolation | spec | ✅ | `tenantId` comes from the session. A Mongoose guard rejects unscoped or foreign-tenant queries. Tests cover cross-tenant reads and writes |
+| Roles: Tenant Admin, Sales Manager, Team Leader, Sales Exec, Support Exec, Technician, Read-only, Custom | spec + ref | ✅ | Seven system roles plus custom roles. Record visibility: all / team / own |
+| Granular permissions, enforced by the backend | spec | ✅ | 13 modules × actions. UI gates mirror the API, but the API is the authority |
+| Platform super admin: Companies | ref `owner` | ✅ | Lists orgs with usage counts; suspend/reactivate; change plan. No access to tenant business data |
+| Plans and seat limits | ref plan gating | 🟡 | User seat limits are enforced. Feature gating per plan is not yet implemented |
+| Audit log | spec | ✅ | Create/update/delete/export/permission changes, filterable |
+| **Navigation & UX** | | | |
+| Sidebar in reference order, collapsible | ref | ✅ | |
+| Jump to… ⌘K global search | ref | ✅ | Leads, customers, tickets and documents, scoped by permission |
+| Notifications bell (real-time) | ref | ✅ | Socket.IO rooms per tenant and user |
+| + Quick create | ref | ✅ | Lead, customer, ticket, to-do, quotation |
+| Mobile bottom nav | ref | ✅ | |
+| Dark mode | spec | ✅ | Its own token set, not an automatic inversion |
+| PWA install | ref | ⏳ | Phase 9 |
+| **Dashboard** | | | |
+| Real aggregations, permission-gated sections | spec | ✅ | Every number comes from MongoDB aggregations. The e2e test checks the UI against the API |
+| Date presets: Today / Yesterday / Week / Month / Quarter / Year / Custom | spec + ref | ✅ | IST boundaries |
+| Collections trend, pipeline by stage, sources, tickets by type, technician workload, team performance, activity | ref charts | ✅ | |
+| Calls / messages per day, campaign result | ref | ⏳ | Depends on communications (Phase 6) |
+| **To-do list** | ref | ✅ | Date strip, day view, overdue, recurrence, assign to others, lead follow-ups due |
+| **Leads** | | | |
+| List with stat tabs, filters, column chooser, pagination | ref | ✅ | |
+| Kanban board with drag-and-drop | spec | ✅ | Optimistic move with rollback; asks for a lost reason |
+| Stage history, notes, follow-up date, priority, score, value | ref | ✅ | |
+| Duplicate detection (phone/email) | spec | ✅ | 409 with matches; "create anyway" option |
+| Assignment, round-robin auto-assign, bulk assign/stage/delete | spec | ✅ | |
+| CSV import (validation, duplicate skip) / export | spec | ✅ | Formula injection neutralised |
+| Convert to customer (once) | spec | ✅ | Transaction |
+| Call leads, campaigns | ref | ⏳ ⛔ | Phase 6 |
+| **Customers** | | | |
+| Directory, 360° view (tickets, billing, payments, leads, to-dos, notes, timeline) | spec + ref | ✅ | |
+| Merge duplicates | spec | ✅ | Transaction; moves every related record |
+| Separate Companies / Contacts entities | spec | 🟡 | A customer has a `company` field. A separate company entity with multiple contacts is Phase 5 |
+| **Service desk** | | | |
+| Tickets/jobs with status tabs, allowed-transition flow | ref | ✅ | New → Assigned → In Progress → Work Pending → Awaiting Payment → Resolved, or Cancelled with a reason |
+| Technician + helper assignment, workload | ref | ✅ | |
+| Charges, discount, payment against ticket | ref | ✅ | |
+| Technician "My Jobs" / own dashboard | ref | 🟡 | Technicians see only their own tickets (scope `own`). There is no separate technician dashboard yet |
+| Warranty & Service, Issues | ref | ⏳ ⛔ | |
+| **Billing** | | | |
+| Quotation, Proforma, Invoice, Challan, Credit note | ref | ✅ | Numbered per type and financial year, e.g. `INV/2026-27/0001` |
+| GST CGST+SGST vs IGST by state, HSN, per-line discount, round-off | spec + ref | ✅ | Totals computed on the server in paise |
+| Approve → convert quotation to invoice, partial payments, balance | ref | ✅ | |
+| Printable document / PDF | ref | 🟡 | Browser print stylesheet ("Print / PDF"). Server-side PDF and the Modern/Thermal templates are Phase 7 |
+| Products catalogue | ref | ✅ | |
+| Purchases, expenses, vendors, inventory/stock, branches | ref | ⏳ ⛔ | Phase 7 |
+| GST/HSN/sales registers, P&L | ref | ⏳ | Phase 7 |
+| **Payments** | ref | ✅ | Period filter, totals by mode, links to the document or ticket |
+| **Team** | ref | ✅ | Members, invite, reset password, roles & permissions editor, login activity |
+| **Staff report** | ref | 🟡 | Leads, wins, value, jobs resolved, to-dos done; funnel, sources, lost reasons, aging, monthly invoicing; CSV export. Calls, field visits and attendance columns wait for those modules |
+| **Settings** | ref | ✅ | Business and GST details, invoice terms, lead sources, issue types, auto-assign |
+| **Communications**: email, WhatsApp, SMS, calls, templates, bulk | spec + ref | ⏳ ⛔ | Phase 6. Integration-ready, and never reports success without a configured provider |
+| **Deals & multiple pipelines** | spec | ⏳ | Phase 5. Leads currently carry the single pipeline |
+| **Calendar views** (week/month) | spec | ⏳ | Phase 5. To-do day view exists |
+| **Workflow automation** (BullMQ) | spec | ⏳ | Phase 8. In-process reminder scheduler today |
+| **AI assistant** (EN/TA/HI, permission-bound) | spec | ⏳ | Phase 8 |
+| **Custom fields / builder** | spec | ⏳ | Phase 9. A `custom` map field exists on leads and customers |
+| **Attendance, payroll, holidays, field visits, chat, projects** | ref | ⏳ ⛔ | Phase 10 |
+| **Deployment**: Docker, compose, CI, Render, health checks, SPA refresh | spec | ✅ | See README |

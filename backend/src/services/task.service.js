@@ -45,7 +45,7 @@ export async function days(ctx, { from, to }) {
 }
 
 export async function create(ctx, input) {
-  let assigneeId = input.assigneeId || ctx.userId;
+  const assigneeId = input.assigneeId || ctx.userId;
   if (String(assigneeId) !== String(ctx.userId)) {
     if (!can(ctx, 'tasks.assign')) throw ApiError.forbidden('You can only create tasks for yourself');
     await assertTenantUser(ctx, assigneeId, 'Assignee');

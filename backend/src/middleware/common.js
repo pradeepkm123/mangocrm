@@ -39,7 +39,6 @@ export function sanitize(req, _res, next) {
 
 export function notFound(_req, _res, next) { next(ApiError.notFound('Route not found')); }
 
-// eslint-disable-next-line no-unused-vars
 export function errorHandler(err, req, res, _next) {
   if (err instanceof ZodError) {
     return res.status(422).json({ error: { code: 'VALIDATION_ERROR', message: 'Please check the highlighted fields', details: err.flatten() } });
@@ -59,6 +58,11 @@ export function errorHandler(err, req, res, _next) {
   }
   if (err instanceof ApiError) {
     return res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
+  }
+  // http-errors from Express/body-parser/serve-static (e.g. 404 missing asset, 413 payload too large)
+  const status = err?.status || err?.statusCode;
+  if (Number.isInteger(status) && status >= 400 && status < 500) {
+    return res.status(status).json({ error: { code: status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: status === 404 ? 'Not found' : err.expose ? err.message : 'Bad request' } });
   }
   logger.error({ err, path: req.path }, 'Unhandled error');
   return res.status(500).json({ error: { code: 'INTERNAL', message: 'Something went wrong. Please try again.' } });

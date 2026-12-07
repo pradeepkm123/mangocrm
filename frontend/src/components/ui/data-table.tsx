@@ -1,0 +1,151 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { ArrowDown, ArrowUp, Columns3 } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { Checkbox } from './form'
+import { Button } from './button'
+import { Menu, MenuTrigger, MenuContent, MenuCheck, MenuLabel } from './menu'
+import { Empty, SkeletonRows } from './misc'
+
+export type Column<T> = {
+  key: string
+  header: ReactNode
+  cell: (row: T) => ReactNode
+  className?: string
+  /** Server sort field; makes the header clickable. */
+  sort?: string
+  /** Hidden by default (user can enable via column menu). */
+  hidden?: boolean
+  /** Cannot be hidden. */
+  fixed?: boolean
+}
+
+type Props<T extends { id: string }> = {
+  id: string // used to persist column visibility
+  rows: T[] | undefined
+  columns: Column<T>[]
+  loading?: boolean
+  onRowClick?: (row: T) => void
+  selectable?: boolean
+  selected?: Set<string>
+  onSelectedChange?: (s: Set<string>) => void
+  sort?: string
+  onSort?: (s: string) => void
+  empty?: ReactNode
+  toolbar?: ReactNode
+}
+
+/**
+ * Reusable data table: sticky header, persisted column visibility, server-side sort,
+ * row selection for bulk actions, skeleton + empty states. Collapses to cards on mobile.
+ */
+export function DataTable<T extends { id: string }>({ id, rows, columns, loading, onRowClick, selectable, selected, onSelectedChange, sort, onSort, empty, toolbar }: Props<T>) {
+  const storageKey = `cols:${id}`
+  const [hidden, setHidden] = useState<Set<string>>(() => {
+    try {
+      const s = localStorage.getItem(storageKey)
+      if (s) return new Set(JSON.parse(s))
+    } catch {
+      /* ignore */
+    }
+    return new Set(columns.filter((c) => c.hidden).map((c) => c.key))
+  })
+  useEffect(() => {
+    localStorage.setItem(storageKey, JSON.stringify([...hidden]))
+  }, [hidden, storageKey])
+
+  const visible = useMemo(() => columns.filter((c) => !hidden.has(c.key)), [columns, hidden])
+  const allIds = rows?.map((r) => r.id) || []
+  const allOn = selectable && allIds.length > 0 && allIds.every((i) => selected?.has(i))
+  const someOn = selectable && allIds.some((i) => selected?.has(i))
+  const toggle = (rid: string, on: boolean) => {
+    const n = new Set(selected)
+    if (on) n.add(rid)
+    else n.delete(rid)
+    onSelectedChange?.(n)
+  }
+
+  return (
+    <div>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{toolbar}</div>
+        <Menu>
+          <MenuTrigger asChild>
+            <Button variant="secondary" size="sm" aria-label="Choose columns">
+              <Columns3 className="h-4 w-4" /> Columns
+            </Button>
+          </MenuTrigger>
+          <MenuContent>
+            <MenuLabel>Show columns</MenuLabel>
+            {columns
+              .filter((c) => !c.fixed)
+              .map((c) => (
+                <MenuCheck
+                  key={c.key}
+                  checked={!hidden.has(c.key)}
+                  onChange={(v) => {
+                    const n = new Set(hidden)
+                    if (v) n.delete(c.key)
+                    else n.add(c.key)
+                    setHidden(n)
+                  }}
+                >
+                  {c.header}
+                </MenuCheck>
+              ))}
+          </MenuContent>
+        </Menu>
+      </div>
+
+      {loading && !rows ? (
+        <SkeletonRows />
+      ) : !rows?.length ? (
+        empty || <Empty title="Nothing here yet" />
+      ) : (
+        <div className="max-h-[calc(100vh-260px)] overflow-auto rounded-2xl border border-line scrollbar-thin">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead className="sticky top-0 z-10 bg-s2">
+              <tr>
+                {selectable && (
+                  <th className="w-10 px-3 py-2.5">
+                    <Checkbox checked={!!allOn} indeterminate={!allOn && someOn} onChange={(v) => onSelectedChange?.(v ? new Set(allIds) : new Set())} />
+                  </th>
+                )}
+                {visible.map((c) => {
+                  const active = sort === c.sort || sort === `-${c.sort}`
+                  return (
+                    <th key={c.key} className={cn('whitespace-nowrap px-3 py-2.5 text-[11px] font-extrabold uppercase tracking-wider text-faint', c.className)}>
+                      {c.sort && onSort ? (
+                        <button className="inline-flex items-center gap-1 uppercase hover:text-fg" onClick={() => onSort(sort === `-${c.sort}` ? c.sort! : `-${c.sort}`)}>
+                          {c.header}
+                          {active && (sort!.startsWith('-') ? <ArrowDown className="h-3 w-3" /> : <ArrowUp className="h-3 w-3" />)}
+                        </button>
+                      ) : (
+                        c.header
+                      )}
+                    </th>
+                  )
+                })}
+              </tr>
+            </thead>
+            <tbody className="bg-surface">
+              {rows.map((r) => (
+                <tr key={r.id} onClick={() => onRowClick?.(r)} className={cn('border-t border-line transition-colors', onRowClick && 'cursor-pointer hover:bg-hover/60', selected?.has(r.id) && 'bg-tint')}>
+                  {selectable && (
+                    <td className="px-3 py-2.5">
+                      <Checkbox checked={!!selected?.has(r.id)} onChange={(v) => toggle(r.id, v)} />
+                    </td>
+                  )}
+                  {visible.map((c) => (
+                    <td key={c.key} className={cn('px-3 py-2.5 align-middle', c.className)}>
+                      {c.cell(r)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  )
+}
