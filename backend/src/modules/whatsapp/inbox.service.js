@@ -1,0 +1,294 @@
+import { Lead, User } from '../../models/index.js';
+import { ApiError } from '../../utils/errors.js';
+import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
+import { can, assertId } from '../../middleware/auth.js';
+import { findScoped, assertTenantUser } from '../../services/helpers.js';
+import { loadFiles, saveFile } from '../../services/files.service.js';
+import * as leads from '../../services/lead.service.js';
+import { audit } from '../../services/audit.service.js';
+import { notify } from '../../services/notification.service.js';
+import { emitToTenant } from '../../realtime/socket.js';
+import { WaThread, WaMessage, WaLabel, WaQuickReply, WaOptOut } from './model.js';
+import { loadSettings, loadConfig, normalizePhone, phoneRegex, crmPhone, notConfigured } from './config.js';
+import { visibleNumbers, threadScope, loadThread, threadJson, THREAD_POP, findOrCreateThread, userCanSeeNumber, previewOf } from './common.js';
+import * as graph from './graph.js';
+
+const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'whatsapp' });
+
+const TABS = {
+  open: { status: 'open' },
+  mine: (ctx) => ({ status: 'open', assigneeId: ctx.userId }),
+  unassigned: { status: 'open', assigneeId: null },
+  closed: { status: 'closed' },
+  all: {},
+};
+
+/** Chat list with tab counts and unread counts per number. */
+export async function listThreads(ctx, q) {
+  const settings = await loadSettings(ctx);
+  const numbers = await visibleNumbers(ctx);
+  const scope = threadScope(ctx, numbers, settings.chatVisibility);
+  const base = { ...scope };
+  if (q.numberId) base.numberId = numbers.some((n) => String(n._id) === q.numberId) ? assertId(q.numberId) : assertId('0'.repeat(24));
+  const filters = { ...base };
+  if (q.labelId) filters.labelIds = assertId(q.labelId);
+  if (q.assigneeId) filters.assigneeId = q.assigneeId === 'none' ? null : assertId(q.assigneeId);
+  if (q.unread) filters.unread = { $gt: 0 };
+  if (q.q) {
+    const rx = new RegExp(escapeRegex(q.q), 'i');
+    const digits = q.q.replace(/\D/g, '');
+    filters.$and = [{ $or: [{ name: rx }, ...(digits.length >= 3 ? [{ phone: new RegExp(escapeRegex(digits)) }] : [])] }];
+  }
+  const tabOf = (k) => (typeof TABS[k] === 'function' ? TABS[k](ctx) : TABS[k]);
+  const tab = TABS[q.tab] ? q.tab : 'open';
+  const paging = parsePaging(q, { defaultLimit: 40, maxLimit: 100 });
+  const listFilter = { ...filters, ...tabOf(tab) };
+  // A tab condition on assigneeId must not drop the visibility $or.
+  const [items, total, counts, unread] = await Promise.all([
+    WaThread.find(listFilter).sort({ lastMessageAt: -1 }).skip(paging.skip).limit(paging.limit).populate(THREAD_POP),
+    WaThread.countDocuments(listFilter),
+    Promise.all(Object.keys(TABS).map(async (k) => [k, await WaThread.countDocuments({ ...filters, ...tabOf(k) })])),
+    WaThread.aggregate([{ $match: { ...scope, deletedAt: null, unread: { $gt: 0 } } }, { $group: { _id: '$numberId', n: { $sum: '$unread' }, chats: { $sum: 1 } } }]),
+  ]);
+  return {
+    data: items.map((t) => threadJson(t, numbers)),
+    meta: { ...pageMeta(total, paging), tabs: Object.fromEntries(counts), unread: Object.fromEntries(unread.map((u) => [String(u._id), u.chats])) },
+  };
+}
+
+async function messagesJson(ctx, msgs) {
+  const files = await loadFiles(ctx, msgs.filter((m) => m.fileId).map((m) => m.fileId));
+  const byFile = new Map(files.map((f) => [f.id, f]));
+  const quotedIds = [...new Set(msgs.map((m) => m.replyToWaId).filter(Boolean))];
+  const quoted = quotedIds.length ? await WaMessage.find({ tenantId: ctx.tenantId, waMessageId: { $in: quotedIds } }).select('waMessageId body type direction media') : [];
+  const byWa = new Map(quoted.map((q) => [q.waMessageId, q]));
+  return msgs.map((m) => {
+    const j = m.toJSON();
+    j.file = m.fileId ? byFile.get(String(m.fileId)) || null : null;
+    const qm = m.replyToWaId && byWa.get(m.replyToWaId);
+    j.replyTo = qm ? { id: String(qm._id), direction: qm.direction, preview: previewOf(qm) } : null;
+    return j;
+  });
+}
+
+/** One chat with a page of messages (newest last). `before` pages back; `after` returns only newer ones. */
+export async function getThread(ctx, id, { before, after, limit = 40 } = {}) {
+  const settings = await loadSettings(ctx);
+  const { thread, numbers } = await loadThread(ctx, id, settings);
+  await thread.populate(THREAD_POP);
+  const f = { tenantId: ctx.tenantId, threadId: thread._id };
+  if (before) f._id = { $lt: assertId(before) };
+  if (after) f._id = { $gt: assertId(after) };
+  const n = Math.min(100, Math.max(1, Number(limit) || 40));
+  const rows = await WaMessage.find(f).sort({ _id: -1 }).limit(n + 1);
+  const more = !after && rows.length > n;
+  const msgs = rows.slice(0, n).reverse();
+  const optedOut = Boolean(await WaOptOut.exists({ tenantId: ctx.tenantId, phone: thread.phone }));
+  return { thread: { ...threadJson(thread, numbers), optedOut }, messages: await messagesJson(ctx, msgs), more };
+}
+
+export async function markRead(ctx, id) {
+  const settings = await loadSettings(ctx);
+  const { thread } = await loadThread(ctx, id, settings);
+  if (thread.unread) {
+    thread.unread = 0;
+    await thread.save();
+    changed(ctx);
+  }
+  return { unread: 0 };
+}
+
+async function systemNote(ctx, thread, body) {
+  const m = await WaMessage.create({ tenantId: ctx.tenantId, threadId: thread._id, numberId: thread.numberId, direction: 'note', type: 'system', body, status: 'note', sentBy: ctx.userId, sentByName: ctx.userName });
+  return m;
+}
+
+/** Close/reopen, labels, assignment and lead link. */
+export async function updateThread(ctx, id, data) {
+  const settings = await loadSettings(ctx);
+  const { thread, number } = await loadThread(ctx, id, settings);
+  const notes = [];
+  if (data.status && data.status !== thread.status) {
+    thread.status = data.status;
+    thread.closedAt = data.status === 'closed' ? new Date() : null;
+    notes.push(data.status === 'closed' ? `${ctx.userName} closed the chat` : `${ctx.userName} reopened the chat`);
+  }
+  if (data.labelIds) {
+    const ids = [...new Set(data.labelIds)];
+    const found = await WaLabel.countDocuments({ tenantId: ctx.tenantId, _id: { $in: ids.map(assertId) } });
+    if (found !== ids.length) throw ApiError.badRequest('One or more labels were not found');
+    thread.labelIds = ids;
+  }
+  if ('assigneeId' in data && String(data.assigneeId || '') !== String(thread.assigneeId || '')) {
+    const toSelf = data.assigneeId && String(data.assigneeId) === String(ctx.userId);
+    const unassignSelf = !data.assigneeId && String(thread.assigneeId) === String(ctx.userId);
+    if (!can(ctx, 'whatsapp.manage') && !toSelf && !unassignSelf) throw ApiError.forbidden('Only WhatsApp managers can assign chats to other people');
+    if (data.assigneeId) {
+      const u = await assertTenantUser(ctx, data.assigneeId, 'Assignee');
+      if (!(await userCanSeeNumber(ctx, number, u._id))) throw ApiError.badRequest(`${u.name} cannot see chats of the ${number.label} number`);
+      thread.assigneeId = u._id;
+      notes.push(toSelf ? `${ctx.userName} took this chat` : `${ctx.userName} assigned the chat to ${u.name}`);
+      if (!toSelf) await notify(ctx.tenantId, u._id, { type: 'whatsapp.assigned', title: 'WhatsApp chat assigned to you', body: thread.name || `+${thread.phone}`, link: `/whatsapp?t=${thread._id}` });
+    } else {
+      thread.assigneeId = null;
+      notes.push(`${ctx.userName} unassigned the chat`);
+    }
+  }
+  if ('leadId' in data) {
+    if (data.leadId) {
+      if (!can(ctx, 'leads.view')) throw ApiError.forbidden('You cannot link leads');
+      const lead = await findScoped(Lead, ctx, data.leadId, ['assigneeId', 'ownerId']);
+      thread.leadId = lead._id;
+      notes.push(`${ctx.userName} linked lead #${lead.leadNo}`);
+    } else thread.leadId = null;
+  }
+  await thread.save();
+  for (const n of notes) await systemNote(ctx, thread, n);
+  changed(ctx);
+  return getThread(ctx, id, { limit: 1 }).then((r) => r.thread);
+}
+
+export async function addNote(ctx, id, text) {
+  const settings = await loadSettings(ctx);
+  const { thread } = await loadThread(ctx, id, settings);
+  const m = await WaMessage.create({ tenantId: ctx.tenantId, threadId: thread._id, numberId: thread.numberId, direction: 'note', type: 'text', body: text, status: 'note', sentBy: ctx.userId, sentByName: ctx.userName });
+  changed(ctx);
+  return m;
+}
+
+/** Start (or reopen) a chat with a number. The customer has not written, so only a template can be sent. */
+export async function startThread(ctx, { numberId, phone, name }) {
+  const settings = await loadSettings(ctx);
+  const numbers = await visibleNumbers(ctx);
+  const number = numbers.find((n) => String(n._id) === String(numberId));
+  if (!number) throw ApiError.notFound('WhatsApp number not found');
+  const e164 = normalizePhone(phone, settings.defaultCountryCode);
+  if (!e164) throw ApiError.badRequest('Enter a valid mobile number with country code');
+  const { thread, created } = await findOrCreateThread(ctx, number, e164, { name: name || undefined });
+  if (!created && thread.status === 'closed') {
+    thread.status = 'open';
+    await thread.save();
+  }
+  if (created && !thread.assigneeId && !can(ctx, 'whatsapp.manage')) {
+    thread.assigneeId = ctx.userId;
+    await thread.save();
+  }
+  changed(ctx);
+  return (await getThread(ctx, thread._id, { limit: 1 })).thread;
+}
+
+/**
+ * Create a lead from a chat with the existing lead service. Leads whose phone matches (in any
+ * formatting) are reported as duplicates (409) unless allowDuplicate is set; the client can link
+ * one of them instead.
+ */
+export async function createLead(ctx, id, input) {
+  const settings = await loadSettings(ctx);
+  const { thread } = await loadThread(ctx, id, settings);
+  if (thread.leadId && await Lead.exists({ tenantId: ctx.tenantId, _id: thread.leadId })) throw ApiError.conflict('This chat is already linked to a lead');
+  const { allowDuplicate, ...rest } = input;
+  if (!allowDuplicate) {
+    const rx = phoneRegex(thread.phone);
+    const dups = await Lead.find({ tenantId: ctx.tenantId, $or: [{ phone: rx }, { whatsapp: rx }] }).limit(5).select('leadNo firstName lastName phone email stage');
+    if (dups.length) throw ApiError.conflict('A lead with this phone number already exists', { duplicates: dups });
+  }
+  const phone = crmPhone(thread.phone, settings.defaultCountryCode);
+  const lead = await leads.create(ctx, { ...rest, phone, whatsapp: phone, source: rest.source || 'WhatsApp' }, { skipDuplicateCheck: true });
+  thread.leadId = lead._id;
+  if (!thread.name) thread.name = [lead.firstName, lead.lastName].filter(Boolean).join(' ');
+  await thread.save();
+  await systemNote(ctx, thread, `${ctx.userName} created lead #${lead.leadNo}`);
+  await audit(ctx, 'whatsapp.lead', { entity: 'Lead', entityId: lead._id, summary: `Created lead #${lead.leadNo} from a WhatsApp chat with +${thread.phone}` });
+  changed(ctx);
+  return lead;
+}
+
+/** Re-download inbound media that could not be fetched when the webhook arrived. */
+export async function fetchMedia(ctx, messageId) {
+  const m = await WaMessage.findOne({ tenantId: ctx.tenantId, _id: assertId(messageId), direction: 'in' });
+  if (!m) throw ApiError.notFound('Message not found');
+  const settings = await loadSettings(ctx);
+  await loadThread(ctx, m.threadId, settings); // visibility
+  if (m.fileId) return m;
+  if (!m.media?.waMediaId) throw ApiError.badRequest('This message has no media');
+  const cfg = await loadConfig(ctx);
+  if (!cfg.ready) throw notConfigured();
+  await storeInboundMedia(ctx, cfg, m);
+  if (!m.fileId) throw new ApiError(502, 'PROVIDER_ERROR', m.media.error || 'Media download failed');
+  changed(ctx);
+  return m;
+}
+
+/** Download an inbound attachment through the Graph API into file storage; failures are kept on the message. */
+export async function storeInboundMedia(ctx, cfg, m) {
+  try {
+    const { buffer, mime } = await graph.downloadMedia(cfg, m.media.waMediaId);
+    const ext = (mime.split('/')[1] || 'bin').split(';')[0];
+    const f = await saveFile(ctx, { buffer, mime, name: m.media.name || `whatsapp-${m.type}.${ext}`, purpose: 'whatsapp.inbound', ref: { kind: 'WaMessage', id: m._id } });
+    m.fileId = f._id;
+    m.media.size = f.size;
+    m.media.mime = f.mime;
+    m.media.error = undefined;
+  } catch (e) {
+    m.media.error = String(e.message || 'Download failed').slice(0, 300);
+  }
+  await m.save();
+}
+
+// ---------- Labels ----------
+export const listLabels = (ctx) => WaLabel.find({ tenantId: ctx.tenantId }).sort({ name: 1 });
+export async function createLabel(ctx, data) {
+  const l = await WaLabel.create({ ...data, tenantId: ctx.tenantId });
+  changed(ctx);
+  return l;
+}
+export async function updateLabel(ctx, id, data) {
+  const l = await findScoped(WaLabel, ctx, id);
+  Object.assign(l, data);
+  await l.save();
+  changed(ctx);
+  return l;
+}
+export async function removeLabel(ctx, id) {
+  const l = await findScoped(WaLabel, ctx, id);
+  l.deletedAt = new Date();
+  l.deletedBy = ctx.userId;
+  await l.save();
+  await WaThread.updateMany({ tenantId: ctx.tenantId, labelIds: l._id }, { $pull: { labelIds: l._id } });
+  changed(ctx);
+}
+
+// ---------- Quick replies ----------
+export const listQuickReplies = (ctx) => WaQuickReply.find({ tenantId: ctx.tenantId }).sort({ title: 1 });
+export async function createQuickReply(ctx, data) {
+  const q = await WaQuickReply.create({ ...data, tenantId: ctx.tenantId });
+  changed(ctx);
+  return q;
+}
+export async function updateQuickReply(ctx, id, data) {
+  const q = await findScoped(WaQuickReply, ctx, id);
+  Object.assign(q, data);
+  await q.save();
+  changed(ctx);
+  return q;
+}
+export async function removeQuickReply(ctx, id) {
+  const q = await findScoped(WaQuickReply, ctx, id);
+  q.deletedAt = new Date();
+  q.deletedBy = ctx.userId;
+  await q.save();
+  changed(ctx);
+}
+
+/** People who can be given a chat of this number (for the assign picker). */
+export async function assignablePeople(ctx, numberId) {
+  const numbers = await visibleNumbers(ctx);
+  const number = numbers.find((n) => String(n._id) === String(numberId));
+  if (!number) throw ApiError.notFound('WhatsApp number not found');
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).populate({ path: 'roleId', select: 'permissions name' }).select('name roleId title').sort({ name: 1 });
+  return users
+    .filter((u) => u.roleId?.permissions?.includes('whatsapp.view'))
+    .filter((u) => number.access === 'everyone' || u.roleId.permissions.includes('whatsapp.manage') || number.memberIds.some((m) => String(m) === String(u._id)))
+    .map((u) => ({ id: String(u._id), name: u.name, role: u.roleId?.name }));
+}
+
