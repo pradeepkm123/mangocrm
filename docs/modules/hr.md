@@ -1,0 +1,160 @@
+# HR: attendance, leave, payroll, advances, holidays
+
+Two backend modules and one frontend feature folder:
+
+| Part | Folder | Plan feature |
+|---|---|---|
+| Attendance, leave and permission, company leave, payroll, advances | `backend/src/modules/hr/` | `attendance` (every path returns 402 `PLAN_UPGRADE_REQUIRED` without it) |
+| Holidays and birthdays | `backend/src/modules/holidays/` | none (every plan) |
+| Pages `/attendance`, `/payroll`, `/holidays` | `frontend/src/features/hr/` | same as the API |
+
+## What it does
+
+### Attendance
+- **Check-in and check-out** from the browser with GPS (`lib/geo`). When offices are set up, the location is required and compared with the nearest office. A punch outside the radius is either **flagged** (saved with `outside: true`) or **blocked** (400 `OUTSIDE_OFFICE`, with the distance in `details`), depending on the `geofence` setting. GPS accuracy is given up to 100 m benefit of the doubt.
+- **Selfie** with each punch: off, optional or required. It is uploaded as a file with purpose `attendance.selfie`, and the API checks the purpose and tenant.
+- **Late marks** are counted after shift start plus grace minutes. There is no late mark on a day with an approved morning permission, or on a day off.
+- **Half day**: a day with fewer worked hours than `halfDayHours` counts as half.
+- **The day status** comes from one function (`dayStatus` in `hr/calendar.js`), which both the register and payroll use. Precedence is:
+  1. Not yet joined
+  2. Admin override
+  3. Punches (work on a day off is marked as extra)
+  4. Company leave
+  5. Office holiday
+  6. Week-off
+  7. Approved full leave
+  8. Half leave
+  9. Absent, today or upcoming
+- **Views**:
+  - My register: a month calendar with day details and selfies.
+  - Team today board: in, late, not in yet, on leave, absent, off.
+  - Team register: month totals per person with rankings and a CSV export.
+  - Overview: the whole organization, daily chart, rankings, leave in the next 14 days and the number of requests waiting.
+- **Corrections** (`attendance.manage`) set the check-in or check-out time, or override the day status. A reason is required. Each correction is stored on the day, written to the audit log, and sent to the person as a notification.
+
+### Leave and permission
+- **Leave:** a type from settings, a date range or a half day (first or second half), and a reason. Days are counted as working days only, so week-offs and holidays are skipped. Overlapping requests return 409, with `details.clash`.
+- **Permission:** a date with a from and to time, at most 4 hours.
+- **Approvers** have `leave.approve`. Team leaders approve their team; roles with scope `all` or `attendance.manage` approve everyone. Approving your own request needs `attendance.manage`. The applicant's manager and organization-wide approvers are notified of new requests, and the applicant is notified of the decision.
+- **Cancelling:** a pending request is cancelled at once. An approved request needs a reason, and an approver must accept the cancellation (`/cancel-decide`).
+- **Company leave or permission** (for a festival, a power cut or an event) can go to everyone, which takes a snapshot of active members, or to chosen people. It can be cancelled for everyone or for some people. It is never taken from anyone's own leave.
+
+### Payroll
+- **Salary structure:**
+  - Basic, HRA and allowances (gross is their sum) and TDS per month.
+  - Flags for PF, PF on capped wage, ESI and professional tax.
+  - Joining date: days before it are unpaid.
+  - Employee code and date of birth.
+- **Rates** (`payroll.rules` setting), all of which can be edited:
+  - PF 12% of basic, with an optional cap on the basic wage (₹15,000), rounded to the rupee.
+  - ESI 0.75% of gross when gross is at most ₹21,000, rounded up.
+  - Professional tax by monthly slabs on earned salary.
+- **Bank details:** the account number is encrypted with AES-256-GCM (`ENCRYPTION_KEY`, the shared `encrypt`/`decrypt` helpers) and is write-only. Responses show only `XXXX1234`. The number is decrypted only for the bank transfer CSV, which is audited (`payroll.export`).
+- **Monthly run:**
+  - Paid days = days in the month − (absent + unpaid leave + days before joining).
+  - Earnings are pro-rated by paid days, then bonuses and reimbursements are added and statutory deductions, other deductions and advance recoveries are taken off.
+  - Recomputing keeps slip ids stable.
+  - **Finalise** recomputes once more and then locks the month. While a month is locked, corrections, leave decisions and cancellations, company leave, office-holiday changes and adjustments for it return 409. **Reopen** unlocks it.
+- **Send slips** notifies everyone in the app. Email is sent only when SMTP is configured; otherwise the response says `email: { delivered: false, reason: 'SMTP_NOT_CONFIGURED' }` and the UI shows that.
+- **Salary slip** view, with print or save as PDF (a hidden print frame with escaped HTML). An employee sees only their own finalised slips; anyone else gets 404.
+
+### Advances
+- An advance has an amount, a date given, a recovery per month and a start month. Each time payroll runs for a month, the advance creates or updates an `advance_recovery` PayAdjustment. These can only be changed through the advance.
+- **Pause** or **resume** recovery. **Write off** cancels the advance; recoveries in finalised months stay. **Delete** is refused once anything has been recovered in a finalised month.
+- **Balances** show recovered (finalised months), scheduled (draft months), outstanding and written off, per advance and per person.
+
+### Holidays and birthdays
+- **Year list:** government, festival or special day. **Office closed** feeds attendance and payroll; a special day stays a working day.
+- **Copy to next year** copies each day to the same date. Festival dates must then be checked by hand.
+- **Birthdays:** today and the next 30 days, showing day and month only. The date of birth is stored on the HR profile, not on User. Anyone can set their own date of birth; `holidays.manage` can set anyone's.
+
+## Endpoints (`/api/v1`)
+
+| Method and path | Permission |
+|---|---|
+| `GET /attendance/today`, `POST /attendance/check-in`, `POST /attendance/check-out` | `attendance.mark` |
+| `GET /attendance/settings` | `attendance.mark` |
+| `PUT /attendance/settings` | `attendance.manage` |
+| `GET /attendance/register?month&userId` (others need view_team/manage; out of scope = 404) | `attendance.mark` |
+| `POST /attendance/corrections` | `attendance.manage` |
+| `GET /attendance/board?date`, `GET /attendance/team?month`, `GET /attendance/team/export?month` (CSV) | `attendance.view_team` or `attendance.manage` |
+| `GET /attendance/overview?month` | `attendance.manage` |
+| `GET /leave?scope=mine\|team&status=…\|waiting&month&userId` | `leave.apply`, `leave.approve`, `attendance.view_team` or `attendance.manage` |
+| `POST /leave`, `POST /leave/:id/cancel` | `leave.apply` |
+| `POST /leave/:id/decide`, `POST /leave/:id/cancel-decide` | `leave.approve` |
+| `GET /company-leave?year` | `attendance.mark`, `leave.approve` or `attendance.manage` |
+| `POST /company-leave`, `POST /company-leave/:id/cancel` | `attendance.manage` |
+| `GET /payroll/my`, `GET /advances/my` | `payroll.self` |
+| `GET /payroll/slips/:id` | `payroll.self` (own, finalised) or `payroll.manage` |
+| `GET /payroll/employees`, `PUT /payroll/employees/:userId` | `payroll.manage` |
+| `GET/PUT /payroll/settings` | `payroll.manage` |
+| `GET /payroll/runs`, `POST /payroll/runs {month}`, `GET /payroll/runs/:month` | `payroll.manage` |
+| `POST /payroll/runs/:month/finalise`, `/reopen`, `/notify`; `GET /payroll/runs/:month/bank-csv` | `payroll.manage` |
+| `GET/POST /payroll/adjustments`, `DELETE /payroll/adjustments/:id` | `payroll.manage` |
+| `GET/POST /advances`, `PATCH/DELETE /advances/:id` | `advances.manage` |
+| `GET /holidays?year`, `GET /birthdays` | `holidays.view` |
+| `POST /holidays`, `POST /holidays/copy`, `PATCH/DELETE /holidays/:id`, `PUT /birthdays/:userId` | `holidays.manage` |
+| `GET/PUT /birthdays/me` | any signed-in user |
+
+Request bodies take money in rupees; responses are in integer paise. Dates are IST `YYYY-MM-DD`, months `YYYY-MM`.
+
+Every mutation emits `changed` with entity `attendance`, `payroll` or `holidays`. The frontend query keys start with the same words, so open pages refresh.
+
+## Settings
+
+| Key (`getSetting`) | Defaults |
+|---|---|
+| `attendance.office` | `offices: []`, `geofence: 'flag'`, `selfie: 'optional'`, shift `09:30`–`18:30`, `graceMinutes: 15`, `halfDayHours: 4`, `weeklyOff: [0]` (Sunday), leave types Casual/Sick/Earned (paid) and Unpaid Leave |
+| `payroll.rules` | `pfRate: 12`, `pfWageCap: ₹15,000`, `esiRate: 0.75`, `esiLimit: ₹21,000`, PT slabs: ₹0 up to ₹24,999, then ₹200 |
+
+The PT default is only a starting point. Set the slabs of your state.
+
+## Frontend
+
+- `/attendance` (order 220). Tabs depend on permissions:
+  - My attendance: everyone.
+  - Team today and Team register: `attendance.view_team` or `attendance.manage`.
+  - Requests: `leave.approve`.
+  - Overview, Company leave and Settings: `attendance.manage`.
+- `/payroll` (order 230). The menu label is **Payroll** with `payroll.manage` and **My Salary** otherwise. Tabs:
+  - Monthly payroll, Salary & bank, Bonus & deductions, and PF/ESI/PT: `payroll.manage`.
+  - Advances: `advances.manage`.
+  - My salary: `payroll.self`.
+  - `?slip=<id>` opens a slip; the slip notification links there.
+- `/holidays` (order 240): the year list, next holiday, birthdays and the "My birthday" form. Managing the list needs `holidays.manage`.
+
+## Demo seed
+
+- **Attendance settings:**
+  - One office, "Head office, Anna Salai", radius 200 m.
+  - HR profiles with salary for eight people; the admin is left without one to show the "not on payroll" list. Bank details for everyone except one person.
+  - Attendance from the 1st of last month to today.
+  - Leave requests: approved, unpaid, pending, rejected, a cancellation waiting, and a permission.
+  - One company permission for everyone.
+- **Payroll:**
+  - A bonus and an advance of ₹10,000, recovered at ₹2,500 a month.
+  - Last month's payroll run and finalised.
+- **Holidays:** this year's holidays and special days. Birthdays are set so that one falls today and one in 3 days.
+
+## Integration points for other modules
+
+- **Dashboard tiles:**
+  - `GET /attendance/board` → `counts` (in, late, not in yet, on leave, absent).
+  - `GET /attendance/overview` → `totals.pct`, `pending`.
+- **Staff report columns:** `GET /attendance/team?month` → `rows[].summary`, with present, absent, leave, late, hours, pct and lopDays.
+- **Pay deductions from other modules** (a fine, stock damage) use `addPayAdjustment(ctx, { userId, month, kind, amount, reason, ref })` from `services/stock.service.js`. Payroll picks them up on the next run; a finalised month rejects them.
+
+## Known limits
+
+- **Shifts:**
+  - There is one shift for the whole organization. There are no per-person shifts or rosters.
+  - Overnight shifts (check-out after midnight) are not supported.
+  - There is no overtime calculation.
+- **Field attendance:** there is no "request attendance" flow for people who work away from the office. Out-of-radius punches are flagged, or blocked in block mode.
+- **Leave balances:** there are no leave balances or yearly quotas. Leave types are paid or unpaid only.
+- **Payroll scope:**
+  - Disabled members are left out of payroll runs.
+  - An in-progress month counts the days after today as paid until it is recomputed.
+  - PF and ESI are the employee share only; no employer contribution or statutory return files are produced.
+  - TDS is a fixed monthly amount entered by hand.
+- **Email:** salary slips are sent by email only when SMTP is configured, and the email does not attach a PDF.

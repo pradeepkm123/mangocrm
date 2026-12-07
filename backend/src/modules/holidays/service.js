@@ -1,0 +1,122 @@
+import { User } from '../../models/index.js';
+import { ApiError } from '../../utils/errors.js';
+import { assertId } from '../../middleware/auth.js';
+import { localDate, assertTenantUser } from '../../services/helpers.js';
+import { audit } from '../../services/audit.service.js';
+import { emitToTenant } from '../../realtime/socket.js';
+import { HrProfile } from '../hr/models.js';
+import { assertOpen } from '../hr/calendar.js';
+import { Holiday } from './model.js';
+
+const changed = (ctx) => {
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'holidays' });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'attendance' }); // office holidays shape the register
+};
+const today = () => localDate('Asia/Kolkata');
+
+export async function list(ctx, { year } = {}) {
+  const t = today();
+  const y = year || Number(t.slice(0, 4));
+  const items = await Holiday.find({ tenantId: ctx.tenantId, date: { $gte: `${y}-01-01`, $lte: `${y}-12-31` } }).sort({ date: 1, name: 1 });
+  const next = await Holiday.findOne({ tenantId: ctx.tenantId, isHoliday: true, date: { $gte: t } }).sort({ date: 1 });
+  return { year: y, today: t, items, next };
+}
+
+async function checkDuplicate(ctx, { date, name }, exceptId) {
+  const f = { tenantId: ctx.tenantId, date, name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') };
+  if (exceptId) f._id = { $ne: exceptId };
+  if (await Holiday.exists(f)) throw ApiError.conflict(`${name} is already on ${date}`);
+}
+
+export async function create(ctx, input) {
+  await checkDuplicate(ctx, input);
+  if (input.isHoliday) await assertOpen(ctx, [input.date.slice(0, 7)]);
+  const h = await Holiday.create({ ...input, tenantId: ctx.tenantId, createdBy: ctx.userId });
+  await audit(ctx, 'holidays.create', { entity: 'Holiday', entityId: h._id, summary: `Added ${h.name} on ${h.date}${h.isHoliday ? ' (office holiday)' : ''}` });
+  changed(ctx);
+  return h;
+}
+
+async function find(ctx, id) {
+  const h = await Holiday.findOne({ tenantId: ctx.tenantId, _id: assertId(id) });
+  if (!h) throw ApiError.notFound('Holiday not found');
+  return h;
+}
+
+export async function update(ctx, id, input) {
+  const h = await find(ctx, id);
+  await checkDuplicate(ctx, { date: input.date, name: input.name }, h._id);
+  if (h.isHoliday || input.isHoliday) await assertOpen(ctx, [h.date.slice(0, 7), input.date.slice(0, 7)]);
+  const before = { date: h.date, name: h.name, isHoliday: h.isHoliday };
+  Object.assign(h, input);
+  await h.save();
+  await audit(ctx, 'holidays.update', { entity: 'Holiday', entityId: h._id, summary: `Updated ${h.name} (${h.date})`, changes: { before, after: { date: h.date, name: h.name, isHoliday: h.isHoliday } } });
+  changed(ctx);
+  return h;
+}
+
+export async function remove(ctx, id) {
+  const h = await find(ctx, id);
+  if (h.isHoliday) await assertOpen(ctx, [h.date.slice(0, 7)]);
+  h.deletedAt = new Date(); h.deletedBy = ctx.userId;
+  await h.save();
+  await audit(ctx, 'holidays.delete', { entity: 'Holiday', entityId: h._id, summary: `Removed ${h.name} (${h.date})` });
+  changed(ctx);
+}
+
+/** Copy one year's list into the next, shifting dates by a year (skips names already present). */
+export async function copyYear(ctx, { from, to }) {
+  if (to !== from + 1) throw ApiError.badRequest('Copy into the following year only');
+  const src = await Holiday.find({ tenantId: ctx.tenantId, date: { $gte: `${from}-01-01`, $lte: `${from}-12-31` } });
+  const existing = await Holiday.find({ tenantId: ctx.tenantId, date: { $gte: `${to}-01-01`, $lte: `${to}-12-31` } }).select('name');
+  const have = new Set(existing.map((h) => h.name.toLowerCase()));
+  const docs = src.filter((h) => !have.has(h.name.toLowerCase()) && h.date.slice(5) !== '02-29').map((h) => ({
+    tenantId: ctx.tenantId, date: `${to}-${h.date.slice(5)}`, name: h.name, kind: h.kind, isHoliday: h.isHoliday, greeting: h.greeting, createdBy: ctx.userId,
+  }));
+  if (docs.length) await Holiday.insertMany(docs);
+  await audit(ctx, 'holidays.copy', { entity: 'Holiday', summary: `Copied ${docs.length} day(s) from ${from} to ${to}` });
+  changed(ctx);
+  return { copied: docs.length };
+}
+
+// ---------- Birthdays (date of birth lives on the HR profile) ----------
+const md = (ymd) => ymd.slice(5);
+
+/** Birthdays today and in the next 30 days. Only day and month are shared, never the year. */
+export async function birthdays(ctx) {
+  const t = today();
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).select('name title');
+  const profiles = await HrProfile.find({ tenantId: ctx.tenantId, userId: { $in: users.map((u) => u._id) }, dob: { $exists: true, $ne: null } }).select('userId dob');
+  const byId = new Map(users.map((u) => [String(u._id), u]));
+  const y = Number(t.slice(0, 4));
+  const upcoming = [];
+  for (const p of profiles) {
+    const u = byId.get(String(p.userId));
+    if (!u || !p.dob) continue;
+    let next = `${y}-${md(p.dob) === '02-29' ? '02-28' : md(p.dob)}`;
+    if (next < t) next = `${y + 1}-${md(p.dob) === '02-29' ? '02-28' : md(p.dob)}`;
+    const inDays = Math.round((Date.parse(`${next}T00:00:00Z`) - Date.parse(`${t}T00:00:00Z`)) / 864e5);
+    if (inDays <= 30) upcoming.push({ user: { id: String(u._id), name: u.name, title: u.title }, date: next, inDays, me: String(u._id) === String(ctx.userId) });
+  }
+  upcoming.sort((a, b) => a.inDays - b.inDays || a.user.name.localeCompare(b.user.name));
+  return { today: t, todayList: upcoming.filter((b) => b.inDays === 0), upcoming: upcoming.filter((b) => b.inDays > 0) };
+}
+
+export async function myDob(ctx) {
+  const p = await HrProfile.findOne({ tenantId: ctx.tenantId, userId: ctx.userId }).select('dob');
+  return { dob: p?.dob || null };
+}
+
+export async function setDob(ctx, userId, dob) {
+  const user = await assertTenantUser(ctx, userId, 'Person');
+  if (dob && dob > today()) throw ApiError.badRequest('Date of birth cannot be in the future');
+  if (dob && dob < '1900-01-01') throw ApiError.badRequest('Enter a real date of birth');
+  await HrProfile.findOneAndUpdate(
+    { tenantId: ctx.tenantId, userId: user._id },
+    dob ? { $set: { dob, updatedBy: ctx.userId } } : { $unset: { dob: 1 }, $set: { updatedBy: ctx.userId } },
+    { upsert: true, setDefaultsOnInsert: true },
+  );
+  await audit(ctx, 'holidays.dob', { entity: 'HrProfile', summary: `${String(user._id) === String(ctx.userId) ? 'Updated own' : `Updated ${user.name}'s`} date of birth` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'holidays' });
+  return { dob: dob || null };
+}
