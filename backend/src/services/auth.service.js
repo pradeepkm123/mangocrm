@@ -1,0 +1,230 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import env from '../config/env.js';
+import { Tenant, Role, User, Session, OneTimeToken, LoginEvent } from '../models/index.js';
+import { SYSTEM_ROLES, DEFAULT_LEAD_SOURCES, PLANS } from '../config/permissions.js';
+import { ApiError } from '../utils/errors.js';
+import { sendMail } from '../utils/mailer.js';
+import { audit } from './audit.service.js';
+
+const X = { crossTenant: true }; // lookups by globally-unique keys (email, token hash) before tenant is known
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+const randomToken = () => crypto.randomBytes(32).toString('base64url');
+const MAX_FAILED = 5;
+const LOCK_MINUTES = 15;
+let DUMMY;
+const dummyHash = () => (DUMMY ??= bcrypt.hashSync('not-a-real-password', 12));
+
+export const hashPassword = (pw) => bcrypt.hash(pw, 12);
+
+export function signAccess(user) {
+  return jwt.sign({ sub: String(user._id), tid: String(user.tenantId) }, env.JWT_ACCESS_SECRET, { expiresIn: env.ACCESS_TOKEN_TTL, algorithm: 'HS256' });
+}
+
+async function issueSession(user, meta, family = crypto.randomUUID()) {
+  const refreshToken = randomToken();
+  const session = await Session.create({
+    tenantId: user.tenantId, userId: user._id, family,
+    tokenHash: sha256(refreshToken),
+    expiresAt: new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 864e5),
+    ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300),
+  });
+  return { accessToken: signAccess(user), refreshToken, session };
+}
+
+const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'org';
+
+export async function seedTenantRoles(tenantId) {
+  await Role.insertMany(SYSTEM_ROLES.map((r) => ({ ...r, tenantId, system: true })));
+  return Role.findOne({ tenantId, key: 'tenant_admin' });
+}
+
+async function createOneTimeToken(user, purpose, hours) {
+  const token = randomToken();
+  await OneTimeToken.create({ tenantId: user.tenantId, userId: user._id, purpose, tokenHash: sha256(token), expiresAt: new Date(Date.now() + hours * 36e5) });
+  return token;
+}
+
+async function consumeToken(token, purpose) {
+  const t = await OneTimeToken.findOne({ tokenHash: sha256(String(token)), purpose }).setOptions(X);
+  if (!t || t.usedAt || t.expiresAt < new Date()) throw ApiError.badRequest('This link is invalid or has expired');
+  t.usedAt = new Date();
+  await t.save();
+  const user = await User.findOne({ _id: t.userId, tenantId: t.tenantId });
+  if (!user) throw ApiError.badRequest('This link is invalid or has expired');
+  return user;
+}
+
+/** In non-production, return links so flows can be exercised without SMTP. Never in production. */
+const devLink = (path) => (env.isProd ? undefined : `${env.APP_URL}${path}`);
+
+export async function registerOrganization({ organization, name, email, password, phone }, meta) {
+  const exists = await User.findOne({ email }).setOptions(X);
+  if (exists) throw ApiError.conflict('An account with this email already exists');
+
+  const session = await mongoose.startSession();
+  let user;
+  try {
+    await session.withTransaction(async () => {
+      let slug = slugify(organization);
+      if (await Tenant.exists({ slug }).session(session)) slug = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
+      const [tenant] = await Tenant.create([{ name: organization, slug, settings: { leadSources: DEFAULT_LEAD_SOURCES, issueTypes: ['Installation', 'Repair', 'Maintenance', 'Inspection'] } }], { session });
+      const roles = await Role.insertMany(SYSTEM_ROLES.map((r) => ({ ...r, tenantId: tenant._id, system: true })), { session });
+      const adminRole = roles.find((r) => r.key === 'tenant_admin');
+      [user] = await User.create([{ tenantId: tenant._id, name, email, phone, passwordHash: await hashPassword(password), roleId: adminRole._id, status: 'active' }], { session });
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  const token = await createOneTimeToken(user, 'verify_email', 48);
+  const link = `${env.APP_URL}/verify-email?token=${token}`;
+  const mail = await sendMail({ to: email, subject: 'Verify your email', text: `Welcome! Verify your email: ${link}` });
+  const tokens = await issueSession(user, meta);
+  await audit({ tenantId: user.tenantId, userId: user._id, userName: user.name, ip: meta.ip }, 'tenant.register', { entity: 'Tenant', entityId: user.tenantId, summary: `Organization "${organization}" registered` });
+  return { user, ...tokens, emailDelivered: mail.delivered, devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
+}
+
+export async function login({ email, password }, meta) {
+  const user = await User.findOne({ email }).setOptions(X);
+  const record = (success, reason) => LoginEvent.create({ tenantId: user?.tenantId ?? new mongoose.Types.ObjectId('000000000000000000000000'), userId: user?._id, email, success, reason, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300) });
+
+  if (!user || !user.passwordHash) {
+    await bcrypt.compare(password, dummyHash()); // equalise timing for unknown accounts
+    if (user) await record(false, 'no_password');
+    throw ApiError.unauthorized('Incorrect email or password');
+  }
+  if (user.lockedUntil && user.lockedUntil > new Date()) {
+    await record(false, 'locked');
+    throw new ApiError(423, 'LOCKED', `Too many failed attempts. Try again after ${user.lockedUntil.toLocaleTimeString('en-IN')}`);
+  }
+  const okPw = await bcrypt.compare(password, user.passwordHash);
+  if (!okPw) {
+    user.failedLogins += 1;
+    if (user.failedLogins >= MAX_FAILED) { user.lockedUntil = new Date(Date.now() + LOCK_MINUTES * 6e4); user.failedLogins = 0; }
+    await user.save();
+    await record(false, 'bad_password');
+    throw ApiError.unauthorized('Incorrect email or password');
+  }
+  if (user.status !== 'active') { await record(false, `status_${user.status}`); throw ApiError.forbidden('Your account is not active. Contact your administrator.'); }
+  const tenant = await Tenant.findById(user.tenantId);
+  if (tenant?.status !== 'active' && user.platformRole !== 'superadmin') { await record(false, 'tenant_suspended'); throw ApiError.forbidden('Your organization is suspended'); }
+
+  user.failedLogins = 0; user.lockedUntil = null; user.lastLoginAt = new Date();
+  await user.save();
+  await record(true);
+  return { user, ...(await issueSession(user, meta)) };
+}
+
+/** Refresh-token rotation with reuse detection: a revoked token being replayed revokes the whole family. */
+export async function refresh(refreshToken, meta) {
+  if (!refreshToken) throw ApiError.unauthorized();
+  const s = await Session.findOne({ tokenHash: sha256(refreshToken) }).setOptions(X);
+  if (!s) throw ApiError.unauthorized();
+  if (s.revokedAt) {
+    await Session.updateMany({ tenantId: s.tenantId, family: s.family, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    throw ApiError.unauthorized('Session was revoked. Please sign in again.');
+  }
+  if (s.expiresAt < new Date()) throw ApiError.unauthorized('Session expired');
+  const user = await User.findOne({ _id: s.userId, tenantId: s.tenantId });
+  if (!user || user.status !== 'active') throw ApiError.unauthorized();
+  const next = await issueSession(user, meta, s.family);
+  s.revokedAt = new Date();
+  s.replacedBy = String(next.session._id);
+  await s.save();
+  return { user, ...next };
+}
+
+export async function logout(refreshToken) {
+  if (!refreshToken) return;
+  const s = await Session.findOne({ tokenHash: sha256(refreshToken) }).setOptions(X);
+  if (s) await Session.updateMany({ tenantId: s.tenantId, family: s.family, revokedAt: null }, { $set: { revokedAt: new Date() } });
+}
+
+export async function logoutAll(ctx) {
+  await Session.updateMany({ tenantId: ctx.tenantId, userId: ctx.userId, revokedAt: null }, { $set: { revokedAt: new Date() } });
+}
+
+export async function verifyEmail(token) {
+  const user = await consumeToken(token, 'verify_email');
+  user.emailVerified = true;
+  await user.save();
+  return user;
+}
+
+export async function resendVerification(ctx) {
+  const user = await User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId });
+  if (user.emailVerified) return { alreadyVerified: true };
+  const token = await createOneTimeToken(user, 'verify_email', 48);
+  const mail = await sendMail({ to: user.email, subject: 'Verify your email', text: `Verify your email: ${env.APP_URL}/verify-email?token=${token}` });
+  return { emailDelivered: mail.delivered, devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
+}
+
+/** Always responds the same way so the endpoint cannot be used to discover accounts. */
+export async function forgotPassword(email) {
+  const user = await User.findOne({ email }).setOptions(X);
+  if (!user || user.status === 'disabled') return {};
+  const token = await createOneTimeToken(user, 'reset_password', 1);
+  const mail = await sendMail({ to: email, subject: 'Reset your password', text: `Reset your password (valid for 1 hour): ${env.APP_URL}/reset-password?token=${token}` });
+  return { devResetLink: mail.delivered ? undefined : devLink(`/reset-password?token=${token}`) };
+}
+
+export async function resetPassword(token, password) {
+  const user = await consumeToken(token, 'reset_password');
+  user.passwordHash = await hashPassword(password);
+  user.failedLogins = 0; user.lockedUntil = null;
+  await user.save();
+  await Session.updateMany({ tenantId: user.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  await audit({ tenantId: user.tenantId, userId: user._id, userName: user.name }, 'auth.password_reset', { entity: 'User', entityId: user._id });
+}
+
+export async function changePassword(ctx, current, next) {
+  const user = await User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId });
+  if (!(await bcrypt.compare(current, user.passwordHash || ''))) throw ApiError.badRequest('Current password is incorrect');
+  user.passwordHash = await hashPassword(next);
+  await user.save();
+  await audit(ctx, 'auth.password_change', { entity: 'User', entityId: user._id });
+}
+
+export async function createInvite(user) {
+  const token = await createOneTimeToken(user, 'invite', 72);
+  const link = `${env.APP_URL}/accept-invite?token=${token}`;
+  const mail = await sendMail({ to: user.email, subject: 'You have been invited to the CRM', text: `You have been invited. Set your password: ${link}` });
+  return { emailDelivered: mail.delivered, devInviteLink: mail.delivered ? undefined : devLink(`/accept-invite?token=${token}`) };
+}
+
+export async function acceptInvite(token, password, meta) {
+  const user = await consumeToken(token, 'invite');
+  user.passwordHash = await hashPassword(password);
+  user.status = 'active';
+  user.emailVerified = true;
+  await user.save();
+  return { user, ...(await issueSession(user, meta)) };
+}
+
+export async function profile(ctx) {
+  const [user, tenant] = await Promise.all([
+    User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId }),
+    Tenant.findById(ctx.tenantId),
+  ]);
+  return {
+    user: user.toJSON(),
+    tenant: { id: String(tenant._id), name: tenant.name, slug: tenant.slug, plan: tenant.plan, planInfo: PLANS[tenant.plan], settings: tenant.settings },
+    role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: ctx.scope },
+    permissions: [...ctx.permissions],
+    platformRole: ctx.platformRole,
+  };
+}
+
+export async function sessions(ctx) {
+  return Session.find({ tenantId: ctx.tenantId, userId: ctx.userId, revokedAt: null, expiresAt: { $gt: new Date() } })
+    .sort({ createdAt: -1 }).select('ip userAgent createdAt expiresAt');
+}
+
+export async function loginHistory(ctx, { all } = {}) {
+  const filter = { tenantId: ctx.tenantId };
+  if (!all) filter.userId = ctx.userId;
+  return LoginEvent.find(filter).sort({ createdAt: -1 }).limit(100);
+}

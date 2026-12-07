@@ -1,0 +1,148 @@
+import mongoose from 'mongoose';
+import { applyCommon } from './plugins.js';
+import { PLANS } from '../config/permissions.js';
+
+const { Schema, model } = mongoose;
+const ObjectId = Schema.Types.ObjectId;
+
+// ---------- Tenant (organization) ----------
+const tenantSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  status: { type: String, enum: ['active', 'suspended'], default: 'active' },
+  plan: { type: String, enum: Object.keys(PLANS), default: 'trial' },
+  settings: {
+    currency: { type: String, default: 'INR' },
+    timezone: { type: String, default: 'Asia/Kolkata' },
+    gstin: { type: String, trim: true, maxlength: 15 },
+    legalName: { type: String, trim: true },
+    address: { type: String, trim: true },
+    state: { type: String, trim: true }, // place of business, used for intra/inter-state GST
+    phone: String,
+    email: String,
+    invoiceTerms: String,
+    leadSources: [String],
+    issueTypes: [String],
+    leadAutoAssign: { type: String, enum: ['off', 'round_robin'], default: 'off' },
+    rrCursor: { type: Number, default: 0 },
+  },
+}, { timestamps: true });
+applyCommon(tenantSchema, { tenant: false, soft: false });
+export const Tenant = model('Tenant', tenantSchema);
+
+// ---------- Role ----------
+const roleSchema = new Schema({
+  key: { type: String, required: true },
+  name: { type: String, required: true, trim: true, maxlength: 60 },
+  system: { type: Boolean, default: false },
+  scope: { type: String, enum: ['all', 'team', 'own'], default: 'own' },
+  permissions: [{ type: String }],
+}, { timestamps: true });
+applyCommon(roleSchema, { soft: false });
+roleSchema.index({ tenantId: 1, key: 1 }, { unique: true });
+export const Role = model('Role', roleSchema);
+
+// ---------- User ----------
+// A user belongs to exactly one tenant (membership is embedded: tenantId + roleId).
+// Platform super admins have platformRole = 'superadmin' and still belong to a "platform" tenant.
+const userSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 100 },
+  email: { type: String, required: true, lowercase: true, trim: true, maxlength: 160 },
+  phone: { type: String, trim: true, maxlength: 20 },
+  passwordHash: { type: String },
+  roleId: { type: ObjectId, ref: 'Role', required: true },
+  managerId: { type: ObjectId, ref: 'User', default: null },
+  platformRole: { type: String, enum: [null, 'superadmin'], default: null },
+  status: { type: String, enum: ['invited', 'active', 'disabled'], default: 'active' },
+  emailVerified: { type: Boolean, default: false },
+  title: String,
+  avatarUrl: String,
+  lastLoginAt: Date,
+  failedLogins: { type: Number, default: 0 },
+  lockedUntil: Date,
+  prefs: { theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' }, language: { type: String, default: 'en' }, lastDigest: String },
+}, { timestamps: true });
+applyCommon(userSchema);
+userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { deletedAt: null } });
+userSchema.index({ tenantId: 1, status: 1 });
+export const User = model('User', userSchema);
+
+// ---------- Session (refresh token family) ----------
+const sessionSchema = new Schema({
+  userId: { type: ObjectId, ref: 'User', required: true, index: true },
+  family: { type: String, required: true, index: true },
+  tokenHash: { type: String, required: true, unique: true },
+  expiresAt: { type: Date, required: true },
+  revokedAt: Date,
+  replacedBy: String,
+  ip: String,
+  userAgent: String,
+}, { timestamps: true });
+applyCommon(sessionSchema, { soft: false });
+sessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const Session = model('Session', sessionSchema);
+
+// ---------- One-time tokens (email verification, password reset, invitation) ----------
+const tokenSchema = new Schema({
+  userId: { type: ObjectId, ref: 'User', required: true },
+  purpose: { type: String, enum: ['verify_email', 'reset_password', 'invite'], required: true },
+  tokenHash: { type: String, required: true, unique: true },
+  expiresAt: { type: Date, required: true },
+  usedAt: Date,
+}, { timestamps: true });
+applyCommon(tokenSchema, { soft: false });
+tokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+export const OneTimeToken = model('OneTimeToken', tokenSchema);
+
+// ---------- Login history ----------
+const loginEventSchema = new Schema({
+  userId: { type: ObjectId, ref: 'User' },
+  email: String,
+  success: Boolean,
+  reason: String,
+  ip: String,
+  userAgent: String,
+}, { timestamps: { createdAt: true, updatedAt: false } });
+applyCommon(loginEventSchema, { soft: false });
+loginEventSchema.index({ tenantId: 1, createdAt: -1 });
+export const LoginEvent = model('LoginEvent', loginEventSchema);
+
+// ---------- Per-tenant sequence counters (ticket numbers, invoice numbers) ----------
+const counterSchema = new Schema({ key: { type: String, required: true }, seq: { type: Number, default: 0 } });
+applyCommon(counterSchema, { soft: false });
+counterSchema.index({ tenantId: 1, key: 1 }, { unique: true });
+export const Counter = model('Counter', counterSchema);
+
+export async function nextSeq(tenantId, key) {
+  const c = await Counter.findOneAndUpdate({ tenantId, key }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
+  return c.seq;
+}
+
+// ---------- Audit log ----------
+const auditSchema = new Schema({
+  userId: { type: ObjectId, ref: 'User' },
+  userName: String,
+  action: { type: String, required: true }, // e.g. lead.create, lead.stage, auth.login
+  entity: String,
+  entityId: ObjectId,
+  summary: String,
+  changes: Schema.Types.Mixed,
+  ip: String,
+}, { timestamps: { createdAt: true, updatedAt: false } });
+applyCommon(auditSchema, { soft: false });
+auditSchema.index({ tenantId: 1, createdAt: -1 });
+auditSchema.index({ tenantId: 1, entity: 1, entityId: 1, createdAt: -1 });
+export const AuditLog = model('AuditLog', auditSchema);
+
+// ---------- Notification ----------
+const notificationSchema = new Schema({
+  userId: { type: ObjectId, ref: 'User', required: true },
+  type: { type: String, required: true },
+  title: { type: String, required: true },
+  body: String,
+  link: String,
+  readAt: Date,
+}, { timestamps: true });
+applyCommon(notificationSchema, { soft: false });
+notificationSchema.index({ tenantId: 1, userId: 1, createdAt: -1 });
+export const Notification = model('Notification', notificationSchema);

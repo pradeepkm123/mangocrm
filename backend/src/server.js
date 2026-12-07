@@ -1,0 +1,34 @@
+import http from 'node:http';
+import env from './config/env.js';
+import { connectDb, disconnectDb } from './config/db.js';
+import { createApp } from './app.js';
+import { initSocket } from './realtime/socket.js';
+import { startScheduler, stopScheduler } from './jobs/scheduler.js';
+import { ensureSuperAdmin, seedDemo } from './scripts/seed-lib.js';
+import { logger } from './utils/logger.js';
+
+async function main() {
+  await connectDb();
+  await ensureSuperAdmin();
+  if (!env.MONGO_URI && !env.isProd && process.env.SEED_DEMO !== 'false') await seedDemo();
+
+  const server = http.createServer(createApp());
+  initSocket(server);
+  startScheduler();
+  server.listen(env.PORT, () => logger.info(`API listening on http://localhost:${env.PORT} (docs: /api/docs)`));
+
+  const shutdown = async (sig) => {
+    logger.info({ sig }, 'shutting down');
+    stopScheduler();
+    server.close();
+    await disconnectDb();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+main().catch((err) => {
+  logger.fatal({ err }, 'failed to start');
+  process.exit(1);
+});

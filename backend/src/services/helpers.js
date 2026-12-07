@@ -1,0 +1,100 @@
+import { ApiError } from '../utils/errors.js';
+import { assertId, scopeFilter } from '../middleware/auth.js';
+import { User } from '../models/index.js';
+
+/** Find one record by id within the caller's tenant and record scope, or 404. */
+export async function findScoped(Model, ctx, id, scopeFields = []) {
+  const _id = assertId(id);
+  const filter = { tenantId: ctx.tenantId, _id, ...(scopeFields.length ? scopeFilter(ctx, scopeFields) : {}) };
+  const doc = await Model.findOne(filter);
+  if (!doc) throw ApiError.notFound(`${Model.modelName} not found`);
+  return doc;
+}
+
+/** Ensure a referenced user exists, is active and belongs to the same tenant. */
+export async function assertTenantUser(ctx, userId, label = 'User') {
+  if (!userId) return null;
+  const u = await User.findOne({ _id: assertId(userId), tenantId: ctx.tenantId, status: 'active' }).select('_id name');
+  if (!u) throw ApiError.badRequest(`${label} is not an active member of your organization`);
+  return u;
+}
+
+/** Ensure a referenced record exists in the same tenant (relationship validation). */
+export async function assertTenantRef(Model, ctx, id, label) {
+  if (!id) return null;
+  const d = await Model.findOne({ _id: assertId(id), tenantId: ctx.tenantId });
+  if (!d) throw ApiError.badRequest(`${label || Model.modelName} not found`);
+  return d;
+}
+
+export function localDate(tz = 'Asia/Kolkata', d = new Date()) {
+  return d.toLocaleDateString('en-CA', { timeZone: tz });
+}
+
+/** Resolve a dashboard/report range to [from, to) Date bounds in Asia/Kolkata (UTC+5:30). */
+export function resolveRange({ range = 'month', from, to } = {}, tz = 'Asia/Kolkata') {
+  const OFFSET = tz === 'Asia/Kolkata' ? 330 : 0; // minutes; IST has no DST
+  const today = localDate(tz);
+  const atLocalMidnight = (ymd) => new Date(Date.parse(`${ymd}T00:00:00Z`) - OFFSET * 6e4);
+  const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+  const [y, m] = today.split('-').map(Number);
+  let a, b;
+  switch (range) {
+    case 'today': a = today; b = addDays(today, 1); break;
+    case 'yesterday': a = addDays(today, -1); b = today; break;
+    case 'week': {
+      const dow = (new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7; // Monday = 0
+      a = addDays(today, -dow); b = addDays(a, 7); break;
+    }
+    case 'quarter': {
+      const qm = Math.floor((m - 1) / 3) * 3 + 1;
+      a = `${y}-${String(qm).padStart(2, '0')}-01`;
+      b = qm + 3 > 12 ? `${y + 1}-01-01` : `${y}-${String(qm + 3).padStart(2, '0')}-01`; break;
+    }
+    case 'year': a = `${y}-01-01`; b = `${y + 1}-01-01`; break;
+    case 'custom':
+      if (!from || !to) throw ApiError.badRequest('Custom range needs from and to');
+      a = from; b = addDays(to, 1); break;
+    case 'month':
+    default:
+      a = `${y}-${String(m).padStart(2, '0')}-01`;
+      b = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`;
+  }
+  return { from: atLocalMidnight(a), to: atLocalMidnight(b), fromYmd: a, toYmd: addDays(b, -1), today };
+}
+
+/** Minimal RFC 4180 CSV helpers. */
+export function toCsv(rows, columns) {
+  const cell = (v) => {
+    let s = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // neutralise spreadsheet formula injection
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [columns.map((c) => cell(c.label)).join(','), ...rows.map((r) => columns.map((c) => cell(c.get(r))).join(','))].join('\r\n');
+}
+
+export function parseCsv(text) {
+  const rows = [];
+  let row = [], field = '', q = false;
+  const s = String(text).replace(/^﻿/, '');
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === '"' && s[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') q = false;
+      else field += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && s[i + 1] === '\n') i++;
+      row.push(field); field = '';
+      if (row.some((x) => x.trim() !== '')) rows.push(row);
+      row = [];
+    } else field += c;
+  }
+  row.push(field);
+  if (row.some((x) => x.trim() !== '')) rows.push(row);
+  if (!rows.length) return [];
+  const head = rows[0].map((h) => h.trim().toLowerCase().replace(/[^a-z0-9]/g, ''));
+  return rows.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])));
+}

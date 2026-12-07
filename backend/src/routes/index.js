@@ -1,0 +1,150 @@
+import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import multer from 'multer';
+import mongoose from 'mongoose';
+import env from '../config/env.js';
+import { requireAuth, requirePerm, requireSuperAdmin } from '../middleware/auth.js';
+import { validate } from '../middleware/common.js';
+import { ApiError } from '../utils/errors.js';
+import * as V from '../validators/index.js';
+import * as A from '../controllers/auth.controller.js';
+import { lead, customer, service, task, bill } from '../controllers/crm.controller.js';
+import { users, roles, misc, platform } from '../controllers/admin.controller.js';
+
+const r = Router();
+const P = requirePerm;
+
+// CSV uploads: memory storage, 5 MB, CSV mime/extension only.
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => (/\.csv$/i.test(file.originalname) && /csv|text\/plain|excel/.test(file.mimetype) ? cb(null, true) : cb(ApiError.badRequest('Only .csv files are accepted'))),
+});
+
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: env.isTest ? 1000 : 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many attempts. Please wait a few minutes.' } } });
+
+/** Refresh/logout use the cookie; require a custom header so cross-site forms cannot trigger them (CSRF). */
+const csrfHeader = (req, _res, next) => (req.get('x-requested-with') === 'crm' ? next() : next(ApiError.forbidden('Missing CSRF header')));
+
+// ---------- Health ----------
+r.get('/health', (_req, res) => res.json({ status: 'ok', db: mongoose.connection.readyState === 1 ? 'up' : 'down', time: new Date().toISOString() }));
+
+// ---------- Auth ----------
+r.post('/auth/register', authLimiter, validate({ body: V.auth.register }), A.register);
+r.post('/auth/login', authLimiter, validate({ body: V.auth.login }), A.login);
+r.post('/auth/refresh', csrfHeader, A.refresh);
+r.post('/auth/logout', csrfHeader, A.logout);
+r.post('/auth/verify-email', authLimiter, validate({ body: V.auth.verify }), A.verifyEmail);
+r.post('/auth/forgot-password', authLimiter, validate({ body: V.auth.forgot }), A.forgot);
+r.post('/auth/reset-password', authLimiter, validate({ body: V.auth.reset }), A.reset);
+r.post('/auth/accept-invite', authLimiter, validate({ body: V.auth.reset }), A.acceptInvite);
+
+r.use(requireAuth); // ---- everything below needs a valid access token ----
+
+r.get('/auth/me', A.me);
+r.post('/auth/logout-all', A.logoutAll);
+r.post('/auth/resend-verification', A.resendVerification);
+r.post('/auth/change-password', validate({ body: V.auth.changePassword }), A.changePassword);
+r.get('/auth/sessions', A.sessions);
+r.get('/auth/login-history', A.loginHistory);
+r.patch('/users/me', validate({ body: V.user.me }), users.updateMe);
+
+// ---------- Dashboard, reports, search, notifications ----------
+r.get('/dashboard', P('dashboard.view'), validate({ query: V.range }), misc.dashboard);
+r.get('/reports', P('reports.view'), validate({ query: V.range }), misc.reports);
+r.get('/reports/performance', P('reports.view'), validate({ query: V.range }), users.performance);
+r.get('/search', misc.search);
+r.get('/notifications', misc.notifications);
+r.post('/notifications/read', misc.readNotification);
+r.post('/notifications/:id/read', misc.readNotification);
+
+// ---------- Leads ----------
+r.get('/leads', P('leads.view'), validate({ query: V.lead.list }), lead.list);
+r.get('/leads/stats', P('leads.view'), lead.stats);
+r.get('/leads/duplicates', P('leads.view'), lead.duplicates);
+r.get('/leads/export', P('leads.export'), validate({ query: V.lead.list }), lead.exportCsv);
+r.post('/leads/import', P('leads.import'), upload.single('file'), lead.importCsv);
+r.post('/leads/bulk', P('leads.edit'), validate({ body: V.lead.bulk }), lead.bulk);
+r.post('/leads', P('leads.create'), validate({ body: V.lead.create }), lead.create);
+r.get('/leads/:id', P('leads.view'), lead.get);
+r.patch('/leads/:id', P('leads.edit'), validate({ body: V.lead.update }), lead.update);
+r.post('/leads/:id/stage', P('leads.edit'), validate({ body: V.lead.stage }), lead.stage);
+r.post('/leads/:id/notes', P('leads.edit'), validate({ body: V.lead.note }), lead.note);
+r.post('/leads/:id/convert', P('leads.edit', 'customers.create'), validate({ body: V.lead.convert }), lead.convert);
+r.delete('/leads/:id', P('leads.delete'), lead.remove);
+
+// ---------- Customers ----------
+r.get('/customers', P('customers.view'), customer.list);
+r.get('/customers/pick', P('customers.view'), customer.pick);
+r.get('/customers/export', P('customers.export'), customer.exportCsv);
+r.post('/customers', P('customers.create'), validate({ body: V.customer.create }), customer.create);
+r.get('/customers/:id', P('customers.view'), customer.get);
+r.get('/customers/:id/full', P('customers.view'), customer.full);
+r.patch('/customers/:id', P('customers.edit'), validate({ body: V.customer.update }), customer.update);
+r.post('/customers/:id/merge', P('customers.edit', 'customers.delete'), validate({ body: V.customer.merge }), customer.merge);
+r.post('/customers/:id/notes', P('customers.edit'), validate({ body: V.lead.note }), customer.note);
+r.delete('/customers/:id', P('customers.delete'), customer.remove);
+
+// ---------- Services (service desk) ----------
+r.get('/services', P('services.view'), service.list);
+r.get('/services/counts', P('services.view'), service.counts);
+r.get('/services/tabs', P('services.view'), service.tabs);
+r.get('/services/technicians', P('services.view'), service.technicians);
+r.post('/services', P('services.create'), validate({ body: V.service.create }), service.create);
+r.get('/services/:id', P('services.view'), service.get);
+r.patch('/services/:id', P('services.edit'), validate({ body: V.service.update }), service.update);
+r.post('/services/:id/assign', P('services.assign'), validate({ body: V.service.assign }), service.assign);
+r.post('/services/:id/status', P('services.edit'), validate({ body: V.service.status }), service.status);
+r.post('/services/:id/notes', P('services.edit'), validate({ body: V.service.note }), service.note);
+r.delete('/services/:id', P('services.delete'), service.remove);
+
+// ---------- Tasks / To-do ----------
+r.get('/tasks', P('tasks.view'), task.day);
+r.get('/tasks/days', P('tasks.view'), task.days);
+r.post('/tasks', P('tasks.create'), validate({ body: V.task.create }), task.create);
+r.patch('/tasks/:id', P('tasks.edit'), validate({ body: V.task.update }), task.update);
+r.delete('/tasks/:id', P('tasks.delete'), task.remove);
+
+// ---------- Products, billing documents, payments ----------
+r.get('/products', P('products.view'), bill.products);
+r.post('/products', P('products.create'), validate({ body: V.product.create }), bill.createProduct);
+r.patch('/products/:id', P('products.edit'), validate({ body: V.product.update }), bill.updateProduct);
+r.delete('/products/:id', P('products.delete'), bill.removeProduct);
+
+r.get('/billing/docs', P('billing.view'), bill.docs);
+r.get('/billing/counts', P('billing.view'), bill.counts);
+r.get('/billing/export', P('billing.export'), bill.exportCsv);
+r.post('/billing/docs', P('billing.create'), validate({ body: V.billing.create }), bill.createDoc);
+r.get('/billing/docs/:id', P('billing.view'), bill.doc);
+r.patch('/billing/docs/:id', P('billing.edit'), validate({ body: V.billing.update }), bill.updateDoc);
+r.post('/billing/docs/:id/status', P('billing.edit'), validate({ body: V.billing.status }), bill.status);
+r.post('/billing/docs/:id/convert', P('billing.create'), validate({ body: V.billing.convert }), bill.convert);
+r.delete('/billing/docs/:id', P('billing.delete'), bill.removeDoc);
+
+r.get('/payments', P('payments.view'), bill.payments);
+r.post('/payments', P('payments.create'), validate({ body: V.payment.create }), bill.pay);
+r.delete('/payments/:id', P('payments.delete'), bill.removePayment);
+
+// ---------- Team, roles, settings, audit ----------
+r.get('/users/people', users.people);
+r.get('/users', P('team.view'), users.list);
+r.post('/users', P('team.create'), validate({ body: V.user.create }), users.create);
+r.patch('/users/:id', P('team.edit'), validate({ body: V.user.update }), users.update);
+r.post('/users/:id/reset-password', P('team.edit'), users.resetPassword);
+r.post('/users/:id/resend-invite', P('team.create'), users.resendInvite);
+r.delete('/users/:id', P('team.delete'), users.remove);
+
+r.get('/roles', P('team.view'), roles.list);
+r.post('/roles', P('roles.manage'), validate({ body: V.role.upsert }), roles.create);
+r.put('/roles/:id', P('roles.manage'), validate({ body: V.role.upsert }), roles.update);
+r.delete('/roles/:id', P('roles.manage'), roles.remove);
+
+r.get('/settings/organization', misc.org);
+r.patch('/settings/organization', P('settings.manage'), validate({ body: V.settings.org }), misc.updateOrg);
+r.get('/audit-logs', P('audit.view'), misc.audit);
+
+// ---------- Platform super admin ----------
+r.get('/platform/tenants', requireSuperAdmin, platform.tenants);
+r.patch('/platform/tenants/:id', requireSuperAdmin, validate({ body: V.platform.updateTenant }), platform.updateTenant);
+
+export default r;

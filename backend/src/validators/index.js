@@ -1,0 +1,153 @@
+import { z } from 'zod';
+import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES, ALL_PERMISSIONS } from '../config/permissions.js';
+
+const id = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id');
+const optId = id.nullish().or(z.literal('').transform(() => null));
+const str = (max = 200) => z.string().trim().max(max);
+const optStr = (max = 200) => str(max).optional().or(z.literal('').transform(() => undefined));
+const email = z.string().trim().toLowerCase().email('Enter a valid email').max(160);
+const optEmail = email.optional().or(z.literal('').transform(() => undefined));
+const phone = z.string().trim().regex(/^\+?[0-9\s-]{6,20}$/, 'Enter a valid phone number');
+const optPhone = phone.optional().or(z.literal('').transform(() => undefined));
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+const password = z.string().min(8, 'At least 8 characters').max(128)
+  .regex(/[A-Za-z]/, 'Include a letter').regex(/[0-9]/, 'Include a number');
+/** Rupee amount from the client → integer paise. */
+const rupees = z.coerce.number().min(0).max(1e10).transform((v) => Math.round(v * 100));
+const tags = z.array(str(40)).max(30).optional();
+const custom = z.record(z.string().max(60), z.union([z.string().max(2000), z.number(), z.boolean(), z.null()])).optional();
+
+export const auth = {
+  register: z.object({ organization: str(120).min(2), name: str(100).min(2), email, password, phone: optPhone }),
+  login: z.object({ email, password: z.string().min(1).max(128) }),
+  forgot: z.object({ email }),
+  reset: z.object({ token: z.string().min(10).max(200), password }),
+  verify: z.object({ token: z.string().min(10).max(200) }),
+  changePassword: z.object({ current: z.string().min(1), next: password }),
+};
+
+export const user = {
+  create: z.object({ name: str(100).min(2), email, phone: optPhone, roleId: id, managerId: optId, title: optStr(80), password: password.optional() }),
+  update: z.object({ name: str(100).min(2).optional(), phone: optPhone, roleId: id.optional(), managerId: optId, title: optStr(80), status: z.enum(['active', 'disabled']).optional() }),
+  me: z.object({ name: str(100).min(2).optional(), phone: optPhone, title: optStr(80), prefs: z.object({ theme: z.enum(['light', 'dark', 'system']).optional(), language: z.enum(['en', 'ta', 'hi']).optional() }).optional() }),
+};
+
+export const role = {
+  upsert: z.object({ name: str(60).min(2), scope: z.enum(['all', 'team', 'own']), permissions: z.array(z.enum(ALL_PERMISSIONS)).max(ALL_PERMISSIONS.length) }),
+};
+
+const leadBase = {
+  title: z.enum(['', 'Mr.', 'Ms.', 'Mrs.', 'Miss', 'Dr.', 'M/s.']).optional(),
+  firstName: str(80).min(1, 'First name is required'),
+  lastName: optStr(80),
+  company: optStr(140),
+  email: optEmail,
+  phone: optPhone,
+  whatsapp: optPhone,
+  location: optStr(200),
+  source: optStr(60),
+  industry: optStr(80),
+  interest: optStr(140),
+  value: rupees.optional(),
+  priority: z.enum(LEAD_PRIORITIES).optional(),
+  stage: z.enum(LEAD_STAGES).optional(),
+  score: z.coerce.number().int().min(0).max(100).optional(),
+  followUp: ymd.optional().or(z.literal('').transform(() => null)).nullable(),
+  assigneeId: optId,
+  tags,
+  custom,
+  lostReason: optStr(300),
+};
+export const lead = {
+  create: z.object({ ...leadBase, note: optStr(5000), allowDuplicate: z.boolean().optional() }),
+  update: z.object(leadBase).partial(),
+  stage: z.object({ stage: z.enum(LEAD_STAGES), note: optStr(500), lostReason: optStr(300) }),
+  note: z.object({ text: str(5000).min(1) }),
+  bulk: z.object({ ids: z.array(id).min(1).max(500), action: z.enum(['assign', 'stage', 'delete']), assigneeId: optId, stage: z.enum(LEAD_STAGES).optional() }),
+  convert: z.object({ customerId: optId, createService: z.boolean().optional(), issueType: optStr(100) }),
+  list: z.object({
+    q: optStr(100), stage: z.enum(LEAD_STAGES).optional(), priority: z.enum(LEAD_PRIORITIES).optional(),
+    assigneeId: id.optional(), source: optStr(60), due: z.enum(['today', 'overdue']).optional(),
+    page: z.coerce.number().optional(), limit: z.coerce.number().optional(), sort: optStr(60), view: z.enum(['list', 'board']).optional(),
+  }),
+};
+
+const customerBase = {
+  name: str(140).min(1, 'Name is required'), company: optStr(140), email: optEmail, phone: optPhone, whatsapp: optPhone,
+  gstin: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined)),
+  address: optStr(500), city: optStr(80), state: optStr(80), tags, custom, ownerId: optId,
+};
+export const customer = {
+  create: z.object(customerBase),
+  update: z.object(customerBase).partial(),
+  merge: z.object({ sourceId: id }),
+};
+
+export const service = {
+  create: z.object({
+    kind: z.enum(['Service', 'Job']).optional(), customerId: optId,
+    customer: z.object(customerBase).optional(), // create customer inline
+    issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
+    technicianId: optId, helperId: optId, scheduledAt: z.coerce.date().optional(), address: optStr(500), charges: rupees.optional(),
+  }).refine((v) => v.customerId || v.customer, { message: 'Choose or create a customer', path: ['customerId'] }),
+  update: z.object({
+    issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
+    scheduledAt: z.coerce.date().optional().nullable(), address: optStr(500), charges: rupees.optional(), discount: rupees.optional(), resolution: optStr(4000),
+  }),
+  assign: z.object({ technicianId: optId, helperId: optId }),
+  status: z.object({ status: z.enum(SERVICE_STATUSES), note: optStr(500), resolution: optStr(4000), cancelReason: optStr(300) }),
+  note: z.object({ text: str(5000).min(1) }),
+};
+
+export const product = {
+  create: z.object({ name: str(160).min(1), sku: optStr(60), hsn: optStr(12), category: optStr(80), unit: optStr(12), price: rupees, gstRate: z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate').optional(), active: z.boolean().optional() }),
+};
+product.update = product.create.partial();
+
+const line = z.object({
+  productId: optId, name: str(200).min(1), hsn: optStr(12), qty: z.coerce.number().positive().max(1e6), unit: optStr(12),
+  unitPrice: rupees, discountPct: z.coerce.number().min(0).max(100).optional(), gstRate: z.coerce.number().min(0).max(28),
+});
+export const billing = {
+  create: z.object({
+    type: z.enum(DOC_TYPES), customerId: id, date: z.coerce.date().optional(), dueDate: z.coerce.date().optional().nullable(), validUntil: z.coerce.date().optional().nullable(),
+    serviceId: optId, leadId: optId, items: z.array(line).min(1).max(200), extraDiscount: rupees.optional(), notes: optStr(2000), terms: optStr(4000), interState: z.boolean().optional(),
+  }),
+  status: z.object({ status: z.enum(['Sent', 'Approved', 'Rejected', 'Cancelled']) }),
+  convert: z.object({ to: z.enum(['invoice', 'proforma', 'challan']) }),
+};
+billing.update = billing.create.omit({ type: true }).partial();
+
+export const payment = {
+  create: z.object({
+    customerId: optId, docId: optId, serviceId: optId, amount: rupees.refine((v) => v > 0, 'Amount must be greater than zero'),
+    mode: z.enum(['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']).optional(), reference: optStr(120), receivedAt: z.coerce.date().optional(), note: optStr(500),
+  }).refine((v) => v.customerId || v.docId || v.serviceId, { message: 'Link the payment to a customer, document or service', path: ['customerId'] }),
+};
+
+export const task = {
+  create: z.object({
+    title: str(300).min(1, 'Title is required'), description: optStr(4000), date: ymd, time: z.string().regex(/^\d{2}:\d{2}$/).optional().or(z.literal('').transform(() => undefined)),
+    priority: z.enum(['Low', 'Normal', 'High']).optional(), type: z.enum(['Task', 'Call', 'Meeting', 'Follow-up']).optional(), assigneeId: optId,
+    recurrence: z.enum(['none', 'daily', 'weekly', 'monthly']).optional(),
+    related: z.object({ kind: z.enum(['lead', 'customer', 'service']), id }).optional().nullable(),
+  }),
+};
+task.update = task.create.partial().extend({ done: z.boolean().optional() });
+
+export const settings = {
+  org: z.object({
+    name: str(120).min(2).optional(), gstin: customerBase.gstin, legalName: optStr(160), address: optStr(500), state: optStr(80), phone: optPhone, email: optEmail,
+    invoiceTerms: optStr(4000), leadSources: z.array(str(60).min(1)).max(50).optional(), issueTypes: z.array(str(100).min(1)).max(100).optional(),
+    leadAutoAssign: z.enum(['off', 'round_robin']).optional(),
+  }),
+};
+
+export const platform = {
+  updateTenant: z.object({ status: z.enum(['active', 'suspended']).optional(), plan: z.enum(['trial', 'starter', 'growth', 'enterprise']).optional() }),
+};
+
+export const range = z.object({
+  range: z.enum(['today', 'yesterday', 'week', 'month', 'quarter', 'year', 'custom']).optional(),
+  from: ymd.optional(), to: ymd.optional(),
+});

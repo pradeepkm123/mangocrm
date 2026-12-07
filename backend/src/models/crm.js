@@ -1,0 +1,213 @@
+import mongoose from 'mongoose';
+import { applyCommon } from './plugins.js';
+import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES } from '../config/permissions.js';
+
+const { Schema, model } = mongoose;
+const ObjectId = Schema.Types.ObjectId;
+
+const noteSchema = new Schema({
+  text: { type: String, required: true, maxlength: 5000 },
+  by: { type: ObjectId, ref: 'User' },
+  byName: String,
+  at: { type: Date, default: Date.now },
+});
+
+const historySchema = new Schema({
+  from: String,
+  to: String,
+  by: { type: ObjectId, ref: 'User' },
+  byName: String,
+  at: { type: Date, default: Date.now },
+  note: String,
+}, { _id: false });
+
+// ---------- Customer (contact) ----------
+const customerSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 140 },
+  company: { type: String, trim: true, maxlength: 140 },
+  email: { type: String, trim: true, lowercase: true, maxlength: 160 },
+  phone: { type: String, trim: true, maxlength: 20 },
+  whatsapp: { type: String, trim: true, maxlength: 20 },
+  gstin: { type: String, trim: true, uppercase: true, maxlength: 15 },
+  address: { type: String, trim: true, maxlength: 500 },
+  city: { type: String, trim: true },
+  state: { type: String, trim: true },
+  tags: [{ type: String, trim: true }],
+  ownerId: { type: ObjectId, ref: 'User' },
+  sourceLeadId: { type: ObjectId, ref: 'Lead' },
+  custom: { type: Map, of: Schema.Types.Mixed },
+  notes: [noteSchema],
+}, { timestamps: true });
+applyCommon(customerSchema);
+customerSchema.index({ tenantId: 1, phone: 1 });
+customerSchema.index({ tenantId: 1, email: 1 });
+customerSchema.index({ tenantId: 1, name: 1 });
+export const Customer = model('Customer', customerSchema);
+
+// ---------- Lead ----------
+const leadSchema = new Schema({
+  leadNo: { type: Number, required: true },
+  title: { type: String, enum: ['', 'Mr.', 'Ms.', 'Mrs.', 'Miss', 'Dr.', 'M/s.'], default: '' },
+  firstName: { type: String, required: true, trim: true, maxlength: 80 },
+  lastName: { type: String, trim: true, maxlength: 80 },
+  company: { type: String, trim: true, maxlength: 140 },
+  email: { type: String, trim: true, lowercase: true, maxlength: 160 },
+  phone: { type: String, trim: true, maxlength: 20 },
+  whatsapp: { type: String, trim: true, maxlength: 20 },
+  location: { type: String, trim: true, maxlength: 200 },
+  source: { type: String, trim: true, maxlength: 60 },
+  industry: { type: String, trim: true, maxlength: 80 },
+  interest: { type: String, trim: true, maxlength: 140 },
+  value: { type: Number, default: 0, min: 0 }, // paise
+  priority: { type: String, enum: LEAD_PRIORITIES, default: 'Warm' },
+  stage: { type: String, enum: LEAD_STAGES, default: 'New Enquiry', index: true },
+  score: { type: Number, default: 0, min: 0, max: 100 },
+  followUp: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ }, // local date YYYY-MM-DD
+  lostReason: { type: String, maxlength: 300 },
+  assigneeId: { type: ObjectId, ref: 'User', index: true },
+  ownerId: { type: ObjectId, ref: 'User' },
+  tags: [{ type: String, trim: true }],
+  custom: { type: Map, of: Schema.Types.Mixed },
+  notes: [noteSchema],
+  history: [historySchema],
+  convertedAt: Date,
+  customerId: { type: ObjectId, ref: 'Customer' },
+  stageChangedAt: { type: Date, default: Date.now },
+}, { timestamps: true });
+applyCommon(leadSchema);
+leadSchema.index({ tenantId: 1, leadNo: 1 }, { unique: true });
+leadSchema.index({ tenantId: 1, stage: 1, updatedAt: -1 });
+leadSchema.index({ tenantId: 1, phone: 1 });
+leadSchema.index({ tenantId: 1, email: 1 });
+leadSchema.index({ tenantId: 1, followUp: 1 });
+leadSchema.virtual('name').get(function name() { return [this.firstName, this.lastName].filter(Boolean).join(' '); });
+export const Lead = model('Lead', leadSchema);
+
+// ---------- Service ticket / Job ----------
+const serviceSchema = new Schema({
+  ticketNo: { type: Number, required: true },
+  kind: { type: String, enum: ['Service', 'Job'], default: 'Service' },
+  customerId: { type: ObjectId, ref: 'Customer', required: true },
+  issueType: { type: String, trim: true, maxlength: 100 },
+  description: { type: String, trim: true, maxlength: 4000 },
+  priority: { type: String, enum: ['Low', 'Normal', 'High', 'Urgent'], default: 'Normal' },
+  status: { type: String, enum: SERVICE_STATUSES, default: 'New' },
+  technicianId: { type: ObjectId, ref: 'User', default: null },
+  helperId: { type: ObjectId, ref: 'User', default: null },
+  scheduledAt: Date,
+  startedAt: Date,
+  completedAt: Date,
+  address: String,
+  charges: { type: Number, default: 0, min: 0 }, // paise
+  discount: { type: Number, default: 0, min: 0 },
+  paid: { type: Number, default: 0, min: 0 },
+  resolution: { type: String, maxlength: 4000 },
+  cancelReason: String,
+  createdBy: { type: ObjectId, ref: 'User' },
+  notes: [noteSchema],
+  history: [historySchema],
+}, { timestamps: true });
+applyCommon(serviceSchema);
+serviceSchema.index({ tenantId: 1, ticketNo: 1 }, { unique: true });
+serviceSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
+serviceSchema.index({ tenantId: 1, technicianId: 1, status: 1 });
+serviceSchema.index({ tenantId: 1, customerId: 1 });
+export const Service = model('Service', serviceSchema);
+
+// ---------- Product ----------
+const productSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 160 },
+  sku: { type: String, trim: true, maxlength: 60 },
+  hsn: { type: String, trim: true, maxlength: 12 },
+  category: { type: String, trim: true, maxlength: 80 },
+  unit: { type: String, default: 'Nos', maxlength: 12 },
+  price: { type: Number, required: true, min: 0 }, // paise, excl. GST
+  gstRate: { type: Number, enum: [0, 0.25, 3, 5, 12, 18, 28], default: 18 },
+  active: { type: Boolean, default: true },
+}, { timestamps: true });
+applyCommon(productSchema);
+productSchema.index({ tenantId: 1, sku: 1 }, { unique: true, partialFilterExpression: { sku: { $type: 'string' }, deletedAt: null } });
+productSchema.index({ tenantId: 1, name: 1 });
+export const Product = model('Product', productSchema);
+
+// ---------- Billing document (quotation / proforma / invoice / challan / credit note) ----------
+const lineSchema = new Schema({
+  productId: { type: ObjectId, ref: 'Product' },
+  name: { type: String, required: true, maxlength: 200 },
+  hsn: String,
+  qty: { type: Number, required: true, min: 0 },
+  unit: String,
+  unitPrice: { type: Number, required: true, min: 0 },
+  discountPct: { type: Number, default: 0, min: 0, max: 100 },
+  gstRate: { type: Number, default: 18, min: 0, max: 28 },
+  amount: Number, discount: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, total: Number,
+}, { _id: false });
+
+const billingDocSchema = new Schema({
+  type: { type: String, enum: DOC_TYPES, required: true },
+  number: { type: String, required: true },
+  seq: { type: Number, required: true },
+  date: { type: Date, default: Date.now },
+  dueDate: Date,
+  validUntil: Date,
+  customerId: { type: ObjectId, ref: 'Customer', required: true },
+  customerSnapshot: { name: String, company: String, gstin: String, address: String, state: String, phone: String, email: String },
+  serviceId: { type: ObjectId, ref: 'Service' },
+  leadId: { type: ObjectId, ref: 'Lead' },
+  sourceDocId: { type: ObjectId, ref: 'BillingDoc' },
+  status: { type: String, enum: ['Draft', 'Sent', 'Approved', 'Rejected', 'Unpaid', 'Partially Paid', 'Paid', 'Cancelled', 'Converted'], default: 'Draft' },
+  interState: { type: Boolean, default: false },
+  items: { type: [lineSchema], validate: [(v) => v.length > 0, 'At least one line item is required'] },
+  extraDiscount: { type: Number, default: 0, min: 0 },
+  totals: { subTotal: Number, discount: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, roundOff: Number, grandTotal: Number },
+  amountPaid: { type: Number, default: 0 },
+  notes: String,
+  terms: String,
+  createdBy: { type: ObjectId, ref: 'User' },
+  approvedBy: { type: ObjectId, ref: 'User' },
+  approvedAt: Date,
+}, { timestamps: true });
+applyCommon(billingDocSchema);
+billingDocSchema.index({ tenantId: 1, type: 1, number: 1 }, { unique: true });
+billingDocSchema.index({ tenantId: 1, type: 1, date: -1 });
+billingDocSchema.index({ tenantId: 1, customerId: 1 });
+billingDocSchema.virtual('balance').get(function balance() { return (this.totals?.grandTotal || 0) - (this.amountPaid || 0); });
+export const BillingDoc = model('BillingDoc', billingDocSchema);
+
+// ---------- Payment ----------
+const paymentSchema = new Schema({
+  customerId: { type: ObjectId, ref: 'Customer', required: true },
+  docId: { type: ObjectId, ref: 'BillingDoc' },
+  serviceId: { type: ObjectId, ref: 'Service' },
+  amount: { type: Number, required: true, min: 1 }, // paise
+  mode: { type: String, enum: ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'], default: 'Cash' },
+  reference: { type: String, maxlength: 120 },
+  receivedAt: { type: Date, default: Date.now },
+  receivedBy: { type: ObjectId, ref: 'User' },
+  note: String,
+}, { timestamps: true });
+applyCommon(paymentSchema);
+paymentSchema.index({ tenantId: 1, receivedAt: -1 });
+paymentSchema.index({ tenantId: 1, docId: 1 });
+export const Payment = model('Payment', paymentSchema);
+
+// ---------- Task / To-do ----------
+const taskSchema = new Schema({
+  title: { type: String, required: true, trim: true, maxlength: 300 },
+  description: { type: String, maxlength: 4000 },
+  date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ }, // due date
+  time: { type: String, match: /^\d{2}:\d{2}$/ },
+  priority: { type: String, enum: ['Low', 'Normal', 'High'], default: 'Normal' },
+  type: { type: String, enum: ['Task', 'Call', 'Meeting', 'Follow-up'], default: 'Task' },
+  assigneeId: { type: ObjectId, ref: 'User', required: true },
+  createdBy: { type: ObjectId, ref: 'User' },
+  done: { type: Boolean, default: false },
+  doneAt: Date,
+  recurrence: { type: String, enum: ['none', 'daily', 'weekly', 'monthly'], default: 'none' },
+  related: { kind: { type: String, enum: [null, 'lead', 'customer', 'service'] }, id: ObjectId, label: String },
+  remindedAt: Date,
+}, { timestamps: true });
+applyCommon(taskSchema);
+taskSchema.index({ tenantId: 1, assigneeId: 1, date: 1 });
+taskSchema.index({ tenantId: 1, done: 1, date: 1 });
+export const Task = model('Task', taskSchema);

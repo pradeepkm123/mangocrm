@@ -1,0 +1,94 @@
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import env from '../config/env.js';
+import { User, Role, Tenant } from '../models/index.js';
+import { ApiError } from '../utils/errors.js';
+import { tenantStore } from '../utils/tenantContext.js';
+
+/**
+ * Verifies the bearer access token and builds req.ctx from the database — never from
+ * client-supplied tenant ids. Permissions are re-read per request, so role changes and
+ * disabled accounts take effect immediately.
+ */
+export async function buildContext(token) {
+  let payload;
+  try {
+    payload = jwt.verify(token, env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+  } catch {
+    throw ApiError.unauthorized('Session expired, please sign in again');
+  }
+  const user = await User.findOne({ _id: payload.sub, tenantId: payload.tid });
+  if (!user || user.status !== 'active') throw ApiError.unauthorized('Account is not active');
+  const [role, tenant] = await Promise.all([
+    Role.findOne({ _id: user.roleId, tenantId: user.tenantId }),
+    Tenant.findById(user.tenantId),
+  ]);
+  if (!tenant) throw ApiError.unauthorized();
+  if (tenant.status !== 'active' && user.platformRole !== 'superadmin') throw ApiError.forbidden('Your organization is suspended');
+
+  let teamIds = [];
+  if (role?.scope === 'team') {
+    const reports = await User.find({ tenantId: user.tenantId, managerId: user._id }).select('_id');
+    teamIds = reports.map((r) => r._id);
+  }
+  return {
+    userId: user._id,
+    userName: user.name,
+    tenantId: user.tenantId,
+    tenantName: tenant.name,
+    plan: tenant.plan,
+    roleId: role?._id,
+    roleName: role?.name,
+    roleKey: role?.key,
+    scope: role?.scope || 'own',
+    permissions: new Set(role?.permissions || []),
+    platformRole: user.platformRole,
+    teamIds,
+  };
+}
+
+export async function requireAuth(req, _res, next) {
+  try {
+    const h = req.headers.authorization || '';
+    const token = h.startsWith('Bearer ') ? h.slice(7) : null;
+    if (!token) throw ApiError.unauthorized();
+    req.ctx = await buildContext(token);
+    req.ctx.ip = req.ip;
+    tenantStore.run({ tenantId: req.ctx.tenantId }, () => next());
+  } catch (e) { next(e); }
+}
+
+export const can = (ctx, perm) => ctx.permissions.has(perm);
+
+export const requirePerm = (...perms) => {
+  const mw = (req, _res, next) => {
+    if (!req.ctx) return next(ApiError.unauthorized());
+    const missing = perms.filter((p) => !req.ctx.permissions.has(p));
+    return missing.length ? next(ApiError.forbidden(`Missing permission: ${missing.join(', ')}`)) : next();
+  };
+  mw.permissions = perms; // read by the OpenAPI generator
+  return mw;
+};
+
+export const requireSuperAdmin = (req, _res, next) =>
+  req.ctx?.platformRole === 'superadmin' ? next() : next(ApiError.forbidden('Platform super admin only'));
+
+/**
+ * Record-level visibility filter derived from the role's scope.
+ * `fields` lists the user-reference fields that grant visibility (e.g. assigneeId, ownerId).
+ */
+export function scopeFilter(ctx, fields) {
+  if (ctx.scope === 'all') return {};
+  const ids = ctx.scope === 'team' ? [ctx.userId, ...ctx.teamIds] : [ctx.userId];
+  return { $or: fields.map((f) => ({ [f]: { $in: ids } })) };
+}
+
+/** Base filter for every tenant-owned query. */
+export const tenantFilter = (ctx, extra = {}) => ({ tenantId: ctx.tenantId, ...extra });
+
+export const isObjectId = (v) => mongoose.isValidObjectId(v) && String(new mongoose.Types.ObjectId(v)) === String(v);
+
+export function assertId(id) {
+  if (!isObjectId(id)) throw ApiError.notFound();
+  return new mongoose.Types.ObjectId(id);
+}
