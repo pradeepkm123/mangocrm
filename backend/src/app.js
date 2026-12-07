@@ -41,7 +41,8 @@ export function createApp() {
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
   }));
   if (!env.isTest) app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/api/v1/health' } }));
-  app.use(express.json({ limit: '1mb' }));
+  // Keep the raw bytes as well: provider webhooks (e.g. WhatsApp X-Hub-Signature-256) sign the exact body.
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
   app.use(cookieParser());
   app.use(sanitize);
   app.use('/api', rateLimit({ windowMs: 60_000, limit: env.isTest ? 100000 : 600, standardHeaders: 'draft-7', legacyHeaders: false }));

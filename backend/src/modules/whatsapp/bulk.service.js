@@ -1,0 +1,401 @@
+import { Lead, Customer } from '../../models/index.js';
+import { ApiError } from '../../utils/errors.js';
+import { can, assertId, scopeFilter } from '../../middleware/auth.js';
+import { findScoped, parseCsv, toCsv, resolveRange } from '../../services/helpers.js';
+import { assertFiles, readFileBuffer } from '../../services/files.service.js';
+import { parsePaging, pageMeta, escapeRegex } from '../../utils/query.js';
+import { audit } from '../../services/audit.service.js';
+import { notify } from '../../services/notification.service.js';
+import { emitToTenant } from '../../realtime/socket.js';
+import { runWithTenant } from '../../utils/tenantContext.js';
+import { logger } from '../../utils/logger.js';
+import env from '../../config/env.js';
+import { WaCampaign, WaRecipient, WaTemplate, WaOptOut, WaNumber, WaMessage, WaThread } from './model.js';
+import { loadSettings, loadConfig, requireReady, normalizePhone, systemCtx } from './config.js';
+import { visibleNumbers, findOrCreateThread } from './common.js';
+import { assertSendable, checkTemplateParams, dispatch, renderTemplate, templatePayload } from './send.service.js';
+
+export const MAX_RECIPIENTS = 5000;
+const JOB_EVERY_MS = 20_000;
+const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'whatsapp' });
+const firstName = (name) => String(name || '').replace(/^(mr|ms|mrs|miss|dr|m\/s)\.?\s+/i, '').split(/\s+/)[0] || '';
+
+/** Fields a template blank can be filled from, per audience source. */
+export const FIELDS = {
+  leads: ['name', 'firstName', 'company', 'location', 'interest', 'stage', 'source', 'phone'],
+  customers: ['name', 'firstName', 'company', 'city', 'phone'],
+  campaign: ['name', 'firstName', 'phone'],
+  csv: ['name', 'firstName', 'phone'], // plus every CSV column
+};
+
+/** People matching the audience, before phone checks. */
+async function audienceRows(ctx, a) {
+  if (a.source === 'leads') {
+    if (!can(ctx, 'leads.view')) throw ApiError.forbidden('You cannot see leads');
+    const f = { tenantId: ctx.tenantId, ...scopeFilter(ctx, ['assigneeId', 'ownerId']) };
+    if (a.stages?.length) f.stage = { $in: a.stages };
+    if (a.priorities?.length) f.priority = { $in: a.priorities };
+    if (a.sources?.length) f.source = { $in: a.sources };
+    if (a.assigneeId) f.assigneeId = assertId(a.assigneeId);
+    const rows = await Lead.find(f).sort({ createdAt: -1 }).limit(MAX_RECIPIENTS + 1).select('firstName lastName company phone whatsapp location interest stage source');
+    return rows.map((l) => {
+      const name = [l.firstName, l.lastName].filter(Boolean).join(' ');
+      return { raw: l.whatsapp || l.phone, name, leadId: l._id, fields: { name, firstName: l.firstName, company: l.company, location: l.location, interest: l.interest, stage: l.stage, source: l.source, phone: l.phone } };
+    });
+  }
+  if (a.source === 'customers') {
+    if (!can(ctx, 'customers.view')) throw ApiError.forbidden('You cannot see customers');
+    const f = { tenantId: ctx.tenantId };
+    if (a.tag) f.tags = a.tag;
+    const rows = await Customer.find(f).sort({ createdAt: -1 }).limit(MAX_RECIPIENTS + 1).select('name company phone whatsapp city');
+    return rows.map((c) => ({ raw: c.whatsapp || c.phone, name: c.name, customerId: c._id, fields: { name: c.name, firstName: firstName(c.name), company: c.company, city: c.city, phone: c.phone } }));
+  }
+  if (a.source === 'campaign') {
+    const prev = await WaCampaign.findOne({ tenantId: ctx.tenantId, _id: assertId(a.campaignId) });
+    if (!prev) throw ApiError.badRequest('Earlier campaign not found');
+    const f = { tenantId: ctx.tenantId, campaignId: prev._id };
+    if (a.who === 'no_reply') Object.assign(f, { status: 'sent', repliedAt: null });
+    else if (a.who === 'read_no_reply') Object.assign(f, { msgStatus: 'read', repliedAt: null });
+    else if (a.who === 'failed') f.status = 'failed';
+    const rows = await WaRecipient.find(f).limit(MAX_RECIPIENTS + 1);
+    return rows.map((r) => ({ raw: `+${r.phone}`, name: r.name, leadId: r.leadId, customerId: r.customerId, fields: { name: r.name, firstName: firstName(r.name), phone: r.phone } }));
+  }
+  if (a.source === 'csv') {
+    if (!a.csvFileId) throw ApiError.badRequest('Upload a CSV file with a phone column');
+    const [file] = await assertFiles(ctx, [a.csvFileId], { purpose: 'whatsapp.' });
+    if (!/^text\/(csv|plain)$/.test(file.mime)) throw ApiError.badRequest('The audience file must be a .csv file');
+    const { buffer } = await readFileBuffer(ctx, file._id);
+    const rows = parseCsv(buffer.toString('utf8'));
+    if (rows.length && !['phone', 'mobile', 'number', 'whatsapp', 'phonenumber', 'mobilenumber', 'contact'].some((k) => k in rows[0])) throw ApiError.badRequest('The CSV needs a column named Phone (or Mobile / WhatsApp)');
+    return rows.slice(0, MAX_RECIPIENTS + 1).map((r) => {
+      const name = r.name || r.fullname || r.customername || [r.firstname, r.lastname].filter(Boolean).join(' ');
+      return { raw: r.phone || r.mobile || r.whatsapp || r.number || r.phonenumber || r.mobilenumber || r.contact, name, fields: { ...r, name, firstName: r.firstname || firstName(name), phone: r.phone || r.mobile || r.whatsapp } };
+    });
+  }
+  throw ApiError.badRequest('Choose who should get the campaign');
+}
+
+function resolveVars(mapping, fields) {
+  const vars = [];
+  for (const [i, m] of mapping.entries()) {
+    let v = m.kind === 'text' ? m.text : fields?.[m.field];
+    v = String(v ?? '').trim() || String(m.fallback ?? '').trim();
+    if (!v) return { missing: i + 1 };
+    vars.push(v.slice(0, 1000));
+  }
+  return { vars };
+}
+
+/** Normalise, de-duplicate and check every person; resolve the template blanks for each. */
+async function build(ctx, input) {
+  const settings = await loadSettings(ctx);
+  const numbers = await visibleNumbers(ctx);
+  const number = numbers.find((n) => String(n._id) === String(input.numberId));
+  if (!number) throw ApiError.notFound('WhatsApp number not found');
+  const tpl = await WaTemplate.findOne({ tenantId: ctx.tenantId, _id: assertId(input.templateId), wabaId: number.wabaId || '__none__', status: 'APPROVED' });
+  if (!tpl) throw ApiError.badRequest('Choose an approved template of this number’s WhatsApp account');
+  const blanks = tpl.headerParamCount + tpl.paramCount;
+  if ((input.mapping || []).length !== blanks) throw ApiError.badRequest(`Say how to fill each of the ${blanks} blank(s)`);
+  if (tpl.header?.format && tpl.header.format !== 'TEXT') throw ApiError.badRequest('Templates with a photo, video or document header cannot be sent from the CRM yet');
+
+  const rows = await audienceRows(ctx, input.audience || {});
+  if (rows.length > MAX_RECIPIENTS) throw ApiError.badRequest(`A campaign can reach at most ${MAX_RECIPIENTS} people. Narrow the filters.`);
+  const seen = new Set();
+  const out = [];
+  const stats = { total: rows.length, duplicates: 0, invalid: 0, optedOut: 0, missing: 0, count: 0 };
+  const phones = rows.map((r) => normalizePhone(r.raw, settings.defaultCountryCode)).filter(Boolean);
+  const opted = new Set((await WaOptOut.find({ tenantId: ctx.tenantId, phone: { $in: phones } }).select('phone')).map((o) => o.phone));
+  let leadPhones = null;
+  if (input.audience.source !== 'leads') {
+    const ls = await Lead.find({ tenantId: ctx.tenantId, $or: [{ phone: { $nin: [null, ''] } }, { whatsapp: { $nin: [null, ''] } }] }).select('phone whatsapp').limit(100000);
+    leadPhones = new Set(ls.flatMap((l) => [normalizePhone(l.phone, settings.defaultCountryCode), normalizePhone(l.whatsapp, settings.defaultCountryCode)]).filter(Boolean));
+  }
+  for (const r of rows) {
+    const phone = normalizePhone(r.raw, settings.defaultCountryCode);
+    if (!phone) { stats.invalid++; continue; }
+    if (seen.has(phone)) { stats.duplicates++; continue; }
+    seen.add(phone);
+    const base = { phone, name: r.name || undefined, leadId: r.leadId, customerId: r.customerId, wasLead: input.audience.source === 'leads' || Boolean(r.leadId) || Boolean(leadPhones?.has(phone)) };
+    if (opted.has(phone)) { stats.optedOut++; out.push({ ...base, status: 'skipped', error: 'Opted out (replied STOP)' }); continue; }
+    const { vars, missing } = resolveVars(input.mapping, r.fields);
+    if (missing) { stats.missing++; out.push({ ...base, status: 'skipped', error: `No value for blank {{${missing}}}` }); continue; }
+    out.push({ ...base, vars, status: 'queued' });
+    stats.count++;
+  }
+  return { number, tpl, recipients: out, stats };
+}
+
+const render = (tpl, vars) => renderTemplate(tpl, vars.slice(tpl.headerParamCount), vars.slice(0, tpl.headerParamCount));
+
+/** Audience count and the first messages exactly as they will be sent. Works without a connection. */
+export async function preview(ctx, input) {
+  const { tpl, recipients, stats } = await build(ctx, input);
+  const queued = recipients.filter((r) => r.status === 'queued');
+  return {
+    ...stats,
+    sample: queued.slice(0, 5).map((r) => ({ phone: r.phone, name: r.name, vars: r.vars, text: render(tpl, r.vars) })),
+    skipped: recipients.filter((r) => r.status === 'skipped').slice(0, 5).map((r) => ({ phone: r.phone, name: r.name, reason: r.error })),
+    fields: FIELDS[input.audience?.source] || [],
+  };
+}
+
+/** Send the template once to one number (a real send through the provider). */
+export async function testSend(ctx, { numberId, templateId, phone, params }) {
+  const settings = await loadSettings(ctx);
+  const number = (await visibleNumbers(ctx)).find((n) => String(n._id) === String(numberId));
+  assertSendable(number);
+  const cfg = await requireReady(ctx);
+  const tpl = await WaTemplate.findOne({ tenantId: ctx.tenantId, _id: assertId(templateId), wabaId: number.wabaId || '__none__', status: 'APPROVED' });
+  const hp = tpl?.headerParamCount || 0;
+  checkTemplateParams(tpl, (params || []).slice(hp), (params || []).slice(0, hp));
+  const e164 = normalizePhone(phone, settings.defaultCountryCode);
+  if (!e164) throw ApiError.badRequest('Enter a valid mobile number');
+  const { thread } = await findOrCreateThread(ctx, number, e164, {});
+  const m = new WaMessage({ tenantId: ctx.tenantId, threadId: thread._id, numberId: number._id, direction: 'out', type: 'template', status: 'sending', body: render(tpl, params), template: { name: tpl.name, language: tpl.language, category: tpl.category, params }, sentBy: ctx.userId, sentByName: `${ctx.userName} (test)` });
+  await dispatch(ctx, { cfg, number, thread, message: m, payload: templatePayload(tpl, params.slice(hp), params.slice(0, hp)) });
+  changed(ctx);
+  if (m.status === 'failed') throw new ApiError(502, 'PROVIDER_REJECTED', `WhatsApp did not accept the test message: ${m.error.message}`);
+  return { status: m.status, waMessageId: m.waMessageId, threadId: String(thread._id) };
+}
+
+/** Create a campaign and queue it. Needs a connected, real number and an approved template. */
+export async function create(ctx, input) {
+  const { number, tpl, recipients, stats } = await build(ctx, input);
+  assertSendable(number);
+  await requireReady(ctx);
+  if (!stats.count) throw ApiError.badRequest('Nobody in this audience can get the message');
+  const c = await WaCampaign.create({
+    tenantId: ctx.tenantId, name: input.name || `${tpl.name} · ${new Date().toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}`,
+    numberId: number._id, templateId: tpl._id,
+    template: { name: tpl.name, language: tpl.language, category: tpl.category, body: tpl.body, header: tpl.header?.text, footer: tpl.footer, paramCount: tpl.paramCount, headerParamCount: tpl.headerParamCount },
+    mapping: input.mapping, audience: input.audience, ratePerMinute: input.ratePerMinute || 20, total: recipients.length,
+    status: 'sending', createdBy: ctx.userId, createdByName: ctx.userName, startedAt: new Date(),
+  });
+  await WaRecipient.insertMany(recipients.map((r) => ({ ...r, tenantId: ctx.tenantId, campaignId: c._id, numberId: number._id })));
+  await audit(ctx, 'whatsapp.campaign_create', { entity: 'WaCampaign', entityId: c._id, summary: `Started bulk WhatsApp "${c.name}" to ${stats.count} people` });
+  changed(ctx);
+  if (!env.isTest) setImmediate(() => runWithTenant(ctx.tenantId, () => runBulk({ tenantId: ctx.tenantId })).catch((err) => logger.error({ err }, 'bulk kick failed')));
+  return c;
+}
+
+async function setStatus(ctx, id, to) {
+  const c = await findScoped(WaCampaign, ctx, id);
+  if (to === 'stopped') {
+    if (c.status !== 'sending') throw ApiError.badRequest('Only a sending campaign can be stopped');
+    Object.assign(c, { status: 'stopped', stoppedAt: new Date() });
+  } else {
+    if (c.status !== 'stopped') throw ApiError.badRequest('Only a stopped campaign can be resumed');
+    const number = await WaNumber.findOne({ tenantId: ctx.tenantId, _id: c.numberId });
+    assertSendable(number);
+    await requireReady(ctx);
+    const left = await WaRecipient.countDocuments({ tenantId: ctx.tenantId, campaignId: c._id, status: { $in: ['queued', 'sending'] } });
+    Object.assign(c, left ? { status: 'sending', stoppedAt: null, lastError: null } : { status: 'sent', finishedAt: new Date() });
+  }
+  await c.save();
+  await audit(ctx, `whatsapp.campaign_${to === 'stopped' ? 'stop' : 'resume'}`, { entity: 'WaCampaign', entityId: c._id, summary: `${to === 'stopped' ? 'Stopped' : 'Resumed'} bulk WhatsApp "${c.name}"` });
+  changed(ctx);
+  if (c.status === 'sending' && !env.isTest) setImmediate(() => runWithTenant(ctx.tenantId, () => runBulk({ tenantId: ctx.tenantId })).catch(() => {}));
+  return c;
+}
+export const stop = (ctx, id) => setStatus(ctx, id, 'stopped');
+export const resume = (ctx, id) => setStatus(ctx, id, 'sending');
+
+const cond = (expr) => ({ $sum: { $cond: [expr, 1, 0] } });
+/** Campaign results computed from recipient rows (statuses come from Meta's webhooks). */
+async function results(ctx, ids) {
+  const rows = await WaRecipient.aggregate([
+    { $match: { tenantId: ctx.tenantId, campaignId: { $in: ids } } },
+    {
+      $group: {
+        _id: '$campaignId',
+        total: { $sum: 1 },
+        queued: cond({ $in: ['$status', ['queued', 'sending']] }),
+        sent: cond({ $eq: ['$status', 'sent'] }),
+        delivered: cond({ $in: ['$msgStatus', ['delivered', 'read']] }),
+        read: cond({ $eq: ['$msgStatus', 'read'] }),
+        replied: cond({ $ne: [{ $ifNull: ['$repliedAt', null] }, null] }),
+        noReply: cond({ $and: [{ $eq: ['$status', 'sent'] }, { $eq: [{ $ifNull: ['$repliedAt', null] }, null] }] }),
+        readNoReply: cond({ $and: [{ $eq: ['$msgStatus', 'read'] }, { $eq: [{ $ifNull: ['$repliedAt', null] }, null] }] }),
+        failed: cond({ $eq: ['$status', 'failed'] }),
+        skipped: cond({ $eq: ['$status', 'skipped'] }),
+        addedToLeads: cond({ $ne: [{ $ifNull: ['$addedLeadId', null] }, null] }),
+        alreadyLeads: cond({ $eq: ['$wasLead', true] }),
+      },
+    },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r]));
+}
+const EMPTY = { total: 0, queued: 0, sent: 0, delivered: 0, read: 0, replied: 0, noReply: 0, readNoReply: 0, failed: 0, skipped: 0, addedToLeads: 0, alreadyLeads: 0 };
+
+export async function list(ctx, { status } = {}) {
+  const f = { tenantId: ctx.tenantId };
+  if (status && ['sending', 'sent', 'stopped'].includes(status)) f.status = status;
+  const items = await WaCampaign.find(f).sort({ createdAt: -1 }).limit(200).populate({ path: 'numberId', select: 'label displayNumber' });
+  const res = await results(ctx, items.map((c) => c._id));
+  const all = await WaCampaign.find({ tenantId: ctx.tenantId }).select('_id status createdAt');
+  const totalsMap = await results(ctx, all.map((c) => c._id));
+  const totals = { ...EMPTY };
+  for (const r of totalsMap.values()) for (const k of Object.keys(EMPTY)) totals[k] += r[k] || 0;
+  const month = resolveRange({ range: 'month' });
+  return {
+    items: items.map((c) => ({ ...c.toJSON(), number: c.numberId ? { id: String(c.numberId._id), label: c.numberId.label, displayNumber: c.numberId.displayNumber } : null, numberId: c.numberId ? String(c.numberId._id) : null, stats: { ...EMPTY, ...(res.get(String(c._id)) || {}), _id: undefined } })),
+    counts: { all: all.length, sending: all.filter((c) => c.status === 'sending').length, sent: all.filter((c) => c.status === 'sent').length, stopped: all.filter((c) => c.status === 'stopped').length, month: all.filter((c) => c.createdAt >= month.from).length },
+    totals,
+    optOuts: await WaOptOut.countDocuments({ tenantId: ctx.tenantId }),
+  };
+}
+
+const RESULT_FILTER = {
+  replied: { repliedAt: { $ne: null } },
+  read: { msgStatus: 'read' },
+  delivered: { msgStatus: { $in: ['delivered', 'read'] } },
+  noreply: { status: 'sent', repliedAt: null },
+  readnoreply: { msgStatus: 'read', repliedAt: null },
+  failed: { status: 'failed' },
+  skipped: { status: 'skipped' },
+  queued: { status: { $in: ['queued', 'sending'] } },
+  added: { addedLeadId: { $ne: null } },
+};
+
+export async function get(ctx, id, q = {}) {
+  const c = await findScoped(WaCampaign, ctx, id);
+  await c.populate({ path: 'numberId', select: 'label displayNumber' });
+  const stats = { ...EMPTY, ...((await results(ctx, [c._id])).get(String(c._id)) || {}) };
+  delete stats._id;
+  const f = { tenantId: ctx.tenantId, campaignId: c._id, ...(RESULT_FILTER[q.result] || {}) };
+  if (q.q) {
+    const rx = new RegExp(escapeRegex(q.q), 'i');
+    f.$or = [{ name: rx }, { phone: rx }];
+  }
+  const paging = parsePaging(q, { defaultLimit: 50, maxLimit: 200 });
+  const [rows, total] = await Promise.all([WaRecipient.find(f).sort({ _id: 1 }).skip(paging.skip).limit(paging.limit), WaRecipient.countDocuments(f)]);
+  return {
+    campaign: { ...c.toJSON(), number: c.numberId ? { id: String(c.numberId._id), label: c.numberId.label } : null, numberId: c.numberId ? String(c.numberId._id) : null },
+    stats,
+    recipients: { data: rows, meta: pageMeta(total, paging) },
+  };
+}
+
+export async function exportCsv(ctx, id) {
+  const c = await findScoped(WaCampaign, ctx, id);
+  const rows = await WaRecipient.find({ tenantId: ctx.tenantId, campaignId: c._id }).sort({ _id: 1 });
+  const t = (d) => (d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '');
+  await audit(ctx, 'whatsapp.campaign_export', { entity: 'WaCampaign', entityId: c._id, summary: `Exported results of "${c.name}"` });
+  return toCsv(rows, [
+    { label: 'Name', get: (r) => r.name }, { label: 'Phone', get: (r) => `+${r.phone}` },
+    { label: 'Status', get: (r) => r.status }, { label: 'Delivery', get: (r) => r.msgStatus || '' },
+    { label: 'Sent at', get: (r) => t(r.sentAt) }, { label: 'Delivered at', get: (r) => t(r.deliveredAt) }, { label: 'Read at', get: (r) => t(r.readAt) }, { label: 'Replied at', get: (r) => t(r.repliedAt) },
+    { label: 'Already a lead', get: (r) => (r.wasLead ? 'Yes' : 'No') }, { label: 'Added to leads', get: (r) => (r.addedLeadId ? 'Yes' : 'No') },
+    { label: 'Error', get: (r) => r.error },
+  ]);
+}
+
+/**
+ * Bulk job (also kicked right after create/resume): for each sending campaign, claims and sends up
+ * to ratePerMinute × interval queued recipients. Claims are atomic, so overlapping runs never send
+ * the same recipient twice.
+ */
+export async function runBulk({ tenantId, now = new Date(), everyMs = JOB_EVERY_MS }) {
+  const ctx = systemCtx(tenantId, 'Bulk WhatsApp');
+  // Recipients claimed more than 10 minutes ago by a run that died: the outcome is unknown.
+  await WaRecipient.updateMany({ tenantId, status: 'sending', claimedAt: { $lt: new Date(now.getTime() - 10 * 60_000) } }, { $set: { status: 'failed', error: 'Sending was interrupted; the result is unknown' } });
+  const camps = await WaCampaign.find({ tenantId, status: 'sending' });
+  if (!camps.length) return { sent: 0 };
+  const cfg = await loadConfig(ctx);
+  let sent = 0;
+  for (const c of camps) {
+    const number = await WaNumber.findOne({ tenantId, _id: c.numberId });
+    const tpl = await WaTemplate.findOne({ tenantId, _id: c.templateId, status: 'APPROVED' });
+    let stopReason = null;
+    if (!cfg.ready) stopReason = 'WhatsApp is not connected any more';
+    else if (!number || number.sample || !number.enabled || !number.phoneNumberId) stopReason = 'The WhatsApp number is switched off or removed';
+    else if (!tpl) stopReason = `The template ${c.template?.name} is no longer approved`;
+    if (stopReason) {
+      await WaCampaign.updateOne({ tenantId, _id: c._id }, { $set: { status: 'stopped', stoppedAt: now, lastError: stopReason } });
+      if (c.createdBy) await notify(tenantId, c.createdBy, { type: 'whatsapp.campaign', title: `Bulk WhatsApp "${c.name}" stopped`, body: stopReason, link: '/whatsapp/bulk' });
+      continue;
+    }
+    const batch = Math.max(1, Math.ceil((c.ratePerMinute * everyMs) / 60_000));
+    for (let i = 0; i < batch; i++) {
+      if (i && i % 5 === 0 && (await WaCampaign.findOne({ tenantId, _id: c._id }).select('status'))?.status !== 'sending') break;
+      const rec = await WaRecipient.findOneAndUpdate({ tenantId, campaignId: c._id, status: 'queued' }, { $set: { status: 'sending', claimedAt: new Date() } }, { sort: { _id: 1 }, returnDocument: 'after' });
+      if (!rec) break;
+      await sendRecipient(ctx, cfg, c, number, tpl, rec);
+      sent++;
+    }
+    const left = await WaRecipient.countDocuments({ tenantId, campaignId: c._id, status: { $in: ['queued', 'sending'] } });
+    if (!left) {
+      const done = await WaCampaign.findOneAndUpdate({ tenantId, _id: c._id, status: 'sending' }, { $set: { status: 'sent', finishedAt: new Date() } });
+      if (done?.createdBy) await notify(tenantId, done.createdBy, { type: 'whatsapp.campaign', title: `Bulk WhatsApp "${c.name}" finished`, link: '/whatsapp/bulk' });
+    }
+  }
+  if (sent) emitToTenant(tenantId, 'changed', { entity: 'whatsapp' });
+  return { sent };
+}
+
+async function sendRecipient(ctx, cfg, c, number, tpl, rec) {
+  const set = {};
+  if (await WaOptOut.exists({ tenantId: ctx.tenantId, phone: rec.phone })) {
+    Object.assign(set, { status: 'skipped', error: 'Opted out (replied STOP)' });
+  } else {
+    try {
+      const { thread } = await findOrCreateThread(ctx, number, rec.phone, { name: rec.name });
+      const hp = tpl.headerParamCount;
+      const m = new WaMessage({
+        tenantId: ctx.tenantId, threadId: thread._id, numberId: number._id, direction: 'out', type: 'template', status: 'sending',
+        body: render(tpl, rec.vars), template: { name: tpl.name, language: tpl.language, category: tpl.category, params: rec.vars },
+        campaignId: c._id, sentBy: c.createdBy, sentByName: `Bulk: ${c.name}`,
+      });
+      await dispatch(ctx, { cfg, number, thread, message: m, payload: templatePayload(tpl, rec.vars.slice(hp), rec.vars.slice(0, hp)) });
+      Object.assign(set, m.status === 'sent'
+        ? { status: 'sent', msgStatus: 'sent', sentAt: m.sentAt, messageId: m._id, waMessageId: m.waMessageId }
+        : { status: 'failed', msgStatus: 'failed', error: m.error?.message, messageId: m._id });
+    } catch (e) {
+      Object.assign(set, { status: 'failed', error: String(e.message || 'Failed').slice(0, 300) });
+    }
+  }
+  await WaRecipient.updateOne({ tenantId: ctx.tenantId, _id: rec._id }, { $set: set });
+}
+
+/** A lead created anywhere whose phone was in a campaign → counts as "added to leads"; also links open chats. */
+export async function onLeadCreated(evt) {
+  const tenantId = evt.tenantId;
+  await runWithTenant(tenantId, async () => {
+    const lead = await Lead.findOne({ tenantId, _id: evt.leadId }).select('phone whatsapp createdAt');
+    if (!lead) return;
+    const settings = await loadSettings(systemCtx(tenantId));
+    const phones = [...new Set([normalizePhone(lead.phone, settings.defaultCountryCode), normalizePhone(lead.whatsapp, settings.defaultCountryCode)].filter(Boolean))];
+    if (!phones.length) return;
+    await WaRecipient.updateMany({ tenantId, phone: { $in: phones }, wasLead: false, addedLeadId: null, status: 'sent', sentAt: { $lte: lead.createdAt } }, { $set: { addedLeadId: lead._id } });
+    await WaThread.updateMany({ tenantId, phone: { $in: phones }, leadId: null }, { $set: { leadId: lead._id } });
+  });
+}
+
+// ---------- Opt-outs ----------
+export async function listOptOuts(ctx, q = {}) {
+  const f = { tenantId: ctx.tenantId };
+  if (q.q) f.phone = new RegExp(escapeRegex(String(q.q).replace(/\D/g, '')));
+  const paging = parsePaging(q, { defaultLimit: 50 });
+  const [data, total] = await Promise.all([WaOptOut.find(f).sort({ createdAt: -1 }).skip(paging.skip).limit(paging.limit), WaOptOut.countDocuments(f)]);
+  return { data, meta: pageMeta(total, paging) };
+}
+
+export async function addOptOut(ctx, { phone, note }) {
+  const settings = await loadSettings(ctx);
+  const e164 = normalizePhone(phone, settings.defaultCountryCode);
+  if (!e164) throw ApiError.badRequest('Enter a valid mobile number');
+  if (await WaOptOut.exists({ tenantId: ctx.tenantId, phone: e164 })) throw ApiError.conflict('This number is already on the do-not-message list');
+  const o = await WaOptOut.create({ tenantId: ctx.tenantId, phone: e164, source: 'manual', note, by: ctx.userId });
+  await audit(ctx, 'whatsapp.optout_add', { entity: 'WaOptOut', entityId: o._id, summary: `Added +${e164} to the do-not-message list` });
+  changed(ctx);
+  return o;
+}
+
+export async function removeOptOut(ctx, id) {
+  const o = await findScoped(WaOptOut, ctx, id);
+  o.deletedAt = new Date();
+  o.deletedBy = ctx.userId;
+  await o.save();
+  await audit(ctx, 'whatsapp.optout_remove', { entity: 'WaOptOut', entityId: o._id, summary: `Removed +${o.phone} from the do-not-message list` });
+  changed(ctx);
+}
