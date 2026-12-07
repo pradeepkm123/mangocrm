@@ -433,7 +433,7 @@ export async function workbill(ctx, id, { gst = true, notes }) {
   const preview = computeTotals(items, { extraDiscount: s.discount }).totals.grandTotal;
   if (preview < s.paid) throw ApiError.conflict('Payments on this ticket are more than the invoice total. Check the charges first.');
 
-  const doc = await billing.createDoc(ctx, { type: 'invoice', customerId: String(s.customerId), serviceId: String(s._id), items, extraDiscount: s.discount, notes: notes || `Work bill for ${s.kind.toLowerCase()} #${s.ticketNo}` });
+  const doc = await billing.createDoc(ctx, { type: 'invoice', customerId: String(s.customerId), serviceId: String(s._id), items, extraDiscount: s.discount, stockMode: 'none', notes: notes || `Work bill for ${s.kind.toLowerCase()} #${s.ticketNo}` });
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {

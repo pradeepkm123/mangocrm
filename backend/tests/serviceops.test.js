@@ -212,6 +212,22 @@ describe('job workflow', () => {
     expect(Array.isArray(prev.body.data)).toBe(true);
   });
 
+  it('bills material issued to the job without taking it out of stock a second time', async () => {
+    const cam = await stockedProduct(org, { name: 'Bullet camera', price: 1500, qty: 4 });
+    const { id } = await newTicket(org, { charges: 500, technicianId: tech.id });
+    expect((await api.post(`${V}/services/${id}/materials`).set(org.auth).send({ items: [{ productId: cam.id, qty: 2 }] })).status).toBe(200);
+    expect(await stockOf(org, cam.id)).toBe(2);
+    await api.post(`${V}/services/${id}/start`).set(tech.auth).send({});
+    const line = (await api.get(`${V}/services/${id}`).set(tech.auth)).body.data.materials.find((m) => m.name === 'Bullet camera');
+    expect((await api.post(`${V}/services/${id}/materials/usage`).set(tech.auth).send({ items: [{ id: line.id, used: 2 }] })).status).toBe(200);
+    await api.post(`${V}/services/${id}/done`).set(tech.auth).send({ resolution: 'Installed' });
+    const wb = await api.post(`${V}/services/${id}/workbill`).set(org.auth).send({});
+    expect(wb.status).toBe(201);
+    const doc = (await api.get(`${V}/billing/docs/${wb.body.data.doc.id}`).set(org.auth)).body.data;
+    expect(doc.items.map((i) => i.name)).toContain('Bullet camera');
+    expect(await stockOf(org, cam.id)).toBe(2); // still 2: the bill itself moved nothing
+  });
+
   it('creates a GST work bill from the ticket and links earlier payments', async () => {
     const { id } = await newTicket(org, { charges: 1180, technicianId: tech.id });
     await api.post(`${V}/services/${id}/start`).set(tech.auth).send({});

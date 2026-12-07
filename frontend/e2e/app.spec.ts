@@ -54,7 +54,7 @@ test.describe('admin', () => {
   })
 
   test('deep links survive a full reload', async ({ page }) => {
-    await page.goto('/billing')
+    await page.goto('/billing?tab=invoice') // /billing opens on the Overview
     await page.locator('tbody tr').first().click()
     await expect(page).toHaveURL(/\/billing\/[a-f0-9]{24}$/)
     const url = page.url()
