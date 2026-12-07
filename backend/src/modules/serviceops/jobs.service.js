@@ -111,7 +111,9 @@ export async function myJobs(ctx, { tab = 'open', role = 'all', q }) {
     Service.countDocuments({ ...base, $and: [...and, { technicianId: ctx.userId }] }),
     Service.countDocuments({ ...base, $and: [...and, { helperId: ctx.userId }] }),
   ]);
-  return { data: rows.map((s) => card(ctx, s)), roles: { tech, helper } };
+  const data = rows.map((s) => card(ctx, s));
+  if (tab === 'today' || tab === 'open') data.sort((a, b) => (ORDER[a.status] ?? 9) - (ORDER[b.status] ?? 9)); // stable: keeps visit-time order within a status
+  return { data, roles: { tech, helper } };
 }
 
 // ---------------- Ticket workflow block ----------------

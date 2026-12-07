@@ -151,7 +151,7 @@ export default function WarrantyDetail() {
             {c.can.pay && (
               <div className="mt-3 flex flex-wrap gap-2">
                 {c.chargeType === 'paid' && c.money.customerDue > 0 && c.status !== 'Cancelled' && <Button size="sm" onClick={() => setDialog('pay')}><IndianRupee className="h-4 w-4" /> Received from customer</Button>}
-                {c.partnerId && <Button size="sm" variant="secondary" onClick={() => setDialog('partner')}>Pay partner</Button>}
+                {c.partnerId && c.money.partnerDue > 0 && <Button size="sm" variant="secondary" onClick={() => setDialog('partner')}>Pay partner</Button>}
               </div>
             )}
           </Panel>

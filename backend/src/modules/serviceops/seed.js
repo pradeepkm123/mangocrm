@@ -112,7 +112,7 @@ export async function seed({ tenant, users, ctxFor }) {
   const hik = await W.createPartner(admin, { name: 'Vision Care Service Centre', company: 'Vision Care Electronics', phone: '9876501234', handles: 'Cameras, NVRs, DVRs', turnaroundDays: 10, address: 'Ritchie Street, Chennai' });
   await W.createPartner(admin, { name: 'BioTrack Repairs', company: 'BioTrack Systems', phone: '9876505678', handles: 'Biometric and access control devices', turnaroundDays: 7 });
 
-  await W.create(admin, { customerId: c(3), serviceId: d, kind: 'Warranty', item: 'NVR 8 Channel', brand: 'Vision', model: 'NV-8108', serial: 'NV8108A2291', problem: 'Does not boot; stuck on the logo screen.', accessories: 'Adaptor, mouse' });
+  await W.create(admin, { customerId: c(3), serviceId: d, kind: 'Warranty', item: 'NVR 8 Channel', brand: 'Vision', model: 'NV-8108', serial: 'NV8108A2291', problem: 'Does not boot; stuck on the logo screen.', accessories: 'Adaptor, mouse', engineerId: t(users.tech) });
 
   const w2 = await W.create(admin, { customerId: c(1), kind: 'Warranty', item: 'Dome camera 2MP', brand: 'Vision', model: 'VD-2201', serial: 'VD2201Z8812', qty: 2, problem: 'Night vision not working on both cameras.', receivedOn: day(-16), partnerId: String(hik._id), docketNo: 'RMA-55120' });
   await W.addTransport(admin, String(w2._id), { leg: 'from_customer', date: day(-16), mode: 'hand', person: 'Murugan K', note: 'Collected during the service visit' });

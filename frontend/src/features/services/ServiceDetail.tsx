@@ -52,7 +52,7 @@ export default function ServiceDetail() {
         <ArrowLeft className="h-4 w-4" /> Service flow
       </Link>
       <div className="mb-5 flex flex-wrap items-start gap-3">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-[16rem] flex-1">
           <div className="kick">{s.kind} #{s.ticketNo}</div>
           <h1 className="text-[28px] font-extrabold leading-tight tracking-tight">{s.issueType || s.kind} · {s.customerId.name}</h1>
           <div className="mt-1.5 flex flex-wrap gap-2">
@@ -134,9 +134,9 @@ export default function ServiceDetail() {
             <ol className="relative space-y-3 border-l-2 border-line pl-4">
               {[...(s.history || [])].reverse().map((h, i) => (
                 <li key={i} className="text-[13px]">
-                  <span className="absolute -left-[7px] mt-1 h-3 w-3 rounded-full border-2 border-surface" style={{ background: SERVICE_COLOR[h.to as ServiceStatus] || 'var(--accent)' }} />
-                  <b>{h.from ? `${h.from} → ${h.to}` : h.to}</b>
-                  {h.note && <p className="text-dim">{h.note}</p>}
+                  <span className="absolute -left-[7px] mt-1 h-3 w-3 rounded-full border-2 border-surface" style={{ background: h.from === h.to ? 'var(--border)' : SERVICE_COLOR[h.to as ServiceStatus] || 'var(--accent)' }} />
+                  {h.from !== h.to && <b>{h.from ? `${h.from} → ${h.to}` : h.to}</b>}
+                  {h.note && <p className={h.from === h.to ? '' : 'text-dim'}>{h.note}</p>}
                   <p className="text-xs text-faint">{h.byName} · {fmtDateTime(h.at)}</p>
                 </li>
               ))}

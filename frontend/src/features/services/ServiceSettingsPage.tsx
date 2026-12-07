@@ -51,7 +51,7 @@ export default function ServiceSettingsPage() {
     <div className="page-in">
       <Link to="/services" className="mb-3 mt-2 inline-flex items-center gap-1.5 text-[13px] font-bold text-dim hover:text-accent"><ArrowLeft className="h-4 w-4" /> Service flow</Link>
       <PageHeader kicker="Service desk" title="Service settings" subtitle="Job types for installation work, the materials technicians pick from first, and warranty follow-up." actions={<Button loading={save.isPending} disabled={!daysOk} onClick={() => save.mutate()}>Save changes</Button>} />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
         <Panel title="Job types">
           <p className="mb-3 text-[13px] text-dim">Offered when creating a Job (installation / project work). Service complaints use the issue types from Settings{data.issueTypes.length ? `: ${data.issueTypes.join(', ')}` : ''}.</p>
           <div className="mb-3 flex flex-wrap gap-2">

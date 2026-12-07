@@ -196,7 +196,7 @@ export async function setStatus(ctx, id, { status, note, date }) {
     if (!note) throw ApiError.badRequest('Give a reason for cancelling');
     c.cancelReason = note;
   }
-  log(ctx, c, note || `Status: ${status}`, { from: c.status, to: status });
+  log(ctx, c, note, { from: c.status, to: status });
   c.status = status;
   await c.save();
   await audit(ctx, 'warranty.status', { entity: 'WarrantyCase', entityId: c._id, summary: `${label(c)} → ${status}` });
