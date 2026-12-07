@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { applyCommon } from './plugins.js';
 import { PLANS, PERM_VERSION } from '../config/permissions.js';
+import { signedUrl } from '../utils/fileUrl.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -59,6 +60,7 @@ const userSchema = new Schema({
   emailVerified: { type: Boolean, default: false },
   title: String,
   avatarUrl: String,
+  photoFileId: { type: ObjectId, ref: 'FileObject', default: null }, // profile photo (purpose user.photo)
   lastLoginAt: Date,
   failedLogins: { type: Number, default: 0 },
   lockedUntil: Date,
@@ -67,6 +69,7 @@ const userSchema = new Schema({
 applyCommon(userSchema);
 userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { deletedAt: null } });
 userSchema.index({ tenantId: 1, status: 1 });
+userSchema.virtual('photoUrl').get(function photoUrl() { return this.photoFileId ? signedUrl(this.photoFileId) : null; });
 export const User = model('User', userSchema);
 
 // ---------- Session (refresh token family) ----------

@@ -122,7 +122,7 @@ function UserMenu() {
     <Menu>
       <MenuTrigger asChild>
         <button className="rounded-full" aria-label="Account menu">
-          <Avatar name={profile?.user.name} />
+          <Avatar name={profile?.user.name} src={profile?.user.photoUrl} />
         </button>
       </MenuTrigger>
       <MenuContent>

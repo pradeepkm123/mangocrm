@@ -2,7 +2,7 @@ export type Id = string
 export type Ref = { id: Id; name: string; phone?: string } | null
 
 export type Profile = {
-  user: { id: Id; name: string; email: string; phone?: string; title?: string; emailVerified: boolean; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string } }
+  user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string } }
   tenant: { id: Id; name: string; slug: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
   role: { id: Id; name: string; key: string; scope: 'all' | 'team' | 'own' }
   permissions: string[]
@@ -213,6 +213,7 @@ export type Task = {
 
 export type Member = {
   id: Id
+  photoUrl?: string | null
   name: string
   email: string
   phone?: string

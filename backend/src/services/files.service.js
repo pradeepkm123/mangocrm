@@ -4,6 +4,9 @@ import { FileObject } from '../models/index.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId, can } from '../middleware/auth.js';
 import { sign, safeEqual } from '../utils/crypto.js';
+import { signedUrl } from '../utils/fileUrl.js';
+
+export { signedUrl };
 
 /**
  * File storage on MongoDB GridFS.
@@ -23,16 +26,9 @@ export const ALLOWED_MIME = [
 ];
 // Types the browser may render inline. Everything else is served as an attachment.
 const INLINE = /^(image\/(jpeg|png|webp|gif)|application\/pdf|audio\/|video\/)/;
-const URL_TTL_MS = 12 * 60 * 60 * 1000;
 
 const bucket = () => new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'files' });
 const baseMime = (m) => String(m || '').split(';')[0].trim().toLowerCase();
-
-export function signedUrl(file, ttlMs = URL_TTL_MS) {
-  const id = String(file._id || file.id || file);
-  const exp = Math.floor((Date.now() + ttlMs) / 1000);
-  return `/api/v1/files/${id}/raw?exp=${exp}&sig=${sign(`${id}.${exp}`)}`;
-}
 
 /** Client-facing shape. */
 export const filePublic = (f) => (f ? { id: String(f._id), name: f.name, mime: f.mime, size: f.size, purpose: f.purpose, url: signedUrl(f), createdAt: f.createdAt } : null);

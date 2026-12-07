@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { LogOut, ShieldCheck } from 'lucide-react'
-import { get, patch, post } from '@/lib/api'
+import { Bell, BellOff, Camera, Download, LogOut, ShieldCheck, Trash2 } from 'lucide-react'
+import { api, get, patch, post, put } from '@/lib/api'
+import { uploadPhoto } from '@/lib/files'
+import { disablePush, enablePush, promptInstall, pushStatus, usePwa } from '@/lib/pwa'
 import { fmtDateTime } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { useUi } from '@/store/ui'
@@ -15,6 +17,115 @@ import { applyServerErrors, errMsg } from '../shared'
 import { useSession } from '../auth/session'
 
 type Sess = { id: string; ip?: string; userAgent?: string; createdAt: string }
+
+/** Profile photo: upload (shrunk in the browser) and set, or remove. */
+function PhotoControl({ name, src, onChanged }: { name: string; src?: string | null; onChanged: () => Promise<void> }) {
+  const input = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const run = async (fn: () => Promise<unknown>) => {
+    setBusy(true)
+    try {
+      await fn()
+      await onChanged()
+    } catch (e) {
+      errMsg(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="relative">
+      <Avatar name={name} src={src} size="lg" />
+      <button type="button" disabled={busy} onClick={() => input.current?.click()} className="absolute -bottom-1 -right-1 grid h-7 w-7 place-items-center rounded-full border-2 border-surface bg-accent text-white shadow disabled:opacity-60" aria-label="Change profile photo">
+        <Camera className="h-3.5 w-3.5" />
+      </button>
+      {src && (
+        <button type="button" disabled={busy} onClick={() => run(() => api('/users/me/photo', { method: 'DELETE' }))} className="absolute -left-1 -top-1 grid h-6 w-6 place-items-center rounded-full border-2 border-surface bg-bad text-white disabled:opacity-60" aria-label="Remove profile photo">
+          <Trash2 className="h-3 w-3" />
+        </button>
+      )}
+      <input
+        ref={input}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        hidden
+        aria-label="Profile photo"
+        onChange={(e) => {
+          const f = e.target.files?.[0]
+          e.target.value = ''
+          if (f) run(async () => put('/users/me/photo', { fileId: (await uploadPhoto(f, 'user.photo')).id }))
+        }}
+      />
+    </div>
+  )
+}
+
+/** This browser: install as an app, and push notifications when the app is closed. */
+function DevicePanel() {
+  const installEvent = usePwa((s) => s.installEvent)
+  const installed = usePwa((s) => s.installed)
+  const status = useQuery({ queryKey: ['push-status'], queryFn: pushStatus })
+  const toggle = useMutation({
+    mutationFn: async () => (status.data?.subscribed ? disablePush() : enablePush()),
+    onSuccess: () => {
+      toast.success(status.data?.subscribed ? 'Push notifications turned off on this device' : 'Push notifications are on for this device')
+      status.refetch()
+    },
+    onError: (e) => toast.error((e as Error).message),
+  })
+  const test = useMutation({
+    mutationFn: () => post<{ sent: number; configured: boolean }>('/push/test'),
+    onSuccess: (r) => (r.sent ? toast.success('Test notification sent') : toast.error('No device received it. Turn notifications on first.')),
+    onError: errMsg,
+  })
+  const s = status.data
+  return (
+    <Panel title="This device">
+      <div className="grid gap-4 text-[13px]">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <b className="block">Install the app</b>
+            <span className="text-dim">{installed ? 'Installed on this device.' : installEvent ? 'Add it to your home screen or desktop for quick access.' : 'Use your browser menu → “Install app” or “Add to Home screen”.'}</span>
+          </div>
+          {installEvent && !installed && (
+            <Button size="sm" variant="secondary" onClick={() => promptInstall()}>
+              <Download className="h-4 w-4" /> Install
+            </Button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <b className="block">Push notifications</b>
+            <span className="text-dim">
+              {!s
+                ? 'Checking…'
+                : !s.supported
+                  ? 'This browser does not support push notifications.'
+                  : !s.configured
+                    ? 'Not available yet: push is not set up on the server.'
+                    : s.permission === 'denied'
+                      ? 'Blocked in your browser settings for this site.'
+                      : s.subscribed
+                        ? 'On — you get reminders and alerts even when the app is closed.'
+                        : 'Off on this device.'}
+            </span>
+          </div>
+          {s?.supported && s.configured && s.permission !== 'denied' && (
+            <Button size="sm" variant={s.subscribed ? 'secondary' : 'primary'} loading={toggle.isPending} onClick={() => toggle.mutate()}>
+              {s.subscribed ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
+              {s.subscribed ? 'Turn off' : 'Turn on'}
+            </Button>
+          )}
+          {s?.subscribed && (
+            <Button size="sm" variant="ghost" loading={test.isPending} onClick={() => test.mutate()}>
+              Send a test
+            </Button>
+          )}
+        </div>
+      </div>
+    </Panel>
+  )
+}
 
 export default function ProfilePage() {
   const profile = useAuth((s) => s.profile)!
@@ -43,7 +154,7 @@ export default function ProfilePage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="About you">
           <div className="mb-5 flex items-center gap-4">
-            <Avatar name={profile.user.name} size="lg" />
+            <PhotoControl name={profile.user.name} src={profile.user.photoUrl} onChanged={reloadProfile} />
             <div>
               <b className="block text-lg">{profile.user.name}</b>
               <span className="text-[13px] text-dim">{profile.user.email}</span>
@@ -68,6 +179,7 @@ export default function ProfilePage() {
             <Button className="justify-self-end" loading={change.isPending} disabled={!pw.current || !pw.next || pw.next !== pw.confirm} onClick={() => change.mutate()}>Change password</Button>
           </div>
         </Panel>
+        <DevicePanel />
         <Panel title="Active sessions" className="lg:col-span-2" actions={<Button size="sm" variant="secondary" loading={logoutAll.isPending} onClick={() => logoutAll.mutate()}><LogOut className="h-4 w-4" /> Sign out everywhere</Button>}>
           <ul className="divide-y divide-line">
             {sessions.data?.map((s) => (

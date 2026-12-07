@@ -54,6 +54,8 @@ export function createApp() {
   const staticDir = env.STATIC_DIR && path.resolve(env.STATIC_DIR);
   if (staticDir && existsSync(path.join(staticDir, 'index.html'))) {
     app.use('/assets', express.static(path.join(staticDir, 'assets'), { immutable: true, maxAge: '1y', fallthrough: false }));
+    // The service worker must be revalidated on every load so updates roll out.
+    app.get('/sw.js', (_req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(staticDir, 'sw.js')));
     app.use(express.static(staticDir, { index: false, maxAge: '1h' }));
     app.get(/^(?!\/api\/|\/socket\.io\/).*/, (req, res, next) => {
       if (!req.accepts('html')) return next();

@@ -10,7 +10,7 @@ import { Input } from '@/components/ui/form'
 import { cn } from '@/lib/utils'
 
 export const usePeople = () =>
-  useQuery({ queryKey: ['people'], queryFn: () => get<{ id: string; name: string; title?: string }[]>('/users/people'), staleTime: 5 * 60_000 })
+  useQuery({ queryKey: ['people'], queryFn: () => get<{ id: string; name: string; title?: string; photoUrl?: string | null }[]>('/users/people'), staleTime: 5 * 60_000 })
 
 export const useOrgSettings = () => useAuth((s) => s.profile?.tenant.settings)
 

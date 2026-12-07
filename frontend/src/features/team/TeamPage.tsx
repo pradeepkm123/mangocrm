@@ -62,7 +62,7 @@ function Members() {
         <ul className="divide-y divide-line">
           {users.data.map((u) => (
             <li key={u.id} className={cn('flex flex-wrap items-center gap-3 py-3', u.status === 'disabled' && 'opacity-50')}>
-              <Avatar name={u.name} />
+              <Avatar name={u.name} src={u.photoUrl} />
               <button className="min-w-0 flex-1 text-left" onClick={() => can('team.edit') && setEdit(u)} disabled={!can('team.edit')}>
                 <b className="block truncate">{u.name} {u.id === me?.user.id && <span className="text-xs font-semibold text-faint">(you)</span>}</b>
                 <span className="block truncate text-xs text-dim">{[u.email, u.phone, u.managerId && `reports to ${u.managerId.name}`].filter(Boolean).join(' · ')}</span>

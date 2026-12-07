@@ -77,8 +77,10 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
 }
 
 const AV = ['#6d4aff', '#2fa38a', '#e07b2e', '#2f6fe4', '#d9363e', '#8a63d2', '#b07d0e']
-export function Avatar({ name, size = 'md', className }: { name?: string; size?: 'sm' | 'md' | 'lg'; className?: string }) {
+export function Avatar({ name, size = 'md', className, src }: { name?: string; size?: 'sm' | 'md' | 'lg'; className?: string; src?: string | null }) {
   const c = AV[(name || '').split('').reduce((a, ch) => a + ch.charCodeAt(0), 0) % AV.length]
+  const dim = size === 'sm' ? 'h-7 w-7' : size === 'lg' ? 'h-14 w-14' : 'h-10 w-10'
+  if (src) return <img src={src} alt="" aria-hidden className={cn('shrink-0 rounded-full object-cover', dim, className)} />
   return (
     <div
       className={cn('grid shrink-0 place-items-center rounded-full font-extrabold text-white', size === 'sm' ? 'h-7 w-7 text-[10px]' : size === 'lg' ? 'h-14 w-14 text-lg' : 'h-10 w-10 text-xs', className)}

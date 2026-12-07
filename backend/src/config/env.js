@@ -20,6 +20,10 @@ const schema = z.object({
   LOG_LEVEL: z.string().default('info'),
   // Optional: folder with the built SPA (frontend/dist). When set, the API also serves the app on the same origin.
   STATIC_DIR: z.string().optional(),
+  // Web push (optional). Generate a pair with `npx web-push generate-vapid-keys`.
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
+  VAPID_SUBJECT: z.string().default('mailto:admin@example.com'),
   SUPERADMIN_EMAIL: z.string().optional(),
   SUPERADMIN_PASSWORD: z.string().optional(),
 });

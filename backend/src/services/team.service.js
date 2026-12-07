@@ -16,7 +16,7 @@ export async function listUsers(ctx) {
 
 /** Lightweight active-member list for pickers (any authenticated member may read names). */
 export async function people(ctx) {
-  return User.find({ tenantId: ctx.tenantId, status: 'active' }).sort({ name: 1 }).select('name title avatarUrl');
+  return User.find({ tenantId: ctx.tenantId, status: 'active' }).sort({ name: 1 }).select('name title photoFileId');
 }
 
 export async function createUser(ctx, input) {
