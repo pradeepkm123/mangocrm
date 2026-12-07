@@ -15,6 +15,7 @@ import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel } from '@/
 import { CommandPalette } from './CommandPalette'
 import { QuickCreate } from './QuickCreate'
 import { PlanBanner } from '@/features/plan/PlanBanner'
+import { BackupReminder } from '@/features/backup/Backup'
 
 export function Logo({ size = 36 }: { size?: number }) {
   return (
@@ -266,6 +267,7 @@ export function AppShell({ children }: { children?: ReactNode }) {
       <BottomNav />
       <CommandPalette />
       <QuickCreate />
+      <BackupReminder />
     </div>
   )
 }

@@ -9,6 +9,8 @@ import { Field, Input, Select, Textarea } from '@/components/ui/form'
 import { ErrorState, PageHeader, Panel, SkeletonRows, Badge } from '@/components/ui/misc'
 import { applyServerErrors } from '../shared'
 import { useSession } from '../auth/session'
+import { Link } from 'react-router-dom'
+import { BackupPanel } from '../backup/Backup'
 
 type Org = { id: string; name: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
 
@@ -48,7 +50,7 @@ export default function SettingsPage() {
   const s = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setV({ ...v, [k]: e.target.value })
   return (
     <div className="page-in">
-      <PageHeader kicker="Organization" title="Settings" subtitle={<>Plan: <Badge tone="accent">{data.planInfo.name}</Badge> · up to {data.planInfo.maxUsers} users</>} actions={<Button loading={save.isPending} onClick={() => save.mutate()}>Save settings</Button>} />
+      <PageHeader kicker="Organization" title="Settings" subtitle={<>Plan: <Badge tone="accent">{data.planInfo.name}</Badge> · <Link to="/plan" className="font-bold text-accent hover:underline">Plan & billing</Link></>} actions={<Button loading={save.isPending} onClick={() => save.mutate()}>Save settings</Button>} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="Business & GST details" className="lg:row-span-2">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -73,6 +75,7 @@ export default function SettingsPage() {
         <Panel title="Service desk">
           <ListEditor label="Issue & job types" values={v.issueTypes || []} onChange={(x) => setV({ ...v, issueTypes: x })} placeholder="e.g. Biometric Issue" />
         </Panel>
+        <BackupPanel />
       </div>
     </div>
   )

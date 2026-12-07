@@ -1,0 +1,183 @@
+import { once } from 'node:events';
+import mongoose from 'mongoose';
+import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
+import { Tenant, FileObject } from '../../models/index.js';
+import { audit } from '../../services/audit.service.js';
+import { localDate } from '../../services/helpers.js';
+import { ApiError } from '../../utils/errors.js';
+import { BackupLog } from './model.js';
+import { buildXlsx } from './xlsx.js';
+
+const { EJSON } = mongoose.mongo.BSON;
+
+/** Never in a backup: sign-in sessions, one-time links, device push keys, and the backup log itself. */
+const SKIP_MODELS = new Set(['Session', 'OneTimeToken', 'PushSubscription', 'BackupLog']);
+/** Field names that hold credentials: password hashes, token hashes, secrets, provider tokens. */
+const SENSITIVE = /(hash|secret|token)$/i;
+const MAX_COLUMNS = 250;
+
+/** Tenant-owned models (those with a tenantId), including feature modules', in a stable order. */
+export function backupModels() {
+  return Object.values(mongoose.models)
+    .filter((m) => m.schema.path('tenantId') && !SKIP_MODELS.has(m.modelName))
+    .sort((a, b) => a.collection.collectionName.localeCompare(b.collection.collectionName));
+}
+
+/** Deep copy without credential fields. */
+export function clean(v) {
+  if (Array.isArray(v)) return v.map(clean);
+  if (!v || typeof v !== 'object' || v instanceof Date || v._bsontype || Buffer.isBuffer(v)) return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) if (!SENSITIVE.test(k)) out[k] = clean(x);
+  return out;
+}
+
+/** One spreadsheet row: nested objects become dotted columns; lists become text. */
+export function flatten(doc, prefix = '', out = {}) {
+  for (const [k, v] of Object.entries(doc)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v == null) out[key] = '';
+    else if (v instanceof Date) out[key] = v.toISOString();
+    else if (v._bsontype) out[key] = String(v);
+    else if (Buffer.isBuffer(v)) continue;
+    else if (Array.isArray(v)) out[key] = v.every((x) => x == null || typeof x !== 'object' || x._bsontype) ? v.map((x) => (x == null ? '' : String(x))).join(', ') : JSON.stringify(v);
+    else if (typeof v === 'object') flatten(v, key, out);
+    else out[key] = v;
+  }
+  return out;
+}
+
+function toSheet(name, rows) {
+  const columns = [];
+  const seen = new Set();
+  for (const r of rows) for (const k of Object.keys(r)) if (!seen.has(k) && columns.length < MAX_COLUMNS) { seen.add(k); columns.push(k); }
+  return { name, columns, rows: rows.map((r) => columns.map((c) => r[c])) };
+}
+
+const README = (tenant, at, withFiles) => `Backup of ${tenant.name}
+Made: ${at.toISOString()}
+
+backup.xlsx        One sheet per table, for reading in Excel, LibreOffice or Google Sheets.
+data/<table>.json  An exact copy of each table (MongoDB Extended JSON), for restoring with
+                   mongoimport --jsonArray. Deleted records are included (deletedAt is set).
+organization.json  Organization settings and plan.
+${withFiles ? 'files/             Uploaded photos, voice notes and documents, by purpose.\n' : ''}
+Amounts are stored in paise: divide by 100 for rupees. Dates are UTC.
+Passwords, sign-in sessions and provider secrets are not included: after a restore,
+everyone sets a new password and integrations are connected again.
+Keep this file private: it holds your customers' personal data.
+`;
+
+const running = new Set();
+
+/**
+ * Streams the organization's backup ZIP to `res`. Data is read one table at a time; the
+ * workbook is assembled from the same pass and added after the tables.
+ */
+export async function streamBackup(ctx, res, { files = false } = {}) {
+  const key = String(ctx.tenantId);
+  if (running.has(key)) throw new ApiError(429, 'BACKUP_RUNNING', 'A backup is already being prepared. Please wait for it to finish.');
+  running.add(key);
+  try {
+    const tenant = await Tenant.findById(ctx.tenantId);
+    const at = new Date();
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${tenant.slug}-backup-${localDate()}${files ? '-with-files' : ''}.zip"`);
+    res.setHeader('Cache-Control', 'no-store');
+
+    let pressure = false;
+    let failed = null;
+    const zip = new Zip((err, chunk, final) => {
+      if (err) { failed = err; return; }
+      if (!res.write(chunk)) pressure = true;
+      if (final) res.end();
+    });
+    const drain = async () => { if (pressure && !res.destroyed) { await once(res, 'drain'); pressure = false; } };
+    const addText = (name, text) => { const f = new ZipDeflate(name, { level: 6 }); zip.add(f); f.push(strToU8(text), true); };
+
+    addText('README.txt', README(tenant, at, files));
+    addText('organization.json', EJSON.stringify(clean(tenant.toObject()), null, 2, { relaxed: false }));
+
+    const sheets = [];
+    let rows = 0;
+    for (const Model of backupModels()) {
+      const name = Model.collection.collectionName;
+      const entry = new ZipDeflate(`data/${name}.json`, { level: 6 });
+      zip.add(entry);
+      entry.push(strToU8('['));
+      const flat = [];
+      let first = true;
+      const cursor = Model.find({ tenantId: ctx.tenantId }).setOptions({ withDeleted: true }).sort({ _id: 1 }).lean().cursor();
+      for await (const raw of cursor) {
+        const doc = clean(raw);
+        entry.push(strToU8(`${first ? '\n' : ',\n'}${EJSON.stringify(doc, { relaxed: false })}`));
+        first = false;
+        delete doc.tenantId;
+        flat.push(flatten(doc));
+        await drain();
+        if (failed) throw failed;
+      }
+      entry.push(strToU8(first ? ']' : '\n]'), true);
+      rows += flat.length;
+      if (flat.length) sheets.push(toSheet(name, flat));
+    }
+
+    const xlsx = new ZipPassThrough('backup.xlsx'); // already compressed
+    zip.add(xlsx);
+    xlsx.push(buildXlsx(sheets), true);
+    await drain();
+
+    let fileCount = 0;
+    if (files) {
+      const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'files' });
+      const list = await FileObject.find({ tenantId: ctx.tenantId }).sort({ _id: 1 }).lean();
+      for (const f of list) {
+        const safe = f.name.replace(/[^\w.\- ]+/g, '_').slice(0, 120);
+        const compress = !/^(image|audio|video)\/|application\/(pdf|zip)/.test(f.mime);
+        const entry = compress ? new ZipDeflate(`files/${f.purpose}/${f._id}-${safe}`, { level: 6 }) : new ZipPassThrough(`files/${f.purpose}/${f._id}-${safe}`);
+        zip.add(entry);
+        try {
+          for await (const chunk of bucket.openDownloadStream(f.gridId)) { entry.push(chunk); await drain(); }
+        } catch {
+          // A missing blob should not spoil the whole backup; the entry stays empty.
+        }
+        entry.push(new Uint8Array(0), true);
+        fileCount += 1;
+        if (failed) throw failed;
+      }
+    }
+    zip.end();
+    if (failed) throw failed;
+
+    await BackupLog.create({ tenantId: ctx.tenantId, by: ctx.userId, byName: ctx.userName, rows, files: files ? fileCount : 0, withFiles: files });
+    await audit(ctx, 'backup.download', { entity: 'Tenant', entityId: ctx.tenantId, summary: `Downloaded a backup (${rows} rows${files ? `, ${fileCount} files` : ''})` });
+  } finally {
+    running.delete(key);
+  }
+}
+
+/**
+ * Month-end reminder: from the 25th of a month to the 5th of the next, that month's backup is
+ * due until one is downloaded on or after the 25th.
+ */
+export function backupDue(today, lastAt) {
+  const [y, m, d] = today.split('-').map(Number);
+  let month;
+  if (d >= 25) month = `${y}-${String(m).padStart(2, '0')}`;
+  else if (d <= 5) month = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+  else return { due: false, month: null };
+  const since = `${month}-25`;
+  const done = lastAt && localDate('Asia/Kolkata', new Date(lastAt)) >= since;
+  return { due: !done, month };
+}
+
+export async function status(ctx) {
+  const last = await BackupLog.findOne({ tenantId: ctx.tenantId }).sort({ createdAt: -1 }).lean();
+  const { due, month } = backupDue(localDate(), last?.createdAt);
+  return {
+    last: last ? { at: last.createdAt, by: last.byName, rows: last.rows, files: last.files, withFiles: last.withFiles } : null,
+    due,
+    month,
+    tables: backupModels().map((m) => m.collection.collectionName),
+  };
+}
