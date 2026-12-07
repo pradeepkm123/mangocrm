@@ -74,8 +74,8 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
 
   const modern = template === 'modern'
   return (
-    <article className={cn('mx-auto max-w-4xl rounded-panel border border-line bg-white text-[13px] text-[#15141f] shadow-panel print:border-0 print:shadow-none', modern ? 'overflow-hidden' : 'p-8 print:p-0')}>
-      <header className={cn('flex flex-wrap justify-between gap-6', modern ? 'px-8 py-6 text-white' : 'border-2 border-[#15141f] p-4')} style={modern ? { background: accent } : undefined}>
+    <article className={cn('mx-auto max-w-4xl rounded-panel border border-line bg-white text-[13px] text-[#15141f] shadow-panel print:border-0 print:shadow-none', modern ? 'overflow-hidden' : 'p-4 sm:p-8 print:p-0')}>
+      <header className={cn('flex flex-wrap justify-between gap-6', modern ? 'px-4 py-5 text-white sm:px-8 sm:py-6' : 'border-2 border-[#15141f] p-4')} style={modern ? { background: accent } : undefined}>
         <div className="flex gap-4">
           {p?.logo && <img src={p.logo.url} alt="" className={cn('h-16 w-16 rounded-lg object-contain', modern && 'bg-white p-1')} />}
           <div>
@@ -94,7 +94,7 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
           {d.againstDoc && <p>Against: {d.againstDoc.number}</p>}
         </div>
       </header>
-      <div className={modern ? 'px-8 pb-8' : ''}>
+      <div className={modern ? 'px-4 pb-6 sm:px-8 sm:pb-8' : ''}>
         <section className={cn('grid gap-4 py-4 sm:grid-cols-2', modern ? 'border-b border-[#e7e5f1]' : 'border-x-2 border-b-2 border-[#15141f] px-4')}>
           <div>
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#9a98ad]">Bill to</p>

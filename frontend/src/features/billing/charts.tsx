@@ -77,7 +77,7 @@ export function MoneySeries({ rows, keys, height = 260, title }: { rows: Row[]; 
               {keys.map((k) => (
                 <Line
                   key={k}
-                  type="monotone"
+                  type="linear"
                   dataKey={k}
                   name={LABEL[k]}
                   stroke={colour(k)}

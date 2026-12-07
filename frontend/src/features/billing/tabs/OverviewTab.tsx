@@ -37,7 +37,7 @@ export default function OverviewTab() {
         </Panel>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {o.sales && (
           <Panel title="Receivables by age" actions={<Link to="/billing?tab=invoice&overdue=true" className="text-xs font-bold text-accent hover:underline">Overdue invoices</Link>}>
             <HBarChart ariaLabel="Unpaid invoice amounts by days past due" data={o.sales.aging.map((a) => ({ label: a.bucket, value: a.amount }))} format={(v) => inrShort(v)} />

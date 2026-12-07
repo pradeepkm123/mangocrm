@@ -16,7 +16,7 @@ export const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']
 export const GST_RATES = [0, 0.25, 3, 5, 12, 18, 28]
 
 /** Paise → "₹1,234.50". */
-export const money = (p?: number | null) => inr(p, { decimals: true })
+export const money = (p?: number | null) => (Number(p) < 0 ? `−${inr(-Number(p), { decimals: true })}` : inr(p, { decimals: true }))
 /** A YYYY-MM-DD picked in a date input → ISO at noon IST (so the day never shifts). */
 export const isoOf = (d: string) => new Date(`${d}T12:00:00+05:30`).toISOString()
 /** ISO/Date → YYYY-MM-DD in IST. */

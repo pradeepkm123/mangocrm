@@ -102,7 +102,7 @@ export async function insights(ctx, q) {
   const [cur, prev, series, topProducts, topCustomers, balances] = await Promise.all([
     sumIn(b.from, b.to), sumIn(prevFrom, b.from),
     monthly(ctx, monthKeys(toYmd, Math.min(24, Math.max(1, Math.ceil(days / 30.4)))), { purchases: can(ctx, 'purchases.view'), expenses: can(ctx, 'expenses.view') }),
-    BillingDoc.aggregate([sales, { $unwind: '$items' }, { $group: { _id: { $ifNull: ['$items.productId', '$items.name'] }, name: { $first: '$items.name' }, amount: { $sum: { $multiply: ['$items.taxable', SIGN] } }, units: { $sum: { $multiply: ['$items.qty', SIGN] } }, orders: { $addToSet: '$_id' } } }, { $project: { name: 1, amount: 1, units: 1, orders: { $size: '$orders' } } }, { $sort: { amount: -1 } }, { $limit: 8 }]),
+    BillingDoc.aggregate([sales, { $unwind: '$items' }, { $group: { _id: { $toLower: { $trim: { input: '$items.name' } } }, name: { $first: '$items.name' }, amount: { $sum: { $multiply: ['$items.taxable', SIGN] } }, units: { $sum: { $multiply: ['$items.qty', SIGN] } }, orders: { $addToSet: '$_id' } } }, { $project: { name: 1, amount: 1, units: 1, orders: { $size: '$orders' } } }, { $sort: { amount: -1 } }, { $limit: 8 }]),
     BillingDoc.aggregate([sales, { $group: { _id: '$customerId', name: { $first: '$customerSnapshot.name' }, amount: { $sum: { $multiply: ['$totals.grandTotal', SIGN] } }, invoices: { $sum: { $cond: [{ $eq: ['$type', 'invoice'] }, 1, 0] } } } }, { $sort: { amount: -1 } }, { $limit: 8 }]),
     customerBalances(ctx),
   ]);

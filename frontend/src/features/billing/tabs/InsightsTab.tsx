@@ -48,7 +48,7 @@ export default function InsightsTab() {
             <MoneySeries rows={d.series} keys={keys} title="Month by month" />
             <p className="mt-2 text-xs text-faint">Sales are net of credit notes; all amounts include GST.</p>
           </Panel>
-          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel title="Top products & services">
               {d.topProducts.length ? (
                 <>

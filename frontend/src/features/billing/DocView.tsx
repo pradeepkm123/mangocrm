@@ -138,7 +138,7 @@ export default function DocView() {
               <IndianRupee className="h-4 w-4" /> Record payment
             </Button>
           )}
-          {can('billing.create') && d.type === 'invoice' && d.status !== 'Cancelled' && (
+          {can('billing.create') && d.type === 'invoice' && d.status !== 'Cancelled' && credited < d.totals.grandTotal && (
             <Button variant="secondary" onClick={() => navigate(`/billing/new?type=credit_note&against=${d.id}`)}>
               <FileMinus className="h-4 w-4" /> Credit note
             </Button>

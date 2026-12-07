@@ -102,7 +102,7 @@ export default function InventoryTab() {
           <Stat label="Stock value (cost)" value={inrShort(s.value)} sub={`${s.units} units in ${s.products} products`} />
           <Stat label="Stock value (sale price)" value={inrShort(s.saleValue)} sub="Excluding GST" />
           <Stat label="Low stock" value={s.low} tone={s.low ? 'warn' : undefined} sub="At or below the alert level" />
-          <Stat label="Out of stock" value={s.out} tone={s.out ? 'bad' : undefined} sub={`${s.in} products well stocked`} />
+          <Stat label="Out of stock" value={s.out} tone={s.out ? 'bad' : undefined} sub={`${s.in} well stocked`} />
         </div>
       )}
       <Panel>

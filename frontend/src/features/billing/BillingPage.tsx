@@ -94,7 +94,7 @@ export default function BillingPage() {
         <StatTabs
           items={tabs.map((t) => {
             const Icon = t.icon
-            return { key: t.key, label: t.label, color: t.color, value: Icon ? <Icon className="h-6 w-6" aria-hidden /> : (counts.data?.[t.count!] ?? '–') }
+            return { key: t.key, label: t.label, color: t.color, value: Icon ? <Icon className="h-6 w-6" aria-hidden /> : (counts.data ? (counts.data[t.count!] ?? 0) : '–') }
           })}
           active={tab}
           onSelect={(k) => setSp(new URLSearchParams({ tab: k }), { replace: true })}
