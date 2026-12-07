@@ -7,6 +7,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select } from '@/components/ui/form'
 import { errMsg } from '../shared'
+import { AccountSelect } from './kit'
 
 const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']
 
@@ -17,21 +18,24 @@ export function PaymentDialog({ open, onOpenChange, docId, serviceId, max, onDon
   const [mode, setMode] = useState('UPI')
   const [reference, setReference] = useState('')
   const [date, setDate] = useState('')
+  const [accountId, setAccountId] = useState('')
   useEffect(() => {
     if (open) {
       setAmount(toRupees(max))
       setReference('')
+      setAccountId('')
       setDate(new Date().toISOString().slice(0, 10))
     }
   }, [open, max])
   const value = Math.round(Number(amount) * 100)
   const invalid = !amount || !(value > 0) || value > max
   const m = useMutation({
-    mutationFn: () => post('/payments', { docId, serviceId, amount: Number(amount), mode, reference: reference || undefined, receivedAt: date ? new Date(`${date}T12:00:00+05:30`).toISOString() : undefined }),
+    mutationFn: () => post('/payments', { docId, serviceId, amount: Number(amount), mode, accountId: accountId || undefined, reference: reference || undefined, receivedAt: date ? new Date(`${date}T12:00:00+05:30`).toISOString() : undefined }),
     onSuccess: () => {
       toast.success(`Payment of ${inr(value)} recorded`)
       qc.invalidateQueries({ queryKey: ['dashboard'] })
       qc.invalidateQueries({ queryKey: ['payments'] })
+      qc.invalidateQueries({ queryKey: ['billing'] })
       onDone?.()
       onOpenChange(false)
     },
@@ -55,6 +59,7 @@ export function PaymentDialog({ open, onOpenChange, docId, serviceId, max, onDon
         <Field label="Date received">
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
+        <AccountSelect value={accountId} onChange={setAccountId} mode={mode} label="Received into" className="col-span-2" />
         <Field label="Reference" hint="UPI txn id, cheque no., etc." className="col-span-2">
           <Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} />
         </Field>

@@ -38,7 +38,7 @@ export async function listExpenses(ctx, q) {
   const files = await loadFiles(ctx, rows.flatMap((e) => e.receiptIds || []));
   const byId = new Map(files.map((x) => [x.id, x]));
   const data = rows.map((e) => ({ ...e.toJSON(), receipts: (e.receiptIds || []).map((i) => byId.get(String(i))).filter(Boolean) }));
-  return { data, meta: { ...pageMeta(total, paging), byCategory: byCat.map((c) => ({ category: c._id, total: c.total, gst: c.gst, n: c.n })), total: byCat.reduce((a, c) => a + c.total, 0) } };
+  return { data, meta: { ...pageMeta(total, paging), byCategory: byCat.map((c) => ({ category: c._id, total: c.total, gst: c.gst, n: c.n })), amount: byCat.reduce((a, c) => a + c.total, 0) } };
 }
 
 async function prepare(ctx, input, existing) {

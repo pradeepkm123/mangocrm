@@ -200,7 +200,8 @@ describe('purchases, vendors, expenses, accounts, ledgers and reports', () => {
     const net = (await A.post('/billing/expenses', { category: 'Internet & phone', amount: 1000, gstRate: 18, mode: 'Cash' })).body.data;
     expect(net).toMatchObject({ amount: 100000, cgst: 9000, sgst: 9000, total: 118000, accountId: cash.id });
     const list = (await A.get('/billing/expenses')).body;
-    expect(list.meta.total).toBe(618000);
+    expect(list.meta.amount).toBe(618000);
+    expect(list.meta.total).toBe(2); // record count for paging
   });
 
   it('computes account balances and statements from everything posted to them', async () => {

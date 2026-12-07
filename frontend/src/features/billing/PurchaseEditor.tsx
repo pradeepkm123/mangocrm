@@ -1,0 +1,287 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { ArrowLeft, Plus, Trash2 } from 'lucide-react'
+import { api, get, patch, post, qs } from '@/lib/api'
+import type { FileRef, Page } from '@/lib/types'
+import { previewTotals } from '@/lib/money'
+import { inr, toRupees, ymd } from '@/lib/utils'
+import { useAuth } from '@/store/auth'
+import { Button } from '@/components/ui/button'
+import { Checkbox, Field, Input, Select, Textarea } from '@/components/ui/form'
+import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
+import { AttachButton, FileList } from '@/components/media'
+import { errMsg } from '../shared'
+import { GST_RATES, isoOf, refreshBilling, rupeeInput, ymdOf } from './kit'
+import { VendorForm } from './VendorForm'
+import type { BProduct, Purchase, Vendor } from './types'
+
+type Row = { key: number; productId?: string; name: string; hsn: string; qty: string; unit: string; unitPrice: string; discountPct: string; gstRate: string }
+let k = 0
+const blankRow = (): Row => ({ key: ++k, name: '', hsn: '', qty: '1', unit: 'Nos', unitPrice: '', discountPct: '', gstRate: '18' })
+
+/** Record or edit a purchase bill: stock comes in for tracked products, input GST by vendor state. */
+export default function PurchaseEditor() {
+  const { id } = useParams()
+  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const org = useAuth((s) => s.profile?.tenant.settings)
+  const editing = !!id
+  const existing = useQuery({ queryKey: ['billing', 'purchase', id], queryFn: () => get<Purchase>(`/billing/purchases/${id}`), enabled: editing })
+  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`) })
+  const products = useQuery({ queryKey: ['products', 'active'], queryFn: () => api<Page<BProduct>>(`/products${qs({ active: 'true', limit: 200 })}`) })
+
+  const [vendorId, setVendorId] = useState('')
+  const [extraVendor, setExtraVendor] = useState<Vendor | null>(null)
+  const [newVendor, setNewVendor] = useState(false)
+  const [billNo, setBillNo] = useState('')
+  const [date, setDate] = useState(ymd())
+  const [due, setDue] = useState('')
+  const [rows, setRows] = useState<Row[]>([blankRow()])
+  const [extra, setExtra] = useState('')
+  const [notes, setNotes] = useState('')
+  const [files, setFiles] = useState<FileRef[]>([])
+  const [updateCost, setUpdateCost] = useState(true)
+  const [interOverride, setInterOverride] = useState<boolean | null>(null)
+
+  useEffect(() => {
+    const p = existing.data
+    if (!p) return
+    setVendorId(p.vendorId)
+    setBillNo(p.billNo || '')
+    setDate(ymdOf(p.date))
+    setDue(ymdOf(p.dueDate))
+    setRows(p.items.map((i) => ({ key: ++k, productId: i.productId || undefined, name: i.name, hsn: i.hsn || '', qty: String(i.qty), unit: i.unit || 'Nos', unitPrice: toRupees(i.unitPrice), discountPct: i.discountPct ? String(i.discountPct) : '', gstRate: String(i.gstRate) })))
+    setExtra(p.extraDiscount ? toRupees(p.extraDiscount) : '')
+    setNotes(p.notes || '')
+    setFiles(p.attachments || [])
+    setInterOverride(p.interState)
+  }, [existing.data])
+
+  const vendorList = useMemo(() => {
+    const l = vendors.data?.data || []
+    return extraVendor && !l.some((v) => v.id === extraVendor.id) ? [extraVendor, ...l] : l
+  }, [vendors.data, extraVendor])
+  const vendor = vendorList.find((v) => v.id === vendorId) || (existing.data && existing.data.vendorId === vendorId ? ({ id: vendorId, ...existing.data.vendorSnapshot } as Vendor) : null)
+  const autoInter = !!(vendor?.state && org?.state && vendor.state.trim().toLowerCase() !== org.state.trim().toLowerCase())
+  const interState = interOverride ?? autoInter
+  const items = rows.filter((r) => r.name.trim())
+  const preview = useMemo(
+    () => previewTotals(items.map((r) => ({ name: r.name, qty: Number(r.qty) || 0, unitPrice: Math.round(Number(r.unitPrice || 0) * 100), discountPct: Number(r.discountPct) || 0, gstRate: Number(r.gstRate) || 0 })), interState, Math.round(Number(extra || 0) * 100)),
+    [items, interState, extra],
+  )
+  const upd = (key: number, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)))
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body = {
+        vendorId,
+        billNo: billNo || undefined,
+        date: isoOf(date),
+        dueDate: due ? isoOf(due) : null,
+        items: items.map((r) => ({ productId: r.productId, name: r.name.trim(), hsn: r.hsn || undefined, qty: Number(r.qty), unit: r.unit || undefined, unitPrice: Number(r.unitPrice || 0), discountPct: Number(r.discountPct) || 0, gstRate: Number(r.gstRate) })),
+        extraDiscount: Number(extra || 0),
+        notes: notes || undefined,
+        interState,
+        attachmentIds: files.map((f) => f.id),
+        updateCost,
+      }
+      return editing ? patch<Purchase>(`/billing/purchases/${id}`, body) : post<Purchase>('/billing/purchases', body)
+    },
+    onSuccess: (p) => {
+      refreshBilling(qc)
+      toast.success(`Purchase ${p.number} saved`)
+      navigate(`/billing/purchases/${p.id}`, { replace: true })
+    },
+    onError: errMsg,
+  })
+
+  if (editing && existing.error) return <ErrorState error={existing.error} onRetry={existing.refetch} />
+  if (editing && existing.isLoading) return <SkeletonRows rows={8} />
+  const invalidRow = items.find((r) => !(Number(r.qty) > 0) || r.unitPrice === '' || !(Number(r.unitPrice) >= 0))
+  const canSave = vendorId && items.length > 0 && !invalidRow
+
+  return (
+    <div className="page-in">
+      <Link to={editing ? `/billing/purchases/${id}` : '/billing?tab=purchases'} className="mb-3 mt-2 inline-flex items-center gap-1.5 text-[13px] font-bold text-dim hover:text-accent">
+        <ArrowLeft className="h-4 w-4" /> {editing ? 'Back to purchase' : 'Purchases'}
+      </Link>
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="kick">Billing desk</div>
+          <h1 className="text-[28px] font-extrabold tracking-tight">{editing ? `Edit ${existing.data?.number}` : 'New purchase'}</h1>
+        </div>
+        <div className="flex gap-2">
+          <Button variant="secondary" onClick={() => navigate(-1)}>
+            Cancel
+          </Button>
+          <Button disabled={!canSave} loading={save.isPending} onClick={() => save.mutate()}>
+            Save purchase
+          </Button>
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Panel title="Vendor" className="lg:col-span-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <Field label="Bought from" className="min-w-60 flex-1">
+              <Select value={vendorId} onChange={(e) => { setVendorId(e.target.value); setInterOverride(null) }}>
+                <option value="">Choose a vendor…</option>
+                {vendorList.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                    {v.state ? ` · ${v.state}` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Button variant="secondary" onClick={() => setNewVendor(true)}>
+              <Plus className="h-4 w-4" /> New vendor
+            </Button>
+          </div>
+          {vendor && (
+            <p className="mt-2 text-xs text-dim">
+              {[vendor.gstin && `GSTIN ${vendor.gstin}`, vendor.state, vendor.phone].filter(Boolean).join(' · ') || 'No GSTIN or state on this vendor'}
+            </p>
+          )}
+        </Panel>
+        <Panel title="Bill">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Vendor bill no." className="col-span-2">
+              <Input value={billNo} onChange={(e) => setBillNo(e.target.value)} maxLength={60} />
+            </Field>
+            <Field label="Bill date">
+              <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            </Field>
+            <Field label="Pay by">
+              <Input type="date" value={due} min={date} onChange={(e) => setDue(e.target.value)} />
+            </Field>
+            <Field className="col-span-2">
+              <Checkbox checked={interState} onChange={(v) => setInterOverride(v)} label={<span>Inter-state purchase (IGST) <span className="text-xs text-faint">{interOverride === null ? '· auto from vendor state' : ''}</span></span>} />
+            </Field>
+          </div>
+        </Panel>
+      </div>
+
+      <Panel title="Items" className="mt-4" pad={false}>
+        <div className="overflow-x-auto px-5 pb-2">
+          <table className="w-full min-w-[860px] text-[13px]">
+            <thead>
+              <tr className="text-left text-[11px] font-bold uppercase tracking-wider text-faint">
+                <th className="py-2 pr-2">Item</th>
+                <th className="w-24 py-2 pr-2">HSN</th>
+                <th className="w-20 py-2 pr-2">Qty</th>
+                <th className="w-28 py-2 pr-2">Cost (₹)</th>
+                <th className="w-20 py-2 pr-2">Disc %</th>
+                <th className="w-24 py-2 pr-2">GST</th>
+                <th className="w-28 py-2 text-right">Amount</th>
+                <th className="w-10" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={r.key} className="border-t border-line align-top">
+                  <td className="py-2 pr-2">
+                    <Input
+                      list="purchase-product-list"
+                      value={r.name}
+                      placeholder="Product or item"
+                      aria-label={`Item ${i + 1}`}
+                      onChange={(e) => {
+                        const p = products.data?.data.find((x) => x.name === e.target.value)
+                        if (p) upd(r.key, { productId: p.id, name: p.name, hsn: p.hsn || '', unit: p.unit || 'Nos', unitPrice: toRupees(p.purchasePrice || 0), gstRate: String(p.gstRate) })
+                        else upd(r.key, { name: e.target.value, productId: undefined })
+                      }}
+                    />
+                    {r.productId && <span className="mt-1 block text-[11px] text-faint">{products.data?.data.find((x) => x.id === r.productId)?.trackStock ? 'Stock will increase' : 'Stock not tracked'}</span>}
+                  </td>
+                  <td className="py-2 pr-2">
+                    <Input value={r.hsn} aria-label={`HSN of item ${i + 1}`} onChange={(e) => upd(r.key, { hsn: e.target.value })} />
+                  </td>
+                  <td className="py-2 pr-2">
+                    <Input inputMode="decimal" value={r.qty} aria-label={`Quantity of item ${i + 1}`} onChange={(e) => upd(r.key, { qty: e.target.value })} aria-invalid={!!r.name && !(Number(r.qty) > 0)} />
+                  </td>
+                  <td className="py-2 pr-2">
+                    <Input inputMode="decimal" value={r.unitPrice} aria-label={`Cost of item ${i + 1}`} onChange={(e) => upd(r.key, { unitPrice: rupeeInput(e.target.value) })} aria-invalid={!!r.name && r.unitPrice === ''} />
+                  </td>
+                  <td className="py-2 pr-2">
+                    <Input inputMode="decimal" value={r.discountPct} aria-label={`Discount % of item ${i + 1}`} onChange={(e) => upd(r.key, { discountPct: e.target.value })} />
+                  </td>
+                  <td className="py-2 pr-2">
+                    <Select value={r.gstRate} aria-label={`GST rate of item ${i + 1}`} onChange={(e) => upd(r.key, { gstRate: e.target.value })}>
+                      {GST_RATES.map((g) => (
+                        <option key={g} value={g}>
+                          {g}%
+                        </option>
+                      ))}
+                    </Select>
+                  </td>
+                  <td className="py-2 text-right font-semibold leading-10 tabular-nums">{r.name ? inr(preview.lines[items.indexOf(r)]?.total, { decimals: true }) : '—'}</td>
+                  <td className="py-2 text-right">
+                    <Button size="icon" variant="ghost" disabled={rows.length === 1} onClick={() => setRows(rows.filter((x) => x.key !== r.key))} aria-label={`Remove line ${i + 1}`}>
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <datalist id="purchase-product-list">
+            {products.data?.data.map((p) => (
+              <option key={p.id} value={p.name}>
+                {p.trackStock ? `${p.stock} in stock` : 'not tracked'}
+              </option>
+            ))}
+          </datalist>
+          <Button variant="soft" size="sm" className="my-3" onClick={() => setRows([...rows, blankRow()])}>
+            <Plus className="h-4 w-4" /> Add line
+          </Button>
+        </div>
+      </Panel>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+        <Panel title="Notes & bill copy" className="lg:col-span-2">
+          <div className="grid gap-3">
+            <Field label="Notes">
+              <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} />
+            </Field>
+            <div>
+              <FileList files={files} onRemove={(f) => setFiles(files.filter((x) => x.id !== f.id))} className="mb-2" />
+              {files.length < 5 && <AttachButton purpose="purchase.bill" label="Attach bill copy" accept="image/*,application/pdf" onUploaded={(f) => setFiles([...files, f])} />}
+            </div>
+            <Field hint="The product's purchase price is used for stock value and profit reports.">
+              <Checkbox checked={updateCost} onChange={setUpdateCost} label="Update each product's purchase price to the cost on this bill" />
+            </Field>
+          </div>
+        </Panel>
+        <Panel title="Summary">
+          <dl className="space-y-2 text-[13.5px]">
+            <Line k="Taxable value" v={preview.totals.taxable} />
+            {interState ? <Line k="IGST (input)" v={preview.totals.igst} /> : <><Line k="CGST (input)" v={preview.totals.cgst} /><Line k="SGST (input)" v={preview.totals.sgst} /></>}
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-dim">Extra discount (₹)</dt>
+              <dd>
+                <Input className="h-8 w-28 text-right" inputMode="decimal" aria-label="Extra discount in rupees" value={extra} onChange={(e) => setExtra(rupeeInput(e.target.value))} />
+              </dd>
+            </div>
+            <Line k="Round off" v={preview.totals.roundOff} />
+            <div className="flex justify-between border-t border-line pt-2 text-lg font-extrabold">
+              <dt>Total</dt>
+              <dd className="tabular-nums">{inr(preview.totals.grandTotal, { decimals: true })}</dd>
+            </div>
+          </dl>
+          <p className="mt-3 text-xs text-faint">The server recalculates totals when you save.</p>
+        </Panel>
+      </div>
+      <VendorForm vendor={null} open={newVendor} onOpenChange={setNewVendor} onSaved={(v) => { setExtraVendor(v); setVendorId(v.id); setInterOverride(null) }} />
+    </div>
+  )
+}
+
+const Line = ({ k: label, v }: { k: string; v: number }) => (
+  <div className="flex justify-between">
+    <dt className="text-dim">{label}</dt>
+    <dd className="tabular-nums">{inr(v, { decimals: true })}</dd>
+  </div>
+)

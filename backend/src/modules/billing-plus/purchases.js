@@ -64,7 +64,7 @@ export async function listPurchases(ctx, q) {
     Purchase.countDocuments(f),
     Purchase.aggregate([{ $match: { ...f, deletedAt: null, status: { $ne: 'Cancelled' } } }, { $group: { _id: null, total: { $sum: '$totals.grandTotal' }, paid: { $sum: '$amountPaid' }, n: { $sum: 1 } } }]),
   ]);
-  return { data, meta: { ...pageMeta(total, paging), total: sum[0]?.total || 0, paid: sum[0]?.paid || 0 } };
+  return { data, meta: { ...pageMeta(total, paging), amount: sum[0]?.total || 0, paid: sum[0]?.paid || 0 } };
 }
 
 export async function getPurchase(ctx, id) {
