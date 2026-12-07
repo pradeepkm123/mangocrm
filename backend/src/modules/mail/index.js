@@ -6,6 +6,7 @@ import * as V from './validators.js';
 /** Mail: personal mailboxes (SMTP + IMAP), organisation relay, send log. Plan feature `whatsapp` covers Mail too. */
 export default {
   key: 'mail',
+  wipe: [{ key: 'mail', label: 'Mail sent from the CRM (log)', models: ['MailLog'] }],
   feature: 'whatsapp',
   paths: ['/mail'],
   routes(r) {

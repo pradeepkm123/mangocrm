@@ -11,6 +11,7 @@ import { seed } from './seed.js';
  */
 export default {
   key: 'chat',
+  wipe: [{ key: 'chat', label: 'Team chat messages, groups, photos & voice messages', models: ['Chat', 'ChatMessage'], fileKinds: ['chat'] }],
   paths: ['/chats', '/chat-messages'],
   routes(r) {
     const U = P('chat.use');

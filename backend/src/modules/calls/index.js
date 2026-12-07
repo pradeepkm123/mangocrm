@@ -28,6 +28,7 @@ const ingestLimiter = rateLimit({
  */
 export default {
   key: 'calls',
+  wipe: [{ key: 'leads', models: ['CallLog', 'LeadList'] }], // call logs and calling lists go with "Leads"
   feature: 'leads',
   paths: ['/calls', '/lead-lists'],
   publicRoutes(r) {

@@ -20,6 +20,7 @@ const anyOf = (...perms) => {
  */
 export default {
   key: 'field',
+  wipe: [{ key: 'field', label: 'Field visits, day tracks and visit plans', models: ['FieldDay', 'FieldPoint', 'FieldVisit', 'FieldPlan'] }],
   feature: 'field',
   paths: ['/field'],
   routes(r) {

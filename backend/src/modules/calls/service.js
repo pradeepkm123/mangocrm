@@ -1,5 +1,5 @@
 import { User, Role, Tenant } from '../../models/index.js';
-import { PLANS } from '../../config/permissions.js';
+import { entitlement, platformConfig } from '../../services/plan.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
 import { resolveRange, toCsv } from '../../services/helpers.js';
@@ -143,7 +143,7 @@ export async function deviceAuth(req, _res, next) {
     ]);
     if (!user || user.status !== 'active') throw ApiError.unauthorized('The staff account for this phone is not active');
     if (!tenant || tenant.status !== 'active') throw ApiError.forbidden('Your organization is suspended');
-    if (!PLANS[tenant.plan]?.modules.includes('leads')) throw new ApiError(402, 'PLAN_UPGRADE_REQUIRED', 'Your plan does not include leads. Upgrade to use call leads.');
+    if (!entitlement(tenant, await platformConfig()).modules.includes('leads')) throw new ApiError(402, 'PLAN_UPGRADE_REQUIRED', 'Your plan does not include leads. Upgrade to use call leads.');
     const role = await Role.findOne({ _id: user.roleId, tenantId: device.tenantId }).setOptions(X).select('permissions');
     if (!role?.permissions.includes('calls.view')) throw ApiError.forbidden('This staff member no longer has access to call leads');
     req.device = device;

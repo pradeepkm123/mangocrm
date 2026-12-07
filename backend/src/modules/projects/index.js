@@ -11,6 +11,7 @@ import { seed } from './seed.js';
  */
 export default {
   key: 'projects',
+  wipe: [{ key: 'projects', label: 'Projects (with their tasks and files)', models: ['Project', 'ProjectTask'], fileKinds: ['project'] }],
   feature: 'leads',
   paths: ['/projects', '/project-tasks'],
   routes(r) {

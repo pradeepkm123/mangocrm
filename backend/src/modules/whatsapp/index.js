@@ -17,6 +17,7 @@ onEvent('lead.created', onLeadCreated);
  */
 export default {
   key: 'whatsapp',
+  wipe: [{ key: 'whatsapp', label: 'WhatsApp chats, messages & campaigns', models: ['WaThread', 'WaMessage', 'WaCampaign', 'WaRecipient'] }],
   feature: 'whatsapp',
   paths: ['/whatsapp'],
   publicRoutes(r) {

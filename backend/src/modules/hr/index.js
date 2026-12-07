@@ -20,6 +20,10 @@ const TEAM = anyOf('attendance.view_team', 'attendance.manage');
  */
 export default {
   key: 'hr',
+  wipe: [
+    { key: 'attendance', label: 'Attendance, leave & permission', models: ['Attendance', 'LeaveRequest', 'CompanyLeave'] },
+    { key: 'payroll', label: 'Payroll — salary runs, slips, advances and bonus/deductions', models: ['PayrollRun', 'Payslip', 'Advance', 'PayAdjustment'] },
+  ],
   feature: 'attendance',
   paths: ['/attendance', '/leave', '/company-leave', '/payroll', '/advances'],
   routes(r) {

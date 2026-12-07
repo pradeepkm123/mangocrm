@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Setting, Tenant } from '../../models/index.js';
-import { PLANS } from '../../config/permissions.js';
+import { entitlement, platformConfig } from '../../services/plan.service.js';
 import { safeEqual } from '../../utils/crypto.js';
 import { logger } from '../../utils/logger.js';
 import { runWithTenant } from '../../utils/tenantContext.js';
@@ -24,7 +24,7 @@ async function tenantForKey(hookKey) {
   if (!s) return { status: 404 };
   const tenant = await Tenant.findById(s.tenantId);
   if (!tenant || tenant.status !== 'active') return { status: 403 };
-  if (!(PLANS[tenant.plan]?.modules || []).includes('whatsapp')) return { status: 403 };
+  if (!entitlement(tenant, await platformConfig()).modules.includes('whatsapp')) return { status: 403 };
   return { status: 200, tenantId: tenant._id, settings: s.value };
 }
 
