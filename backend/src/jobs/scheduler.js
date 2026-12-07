@@ -4,6 +4,7 @@ import { notify } from '../services/notification.service.js';
 import { localDate } from '../services/helpers.js';
 import { logger } from '../utils/logger.js';
 import { runWithTenant } from '../utils/tenantContext.js';
+import { modules } from '../modules/index.js';
 
 /**
  * Periodic reminder jobs. Runs in-process on an interval. For multi-instance deployments,
@@ -59,13 +60,28 @@ async function remindTenant(tenantId, now, today, hhmm) {
   return sent;
 }
 
-let timer = null;
+/** Run one module job for every tenant with active users, each inside that tenant's context. */
+export async function runModuleJob(job, now = new Date()) {
+  const tenants = await User.distinct('tenantId', { status: 'active' }).setOptions({ crossTenant: true });
+  for (const tenantId of tenants) {
+    try {
+      await runWithTenant(tenantId, () => job.run({ tenantId, now }));
+    } catch (err) {
+      logger.error({ err, job: job.name, tenantId: String(tenantId) }, 'module job failed');
+    }
+  }
+}
+
+let timers = [];
 export function startScheduler(intervalMs = 60_000) {
-  if (timer) return;
-  timer = setInterval(() => runReminders().catch((err) => logger.error({ err }, 'reminder run failed')), intervalMs);
-  timer.unref();
+  if (timers.length) return;
+  timers.push(setInterval(() => runReminders().catch((err) => logger.error({ err }, 'reminder run failed')), intervalMs));
+  for (const m of modules) {
+    for (const job of m.jobs || []) timers.push(setInterval(() => runModuleJob(job), job.everyMs || intervalMs));
+  }
+  timers.forEach((t) => t.unref());
 }
 export function stopScheduler() {
-  clearInterval(timer);
-  timer = null;
+  timers.forEach(clearInterval);
+  timers = [];
 }

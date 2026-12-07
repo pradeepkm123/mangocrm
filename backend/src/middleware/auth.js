@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import env from '../config/env.js';
 import { User, Role, Tenant } from '../models/index.js';
+import { PLANS } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { tenantStore } from '../utils/tenantContext.js';
 
@@ -37,6 +38,8 @@ export async function buildContext(token) {
     tenantId: user.tenantId,
     tenantName: tenant.name,
     plan: tenant.plan,
+    // Plan features (leads, service, billing, attendance, field, whatsapp…). The platform tenant has everything.
+    features: new Set(user.platformRole === 'superadmin' ? Object.values(PLANS).flatMap((p) => p.modules) : PLANS[tenant.plan]?.modules || []),
     roleId: role?._id,
     roleName: role?.name,
     roleKey: role?.key,
@@ -69,6 +72,15 @@ export const requirePerm = (...perms) => {
   mw.permissions = perms; // read by the OpenAPI generator
   return mw;
 };
+
+/** Plan gate: the organization's plan must include the feature (see PLANS in config/permissions.js). */
+export const requireFeature = (feature) => {
+  const mw = (req, _res, next) => (req.ctx?.features?.has(feature) ? next() : next(new ApiError(402, 'PLAN_UPGRADE_REQUIRED', `Your plan does not include ${feature}. Upgrade to use it.`)));
+  mw.feature = feature;
+  return mw;
+};
+
+export const hasFeature = (ctx, feature) => Boolean(ctx.features?.has(feature));
 
 export const requireSuperAdmin = (req, _res, next) =>
   req.ctx?.platformRole === 'superadmin' ? next() : next(ApiError.forbidden('Platform super admin only'));

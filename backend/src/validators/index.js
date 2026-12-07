@@ -17,6 +17,9 @@ const rupees = z.coerce.number().min(0).max(1e10).transform((v) => Math.round(v 
 const tags = z.array(str(40)).max(30).optional();
 const custom = z.record(z.string().max(60), z.union([z.string().max(2000), z.number(), z.boolean(), z.null()])).optional();
 
+/** Shared field schemas for feature modules (src/modules/*). */
+export const fields = { id, optId, str, optStr, email, optEmail, phone, optPhone, ymd, password, rupees, tags };
+
 export const auth = {
   register: z.object({ organization: str(120).min(2), name: str(100).min(2), email, password, phone: optPhone }),
   login: z.object({ email, password: z.string().min(1).max(128) }),

@@ -3,13 +3,16 @@ import rateLimit from 'express-rate-limit';
 import multer from 'multer';
 import mongoose from 'mongoose';
 import env from '../config/env.js';
-import { requireAuth, requirePerm, requireSuperAdmin } from '../middleware/auth.js';
+import { requireAuth, requirePerm, requireSuperAdmin, requireFeature } from '../middleware/auth.js';
 import { validate } from '../middleware/common.js';
 import { ApiError } from '../utils/errors.js';
 import * as V from '../validators/index.js';
 import * as A from '../controllers/auth.controller.js';
 import { lead, customer, service, task, bill } from '../controllers/crm.controller.js';
 import { users, roles, misc, platform } from '../controllers/admin.controller.js';
+import * as Files from '../controllers/files.controller.js';
+import { MAX_FILE_BYTES } from '../services/files.service.js';
+import { modules } from '../modules/index.js';
 
 const r = Router();
 const P = requirePerm;
@@ -20,6 +23,10 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => (/\.csv$/i.test(file.originalname) && /csv|text\/plain|excel/.test(file.mimetype) ? cb(null, true) : cb(ApiError.badRequest('Only .csv files are accepted'))),
 });
+
+// General uploads (photos, voice notes, documents): memory storage, one file, type checked by the files service.
+const fileUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1 } });
+const uploadLimiter = rateLimit({ windowMs: 60_000, limit: env.isTest ? 10000 : 60, standardHeaders: 'draft-7', legacyHeaders: false });
 
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: env.isTest ? 1000 : 30, standardHeaders: 'draft-7', legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many attempts. Please wait a few minutes.' } } });
 
@@ -39,7 +46,23 @@ r.post('/auth/forgot-password', authLimiter, validate({ body: V.auth.forgot }), 
 r.post('/auth/reset-password', authLimiter, validate({ body: V.auth.reset }), A.reset);
 r.post('/auth/accept-invite', authLimiter, validate({ body: V.auth.reset }), A.acceptInvite);
 
+// Signed file downloads: the HMAC signature in the URL is the capability (no session needed for <img>/<audio>).
+r.get('/files/:id/raw', Files.raw);
+
+// Module routes that must work without a session (provider webhooks, device ingestion with their own tokens).
+for (const m of modules) m.publicRoutes?.(r);
+
 r.use(requireAuth); // ---- everything below needs a valid access token ----
+
+// Plan gating for core modules (the reference's PLAN_MENU): leads, service desk, billing.
+r.use('/leads', requireFeature('leads'));
+r.use('/services', requireFeature('service'));
+r.use('/billing', requireFeature('billing'));
+
+// ---------- Files ----------
+r.post('/files', uploadLimiter, fileUpload.single('file'), Files.upload);
+r.get('/files/:id', Files.meta);
+r.delete('/files/:id', Files.remove);
 
 r.get('/auth/me', A.me);
 r.post('/auth/logout-all', A.logoutAll);
@@ -142,6 +165,12 @@ r.delete('/roles/:id', P('roles.manage'), roles.remove);
 r.get('/settings/organization', misc.org);
 r.patch('/settings/organization', P('settings.manage'), validate({ body: V.settings.org }), misc.updateOrg);
 r.get('/audit-logs', P('audit.view'), misc.audit);
+
+// ---------- Feature modules (src/modules/*) ----------
+for (const m of modules) {
+  if (m.feature && m.paths?.length) r.use(m.paths, requireFeature(m.feature));
+  m.routes?.(r);
+}
 
 // ---------- Platform super admin ----------
 r.get('/platform/tenants', requireSuperAdmin, platform.tenants);

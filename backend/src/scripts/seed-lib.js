@@ -12,6 +12,7 @@ import { signAccess } from '../services/auth.service.js';
 import { localDate } from '../services/helpers.js';
 import { logger } from '../utils/logger.js';
 import { runWithTenant } from '../utils/tenantContext.js';
+import { modules } from '../modules/index.js';
 
 const X = { crossTenant: true };
 
@@ -41,7 +42,7 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
   const password = process.env.DEMO_PASSWORD || `${crypto.randomBytes(5).toString('hex')}A1`;
 
   const tenant = await Tenant.create({
-    name: 'Demo Services Pvt Ltd', slug: `demo-${crypto.randomBytes(2).toString('hex')}`, plan: 'growth',
+    name: 'Demo Services Pvt Ltd', slug: `demo-${crypto.randomBytes(2).toString('hex')}`, plan: 'enterprise',
     settings: { leadSources: DEFAULT_LEAD_SOURCES, issueTypes: ['Installation', 'Repair', 'Maintenance', 'AMC Visit', 'Inspection'], state: 'Tamil Nadu', gstin: '33ABCDE1234F1Z5', legalName: 'Demo Services Private Limited', address: '12 Anna Salai, Chennai 600002', invoiceTerms: 'Payment due within 15 days. Goods once sold will not be taken back.' },
   });
   const roles = await Role.insertMany(SYSTEM_ROLES.map((r) => ({ ...r, tenantId: tenant._id, system: true })));
@@ -59,9 +60,24 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
     mk('Murugan K', 'tech@demo.local', 'technician', { phone: '9840000006' }),
     mk('Imran Shaikh', 'tech2@demo.local', 'technician', { phone: '9840000007' }),
   ]);
-  await User.create([mk('Deepa S', 'support@demo.local', 'support_executive', { phone: '9840000008' })]);
+  const [support] = await User.create([mk('Deepa S', 'support@demo.local', 'support_executive', { phone: '9840000008' })]);
+  const [staff] = await User.create([mk('Ramesh Driver', 'staff@demo.local', 'staff', { phone: '9840000009' })]);
 
-  return runWithTenant(tenant._id, () => populateDemo({ tenant, admin, manager, lead1, execs, techs, email, password }));
+  return runWithTenant(tenant._id, async () => {
+    const result = await populateDemo({ tenant, admin, manager, lead1, execs, techs, email, password });
+    // Feature modules add their own demo data.
+    const users = { admin, manager, leader: lead1, sales: execs[0], sales2: execs[1], tech: techs[0], tech2: techs[1], support, staff };
+    const ctxFor = async (u) => buildContext(signAccess(u));
+    for (const m of modules) {
+      if (!m.seed) continue;
+      try {
+        await m.seed({ tenant, users, ctxFor });
+      } catch (err) {
+        logger.error({ err, module: m.key }, 'module demo seed failed');
+      }
+    }
+    return result;
+  });
 }
 
 async function populateDemo({ admin, manager, lead1, execs, techs, email, password }) {

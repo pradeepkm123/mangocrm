@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { applyCommon } from './plugins.js';
-import { PLANS } from '../config/permissions.js';
+import { PLANS, PERM_VERSION } from '../config/permissions.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -25,6 +25,8 @@ const tenantSchema = new Schema({
     issueTypes: [String],
     leadAutoAssign: { type: String, enum: ['off', 'round_robin'], default: 'off' },
     rrCursor: { type: Number, default: 0 },
+    // Permission catalogue version this tenant's system roles were last upgraded to (see migrations.service.js).
+    permVersion: { type: Number, default: PERM_VERSION },
   },
 }, { timestamps: true });
 applyCommon(tenantSchema, { tenant: false, soft: false });

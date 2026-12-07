@@ -22,7 +22,8 @@ export function connectSocket(token: string, qc: QueryClient) {
     toast(n.title, { description: n.body })
   })
   socket.on('changed', ({ entity }: { entity: string }) => {
-    for (const key of ENTITY_KEYS[entity] || []) qc.invalidateQueries({ queryKey: key })
+    // Known core entities map to their query keys; any other entity invalidates queries whose key starts with its name.
+    for (const key of ENTITY_KEYS[entity] || [[entity]]) qc.invalidateQueries({ queryKey: key })
   })
   return socket
 }

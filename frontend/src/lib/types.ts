@@ -6,8 +6,13 @@ export type Profile = {
   tenant: { id: Id; name: string; slug: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
   role: { id: Id; name: string; key: string; scope: 'all' | 'team' | 'own' }
   permissions: string[]
+  /** Plan features: leads, service, billing, attendance, field, whatsapp, automation, ai. */
+  features: string[]
   platformRole: 'superadmin' | null
 }
+
+/** A stored file as returned by the API. `url` is a signed, time-limited link usable in <img>/<audio>. */
+export type FileRef = { id: Id; name: string; mime: string; size: number; purpose?: string; url: string; createdAt?: string }
 
 export type OrgSettings = {
   gstin?: string

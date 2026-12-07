@@ -3,7 +3,8 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
 import { useAuth } from '@/store/auth'
 import { AppShell } from '@/components/layout/AppShell'
-import { homePath } from '@/components/layout/nav'
+import { homePath, allowed, type Access } from '@/components/layout/nav'
+import { MODULES } from '@/modules'
 import { Empty } from '@/components/ui/misc'
 import { useSession } from '@/features/auth/session'
 import { LoginPage, RegisterPage, ForgotPage, ResetPage, AcceptInvitePage, VerifyEmailPage } from '@/features/auth/AuthPages'
@@ -40,13 +41,17 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
-/** Route-level permission gate (the API enforces the same permissions). */
-function Gate({ perm, superadmin, children }: { perm?: string; superadmin?: boolean; children: ReactNode }) {
+/** Route-level permission + plan gate (the API enforces the same rules). */
+function Gate({ children, ...access }: Access & { children: ReactNode }) {
   const profile = useAuth((s) => s.profile)
-  const ok = superadmin ? profile?.platformRole === 'superadmin' : !perm || profile?.permissions.includes(perm)
-  if (!ok) return <Empty title="You don’t have access to this page">Ask your administrator for the “{perm || 'platform admin'}” permission.</Empty>
-  return <>{children}</>
+  if (allowed(profile, access)) return <>{children}</>
+  if (access.feature && allowed(profile, { perm: access.perm }))
+    return <Empty title="Not included in your plan">Upgrade your plan to use this module.</Empty>
+  const perm = Array.isArray(access.perm) ? access.perm.join(' or ') : access.perm
+  return <Empty title="You don’t have access to this page">Ask your administrator for the “{perm || 'platform admin'}” permission.</Empty>
 }
+
+const moduleRoutes = MODULES.flatMap((m) => m.routes || [])
 
 export default function App() {
   const { restore } = useSession()
@@ -58,7 +63,11 @@ export default function App() {
   if (!ready) return <Spinner />
 
   const guest = (el: ReactNode) => (profile ? <Navigate to={homePath(profile)} replace /> : el)
-  const g = (perm: string | undefined, el: ReactNode) => <Gate perm={perm}>{el}</Gate>
+  const g = (perm: string | undefined, el: ReactNode, feature?: string) => (
+    <Gate perm={perm} feature={feature}>
+      {el}
+    </Gate>
+  )
   return (
     <Suspense fallback={<Spinner />}>
       <Routes>
@@ -78,16 +87,16 @@ export default function App() {
           <Route index element={<Navigate to={homePath(profile)} replace />} />
           <Route path="/dashboard" element={g('dashboard.view', <DashboardPage />)} />
           <Route path="/todo" element={g('tasks.view', <TodoPage />)} />
-          <Route path="/leads" element={g('leads.view', <LeadsPage />)} />
-          <Route path="/leads/:id" element={g('leads.view', <LeadDetail />)} />
+          <Route path="/leads" element={g('leads.view', <LeadsPage />, 'leads')} />
+          <Route path="/leads/:id" element={g('leads.view', <LeadDetail />, 'leads')} />
           <Route path="/customers" element={g('customers.view', <CustomersPage />)} />
           <Route path="/customers/:id" element={g('customers.view', <CustomerDetail />)} />
-          <Route path="/services" element={g('services.view', <ServicesPage />)} />
-          <Route path="/services/:id" element={g('services.view', <ServiceDetail />)} />
-          <Route path="/billing" element={g('billing.view', <BillingPage />)} />
-          <Route path="/billing/new" element={g('billing.create', <DocEditor />)} />
-          <Route path="/billing/:id" element={g('billing.view', <DocView />)} />
-          <Route path="/billing/:id/edit" element={g('billing.edit', <DocEditor />)} />
+          <Route path="/services" element={g('services.view', <ServicesPage />, 'service')} />
+          <Route path="/services/:id" element={g('services.view', <ServiceDetail />, 'service')} />
+          <Route path="/billing" element={g('billing.view', <BillingPage />, 'billing')} />
+          <Route path="/billing/new" element={g('billing.create', <DocEditor />, 'billing')} />
+          <Route path="/billing/:id" element={g('billing.view', <DocView />, 'billing')} />
+          <Route path="/billing/:id/edit" element={g('billing.edit', <DocEditor />, 'billing')} />
           <Route path="/payments" element={g('payments.view', <PaymentsPage />)} />
           <Route path="/team" element={g('team.view', <TeamPage />)} />
           <Route path="/reports" element={g('reports.view', <ReportsPage />)} />
@@ -102,6 +111,17 @@ export default function App() {
               </Gate>
             }
           />
+          {moduleRoutes.map(({ path, perm, feature, element: El }) => (
+            <Route
+              key={path}
+              path={path}
+              element={
+                <Gate perm={perm} feature={feature}>
+                  <El />
+                </Gate>
+              }
+            />
+          ))}
           <Route path="*" element={<Empty title="Page not found">The page you’re looking for doesn’t exist.</Empty>} />
         </Route>
       </Routes>

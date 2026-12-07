@@ -214,6 +214,7 @@ export async function profile(ctx) {
     tenant: { id: String(tenant._id), name: tenant.name, slug: tenant.slug, plan: tenant.plan, planInfo: PLANS[tenant.plan], settings: tenant.settings },
     role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: ctx.scope },
     permissions: [...ctx.permissions],
+    features: [...(ctx.features || [])],
     platformRole: ctx.platformRole,
   };
 }

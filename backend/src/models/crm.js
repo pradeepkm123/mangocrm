@@ -125,6 +125,12 @@ const productSchema = new Schema({
   price: { type: Number, required: true, min: 0 }, // paise, excl. GST
   gstRate: { type: Number, enum: [0, 0.25, 3, 5, 12, 18, 28], default: 18 },
   active: { type: Boolean, default: true },
+  // Inventory. Stock is only tracked for goods with trackStock; services and labour have none.
+  // `stock` is the running balance and is only changed through services/stock.service.js (which logs a StockMove).
+  trackStock: { type: Boolean, default: false },
+  stock: { type: Number, default: 0 },
+  lowStockAt: { type: Number, default: 0 },
+  purchasePrice: { type: Number, default: 0, min: 0 }, // paise, excl. GST
 }, { timestamps: true });
 applyCommon(productSchema);
 productSchema.index({ tenantId: 1, sku: 1 }, { unique: true, partialFilterExpression: { sku: { $type: 'string' }, deletedAt: null } });

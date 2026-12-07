@@ -15,28 +15,64 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import type { Profile } from '@/lib/types'
+import { MODULES } from '@/modules'
 
-export type NavItem = { to: string; label: string; icon: LucideIcon; kicker: string; perm?: string; superadmin?: boolean; mobile?: boolean }
+/**
+ * A sidebar entry. `perm` may list several permissions: any one of them shows the item.
+ * `feature` hides the item when the organization's plan does not include it.
+ * `order` places it in the reference application's menu order (steps of 10).
+ */
+export type NavItem = {
+  to: string
+  label: string
+  icon: LucideIcon
+  kicker: string
+  order: number
+  perm?: string | string[]
+  feature?: string
+  superadmin?: boolean
+  mobile?: boolean
+  /** Label that depends on the user, e.g. "Payroll" for managers and "My Salary" for everyone else. */
+  labelFor?: (p: Profile) => string
+}
 
-/** Order mirrors the reference application's sidebar. */
-export const NAV: NavItem[] = [
-  { to: '/todo', label: 'To-do list', icon: CheckSquare, kicker: 'To-do list', perm: 'tasks.view', mobile: true },
-  { to: '/dashboard', label: 'Dashboard', icon: Home, kicker: 'Overview', perm: 'dashboard.view', mobile: true },
-  { to: '/payments', label: 'Payments', icon: IndianRupee, kicker: 'Payments', perm: 'payments.view' },
-  { to: '/services', label: 'Services', icon: Wrench, kicker: 'Service desk', perm: 'services.view', mobile: true },
-  { to: '/customers', label: 'Customers', icon: Contact, kicker: 'Directory', perm: 'customers.view' },
-  { to: '/team', label: 'Team', icon: Users, kicker: 'People', perm: 'team.view' },
-  { to: '/leads', label: 'Leads', icon: Target, kicker: 'Pipeline', perm: 'leads.view', mobile: true },
-  { to: '/billing', label: 'Billing', icon: Receipt, kicker: 'Accounts', perm: 'billing.view' },
-  { to: '/reports', label: 'Staff report', icon: BarChart3, kicker: 'Team performance', perm: 'reports.view' },
-  { to: '/companies', label: 'Companies', icon: Building2, kicker: 'Platform owner', superadmin: true },
-  { to: '/audit', label: 'Audit log', icon: ScrollText, kicker: 'Security', perm: 'audit.view' },
-  { to: '/settings', label: 'Settings', icon: Settings, kicker: 'Organization', perm: 'settings.manage' },
-  { to: '/profile', label: 'Profile', icon: UserCog, kicker: 'Account' },
+export type Access = { perm?: string | string[]; feature?: string; superadmin?: boolean }
+
+/** The same rule the API applies: permission (any of) + plan feature. Super admins pass plan checks. */
+export function allowed(p: Profile | null, a: Access) {
+  if (!p) return false
+  if (a.superadmin) return p.platformRole === 'superadmin'
+  const perms = a.perm === undefined ? [] : Array.isArray(a.perm) ? a.perm : [a.perm]
+  if (perms.length && !perms.some((x) => p.permissions.includes(x))) return false
+  if (a.feature && p.platformRole !== 'superadmin' && !(p.features || []).includes(a.feature)) return false
+  return true
+}
+
+/** Core entries; feature modules add theirs through src/features/<name>/module.ts. */
+const CORE: NavItem[] = [
+  { order: 10, to: '/todo', label: 'To-do list', icon: CheckSquare, kicker: 'To-do list', perm: 'tasks.view', mobile: true },
+  { order: 20, to: '/dashboard', label: 'Dashboard', icon: Home, kicker: 'Overview', perm: 'dashboard.view', mobile: true },
+  { order: 40, to: '/payments', label: 'Payments', icon: IndianRupee, kicker: 'Payments', perm: 'payments.view' },
+  { order: 50, to: '/services', label: 'Services', icon: Wrench, kicker: 'Service desk', perm: 'services.view', feature: 'service', mobile: true },
+  { order: 60, to: '/customers', label: 'Customers', icon: Contact, kicker: 'Directory', perm: 'customers.view' },
+  { order: 70, to: '/team', label: 'Team', icon: Users, kicker: 'People', perm: 'team.view' },
+  { order: 80, to: '/leads', label: 'Leads', icon: Target, kicker: 'Pipeline', perm: 'leads.view', feature: 'leads', mobile: true },
+  { order: 90, to: '/billing', label: 'Billing', icon: Receipt, kicker: 'Accounts', perm: 'billing.view', feature: 'billing' },
+  { order: 100, to: '/companies', label: 'Companies', icon: Building2, kicker: 'Platform owner', superadmin: true },
+  { order: 110, to: '/reports', label: 'Staff report', icon: BarChart3, kicker: 'Team performance', perm: 'reports.view' },
+  { order: 900, to: '/audit', label: 'Audit log', icon: ScrollText, kicker: 'Security', perm: 'audit.view' },
+  { order: 910, to: '/settings', label: 'Settings', icon: Settings, kicker: 'Organization', perm: 'settings.manage' },
+  { order: 1000, to: '/profile', label: 'Profile', icon: UserCog, kicker: 'Account' },
 ]
 
-export const visibleNav = (p: Profile | null) =>
-  NAV.filter((n) => (n.superadmin ? p?.platformRole === 'superadmin' : !n.perm || p?.permissions.includes(n.perm)))
+/** Reference order: …Staff report (110), Field Visits (120), Call leads (130), Mail (140), Chat (150), WhatsApp (160),
+ *  Bulk WhatsApp (170), WhatsApp Templates (180), Projects (190), Warranty & Service (200), Issues (210),
+ *  Attendance (220), Payroll / My Salary (230), Holidays (240); My Jobs is 30. */
+export const NAV: NavItem[] = [...CORE, ...MODULES.flatMap((m) => m.nav || [])].sort((a, b) => a.order - b.order)
+
+export const navLabel = (n: NavItem, p: Profile | null) => (p && n.labelFor ? n.labelFor(p) : n.label)
+
+export const visibleNav = (p: Profile | null) => NAV.filter((n) => allowed(p, n))
 
 export const homePath = (p: Profile | null) => {
   const v = visibleNav(p)

@@ -5,10 +5,12 @@ import { createApp } from './app.js';
 import { initSocket } from './realtime/socket.js';
 import { startScheduler, stopScheduler } from './jobs/scheduler.js';
 import { ensureSuperAdmin, seedDemo } from './scripts/seed-lib.js';
+import { upgradeTenantRoles } from './services/migrations.service.js';
 import { logger } from './utils/logger.js';
 
 async function main() {
   await connectDb();
+  await upgradeTenantRoles();
   await ensureSuperAdmin();
   // Demo data: automatic for the throwaway in-memory dev DB; elsewhere only on explicit opt-in with a set password.
   const optIn = process.env.SEED_DEMO === 'true' && !!process.env.DEMO_PASSWORD;

@@ -13,6 +13,26 @@ export const MODULES = {
   reports: ['view', 'export'],
   settings: ['manage'],
   audit: ['view'],
+  // ---- Phase 5+ modules (reference parity) ----
+  attendance: ['mark', 'view_team', 'manage'],
+  leave: ['apply', 'approve'],
+  holidays: ['view', 'manage'],
+  payroll: ['self', 'manage'],
+  advances: ['manage'],
+  field: ['use', 'view_team', 'manage'],
+  calls: ['view', 'view_team', 'manage'],
+  lead_lists: ['manage'],
+  mail: ['use', 'manage'],
+  chat: ['use'],
+  whatsapp: ['view', 'send', 'bulk', 'templates', 'manage'],
+  projects: ['view', 'create', 'edit', 'delete'],
+  warranty: ['view', 'create', 'edit', 'delete'],
+  materials: ['use', 'approve'],
+  purchases: ['view', 'create', 'edit', 'delete'],
+  expenses: ['view', 'create', 'edit', 'delete'],
+  inventory: ['view', 'adjust'],
+  vendors: ['view', 'create', 'edit', 'delete'],
+  accounts: ['view', 'manage'],
 };
 
 export const ALL_PERMISSIONS = Object.entries(MODULES).flatMap(([m, acts]) => acts.map((a) => `${m}.${a}`));
@@ -21,12 +41,39 @@ const pick = (...prefixes) => ALL_PERMISSIONS.filter((p) => prefixes.some((x) =>
 const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
 
 /**
+ * Permissions introduced after the first release, granted to each system role by default.
+ * Keyed by catalogue version so existing organizations can be upgraded once at boot
+ * (see services/migrations.service.js). Tenant Admin always gets every permission and
+ * Read-only every `.view` permission, so they are not listed.
+ */
+const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
+export const PERM_VERSION = 2;
+export const ROLE_ADDITIONS = {
+  2: {
+    sales_manager: [
+      ...SELF_SERVICE, 'attendance.view_team', 'leave.approve', 'field.use', 'field.view_team', 'calls.view', 'calls.view_team', 'lead_lists.manage',
+      'mail.use', 'whatsapp.view', 'whatsapp.send', 'whatsapp.bulk', 'whatsapp.templates', 'projects.view', 'projects.create', 'projects.edit', 'projects.delete',
+      'warranty.view', 'materials.use', 'purchases.view', 'expenses.view', 'expenses.create', 'inventory.view', 'vendors.view', 'accounts.view',
+    ],
+    team_leader: [
+      ...SELF_SERVICE, 'attendance.view_team', 'leave.approve', 'field.use', 'field.view_team', 'calls.view', 'calls.view_team',
+      'mail.use', 'whatsapp.view', 'whatsapp.send', 'projects.view', 'projects.create', 'projects.edit', 'inventory.view',
+    ],
+    sales_executive: [...SELF_SERVICE, 'field.use', 'calls.view', 'mail.use', 'whatsapp.view', 'whatsapp.send', 'projects.view', 'inventory.view'],
+    support_executive: [...SELF_SERVICE, 'calls.view', 'mail.use', 'whatsapp.view', 'whatsapp.send', 'warranty.view', 'warranty.create', 'warranty.edit', 'materials.use', 'inventory.view'],
+    technician: [...SELF_SERVICE, 'field.use', 'materials.use', 'warranty.view', 'projects.view'],
+    staff: [...SELF_SERVICE],
+  },
+};
+const additions = (key) => Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] || []);
+
+/**
  * System roles created for every tenant. `scope` controls record visibility:
  *   all  → every record in the tenant
  *   team → own records + records of users who report to this user
  *   own  → only records the user owns / is assigned to
  */
-export const SYSTEM_ROLES = [
+const BASE_ROLES = [
   { key: 'tenant_admin', name: 'Tenant Admin', scope: 'all', permissions: ALL_PERMISSIONS },
   {
     key: 'sales_manager', name: 'Sales Manager', scope: 'all',
@@ -48,11 +95,17 @@ export const SYSTEM_ROLES = [
     key: 'technician', name: 'Technician', scope: 'own',
     permissions: ['services.view', 'services.edit', 'tasks.view', 'tasks.create', 'tasks.edit', 'customers.view'],
   },
+  // Support staff (drivers, office assistants…): attendance, leave, own salary, holidays, chat.
+  { key: 'staff', name: 'Staff', scope: 'own', permissions: [] },
   {
     key: 'read_only', name: 'Read-only User', scope: 'all',
     permissions: ALL_PERMISSIONS.filter((p) => p.endsWith('.view')),
   },
 ];
+
+export const SYSTEM_ROLES = BASE_ROLES.map((r) => (
+  r.key === 'tenant_admin' || r.key === 'read_only' ? r : { ...r, permissions: [...new Set([...r.permissions, ...additions(r.key)])] }
+));
 
 export const LEAD_STAGES = ['New Enquiry', 'Contacted', 'Site Visit', 'Quotation', 'Negotiation', 'Closed Won', 'Closed Lost'];
 export const OPEN_LEAD_STAGES = LEAD_STAGES.slice(0, 5);
@@ -65,9 +118,16 @@ export const OPEN_SERVICE_STATUSES = ['New', 'Assigned', 'In Progress', 'Work Pe
 export const DOC_TYPES = ['quotation', 'proforma', 'invoice', 'challan', 'credit_note'];
 export const DOC_PREFIX = { quotation: 'QT', proforma: 'PI', invoice: 'INV', challan: 'DC', credit_note: 'CN' };
 
+/**
+ * Plan features gate whole menus (like the reference's PLAN_MENU):
+ *   leads → Leads, Call leads, Projects · service → Services, Payments, Warranty, My Jobs
+ *   billing → Billing · attendance → Attendance, Payroll · field → Field visits
+ *   whatsapp → WhatsApp, Bulk WhatsApp, Templates, Mail
+ */
+export const FEATURES = ['leads', 'service', 'billing', 'attendance', 'field', 'whatsapp', 'automation', 'ai'];
 export const PLANS = {
-  trial: { name: 'Trial', maxUsers: 5, modules: ['leads', 'service', 'billing'] },
+  trial: { name: 'Trial', maxUsers: 5, modules: ['leads', 'service', 'billing', 'attendance', 'field', 'whatsapp'] },
   starter: { name: 'Starter', maxUsers: 10, modules: ['leads', 'service', 'billing'] },
-  growth: { name: 'Growth', maxUsers: 50, modules: ['leads', 'service', 'billing', 'automation'] },
-  enterprise: { name: 'Enterprise', maxUsers: 1000, modules: ['leads', 'service', 'billing', 'automation', 'ai'] },
+  growth: { name: 'Growth', maxUsers: 50, modules: ['leads', 'service', 'billing', 'attendance', 'field', 'automation'] },
+  enterprise: { name: 'Enterprise', maxUsers: 1000, modules: FEATURES },
 };

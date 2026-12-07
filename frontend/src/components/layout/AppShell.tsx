@@ -1,14 +1,15 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, ChevronsLeft, ChevronsRight, LogOut, Moon, Plus, Search, Sun, Monitor, UserCog } from 'lucide-react'
+import { Bell, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Sun, Monitor, UserCog } from 'lucide-react'
+import { Sheet } from '@/components/ui/dialog'
 import { cn, APP_NAME, ago } from '@/lib/utils'
 import { api, get, post } from '@/lib/api'
 import { useAuth, useCan } from '@/store/auth'
 import { useUi } from '@/store/ui'
 import { disconnectSocket } from '@/lib/socket'
 import type { Notification } from '@/lib/types'
-import { visibleNav, NAV } from './nav'
+import { visibleNav, navLabel, NAV } from './nav'
 import { Avatar } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel } from '@/components/ui/menu'
 import { CommandPalette } from './CommandPalette'
@@ -39,7 +40,7 @@ function Sidebar() {
           <NavLink
             key={n.to}
             to={n.to}
-            title={collapsed ? n.label : undefined}
+            title={collapsed ? navLabel(n, profile) : undefined}
             className={({ isActive }) =>
               cn(
                 'flex h-10 shrink-0 items-center gap-3 rounded-xl px-3 text-[13.5px] font-bold text-sb-text transition hover:bg-white/5 hover:text-white',
@@ -49,7 +50,7 @@ function Sidebar() {
             }
           >
             <n.icon className="h-[18px] w-[18px] shrink-0" />
-            {!collapsed && <span className="truncate">{n.label}</span>}
+            {!collapsed && <span className="truncate">{navLabel(n, profile)}</span>}
           </NavLink>
         ))}
       </nav>
@@ -155,7 +156,9 @@ function Topbar() {
   const setPalette = useUi((s) => s.setPalette)
   const openQuick = useUi((s) => s.openQuick)
   const can = useCan()
-  const current = NAV.find((n) => pathname.startsWith(n.to))
+  const profile = useAuth((s) => s.profile)
+  // Longest matching prefix, so /billing/new does not match a shorter unrelated entry.
+  const current = NAV.filter((n) => pathname === n.to || pathname.startsWith(n.to + '/')).sort((a, b) => b.to.length - a.to.length)[0]
   const creates = [
     can('leads.create') && (['lead', 'New lead'] as const),
     can('services.create') && (['service', 'New service ticket'] as const),
@@ -167,7 +170,7 @@ function Topbar() {
     <header className="no-print sticky top-0 z-20 flex items-center gap-2 bg-[color-mix(in_srgb,var(--bg)_78%,transparent)] px-4 py-3 backdrop-blur-xl md:px-7">
       <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
         <Logo size={30} />
-        <span className="truncate font-extrabold">{current?.label || APP_NAME}</span>
+        <span className="truncate font-extrabold">{current ? navLabel(current, profile) : APP_NAME}</span>
       </div>
       <button onClick={() => setPalette(true)} className="hidden h-10 max-w-md flex-1 items-center gap-2.5 rounded-xl border border-line bg-surface px-3 text-[13px] text-faint shadow-panel hover:border-accent/40 md:flex" aria-label="Search (Ctrl+K)">
         <Search className="h-[18px] w-[18px]" />
@@ -202,17 +205,37 @@ function Topbar() {
 
 function BottomNav() {
   const profile = useAuth((s) => s.profile)
-  const items = visibleNav(profile).filter((n) => n.mobile).slice(0, 4)
-  const more = visibleNav(profile).find((n) => n.to === '/profile')!
+  const [moreOpen, setMoreOpen] = useState(false)
+  const { pathname } = useLocation()
+  const all = visibleNav(profile)
+  const items = all.filter((n) => n.mobile).slice(0, 4)
+  const rest = all.filter((n) => !items.includes(n))
+  useEffect(() => setMoreOpen(false), [pathname])
   return (
-    <nav className="no-print fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Mobile">
-      {[...items, more].map((n) => (
-        <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('flex flex-1 flex-col items-center gap-0.5 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
-          <n.icon className="h-5 w-5" />
-          {n.label.replace(' list', '')}
-        </NavLink>
-      ))}
-    </nav>
+    <>
+      <nav className="no-print fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden" aria-label="Mobile">
+        {items.map((n) => (
+          <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('flex flex-1 flex-col items-center gap-0.5 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
+            <n.icon className="h-5 w-5" />
+            {navLabel(n, profile).replace(' list', '')}
+          </NavLink>
+        ))}
+        <button onClick={() => setMoreOpen(true)} className={cn('flex flex-1 flex-col items-center gap-0.5 py-2 text-[10.5px] font-bold text-faint', rest.some((n) => pathname.startsWith(n.to)) && 'text-accent')} aria-haspopup="dialog">
+          <LayoutGrid className="h-5 w-5" />
+          More
+        </button>
+      </nav>
+      <Sheet open={moreOpen} onOpenChange={setMoreOpen} title="All pages">
+        <div className="grid grid-cols-3 gap-2">
+          {rest.map((n) => (
+            <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('flex flex-col items-center gap-1.5 rounded-xl border border-line p-3 text-center text-xs font-bold', isActive ? 'border-accent text-accent' : 'text-dim hover:bg-s2')}>
+              <n.icon className="h-5 w-5" />
+              {navLabel(n, profile)}
+            </NavLink>
+          ))}
+        </div>
+      </Sheet>
+    </>
   )
 }
 

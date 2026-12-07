@@ -24,7 +24,9 @@ export function createApp() {
         scriptSrc: ["'self'"],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
-        imgSrc: ["'self'", 'data:', 'blob:'],
+        // Map tiles for field visits / attendance locations come from OpenStreetMap.
+        imgSrc: ["'self'", 'data:', 'blob:', 'https://tile.openstreetmap.org', 'https://*.tile.openstreetmap.org'],
+        mediaSrc: ["'self'", 'blob:', 'data:'],
         connectSrc: ["'self'", ...env.corsOrigins],
         objectSrc: ["'none'"],
         frameAncestors: ["'none'"],
