@@ -1,0 +1,374 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { Product, PayAdjustment, StockMove } from '../src/models/index.js';
+import { FieldCollection } from '../src/modules/serviceops/model.js';
+import { overdueDigest } from '../src/modules/serviceops/warranty.service.js';
+import { moveStock } from '../src/services/stock.service.js';
+import { buildContext } from '../src/middleware/auth.js';
+import { runWithTenant } from '../src/utils/tenantContext.js';
+
+useTestApp();
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const V = '/api/v1';
+const ymdOffset = (n) => new Date(Date.now() + n * 864e5 + 330 * 6e4).toISOString().slice(0, 10);
+
+/** Catalogue product with tracked stock and an opening balance (through the stock ledger). */
+async function stockedProduct(org, { name, price, qty }) {
+  const p = (await api.post(`${V}/products`).set(org.auth).send({ name, price, gstRate: 18 })).body.data;
+  const ctx = await buildContext(org.token);
+  await runWithTenant(ctx.tenantId, async () => {
+    await Product.updateOne({ tenantId: ctx.tenantId, _id: p.id }, { $set: { trackStock: true, purchasePrice: price * 60 } });
+    await moveStock(ctx, { productId: p.id, qty, kind: 'opening' });
+  });
+  return p;
+}
+const stockOf = async (org, id) => (await Product.findOne({ tenantId: org.user.tenantId, _id: id })).stock;
+const photo = (who, purpose = 'service.photo') => api.post(`${V}/files`).set(who.auth).field('purpose', purpose).attach('file', PNG, { filename: 'p.png', contentType: 'image/png' });
+
+async function newTicket(org, body) {
+  const cust = (await api.post(`${V}/customers`).set(org.auth).send({ name: `Cust ${Math.random().toString(36).slice(2, 7)}`, phone: `98${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}` })).body.data;
+  const r = await api.post(`${V}/services`).set(org.auth).send({ customerId: cust.id, issueType: 'Repair', ...body });
+  expect(r.status).toBe(201);
+  return { ...r.body.data, customer: cust };
+}
+
+describe('job workflow', () => {
+  let org, tech, helper, support, sales, cable, camera;
+  beforeAll(async () => {
+    org = await newOrg('Ops');
+    [tech, helper, support, sales] = await Promise.all([addMember(org, 'technician'), addMember(org, 'technician'), addMember(org, 'support_executive'), addMember(org, 'sales_executive')]);
+    cable = await stockedProduct(org, { name: 'CAT6 cable', price: 10, qty: 100 });
+    camera = await stockedProduct(org, { name: 'Dome camera', price: 1000, qty: 5 });
+  });
+
+  it('runs a job from request to resolution with materials, discount, collection and a salary deduction', async () => {
+    const t = await newTicket(org, { charges: 1000, technicianId: tech.id });
+    const id = t.id;
+    expect((await api.post(`${V}/services/${id}/assign`).set(org.auth).send({ technicianId: tech.id, helperId: helper.id })).status).toBe(200);
+
+    // Technician asks for cable; only the store (materials.approve) can issue it.
+    const req = await api.post(`${V}/services/${id}/materials/request`).set(tech.auth).send({ items: [{ productId: cable.id, qty: 10 }] });
+    expect(req.status).toBe(200);
+    const line = req.body.data.materials[0];
+    expect(line).toMatchObject({ status: 'requested', requested: 10, rate: 1180 });
+    expect((await api.post(`${V}/services/${id}/materials/${line.id}/approve`).set(tech.auth).send({})).status).toBe(403);
+    expect((await api.post(`${V}/services/${id}/materials/${line.id}/approve`).set(org.auth).send({})).status).toBe(200);
+    expect((await api.post(`${V}/services/${id}/materials`).set(org.auth).send({ items: [{ productId: camera.id, qty: 9 }] })).status).toBe(409); // not enough stock
+    const issued = await api.post(`${V}/services/${id}/materials`).set(org.auth).send({ items: [{ productId: camera.id, qty: 2 }] });
+    expect(issued.status).toBe(200);
+    expect(await stockOf(org, cable.id)).toBe(90);
+    expect(await stockOf(org, camera.id)).toBe(3);
+    const moves = await StockMove.find({ tenantId: org.user.tenantId, 'ref.id': id }).sort({ at: 1 });
+    expect(moves.map((m) => [m.kind, m.qty])).toEqual([['job_issue', -10], ['job_issue', -2]]);
+
+    // Start with GPS: records the start point and pins the customer site.
+    const started = await api.post(`${V}/services/${id}/start`).set(tech.auth).send({ lat: 13.06, lng: 80.25, accuracy: 12 });
+    expect(started.status).toBe(200);
+    expect(started.body.data).toMatchObject({ status: 'In Progress', startLocation: { lat: 13.06, lng: 80.25 }, siteLocation: { lat: 13.06 } });
+    expect((await api.post(`${V}/services/${id}/start`).set(tech.auth).send({})).status).toBe(409);
+
+    // Photos (before) and a signature, both from uploaded files with the right purpose.
+    const up = await photo(tech);
+    expect((await api.post(`${V}/services/${id}/photos`).set(tech.auth).send({ fileIds: [up.body.data.id], stage: 'before' })).status).toBe(201);
+    const wrong = await photo(tech, 'chat.media');
+    expect((await api.post(`${V}/services/${id}/photos`).set(tech.auth).send({ fileIds: [wrong.body.data.id], stage: 'after' })).status).toBe(400);
+    const sig = await photo(tech, 'service.signature');
+    expect((await api.post(`${V}/services/${id}/signature`).set(tech.auth).send({ fileId: sig.body.data.id, name: 'Mr Customer' })).status).toBe(200);
+
+    // Extra charge and usage feed the total.
+    expect((await api.post(`${V}/services/${id}/extras`).set(tech.auth).send({ label: 'Extra cabling', amount: 200 })).status).toBe(201);
+    const ids = Object.fromEntries((await api.get(`${V}/services/${id}`).set(tech.auth)).body.data.materials.map((m) => [m.name, m.id]));
+    const used = await api.post(`${V}/services/${id}/materials/usage`).set(tech.auth).send({ items: [{ id: ids['CAT6 cable'], used: 7 }, { id: ids['Dome camera'], used: 2 }] });
+    expect(used.status).toBe(200);
+    expect(used.body.data.charges).toBe(100000 + 20000 + 7 * 1180 + 2 * 118000);
+    expect((await api.post(`${V}/services/${id}/materials/usage`).set(tech.auth).send({ items: [{ id: ids['Dome camera'], used: 3 }] })).status).toBe(400);
+
+    // Discounts: technicians ask, a services.assign holder decides.
+    expect((await api.patch(`${V}/services/${id}`).set(tech.auth).send({ discount: 100 })).status).toBe(403);
+    expect((await api.patch(`${V}/services/${id}`).set(tech.auth).send({ charges: 500 })).status).toBe(403); // lowering the base charge
+    expect((await api.post(`${V}/services/${id}/discount-request`).set(tech.auth).send({ amount: 500, reason: 'Loyal customer' })).status).toBe(201);
+    expect((await api.post(`${V}/services/${id}/discount-request`).set(tech.auth).send({ amount: 100, reason: 'Again' })).status).toBe(409);
+    expect((await api.post(`${V}/services/${id}/done`).set(tech.auth).send({ resolution: 'All done' })).status).toBe(409); // decision pending
+    const notes = (await api.get(`${V}/notifications`).set(support.auth)).body.data.items;
+    expect(notes.some((n) => n.type === 'service.discount')).toBe(true);
+    expect((await api.post(`${V}/services/${id}/discount-decision`).set(tech.auth).send({ approve: true })).status).toBe(403);
+    const pend = await api.get(`${V}/discount-requests`).set(support.auth);
+    expect(pend.body.data.map((p) => p.ticketNo)).toContain(t.ticketNo);
+    const dec = await api.post(`${V}/services/${id}/discount-decision`).set(support.auth).send({ approve: true, amount: 300, note: 'Approved 300' });
+    expect(dec.body.data).toMatchObject({ discount: 30000, discountRequest: { status: 'approved', approvedAmount: 30000 } });
+    expect((await api.get(`${V}/notifications`).set(tech.auth)).body.data.items.some((n) => n.title.includes('approved'))).toBe(true);
+
+    // Work done: 3 m of cable is still with the technician → a material issue; payment is due.
+    const done = await api.post(`${V}/services/${id}/done`).set(tech.auth).send({ resolution: 'Replaced cameras and re-cabled.' });
+    expect(done.status).toBe(200);
+    expect(done.body.data).toMatchObject({ status: 'Awaiting Payment', issues: 1 });
+    expect((await api.post(`${V}/services/${id}/status`).set(org.auth).send({ status: 'Resolved' })).status).toBe(409);
+
+    // Technician collects the balance on site; the ticket waits for the material issue.
+    const dueNow = done.body.data.service.charges - done.body.data.service.discount;
+    expect((await api.post(`${V}/services/${id}/settle`).set(tech.auth).send({ amount: dueNow / 100 + 1, mode: 'Cash' })).status).toBe(400);
+    expect((await api.post(`${V}/services/${id}/settle`).set(sales.auth).send({ amount: 1, mode: 'Cash' })).status).toBe(403);
+    const pay = await api.post(`${V}/services/${id}/settle`).set(tech.auth).send({ amount: dueNow / 100, mode: 'Cash' });
+    expect(pay.status).toBe(201);
+    expect(pay.body.data.resolved).toBe(false);
+    expect(pay.body.data.message).toMatch(/material issue/);
+    const dash = (await api.get(`${V}/tech/dashboard`).set(tech.auth)).body.data;
+    expect(dash.collections.withMe).toBe(dueNow);
+    expect(dash.collections.today).toBe(dueNow);
+    expect(dash.openIssues).toBe(1);
+    const col = (await api.get(`${V}/collections`).set(org.auth)).body.data;
+    expect(col.collectors.find((c) => c.userId === tech.id)).toMatchObject({ amount: dueNow, cash: dueNow, count: 1 });
+
+    // Issue: the helper explains, the manager decides a salary deduction split between the two.
+    const issues = (await api.get(`${V}/mat-issues`).set(helper.auth)).body.data;
+    expect(issues.data).toHaveLength(1);
+    const issue = issues.data[0];
+    expect(issue).toMatchObject({ name: 'CAT6 cable', qty: 3, status: 'open' });
+    expect((await api.post(`${V}/mat-issues/${issue.id}/reason`).set(sales.auth).send({ kind: 'lost', note: 'not mine' })).status).toBe(403);
+    expect((await api.post(`${V}/mat-issues/${issue.id}/reason`).set(helper.auth).send({ kind: 'lost', note: 'Left at the site' })).body.data.status).toBe('awaiting_decision');
+    expect((await api.post(`${V}/mat-issues/${issue.id}/decide`).set(support.auth).send({ action: 'write_off' })).status).toBe(403);
+    expect((await api.post(`${V}/mat-issues/${issue.id}/decide`).set(org.auth).send({ action: 'deduct', deductions: [{ userId: sales.id, amount: 10 }] })).status).toBe(400);
+    expect((await api.post(`${V}/mat-issues/${issue.id}/decide`).set(org.auth).send({ action: 'deduct' })).status).toBe(422);
+    const decided = await api.post(`${V}/mat-issues/${issue.id}/decide`).set(org.auth).send({ action: 'deduct', deductions: [{ userId: tech.id, amount: 20 }, { userId: helper.id, amount: 15.5 }], note: 'Split' });
+    expect(decided.status).toBe(200);
+    expect(decided.body.data).toMatchObject({ status: 'closed', outcome: 'deducted' });
+    const adj = await PayAdjustment.find({ tenantId: org.user.tenantId, 'ref.id': issue.id }).sort({ amount: -1 });
+    expect(adj.map((a) => [String(a.userId), a.amount, a.kind])).toEqual([[tech.id, 2000, 'deduction'], [helper.id, 1550, 'deduction']]);
+    expect(adj[0].month).toBe(ymdOffset(0).slice(0, 7));
+    expect((await api.post(`${V}/mat-issues/${issue.id}/decide`).set(org.auth).send({ action: 'write_off' })).status).toBe(409);
+
+    // Closing the last issue resolves the fully paid ticket.
+    const final = (await api.get(`${V}/services/${id}`).set(org.auth)).body.data;
+    expect(final.status).toBe('Resolved');
+    expect(final.history.map((h) => h.to)).toContain('Awaiting Payment');
+
+    // Accounts confirm the cash hand-over once.
+    const fc = await FieldCollection.findOne({ tenantId: org.user.tenantId, serviceId: id });
+    expect((await api.post(`${V}/collections/confirm`).set(tech.auth).send({ ids: [String(fc._id)] })).status).toBe(403);
+    expect((await api.post(`${V}/collections/confirm`).set(org.auth).send({ ids: [String(fc._id)] })).body.data).toMatchObject({ confirmed: 1, total: dueNow });
+    expect((await api.post(`${V}/collections/confirm`).set(org.auth).send({ ids: [String(fc._id)] })).status).toBe(400);
+    expect((await api.get(`${V}/tech/dashboard`).set(tech.auth)).body.data.collections.withMe).toBe(0);
+
+    // Job detail and customer history.
+    const job = (await api.get(`${V}/services/${id}/job`).set(tech.auth)).body.data;
+    expect(job.photos).toHaveLength(1);
+    expect(job.signature).toMatchObject({ name: 'Mr Customer' });
+    expect(job.parts).toMatchObject({ extras: 20000, materials: 7 * 1180 + 2 * 118000, base: 100000 });
+    expect(job.can).toMatchObject({ crew: true, decide: false, issue: false });
+  });
+
+  it('returns unused material to stock and closes the issue when it comes back', async () => {
+    const { id } = await newTicket(org, { charges: 0, technicianId: tech.id });
+    await api.post(`${V}/services/${id}/materials`).set(org.auth).send({ items: [{ productId: cable.id, qty: 5, chargeable: false }] });
+    const before = await stockOf(org, cable.id);
+    await api.post(`${V}/services/${id}/start`).set(tech.auth).send({});
+    const s = (await api.get(`${V}/services/${id}`).set(tech.auth)).body.data;
+    const mid = s.materials[0].id;
+    expect((await api.post(`${V}/services/${id}/materials/return`).set(tech.auth).send({ items: [{ id: mid, qty: 1 }] })).status).toBe(403);
+    expect((await api.post(`${V}/services/${id}/materials/return`).set(org.auth).send({ items: [{ id: mid, qty: 1 }] })).status).toBe(200);
+    expect(await stockOf(org, cable.id)).toBe(before + 1);
+    // Cancelling or re-assigning while material is with the technician is refused.
+    expect((await api.post(`${V}/services/${id}/status`).set(org.auth).send({ status: 'Cancelled', cancelReason: 'x' })).status).toBe(409);
+    expect((await api.post(`${V}/services/${id}/assign`).set(org.auth).send({ technicianId: helper.id })).status).toBe(409);
+    expect((await api.delete(`${V}/services/${id}`).set(org.auth)).status).toBe(409);
+    expect((await api.post(`${V}/services/${id}/status`).set(org.auth).send({ status: 'Awaiting Payment' })).status).toBe(409); // must use Work done
+    await api.post(`${V}/services/${id}/materials/usage`).set(tech.auth).send({ items: [{ id: mid, used: 2 }] });
+    const done = await api.post(`${V}/services/${id}/done`).set(tech.auth).send({ resolution: 'Done' });
+    expect(done.body.data).toMatchObject({ status: 'Awaiting Payment', issues: 1 }); // nothing due, but 2 m outstanding
+    const issue = (await api.get(`${V}/mat-issues`).set(org.auth)).body.data.data.find((i) => i.serviceId.id === id);
+    expect(issue.qty).toBe(2);
+    expect((await api.post(`${V}/mat-issues/${issue.id}/reason`).set(tech.auth).send({ kind: 'will_return', note: 'In my bag' })).body.data.status).toBe('with_technician');
+    expect((await api.post(`${V}/mat-issues/${issue.id}/receive`).set(org.auth).send({ qty: 3 })).status).toBe(400);
+    expect((await api.post(`${V}/mat-issues/${issue.id}/receive`).set(org.auth).send({ qty: 1 })).body.data.status).toBe('with_technician');
+    const closed = await api.post(`${V}/mat-issues/${issue.id}/receive`).set(org.auth).send({ qty: 1 });
+    expect(closed.body.data).toMatchObject({ status: 'closed', outcome: 'returned', receivedQty: 2 });
+    expect(await stockOf(org, cable.id)).toBe(before + 3);
+    expect((await api.get(`${V}/services/${id}`).set(org.auth)).body.data.status).toBe('Resolved');
+    expect((await api.get(`${V}/mat-issues?status=closed`).set(tech.auth)).body.data.counts.closed).toBeGreaterThanOrEqual(1);
+  });
+
+  it('puts work on hold with a reason and lists My Jobs by role', async () => {
+    const { id, ticketNo } = await newTicket(org, { technicianId: tech.id, scheduledAt: new Date().toISOString() });
+    await api.post(`${V}/services/${id}/assign`).set(org.auth).send({ technicianId: tech.id, helperId: helper.id });
+    const today = (await api.get(`${V}/tech/jobs?tab=today`).set(tech.auth)).body.data;
+    expect(today.data.find((j) => j.ticketNo === ticketNo)).toMatchObject({ role: 'tech', status: 'Assigned' });
+    const asHelper = (await api.get(`${V}/tech/jobs?tab=today&role=helper`).set(helper.auth)).body.data;
+    expect(asHelper.data.find((j) => j.ticketNo === ticketNo)).toMatchObject({ role: 'helper' });
+    expect((await api.post(`${V}/services/${id}/pending`).set(tech.auth).send({ reason: 'Waiting' })).status).toBe(400); // not started
+    await api.post(`${V}/services/${id}/start`).set(helper.auth).send({});
+    const held = await api.post(`${V}/services/${id}/pending`).set(tech.auth).send({ reason: 'Customer not available' });
+    expect(held.body.data).toMatchObject({ status: 'Work Pending', pendingReason: 'Customer not available' });
+    const resumed = await api.post(`${V}/services/${id}/start`).set(tech.auth).send({ lat: 12.9, lng: 77.6 });
+    expect(resumed.body.data.status).toBe('In Progress');
+    expect(resumed.body.data.pendingReason).toBeUndefined();
+    expect((await api.post(`${V}/services/${id}/review`).set(tech.auth).send({ rating: 6 })).status).toBe(422);
+    expect((await api.post(`${V}/services/${id}/review`).set(tech.auth).send({ rating: 4, comment: 'Good' })).body.data.review).toMatchObject({ rating: 4 });
+    const dash = (await api.get(`${V}/tech/dashboard`).set(tech.auth)).body.data;
+    expect(dash.counts.inProgress).toBeGreaterThanOrEqual(1);
+    expect(dash.today.some((j) => j.ticketNo === ticketNo)).toBe(true);
+    const prev = await api.get(`${V}/services/${id}/previous`).set(tech.auth);
+    expect(prev.status).toBe(200);
+    expect(Array.isArray(prev.body.data)).toBe(true);
+  });
+
+  it('creates a GST work bill from the ticket and links earlier payments', async () => {
+    const { id } = await newTicket(org, { charges: 1180, technicianId: tech.id });
+    await api.post(`${V}/services/${id}/start`).set(tech.auth).send({});
+    await api.post(`${V}/services/${id}/extras`).set(tech.auth).send({ label: 'Mounting bracket fitting', amount: 236 });
+    await api.post(`${V}/services/${id}/settle`).set(tech.auth).send({ amount: 500, mode: 'UPI', reference: 'UPI123' });
+    await api.post(`${V}/services/${id}/done`).set(tech.auth).send({ resolution: 'Fitted' });
+    expect((await api.post(`${V}/services/${id}/workbill`).set(tech.auth).send({})).status).toBe(403);
+    const wb = await api.post(`${V}/services/${id}/workbill`).set(org.auth).send({ gst: true });
+    expect(wb.status).toBe(201);
+    const doc = (await api.get(`${V}/billing/docs/${wb.body.data.doc.id}`).set(org.auth)).body.data;
+    expect(doc.totals).toMatchObject({ taxable: 120000, grandTotal: 141600 });
+    expect(doc).toMatchObject({ status: 'Partially Paid', amountPaid: 50000, serviceId: id });
+    expect(doc.items.map((i) => i.name)).toEqual(expect.arrayContaining(['Mounting bracket fitting']));
+    expect(wb.body.data.service.billDocId.number).toBe(doc.number);
+    expect((await api.post(`${V}/services/${id}/workbill`).set(org.auth).send({})).status).toBe(409);
+    const rest = await api.post(`${V}/services/${id}/settle`).set(org.auth).send({ amount: 916, mode: 'Cash' });
+    expect(rest.body.data.resolved).toBe(true);
+    expect((await api.get(`${V}/billing/docs/${doc.id}`).set(org.auth)).body.data.status).toBe('Paid');
+    // Office receipts are not field collections.
+    expect(await FieldCollection.countDocuments({ tenantId: org.user.tenantId, serviceId: id })).toBe(1);
+  });
+});
+
+describe('service operations permissions, settings and isolation', () => {
+  let A, B, techA, staffA, supportA, ticketA, caseA, partnerA;
+  beforeAll(async () => {
+    A = await newOrg('OpsA');
+    B = await newOrg('OpsB');
+    [techA, staffA, supportA] = await Promise.all([addMember(A, 'technician'), addMember(A, 'staff'), addMember(A, 'support_executive')]);
+    ticketA = await newTicket(A, { technicianId: techA.id, charges: 100 });
+    partnerA = (await api.post(`${V}/warranty/partners`).set(A.auth).send({ name: 'Partner A' })).body.data;
+    caseA = (await api.post(`${V}/warranty/cases`).set(A.auth).send({ customerId: ticketA.customer.id, item: 'Camera' })).body.data;
+  });
+
+  it('enforces permissions', async () => {
+    expect((await api.get(`${V}/tech/dashboard`).set(staffA.auth)).status).toBe(403);
+    expect((await api.get(`${V}/warranty/cases`).set(staffA.auth)).status).toBe(403);
+    expect((await api.get(`${V}/mat-issues`).set(staffA.auth)).status).toBe(403);
+    expect((await api.get(`${V}/crew/stats`).set(techA.auth)).status).toBe(403);
+    expect((await api.get(`${V}/collections`).set(techA.auth)).status).toBe(403);
+    expect((await api.post(`${V}/warranty/cases`).set(techA.auth).send({ customerId: ticketA.customer.id, item: 'X' })).status).toBe(403);
+    expect((await api.put(`${V}/service-config`).set(techA.auth).send({ jobTypes: ['X'] })).status).toBe(403);
+    expect((await api.get(`${V}/mat-requests`).set(supportA.auth)).status).toBe(403);
+    // A technician not on the job cannot see it at all.
+    const other = await addMember(A, 'technician');
+    expect((await api.post(`${V}/services/${ticketA.id}/start`).set(other.auth).send({})).status).toBe(404);
+  });
+
+  it('keeps job types and the product shortlist in service settings', async () => {
+    const p = (await api.post(`${V}/products`).set(A.auth).send({ name: 'Connector', price: 5, gstRate: 18 })).body.data;
+    const put = await api.put(`${V}/service-config`).set(A.auth).send({ jobTypes: ['Installation', 'Shifting', 'Installation'], productIds: [p.id] });
+    expect(put.status).toBe(200);
+    expect(put.body.data.jobTypes).toEqual(['Installation', 'Shifting']);
+    const got = (await api.get(`${V}/service-config`).set(techA.auth)).body.data;
+    expect(got.products.map((x) => x.id)).toEqual([p.id]);
+    const picker = (await api.get(`${V}/svc-products`).set(techA.auth)).body.data;
+    expect(picker[0]).toMatchObject({ id: p.id, shortlisted: true, rate: 590 });
+    const foreign = (await api.post(`${V}/products`).set(B.auth).send({ name: 'Foreign', price: 5, gstRate: 18 })).body.data;
+    expect((await api.put(`${V}/service-config`).set(A.auth).send({ productIds: [foreign.id] })).status).toBe(400);
+    expect((await api.post(`${V}/services/${ticketA.id}/materials/request`).set(techA.auth).send({ items: [{ productId: foreign.id, qty: 1 }] })).status).toBe(400);
+    const crew = (await api.get(`${V}/crew/stats`).set(supportA.auth)).body.data;
+    expect(crew.rows.some((r) => r.id === techA.id)).toBe(true);
+  });
+
+  it('isolates tenants', async () => {
+    expect((await api.get(`${V}/services/${ticketA.id}/job`).set(B.auth)).status).toBe(404);
+    expect((await api.post(`${V}/services/${ticketA.id}/start`).set(B.auth).send({})).status).toBe(404);
+    expect((await api.post(`${V}/services/${ticketA.id}/materials/request`).set(B.auth).send({ items: [{ name: 'Tape', qty: 1 }] })).status).toBe(404);
+    expect((await api.post(`${V}/services/${ticketA.id}/settle`).set(B.auth).send({ amount: 1, mode: 'Cash' })).status).toBe(404);
+    expect((await api.get(`${V}/warranty/cases/${caseA.id}`).set(B.auth)).status).toBe(404);
+    expect((await api.patch(`${V}/warranty/cases/${caseA.id}`).set(B.auth).send({ item: 'Hacked' })).status).toBe(404);
+    expect((await api.post(`${V}/warranty/partners/${partnerA.id}/payments`).set(B.auth).send({ amount: 10, paidOn: ymdOffset(0) })).status).toBe(404);
+    expect((await api.post(`${V}/warranty/cases`).set(B.auth).send({ customerId: ticketA.customer.id, item: 'X' })).status).toBe(400);
+    expect((await api.get(`${V}/warranty/cases`).set(B.auth)).body.data).toHaveLength(0);
+    expect((await api.get(`${V}/mat-issues`).set(B.auth)).body.data.data).toHaveLength(0);
+  });
+
+  it('is gated by the service plan feature', async () => {
+    const { PLANS } = await import('../src/config/permissions.js');
+    const before = PLANS.trial.modules;
+    PLANS.trial.modules = before.filter((f) => f !== 'service');
+    try {
+      expect((await api.get(`${V}/warranty/cases`).set(A.auth)).status).toBe(402);
+      expect((await api.get(`${V}/tech/dashboard`).set(A.auth)).status).toBe(402);
+    } finally {
+      PLANS.trial.modules = before;
+    }
+  });
+});
+
+describe('warranty & service cases', () => {
+  let org, support, tech, cust, partner;
+  beforeAll(async () => {
+    org = await newOrg('Warranty');
+    [support, tech] = await Promise.all([addMember(org, 'support_executive'), addMember(org, 'technician')]);
+    cust = (await api.post(`${V}/customers`).set(org.auth).send({ name: 'Warranty Customer', phone: '9555555555' })).body.data;
+    partner = (await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Brand Service Centre', phone: '9444444444', turnaroundDays: 10 })).body.data;
+  });
+
+  it('tracks a case through the partner, money in both directions, and closing', async () => {
+    const up = await photo(support, 'warranty.photo');
+    const created = await api.post(`${V}/warranty/cases`).set(support.auth).send({ customerId: cust.id, item: 'NVR', brand: 'Vision', serial: 'SN1', partnerId: partner.id, photoIds: [up.body.data.id] });
+    expect(created.status).toBe(201);
+    const c = created.body.data;
+    expect(c).toMatchObject({ status: 'Received', handling: 'offsite', caseNo: 1 });
+    expect((await api.post(`${V}/warranty/cases/${c.id}/status`).set(support.auth).send({ status: 'Back from partner' })).status).toBe(400);
+    const sent = await api.post(`${V}/warranty/cases/${c.id}/status`).set(support.auth).send({ status: 'With partner', date: ymdOffset(-20) });
+    expect(sent.body.data).toMatchObject({ status: 'With partner', sentOn: ymdOffset(-20), expectedBackOn: ymdOffset(-10), overdue: true });
+    const overdue = await api.get(`${V}/warranty/cases?tab=overdue`).set(support.auth);
+    expect(overdue.body.data.map((x) => x.id)).toContain(c.id);
+    expect(overdue.body.meta.counts.overdue).toBe(1);
+    const tr = await api.post(`${V}/warranty/cases/${c.id}/transport`).set(support.auth).send({ leg: 'to_partner', date: ymdOffset(-20), courier: 'DTDC', docket: 'D123' });
+    expect(tr.body.data).toMatchObject({ docketNo: 'D123' });
+    expect(tr.body.data.transport).toHaveLength(1);
+
+    // Overdue digest: once a day to the warranty desk.
+    expect(await overdueDigest({ tenantId: org.user.tenantId })).toBeGreaterThan(0);
+    expect(await overdueDigest({ tenantId: org.user.tenantId })).toBe(0);
+    expect((await api.get(`${V}/notifications`).set(support.auth)).body.data.items.some((n) => n.type === 'warranty.overdue')).toBe(true);
+
+    // Chargeable repair: the customer pays through the payments ledger; we pay the partner.
+    expect((await api.patch(`${V}/warranty/cases/${c.id}`).set(support.auth).send({ chargeType: 'paid', customerCharge: 500, partnerCharge: 400 })).status).toBe(200);
+    expect((await api.post(`${V}/warranty/cases/${c.id}/payments`).set(support.auth).send({ amount: 100, mode: 'Cash' })).status).toBe(403); // no payments.create
+    expect((await api.post(`${V}/warranty/cases/${c.id}/payments`).set(org.auth).send({ amount: 600, mode: 'Cash' })).status).toBe(400);
+    expect((await api.post(`${V}/warranty/cases/${c.id}/payments`).set(org.auth).send({ amount: 500, mode: 'UPI' })).body.data.money).toMatchObject({ received: 50000, customerDue: 0 });
+    const payments = (await api.get(`${V}/payments`).set(org.auth)).body.data;
+    expect(payments.some((p) => p.amount === 50000 && p.customerId.id === cust.id)).toBe(true);
+    const paidOut = await api.post(`${V}/warranty/partners/${partner.id}/payments`).set(org.auth).send({ amount: 300, mode: 'Bank transfer', paidOn: ymdOffset(0), caseId: c.id });
+    expect(paidOut.status).toBe(201);
+    const p = (await api.get(`${V}/warranty/partners/${partner.id}`).set(support.auth)).body.data;
+    expect(p.totals).toMatchObject({ charges: 40000, paid: 30000, balance: 10000, holding: 1 });
+    expect((await api.patch(`${V}/warranty/cases/${c.id}`).set(support.auth).send({ customerCharge: 100 })).status).toBe(400); // below received
+
+    // Back, delivered, closed; history keeps every step.
+    await api.post(`${V}/warranty/cases/${c.id}/status`).set(support.auth).send({ status: 'Back from partner' });
+    await api.post(`${V}/warranty/cases/${c.id}/status`).set(support.auth).send({ status: 'Delivered' });
+    const closed = await api.post(`${V}/warranty/cases/${c.id}/status`).set(support.auth).send({ status: 'Closed', note: 'Done' });
+    expect(closed.body.data.status).toBe('Closed');
+    expect(closed.body.data.history.filter((h) => h.to).map((h) => h.to)).toEqual(['Received', 'With partner', 'Back from partner', 'Delivered', 'Closed']);
+    expect((await api.patch(`${V}/warranty/cases/${c.id}`).set(support.auth).send({ item: 'x' })).status).toBe(400);
+    expect((await api.delete(`${V}/warranty/cases/${c.id}`).set(org.auth)).status).toBe(409); // has payments
+  });
+
+  it('refuses to close with money due, converts a case into a ticket once, and lets the engineer add notes', async () => {
+    const c = (await api.post(`${V}/warranty/cases`).set(org.auth).send({ customerId: cust.id, item: 'Door phone', kind: 'Repair', engineerId: tech.id, chargeType: 'paid', customerCharge: 200 })).body.data;
+    expect(c.handling).toBe('onsite');
+    await api.post(`${V}/warranty/cases/${c.id}/status`).set(org.auth).send({ status: 'In repair' });
+    await api.post(`${V}/warranty/cases/${c.id}/status`).set(org.auth).send({ status: 'Delivered' });
+    expect((await api.post(`${V}/warranty/cases/${c.id}/status`).set(org.auth).send({ status: 'Closed' })).status).toBe(400);
+    expect((await api.post(`${V}/warranty/cases/${c.id}/notes`).set(tech.auth).send({ text: 'Replaced the speaker' })).status).toBe(201);
+    expect((await api.get(`${V}/warranty/cases`).set(tech.auth)).body.data.map((x) => x.id)).toContain(c.id); // engineer scope
+    const conv = await api.post(`${V}/warranty/cases/${c.id}/convert`).set(org.auth).send({});
+    expect(conv.status).toBe(201);
+    const ticket = (await api.get(`${V}/services/${conv.body.data.service.id}`).set(org.auth)).body.data;
+    expect(ticket).toMatchObject({ customerId: { id: cust.id }, technicianId: { id: tech.id } });
+    expect(ticket.description).toContain(`W&S #${c.caseNo}`);
+    expect((await api.post(`${V}/warranty/cases/${c.id}/convert`).set(org.auth).send({})).status).toBe(409);
+    expect((await api.post(`${V}/warranty/cases/${c.id}/status`).set(org.auth).send({ status: 'Cancelled' })).status).toBe(400);
+  });
+});

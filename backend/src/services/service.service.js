@@ -11,12 +11,26 @@ import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
 
 // Technicians (scope "own") see tickets where they are technician or helper.
-const SCOPE = ['technicianId', 'helperId', 'createdBy'];
-const POP = [
-  { path: 'customerId', select: 'name company phone address' },
+export const SCOPE = ['technicianId', 'helperId', 'createdBy'];
+export const POP = [
+  { path: 'customerId', select: 'name company phone whatsapp address' },
   { path: 'technicianId', select: 'name phone' },
-  { path: 'helperId', select: 'name' },
+  { path: 'helperId', select: 'name phone' },
 ];
+
+/**
+ * Checks run before every status change: `guard(ctx, ticket, toStatus)` throws an ApiError to
+ * refuse. Feature modules register them, e.g. the service operations module refuses to resolve
+ * while a material issue is open, or to cancel while issued material is still with the technician.
+ */
+export const statusGuards = [];
+
+/** `charges` is the grand total: base service charge + extra charges + charged materials. */
+export function chargeParts(s) {
+  const extras = (s.extras || []).reduce((a, e) => a + (e.amount || 0), 0);
+  const materials = (s.materials || []).reduce((a, m) => a + (m.charged || 0), 0);
+  return { base: Math.max(0, (s.charges || 0) - extras - materials), extras, materials, total: s.charges || 0 };
+}
 
 /** Allowed status transitions (service desk workflow). */
 const FLOW = {
@@ -71,7 +85,7 @@ export async function list(ctx, q) {
 
 export async function get(ctx, id) {
   const s = await findScoped(Service, ctx, id, SCOPE);
-  await s.populate(POP);
+  await s.populate([...POP, { path: 'billDocId', select: 'type number status totals.grandTotal amountPaid' }]);
   const payments = await Payment.find({ tenantId: ctx.tenantId, serviceId: s._id }).sort({ receivedAt: -1 });
   return { ...s.toJSON(), payments };
 }
@@ -112,9 +126,19 @@ export async function create(ctx, input) {
   return s;
 }
 
-export async function update(ctx, id, data) {
+export async function update(ctx, id, input) {
   const s = await findScoped(Service, ctx, id, SCOPE);
-  if (data.discount != null && data.discount > (data.charges ?? s.charges)) throw ApiError.badRequest('Discount cannot exceed the charges');
+  const data = { ...input };
+  const parts = chargeParts(s);
+  // The client edits the base service charge; extras and charged materials stay on top of it.
+  if (data.charges != null) {
+    if (data.charges < parts.base && !can(ctx, 'services.assign')) throw ApiError.forbidden('Lowering the service charge needs approval. Ask for a discount instead.');
+    data.charges = data.charges + parts.extras + parts.materials;
+  }
+  if (data.discount != null && data.discount !== s.discount && !can(ctx, 'services.assign')) throw ApiError.forbidden('Discounts need approval. Send a discount request instead.');
+  const charges = data.charges ?? s.charges, discount = data.discount ?? s.discount;
+  if (discount > charges) throw ApiError.badRequest('Discount cannot exceed the charges');
+  if (charges - discount < s.paid) throw ApiError.badRequest('The total cannot be less than the amount already paid');
   Object.assign(s, data);
   await s.save();
   await audit(ctx, 'service.update', { entity: 'Service', entityId: s._id, summary: `Updated #${s.ticketNo}` });
@@ -129,6 +153,8 @@ export async function assign(ctx, id, { technicianId, helperId }) {
   await assertTenantUser(ctx, helperId, 'Helper');
   if (helperId && String(helperId) === String(technicianId)) throw ApiError.badRequest('Helper must be a different person');
   const prev = s.technicianId;
+  const custody = (s.materials || []).some((m) => m.status === 'issued' && !m.bought && m.issued - m.used - m.returned > 0);
+  if (custody && String(prev || '') !== String(tech?._id || '')) throw ApiError.conflict('Material issued for this job is still with the technician. Record its return before changing the technician.');
   s.technicianId = tech?._id || null;
   s.helperId = helperId || null;
   if (tech && s.status === 'New') { s.history.push({ from: 'New', to: 'Assigned', by: ctx.userId, byName: ctx.userName, note: `Assigned to ${tech.name}` }); s.status = 'Assigned'; }
@@ -152,6 +178,7 @@ export async function changeStatus(ctx, id, { status, note, resolution, cancelRe
     if (due > 0 && !can(ctx, 'payments.create') && !can(ctx, 'billing.approve')) throw ApiError.badRequest('Payment is still due. Move to "Awaiting Payment" instead.');
     s.completedAt = new Date();
   }
+  for (const guard of statusGuards) await guard(ctx, s, status);
   if (status === 'In Progress' && !s.startedAt) s.startedAt = new Date();
   const from = s.status;
   s.history.push({ from, to: status, by: ctx.userId, byName: ctx.userName, note });
@@ -178,6 +205,7 @@ export async function addNote(ctx, id, text) {
 export async function remove(ctx, id) {
   const s = await findScoped(Service, ctx, id, SCOPE);
   if (s.paid > 0) throw ApiError.conflict('This ticket has payments recorded. Cancel it instead.');
+  if ((s.materials || []).some((m) => m.status === 'issued' && m.issued > 0)) throw ApiError.conflict('Material was issued for this ticket. Cancel it instead.');
   s.deletedAt = new Date(); s.deletedBy = ctx.userId;
   await s.save();
   await audit(ctx, 'service.delete', { entity: 'Service', entityId: s._id, summary: `Deleted #${s.ticketNo}` });

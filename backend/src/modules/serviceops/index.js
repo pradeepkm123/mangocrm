@@ -1,0 +1,96 @@
+import { requirePerm as P, requireFeature } from '../../middleware/auth.js';
+import { validate } from '../../middleware/common.js';
+import { statusGuards } from '../../services/service.service.js';
+import * as C from './controller.js';
+import * as V from './validators.js';
+import { anyPerm } from './common.js';
+import { statusGuard } from './materials.service.js';
+import { overdueDigest } from './warranty.service.js';
+import { seed } from './seed.js';
+
+// A ticket cannot be resolved while it has an open material issue, nor lose track of issued stock.
+if (!statusGuards.includes(statusGuard)) statusGuards.push(statusGuard);
+
+/**
+ * Service operations: technician dashboard and My Jobs, the job workflow on a ticket (start with
+ * GPS, photos, materials, extra charges, discount approval, signature, work done, collection,
+ * work bill), material issues, warranty & service cases with partners, crew stats and field
+ * collections. Ticket sub-routes live under /services (already gated by the `service` feature).
+ */
+export default {
+  key: 'serviceops',
+  feature: 'service',
+  paths: ['/tech', '/mat-requests', '/svc-products', '/mat-issues', '/discount-requests', '/warranty', '/service-config', '/crew', '/collections'],
+  routes(r) {
+    // Technician dashboard and My Jobs
+    r.get('/tech/dashboard', P('services.view'), C.jobs.dashboard);
+    r.get('/tech/jobs', P('services.view'), validate({ query: V.job.jobs }), C.jobs.list);
+
+    // Job workflow on a ticket
+    r.get('/services/:id/job', P('services.view'), C.jobs.detail);
+    r.get('/services/:id/previous', P('services.view'), C.jobs.previous);
+    r.post('/services/:id/start', P('services.edit'), validate({ body: V.job.start }), C.jobs.start);
+    r.post('/services/:id/location', P('services.edit'), validate({ body: V.job.location }), C.jobs.location);
+    r.post('/services/:id/photos', P('services.edit'), validate({ body: V.job.photos }), C.jobs.addPhotos);
+    r.delete('/services/:id/photos/:fileId', P('services.edit'), C.jobs.removePhoto);
+    r.post('/services/:id/extras', P('services.edit'), validate({ body: V.job.extra }), C.jobs.addExtra);
+    r.delete('/services/:id/extras/:eid', P('services.edit'), C.jobs.removeExtra);
+    r.post('/services/:id/discount-request', P('services.edit'), validate({ body: V.job.discountRequest }), C.jobs.requestDiscount);
+    r.delete('/services/:id/discount-request', P('services.edit'), C.jobs.withdrawDiscount);
+    r.post('/services/:id/discount-decision', P('services.assign'), validate({ body: V.job.discountDecision }), C.jobs.decideDiscount);
+    r.post('/services/:id/signature', P('services.edit'), validate({ body: V.job.signature }), C.jobs.sign);
+    r.post('/services/:id/done', P('services.edit'), validate({ body: V.job.done }), C.jobs.done);
+    r.post('/services/:id/pending', P('services.edit'), validate({ body: V.job.pending }), C.jobs.pending);
+    r.post('/services/:id/review', P('services.edit'), validate({ body: V.job.review }), C.jobs.review);
+    r.post('/services/:id/settle', anyPerm('services.edit', 'payments.create'), validate({ body: V.job.settle }), C.jobs.settle);
+    r.post('/services/:id/workbill', requireFeature('billing'), P('billing.create'), validate({ body: V.job.workbill }), C.jobs.workbill);
+    r.get('/discount-requests', P('services.assign'), C.jobs.pendingDiscounts);
+
+    // Materials on a ticket
+    r.post('/services/:id/materials/request', P('materials.use'), validate({ body: V.material.request }), C.materials.request);
+    r.post('/services/:id/materials/usage', P('services.edit'), validate({ body: V.material.usage }), C.materials.usage);
+    r.post('/services/:id/materials/return', P('materials.approve'), validate({ body: V.material.returns }), C.materials.returns);
+    r.post('/services/:id/materials', P('materials.approve'), validate({ body: V.material.issue }), C.materials.issue);
+    r.post('/services/:id/materials/:mid/approve', P('materials.approve'), validate({ body: V.material.approve }), C.materials.approve);
+    r.post('/services/:id/materials/:mid/reject', P('materials.approve'), validate({ body: V.material.reject }), C.materials.reject);
+    r.patch('/services/:id/materials/:mid', anyPerm('materials.approve', 'services.assign'), validate({ body: V.material.price }), C.materials.price);
+    r.delete('/services/:id/materials/:mid', anyPerm('materials.use', 'materials.approve'), C.materials.cancel);
+    r.get('/mat-requests', P('materials.approve'), C.materials.pending);
+    r.get('/svc-products', anyPerm('materials.use', 'materials.approve'), validate({ query: V.material.products }), C.materials.products);
+
+    // Material issues
+    r.get('/mat-issues', anyPerm('materials.use', 'materials.approve'), validate({ query: V.issue.list }), C.materials.issues);
+    r.post('/mat-issues/:id/reason', anyPerm('materials.use', 'materials.approve'), validate({ body: V.issue.reason }), C.materials.reason);
+    r.post('/mat-issues/:id/receive', P('materials.approve'), validate({ body: V.issue.receive }), C.materials.receive);
+    r.post('/mat-issues/:id/decide', P('materials.approve'), validate({ body: V.issue.decide }), C.materials.decide);
+
+    // Warranty & service cases
+    r.get('/warranty/cases', P('warranty.view'), validate({ query: V.warranty.list }), C.warranty.list);
+    r.post('/warranty/cases', P('warranty.create'), validate({ body: V.warranty.create }), C.warranty.create);
+    r.get('/warranty/cases/:id', P('warranty.view'), C.warranty.get);
+    r.patch('/warranty/cases/:id', P('warranty.edit'), validate({ body: V.warranty.update }), C.warranty.update);
+    r.delete('/warranty/cases/:id', P('warranty.delete'), C.warranty.remove);
+    r.post('/warranty/cases/:id/status', P('warranty.edit'), validate({ body: V.warranty.status }), C.warranty.status);
+    r.post('/warranty/cases/:id/notes', P('warranty.view'), validate({ body: V.warranty.note }), C.warranty.note);
+    r.post('/warranty/cases/:id/transport', P('warranty.edit'), validate({ body: V.warranty.transport }), C.warranty.transport);
+    r.delete('/warranty/cases/:id/transport/:tid', P('warranty.edit'), C.warranty.removeTransport);
+    r.post('/warranty/cases/:id/photos', P('warranty.view'), validate({ body: V.warranty.photos }), C.warranty.photos);
+    r.post('/warranty/cases/:id/payments', P('warranty.edit', 'payments.create'), validate({ body: V.warranty.customerPayment }), C.warranty.customerPayment);
+    r.post('/warranty/cases/:id/convert', P('warranty.edit', 'services.create'), C.warranty.convert);
+    r.get('/warranty/partners', P('warranty.view'), C.warranty.partners);
+    r.post('/warranty/partners', P('warranty.create'), validate({ body: V.warranty.partner.create }), C.warranty.createPartner);
+    r.get('/warranty/partners/:id', P('warranty.view'), C.warranty.partner);
+    r.patch('/warranty/partners/:id', P('warranty.edit'), validate({ body: V.warranty.partner.update }), C.warranty.updatePartner);
+    r.post('/warranty/partners/:id/payments', P('warranty.edit', 'payments.create'), validate({ body: V.warranty.partnerPayment }), C.warranty.payPartner);
+    r.delete('/warranty/partner-payments/:id', P('warranty.edit', 'payments.delete'), C.warranty.removePartnerPayment);
+
+    // Settings lists, crew stats, field collections
+    r.get('/service-config', P('services.view'), C.ops.config);
+    r.put('/service-config', P('settings.manage'), validate({ body: V.ops.settings }), C.ops.setConfig);
+    r.get('/crew/stats', P('services.assign'), validate({ query: V.ops.crew }), C.ops.crew);
+    r.get('/collections', P('payments.view'), C.ops.collections);
+    r.post('/collections/confirm', P('payments.create'), validate({ body: V.ops.confirm }), C.ops.confirm);
+  },
+  jobs: [{ name: 'warranty.overdue', everyMs: 6 * 60 * 60 * 1000, run: overdueDigest }],
+  seed,
+};
