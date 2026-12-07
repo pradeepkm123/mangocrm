@@ -36,12 +36,12 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | + Quick create | ref | ✅ | Lead, customer, ticket, to-do, quotation |
 | Mobile bottom nav | ref | ✅ | |
 | Dark mode | spec | ✅ | Its own token set, not an automatic inversion |
-| PWA install | ref | ⏳ | Phase 9 |
+| PWA install, web push | ref | ✅ | Installable app, service worker, push notifications to each device when VAPID keys are set |
 | **Dashboard** | | | |
 | Real aggregations, permission-gated sections | spec | ✅ | Every number comes from MongoDB aggregations. The e2e test checks the UI against the API |
 | Date presets: Today / Yesterday / Week / Month / Quarter / Year / Custom | spec + ref | ✅ | IST boundaries |
 | Collections trend, pipeline by stage, sources, tickets by type, technician workload, team performance, activity | ref charts | ✅ | |
-| Calls / messages per day, campaign result | ref | ⏳ | Depends on communications (Phase 6) |
+| Calls / messages per day, campaign result | ref | 🟡 | The data and APIs exist (`/calls/report`, WhatsApp messages, `/whatsapp/campaigns`); the dashboard charts are not added yet |
 | **To-do list** | ref | ✅ | Date strip, day view, overdue, recurrence, assign to others, lead follow-ups due |
 | **Leads** | | | |
 | List with stat tabs, filters, column chooser, pagination | ref | ✅ | |
@@ -51,7 +51,7 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | Assignment, round-robin auto-assign, bulk assign/stage/delete | spec | ✅ | |
 | CSV import (validation, duplicate skip) / export | spec | ✅ | Formula injection neutralised |
 | Convert to customer (once) | spec | ✅ | Transaction |
-| Call leads, campaigns | ref | ⏳ ⛔ | Phase 6 |
+| Call leads, calling lists, bulk WhatsApp campaigns | ref | ✅ | [calls.md](modules/calls.md), [communications.md](modules/communications.md). Automatic call capture needs the companion phone app (not in this repo; upload format documented); manual logging works without it |
 | **Customers** | | | |
 | Directory, 360° view (tickets, billing, payments, leads, to-dos, notes, timeline) | spec + ref | ✅ | |
 | Merge duplicates | spec | ✅ | Transaction; moves every related record |
@@ -60,25 +60,27 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | Tickets/jobs with status tabs, allowed-transition flow | ref | ✅ | New → Assigned → In Progress → Work Pending → Awaiting Payment → Resolved, or Cancelled with a reason |
 | Technician + helper assignment, workload | ref | ✅ | |
 | Charges, discount, payment against ticket | ref | ✅ | |
-| Technician "My Jobs" / own dashboard | ref | 🟡 | Technicians see only their own tickets (scope `own`). There is no separate technician dashboard yet |
-| Warranty & Service, Issues | ref | ⏳ ⛔ | |
+| Technician "My Jobs" / job workflow | ref | ✅ | [serviceops.md](modules/serviceops.md): My Jobs, start with GPS, photos, materials, extras, discount requests, signature, on-site collection, work bill. Technician dashboard tiles on the main Dashboard are not added yet (`/tech/dashboard` exists) |
+| Warranty & Service, Issues | ref | ✅ | Warranty cases with partners, transport and payments; material issues with write-off or salary deduction |
 | **Billing** | | | |
 | Quotation, Proforma, Invoice, Challan, Credit note | ref | ✅ | Numbered per type and financial year, e.g. `INV/2026-27/0001` |
 | GST CGST+SGST vs IGST by state, HSN, per-line discount, round-off | spec + ref | ✅ | Totals computed on the server in paise |
 | Approve → convert quotation to invoice, partial payments, balance | ref | ✅ | |
-| Printable document / PDF | ref | 🟡 | Browser print stylesheet ("Print / PDF"). Server-side PDF and the Modern/Thermal templates are Phase 7 |
+| Printable document / PDF | ref | ✅ | Browser print plus server PDF in Classic, Modern and Thermal templates with UPI QR ([billing.md](modules/billing.md)) |
 | Products catalogue | ref | ✅ | |
-| Purchases, expenses, vendors, inventory/stock, branches | ref | ⏳ ⛔ | Phase 7 |
-| GST/HSN/sales registers, P&L | ref | ⏳ | Phase 7 |
+| Purchases, expenses, vendors, inventory/stock | ref | ✅ | Stock follows documents through the stock ledger; cash and bank accounts; ledgers; credit limits. Branches (multiple stock locations) are not built |
+| GST/HSN/sales registers, P&L | ref | ✅ | 11 reports with CSV export |
 | **Payments** | ref | ✅ | Period filter, totals by mode, links to the document or ticket |
 | **Team** | ref | ✅ | Members, invite, reset password, roles & permissions editor, login activity |
-| **Staff report** | ref | 🟡 | Leads, wins, value, jobs resolved, to-dos done; funnel, sources, lost reasons, aging, monthly invoicing; CSV export. Calls, field visits and attendance columns wait for those modules |
+| **Staff report** | ref | 🟡 | Leads, wins, value, jobs resolved, to-dos done; funnel, sources, lost reasons, aging, monthly invoicing; CSV export. Calls, field visits and attendance have their own reports in those modules; the combined columns are not added yet |
 | **Settings** | ref | ✅ | Business and GST details, invoice terms, lead sources, issue types, auto-assign |
-| **Communications**: email, WhatsApp, SMS, calls, templates, bulk | spec + ref | ⏳ ⛔ | Phase 6. Integration-ready, and never reports success without a configured provider |
+| **Communications**: email, WhatsApp, templates, bulk | spec + ref | ✅ | [communications.md](modules/communications.md). WhatsApp Cloud API (inbox, templates, bulk, usage) and per-user SMTP/IMAP mail. Needs real credentials; never reports success without the provider accepting. SMS is not built. Sending invoices/tickets from their pages is not wired yet |
 | **Deals & multiple pipelines** | spec | ⏳ | Phase 5. Leads currently carry the single pipeline |
 | **Calendar views** (week/month) | spec | ⏳ | Phase 5. To-do day view exists |
 | **Workflow automation** (BullMQ) | spec | ⏳ | Phase 8. In-process reminder scheduler today |
 | **AI assistant** (EN/TA/HI, permission-bound) | spec | ⏳ | Phase 8 |
 | **Custom fields / builder** | spec | ⏳ | Phase 9. A `custom` map field exists on leads and customers |
-| **Attendance, payroll, holidays, field visits, chat, projects** | ref | ⏳ ⛔ | Phase 10 |
+| **Attendance, payroll, holidays** | ref | ✅ | [hr.md](modules/hr.md): GPS/selfie check-in, leave & permission, company leave, payroll with PF/ESI/PT/TDS, slips, advances, holidays and birthdays |
+| **Field visits** | ref | ✅ | [field.md](modules/field.md): day start/end, live GPS km, check-in/out at customers and leads, plans, allowance, reports |
+| **Team chat, Projects** | ref | ✅ | [chat.md](modules/chat.md), [projects.md](modules/projects.md): DMs, groups, voice notes, record discussions; projects with team, kanban, files, money summary, printable report |
 | **Deployment**: Docker, compose, CI, Render, health checks, SPA refresh | spec | ✅ | See README |
