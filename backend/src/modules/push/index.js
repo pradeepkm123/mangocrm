@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { z } from 'zod';
 import env from '../../config/env.js';
 import { applyCommon } from '../../models/plugins.js';

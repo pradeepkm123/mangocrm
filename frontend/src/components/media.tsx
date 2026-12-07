@@ -37,7 +37,7 @@ export function PhotoPicker({
     try {
       for (const f of Array.from(list).slice(0, max - value.length)) added.push(await uploadPhoto(f, purpose))
     } catch (e) {
-      toast.error(errMsg(e))
+      errMsg(e)
     } finally {
       setBusy(false)
       if (input.current) input.current.value = ''
@@ -89,7 +89,7 @@ export function AttachButton({ purpose, onUploaded, accept = 'image/*,applicatio
           try {
             onUploaded(f.type.startsWith('image/') ? await uploadPhoto(f, purpose) : await uploadFile(f, purpose))
           } catch (err) {
-            toast.error(errMsg(err))
+            errMsg(err)
           } finally {
             setBusy(false)
             e.target.value = ''
@@ -168,7 +168,7 @@ export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180 }: { purpo
         try {
           onRecorded(await uploadFile(blob, purpose, `voice-${Date.now()}.${mime.includes('mp4') ? 'm4a' : mime.split('/')[1]}`))
         } catch (e) {
-          toast.error(errMsg(e))
+          errMsg(e)
         } finally {
           setState('idle')
         }

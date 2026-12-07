@@ -1,0 +1,116 @@
+import { z } from 'zod';
+import { Note } from './model.js';
+import { parseReminder } from './reminder-parser.js';
+import { can, assertId } from '../../middleware/auth.js';
+import { validate } from '../../middleware/common.js';
+import { assertTenantUser, localDate } from '../../services/helpers.js';
+import { notify } from '../../services/notification.service.js';
+import { emitToUser } from '../../realtime/socket.js';
+import { ApiError, ok } from '../../utils/errors.js';
+import { fields } from '../../validators/index.js';
+
+/**
+ * Personal notes (per day, pinned, searchable, checklists) shown on the To-do page, plus the
+ * reminder parser behind "Speak a reminder".
+ * - Everyone has their own notes.
+ * - Users who can assign to-dos (tasks.assign) can write notes for people they manage and read
+ *   those people's notes, limited by role scope (team leaders: their team; managers: everyone).
+ */
+const { str, ymd, optId } = fields;
+const noteBody = z.object({
+  title: str(200).optional().default(''),
+  body: z.string().max(20000).optional().default(''),
+  day: ymd.optional(),
+  pinned: z.boolean().optional(),
+  userId: optId.optional(),
+});
+const noteUpdate = z.object({ title: str(200).optional(), body: z.string().max(20000).optional(), day: ymd.optional(), pinned: z.boolean().optional() });
+const listQuery = z.object({ day: ymd.optional(), q: str(100).optional(), user: z.string().max(30).optional() });
+
+/** May ctx manage (read / write notes for) this user? */
+function canManage(ctx, userId) {
+  if (String(userId) === String(ctx.userId)) return true;
+  if (!can(ctx, 'tasks.assign')) return false;
+  if (ctx.scope === 'all') return true;
+  if (ctx.scope === 'team') return ctx.teamIds.some((t) => String(t) === String(userId));
+  return false;
+}
+
+/** A note is visible to its owner, its author, and managers of its owner. */
+async function findNote(ctx, id) {
+  const n = await Note.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).populate({ path: 'userId', select: 'name' }).populate({ path: 'createdBy', select: 'name' });
+  if (!n) throw ApiError.notFound('Note not found');
+  const owner = n.userId?._id || n.userId;
+  const author = n.createdBy?._id || n.createdBy;
+  if (!(String(author) === String(ctx.userId) || canManage(ctx, owner))) throw ApiError.notFound('Note not found');
+  return n;
+}
+
+async function list(ctx, { day, q, user = 'me' }) {
+  const filter = { tenantId: ctx.tenantId };
+  if (user === 'me') filter.userId = ctx.userId;
+  else if (user === 'sent') { filter.createdBy = ctx.userId; filter.userId = { $ne: ctx.userId }; }
+  else {
+    const target = assertId(user);
+    if (!canManage(ctx, target)) throw ApiError.forbidden('You can only see notes of people you manage');
+    filter.userId = target;
+  }
+  if (day) filter.day = day;
+  if (q) {
+    const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    filter.$or = [{ title: rx }, { body: rx }];
+  }
+  const items = await Note.find(filter).sort({ pinned: -1, day: -1, updatedAt: -1 }).limit(300).populate({ path: 'userId', select: 'name' }).populate({ path: 'createdBy', select: 'name' });
+  return { items, today: localDate() };
+}
+
+async function create(ctx, input) {
+  const userId = input.userId || ctx.userId;
+  if (!canManage(ctx, userId)) throw ApiError.forbidden('You can only write notes for yourself or people you manage');
+  if (String(userId) !== String(ctx.userId)) await assertTenantUser(ctx, userId, 'Person');
+  if (!input.title?.trim() && !input.body?.trim()) throw ApiError.badRequest('Write something first');
+  const n = await Note.create({ tenantId: ctx.tenantId, userId, createdBy: ctx.userId, day: input.day || localDate(), title: input.title || '', body: input.body || '', pinned: Boolean(input.pinned) });
+  if (String(userId) !== String(ctx.userId)) await notify(ctx.tenantId, userId, { type: 'note.new', title: `New note from ${ctx.userName}`, body: n.title || n.body.slice(0, 80), link: `/todo?date=${n.day}` });
+  emitToUser(userId, 'changed', { entity: 'notes' });
+  return findNote(ctx, n._id);
+}
+
+async function update(ctx, id, data) {
+  const n = await findNote(ctx, id);
+  Object.assign(n, data);
+  await n.save();
+  emitToUser(n.userId?._id || n.userId, 'changed', { entity: 'notes' });
+  return n;
+}
+
+async function remove(ctx, id) {
+  const n = await findNote(ctx, id);
+  n.deletedAt = new Date(); n.deletedBy = ctx.userId;
+  await n.save();
+  emitToUser(n.userId?._id || n.userId, 'changed', { entity: 'notes' });
+}
+
+export default {
+  key: 'notes',
+  routes(r) {
+    r.get('/notes', validate({ query: listQuery }), async (req, res) => ok(res, await list(req.ctx, req.valid.query)));
+    r.post('/notes', validate({ body: noteBody }), async (req, res) => ok(res, await create(req.ctx, req.body), undefined, 201));
+    r.get('/notes/:id', async (req, res) => ok(res, await findNote(req.ctx, req.params.id)));
+    r.patch('/notes/:id', validate({ body: noteUpdate }), async (req, res) => ok(res, await update(req.ctx, req.params.id, req.body)));
+    r.delete('/notes/:id', async (req, res) => { await remove(req.ctx, req.params.id); res.status(204).end(); });
+    r.post('/reminders/parse', validate({ body: z.object({ text: z.string().min(1).max(500) }) }), (req, res) => {
+      const parsed = parseReminder(req.body.text);
+      if (parsed.error) throw ApiError.badRequest(parsed.error);
+      return ok(res, parsed);
+    });
+  },
+  async seed({ users, ctxFor }) {
+    const ctx = await ctxFor(users.admin);
+    const today = localDate();
+    await Note.create([
+      { tenantId: ctx.tenantId, userId: users.admin._id, createdBy: users.admin._id, day: today, pinned: true, title: 'Monthly targets', body: '☐ Close 4 AMC renewals\n☑ Review technician workload\n☐ Follow up on pending invoices' },
+      { tenantId: ctx.tenantId, userId: users.admin._id, createdBy: users.admin._id, day: today, title: 'Vendor call', body: 'Ask about the new 4MP dome camera price and stock.' },
+      { tenantId: ctx.tenantId, userId: users.sales._id, createdBy: users.admin._id, day: today, title: 'Priority this week', body: 'Visit Green Leaf Hospital before Friday and share the revised quotation.' },
+    ]);
+  },
+};

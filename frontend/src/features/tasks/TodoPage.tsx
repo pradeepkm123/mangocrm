@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { CalendarClock, Phone, Plus, Repeat, Trash2, Users } from 'lucide-react'
+import { CalendarClock, Mic, Phone, Plus, Repeat, Trash2, Users } from 'lucide-react'
 import { del, get, patch, qs } from '@/lib/api'
 import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
 import { addDays, cn, fmtYmd, greet, ymd } from '@/lib/utils'
@@ -12,6 +12,8 @@ import { Select } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { errMsg, usePeople } from '../shared'
 import { TaskForm } from './TaskForm'
+import { DayNotes } from './Notes'
+import { SpeakReminder } from './SpeakReminder'
 
 type Day = { date: string; today: string; items: Task[]; leads: Lead[] }
 const TYPE_ICON = { Task: '✓', Call: '📞', Meeting: '👥', 'Follow-up': '↩' }
@@ -26,6 +28,7 @@ export default function TodoPage() {
   const qc = useQueryClient()
   const { data: people } = usePeople()
   const [form, setForm] = useState<{ open: boolean; task?: Task }>({ open: false })
+  const [speak, setSpeak] = useState(false)
   const from = addDays(today, -3), to = addDays(today, 27)
   const day = useQuery({ queryKey: ['tasks', 'day', date, userId], queryFn: () => get<Day>(`/tasks${qs({ date, userId })}`) })
   const strip = useQuery({ queryKey: ['tasks', 'days', from, to], queryFn: () => get<Record<string, { n: number; open: number }>>(`/tasks/days${qs({ from, to })}`) })
@@ -56,13 +59,14 @@ export default function TodoPage() {
           </h1>
           <p className="mt-1 text-[13.5px] text-dim">{date === today ? `${open} open item(s) · ${day.data?.leads.length ?? 0} lead follow-up(s)` : new Date(`${date}T12:00:00Z`).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {can('tasks.assign') && people && people.length > 1 && (
             <Select className="w-auto" value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Whose list">
               <option value="">My list</option>
               {people.filter((p) => p.id !== me?.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </Select>
           )}
+          {can('tasks.create') && <Button variant="secondary" onClick={() => setSpeak(true)}><Mic className="h-4 w-4" /> Speak a reminder</Button>}
           {can('tasks.create') && <Button onClick={() => setForm({ open: true })}><Plus className="h-4 w-4" /> Add to-do</Button>}
         </div>
       </div>
@@ -112,6 +116,7 @@ export default function TodoPage() {
               </ul>
             )}
           </Panel>
+          <div className="grid content-start gap-4">
           <Panel title="Lead follow-ups" actions={<Link to="/leads?due=today" className="text-xs font-bold text-accent">All</Link>}>
             {day.data.leads.length === 0 ? <p className="text-[13px] text-faint">No follow-ups due.</p> : (
               <ul className="space-y-2">
@@ -130,8 +135,11 @@ export default function TodoPage() {
               </ul>
             )}
           </Panel>
+          {!userId && <DayNotes date={date} />}
+          </div>
         </div>
       )}
+      <SpeakReminder open={speak} onOpenChange={setSpeak} />
       <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} date={date} />
     </div>
   )
