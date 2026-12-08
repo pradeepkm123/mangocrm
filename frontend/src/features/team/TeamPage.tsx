@@ -12,6 +12,7 @@ import { Avatar, Badge, Empty, ErrorState, PageHeader, Panel, SkeletonRows } fro
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { applyServerErrors, errMsg } from '../shared'
 import { useBranches } from '../settings/Branches'
+import { MemberPayRules } from '../hr/MemberPayRules'
 
 type RolesRes = { roles: Role[]; catalogue: Record<string, string[]> }
 type LoginEvent = { id: string; email: string; success: boolean; reason?: string; ip?: string; userAgent?: string; createdAt: string }
@@ -134,6 +135,7 @@ function MemberForm({ open, onOpenChange, member, roles, members }: { open: bool
           </div>
         )}
       </div>
+      {member && <MemberPayRules key={member.id} userId={member.id} />}
     </Dialog>
   )
 }

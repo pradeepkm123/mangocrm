@@ -56,7 +56,14 @@ export default {
     r.get('/payroll/my', P('payroll.self'), R.my);
     r.get('/payroll/slips/:id', anyOf('payroll.self', 'payroll.manage'), R.slip);
     r.get('/payroll/employees', P('payroll.manage'), R.employees);
+    r.get('/payroll/employees/:userId', P('payroll.manage'), R.employee);
     r.put('/payroll/employees/:userId', P('payroll.manage'), validate({ body: S.employee }), R.upsertEmployee);
+    // The month: live "so far" while open, the saved slips once finalised.
+    r.get('/payroll/months/:month', P('payroll.manage'), R.month);
+    r.get('/payroll/months/:month/people/:userId', anyOf('payroll.self', 'payroll.manage'), R.personSlip);
+    r.get('/payroll/months/:month/slips', P('payroll.manage'), R.printSlips);
+    r.get('/payroll/months/:month/csv', P('payroll.manage'), R.monthCsv);
+    r.post('/payroll/months/:month/send-slips', P('payroll.manage'), R.sendSlips);
     r.get('/payroll/settings', P('payroll.manage'), R.settings);
     r.put('/payroll/settings', P('payroll.manage'), validate({ body: S.paySettings }), R.updateSettings);
     r.get('/payroll/runs', P('payroll.manage'), R.runs);

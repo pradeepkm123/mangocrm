@@ -132,14 +132,141 @@ export type BoardRes = {
 }
 
 // ---------- Payroll ----------
-export type Structure = { basic: number; hra: number; allowances: number; gross: number; pfEnabled: boolean; pfCapped: boolean; esiEnabled: boolean; ptEnabled: boolean; tds: number }
+export type SalaryMode = 'monthly' | 'structured'
+export type TdsMode = 'none' | 'new' | 'old' | 'fixed'
+export type Structure = {
+  mode: SalaryMode
+  monthly: number
+  basic: number
+  hra: number
+  allowances: number
+  gross: number
+  pfEnabled: boolean
+  pfCapped: boolean
+  esiEnabled: boolean
+  ptEnabled: boolean
+  tds: number
+  tdsMode: TdsMode
+}
+export type PayRulesPerson = { freeLeaveDays: number; freePermissions: number; overtimePerHour: number }
 export type HrProfile = {
   employeeCode: string | null
   dob: string | null
   joinDate: string | null
   salary: Structure
+  rules: PayRulesPerson
   bank: { accountName: string | null; bankName: string | null; accountMasked: string | null; ifsc: string | null; branch: string | null; upi: string | null }
 }
+/** The figures behind a slip (both salary models). */
+export type SlipCalc = {
+  salary: number
+  perDay?: number
+  halfDay?: number
+  monthSalary: number
+  leave: number
+  absent: number
+  halfDays: number
+  permissions: number
+  present: number
+  workingDays: number
+  elapsedWorking: number
+  freeLeaveDays?: number
+  freePermissions?: number
+  extraDays?: number
+  extraPermissions?: number
+  cuts: number
+  overtimeMinutes: number
+  overtimeRate?: number
+  overtime: number
+  advance: number
+  petrol: number
+  pf: number
+  esi: number
+  pt: number
+  tds: number
+  statutory: number
+  employerPf: number
+  employerEsi: number
+  otherPlus: number
+  otherMinus: number
+  weeklyOff: number[]
+}
+/** One person's slip: live ("so far"), draft or finalised. */
+export type SlipView = {
+  id: string | null
+  userId: string
+  month: string
+  label: string
+  status: 'live' | 'draft' | 'finalised'
+  inProgress: boolean
+  mode: SalaryMode
+  employee: { name: string; title?: string; email?: string; employeeCode?: string; joinDate?: string; roleName?: string; branchId?: string | null; branchName?: string; photoUrl?: string | null }
+  structure: { basic: number; hra: number; allowances: number; gross: number }
+  attendance: SlipAttendance
+  calc: SlipCalc
+  earnings: Line[]
+  deductions: Line[]
+  earned: number
+  additions: number
+  totalDeductions: number
+  net: number
+  bank: { accountName: string | null; bankName: string | null; accountMasked: string | null; ifsc: string | null; branch: string | null; upi: string | null }
+  company?: { name?: string; address?: string }
+}
+export type MonthRow = {
+  userId: string
+  slipId: string | null
+  mode: SalaryMode
+  status: SlipView['status']
+  name: string
+  title: string | null
+  roleName: string | null
+  branchId: string | null
+  branchName: string | null
+  photoUrl: string | null
+  joinDate: string | null
+  salary: number
+  monthSalary: number
+  leave: number
+  permissions: number
+  absent: number
+  halfDays: number
+  cuts: number
+  advance: number
+  petrol: number
+  statutory: number
+  plus: number
+  minus: number
+  net: number
+}
+export type MonthAdvance = {
+  id: string
+  user: { id: string; name: string; title?: string; photoUrl: string | null }
+  kind: 'advance' | 'petrol'
+  amount: number
+  thisMonth: number
+  perMonth: number
+  startMonth: string
+  givenOn: string
+  status: 'active' | 'paused' | 'cancelled'
+  note: string | null
+  ref: { kind?: string; id?: string | null; label: string } | null
+  createdByName: string | null
+  locked: boolean
+}
+export type MonthRes = {
+  month: string
+  label: string
+  inProgress: boolean
+  today: string
+  final: boolean
+  run: { id: string; status: 'draft' | 'finalised'; computedAt?: string; finalisedAt?: string; finalisedByName?: string; notifiedAt?: string } | null
+  rows: MonthRow[]
+  totals: { people: number; salary: number; cuts: number; advance: number; petrol: number; statutory: number; plus: number; minus: number; net: number }
+  advances: MonthAdvance[]
+  missing: PersonRef[]
+}
+export type PrintRes = { month: string; label: string; inProgress: boolean; final: boolean; company: { name?: string; address?: string }; slips: SlipView[] }
 export type Line = { key: string; label: string; amount: number }
 export type SlipAttendance = { daysInMonth: number; notJoined: number; present: number; halfDays: number; absent: number; paidLeave: number; unpaidLeave: number; holidays: number; weekOffs: number; late: number; lopDays: number; paidDays: number }
 export type SlipRow = {
@@ -175,11 +302,25 @@ export type Run = {
   totals: { employees: number; gross: number; earned: number; statutory: number; adjustmentsPlus: number; adjustmentsMinus: number; net: number }
 }
 export type RunRes = { month: string; label: string; inProgress: boolean; run: Run | null; slips: SlipRow[]; missing: PersonRef[] }
-export type PayRules = { pfRate: number; pfWageCap: number; esiRate: number; esiLimit: number; ptSlabs: { upTo: number | null; amount: number }[] }
+/** Organization deduction rates. PT slabs: half-year income up to → tax for the half year (paise). */
+export type PayRules = {
+  pfRate: number
+  pfCompanyRate: number
+  pfBasicPct: number
+  pfWageCap: number
+  esiRate: number
+  esiCompanyRate: number
+  esiLimit: number
+  ptState: string
+  ptMode: 'monthly' | 'halfyear'
+  ptSlabs: { upTo: number | null; amount: number }[]
+}
 export type Adjustment = { id: string; userId: PersonRef | string; month: string; kind: 'deduction' | 'bonus' | 'advance_recovery' | 'reimbursement'; amount: number; reason: string; ref?: { kind?: string; label?: string }; createdAt: string }
 export type Advance = {
   id: string
   userId: PersonRef | string
+  kind: 'advance' | 'petrol'
+  ref?: { kind?: string; id?: string; label?: string } | null
   amount: number
   givenOn: string
   perMonth: number

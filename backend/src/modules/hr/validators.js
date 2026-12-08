@@ -93,10 +93,19 @@ export const employee = z.object({
   employeeCode: optStr(30),
   dob: ymd.optional().or(z.literal('')),
   joinDate: ymd.optional().or(z.literal('')),
+  // Monthly model: send `monthly`. Structured: send basic / hra / allowances. `mode` defaults from what is sent.
   salary: z.object({
-    basic: rupees, hra: rupees, allowances: rupees,
-    pfEnabled: bool, pfCapped: bool, esiEnabled: bool, ptEnabled: bool,
-    tds: rupees,
+    mode: z.enum(['monthly', 'structured']).optional(),
+    monthly: rupees.optional(),
+    basic: rupees.optional(), hra: rupees.optional(), allowances: rupees.optional(),
+    pfEnabled: bool.optional(), pfCapped: bool.optional(), esiEnabled: bool.optional(), ptEnabled: bool.optional(),
+    tds: rupees.optional(),
+    tdsMode: z.enum(['none', 'new', 'old', 'fixed']).optional(),
+  }).optional(),
+  rules: z.object({
+    freeLeaveDays: z.coerce.number().int('Use whole days').min(0).max(31).optional(),
+    freePermissions: z.coerce.number().int('Use a whole number').min(0).max(31).optional(),
+    overtimePerHour: rupees.optional(),
   }).optional(),
   bank: z.object({
     accountName: optStr(120),
@@ -109,11 +118,18 @@ export const employee = z.object({
   }).optional(),
 });
 
+const pct = (max) => z.coerce.number().min(0).max(max);
 export const paySettings = z.object({
-  pfRate: z.coerce.number().min(0).max(100).optional(),
+  pfRate: pct(100).optional(),
+  pfCompanyRate: pct(100).optional(),
+  pfBasicPct: z.coerce.number().min(1).max(100).optional(),
   pfWageCap: rupees.optional(),
-  esiRate: z.coerce.number().min(0).max(10).optional(),
+  esiRate: pct(10).optional(),
+  esiCompanyRate: pct(10).optional(),
   esiLimit: rupees.optional(),
+  ptState: optStr(60),
+  ptMode: z.enum(['monthly', 'halfyear']).optional(),
+  // Half-year income up to (₹) → tax for the half year (₹); one slab with no limit (null) for "above".
   ptSlabs: z.array(z.object({ upTo: rupees.nullable(), amount: rupees })).min(1).max(15).optional(),
 });
 
@@ -129,14 +145,16 @@ export const adjustmentList = z.object({ month: month.optional() });
 export const myQuery = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
 
 // ---------- Advances ----------
+// Without perMonth / startMonth the whole advance comes off the salary of the month it is given.
 export const advance = z.object({
   userId: id,
+  kind: z.enum(['advance', 'petrol']).optional(),
   amount: positive,
   givenOn: ymd,
-  perMonth: positive,
-  startMonth: month,
+  perMonth: positive.optional(),
+  startMonth: month.optional(),
   note: optStr(300),
-}).refine((v) => v.perMonth <= v.amount, { message: 'Monthly recovery cannot be more than the advance', path: ['perMonth'] });
+}).refine((v) => v.perMonth === undefined || v.perMonth <= v.amount, { message: 'Monthly recovery cannot be more than the advance', path: ['perMonth'] });
 export const advanceUpdate = z.object({
   perMonth: positive.optional(),
   startMonth: month.optional(),

@@ -11,6 +11,8 @@ const ENTITY_KEYS: Record<string, string[][]> = {
   service: [['services'], ['service'], ['dashboard'], ['customer']],
   billing: [['billing'], ['doc'], ['payments'], ['dashboard'], ['customer'], ['service']],
   task: [['tasks'], ['dashboard']],
+  // Attendance, leave and holidays change the payroll month so far.
+  attendance: [['attendance'], ['payroll']],
 }
 
 /** Connects with the current access token; server rooms are derived from the verified token. */

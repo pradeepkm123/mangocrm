@@ -6,7 +6,8 @@ import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { Advance, PayrollRun } from './models.js';
-import { monthLabel } from './calendar.js';
+import { monthLabel, assertOpen, currentMonth } from './calendar.js';
+import { buildMonth, advanceTitle } from './payroll.service.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'payroll' });
 const rs = (paise) => `₹${(Math.round(paise) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -28,7 +29,7 @@ async function withRecoveries(ctx, advances) {
     const scheduled = rows.filter((r) => !r.final).reduce((s, r) => s + r.amount, 0);
     const remaining = Math.max(0, a.amount - recovered - scheduled);
     const o = a.toJSON();
-    return { ...o, recoveries: rows, recovered, scheduled, outstanding: a.status === 'cancelled' ? 0 : remaining, writtenOff: a.status === 'cancelled' ? remaining : 0 };
+    return { ...o, kind: o.kind || 'advance', recoveries: rows, recovered, scheduled, outstanding: a.status === 'cancelled' ? 0 : remaining, writtenOff: a.status === 'cancelled' ? remaining : 0 };
   });
 }
 
@@ -54,15 +55,47 @@ export async function mine(ctx) {
   return { items, outstanding: items.reduce((s, a) => s + a.outstanding, 0) };
 }
 
+/** The person's salary to pay so far for a month (null when they have no salary set). */
+async function salarySoFar(ctx, userId, month) {
+  if (month > currentMonth()) return null;
+  const { slips } = await buildMonth(ctx, month, { userIds: [userId] });
+  return slips[0] ? slips[0].net : null;
+}
+
+/**
+ * Give a salary or petrol advance. Without a plan (perMonth / startMonth) the whole amount comes off
+ * the salary of the month it is given. `ref` (internal callers only, e.g. a missing-material
+ * decision) links it to its cause: { kind: 'issue', id, label }.
+ */
 export async function create(ctx, input) {
   const user = await assertTenantUser(ctx, input.userId, 'Employee');
-  if (input.startMonth < input.givenOn.slice(0, 7)) throw ApiError.badRequest('Recovery cannot start before the month the advance is given');
-  const a = await Advance.create({ ...input, userId: user._id, tenantId: ctx.tenantId, createdBy: ctx.userId, createdByName: ctx.userName });
-  await audit(ctx, 'advances.create', { entity: 'Advance', entityId: a._id, summary: `Gave ${user.name} an advance of ${rs(a.amount)} (${rs(a.perMonth)}/month from ${monthLabel(a.startMonth)})` });
-  await notify(ctx.tenantId, user._id, { type: 'advance.given', title: `Salary advance of ${rs(a.amount)} recorded`, body: `${rs(a.perMonth)} will be recovered each month from ${monthLabel(a.startMonth)}`, link: '/payroll' });
+  const kind = input.kind || 'advance';
+  const startMonth = input.startMonth || input.givenOn.slice(0, 7);
+  const perMonth = input.perMonth || input.amount;
+  if (startMonth < input.givenOn.slice(0, 7)) throw ApiError.badRequest('Recovery cannot start before the month the advance is given');
+  if (perMonth > input.amount) throw ApiError.badRequest('Monthly recovery cannot be more than the advance');
+  await assertOpen(ctx, [startMonth]);
+  const ref = input.ref?.label ? { kind: input.ref.kind, id: input.ref.id ? assertId(String(input.ref.id)) : undefined, label: String(input.ref.label).slice(0, 200) } : undefined;
+  const a = await Advance.create({
+    tenantId: ctx.tenantId, userId: user._id, kind, amount: input.amount, givenOn: input.givenOn, perMonth, startMonth, note: input.note, ref,
+    createdBy: ctx.userId, createdByName: ctx.userName,
+  });
+  const title = advanceTitle(a);
+  const whole = perMonth >= a.amount;
+  await audit(ctx, 'advances.create', { entity: 'Advance', entityId: a._id, summary: `Gave ${user.name} a ${title.toLowerCase()} of ${rs(a.amount)} (${whole ? `deducted from ${monthLabel(startMonth)}` : `${rs(perMonth)}/month from ${monthLabel(startMonth)}`})` });
+
+  // Tell the person what was given and what is left of the month's salary so far.
+  const left = await salarySoFar(ctx, user._id, startMonth);
+  const plan = whole ? `Deducted from your ${monthLabel(startMonth)} salary.` : `${rs(perMonth)} is deducted each month from ${monthLabel(startMonth)}.`;
+  await notify(ctx.tenantId, user._id, {
+    type: 'advance.given',
+    title: `${title} of ${rs(a.amount)} given${a.ref?.label ? ` · ${a.ref.label}` : ''}`,
+    body: `${plan}${left !== null ? ` Salary to pay so far for ${monthLabel(startMonth)}: ${rs(left)}.` : ''}`,
+    link: `/payroll?tab=mine&month=${startMonth}`,
+  });
   changed(ctx);
   const [out] = await withRecoveries(ctx, [a]);
-  return out;
+  return { ...out, salaryLeft: left };
 }
 
 export async function update(ctx, id, input) {
@@ -78,7 +111,7 @@ export async function update(ctx, id, input) {
   const changes = Object.fromEntries(Object.keys(before).filter((k) => before[k] !== a[k]).map((k) => [k, { from: before[k], to: a[k] }]));
   await audit(ctx, 'advances.update', { entity: 'Advance', entityId: a._id, summary: `Updated advance given ${a.givenOn}${a.status !== before.status ? ` (${a.status})` : ''}`, changes });
   if (a.status !== before.status) {
-    await notify(ctx.tenantId, a.userId, { type: 'advance.updated', title: `Advance recovery ${a.status === 'active' ? 'resumed' : a.status}`, body: `Advance of ${rs(a.amount)} given ${a.givenOn}`, link: '/payroll' });
+    await notify(ctx.tenantId, a.userId, { type: 'advance.updated', title: `Advance recovery ${a.status === 'active' ? 'resumed' : a.status}`, body: `${advanceTitle(a)} of ${rs(a.amount)} given ${a.givenOn}`, link: '/payroll?tab=mine' });
   }
   changed(ctx);
   const [out] = await withRecoveries(ctx, [a]);
@@ -95,6 +128,6 @@ export async function remove(ctx, id) {
   a.deletedAt = new Date(); a.deletedBy = ctx.userId;
   await a.save();
   const user = await User.findOne({ tenantId: ctx.tenantId, _id: a.userId }).select('name');
-  await audit(ctx, 'advances.delete', { entity: 'Advance', entityId: a._id, summary: `Deleted advance of ${rs(a.amount)} for ${user?.name || 'a former member'}` });
+  await audit(ctx, 'advances.delete', { entity: 'Advance', entityId: a._id, summary: `Deleted ${advanceTitle(a).toLowerCase()} of ${rs(a.amount)} for ${user?.name || 'a former member'}` });
   changed(ctx);
 }
