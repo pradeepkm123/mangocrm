@@ -54,6 +54,12 @@ function Gate({ children, ...access }: Access & { children: ReactNode }) {
 
 const moduleRoutes = MODULES.flatMap((m) => m.routes || [])
 
+/** "/?say=1" (Google Assistant routine, app shortcut) opens “Speak a reminder” on the to-do list. */
+function HomeOrSay({ home }: { home: string }) {
+  const { search } = useLocation()
+  return <Navigate to={new URLSearchParams(search).get('say') === '1' ? '/todo?say=1' : home} replace />
+}
+
 export default function App() {
   const { restore } = useSession()
   const ready = useAuth((s) => s.ready)
@@ -85,7 +91,7 @@ export default function App() {
             </RequireAuth>
           }
         >
-          <Route index element={<Navigate to={homePath(profile)} replace />} />
+          <Route index element={<HomeOrSay home={homePath(profile)} />} />
           <Route path="/dashboard" element={g('dashboard.view', <DashboardPage />)} />
           <Route path="/todo" element={g('tasks.view', <TodoPage />)} />
           <Route path="/leads" element={g('leads.view', <LeadsPage />, 'leads')} />

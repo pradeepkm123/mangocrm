@@ -1,4 +1,5 @@
-import { Lead, User, Role } from '../../models/index.js';
+import { Lead, User } from '../../models/index.js';
+import { userHasPermission } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
 import { localDate } from '../../services/helpers.js';
@@ -43,8 +44,7 @@ async function manageableList(ctx, id) {
 async function assertAssignee(ctx, userId) {
   const u = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(userId), status: 'active' }).select('name roleId');
   if (!u) throw ApiError.badRequest('This person is not an active member of your organization');
-  const role = await Role.findOne({ tenantId: ctx.tenantId, _id: u.roleId }).select('permissions');
-  if (!role?.permissions.includes('leads.view')) throw ApiError.badRequest(`${u.name} cannot see leads`);
+  if (!(await userHasPermission(ctx.tenantId, u._id, 'leads.view'))) throw ApiError.badRequest(`${u.name} cannot see leads`);
   return u;
 }
 

@@ -1,4 +1,5 @@
 import { User, Role, Customer, Lead } from '../../models/index.js';
+import { userHasPermission } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
 import { findScoped, localDate, toCsv } from '../../services/helpers.js';
@@ -662,8 +663,7 @@ export async function createPlan(ctx, { userId, date, target, note }) {
   const u = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(userId), status: 'active' }).select('name roleId');
   if (!u) throw ApiError.badRequest('This person is not an active member of your organization');
   if (!inScope(teamScope(ctx), u._id)) throw ApiError.forbidden('You can only plan visits for your own team');
-  const role = await Role.findOne({ tenantId: ctx.tenantId, _id: u.roleId }).select('permissions');
-  if (!role?.permissions.includes('field.use')) throw ApiError.badRequest(`${u.name} does not use field visits`);
+  if (!(await userHasPermission(ctx.tenantId, u._id, 'field.use'))) throw ApiError.badRequest(`${u.name} does not use field visits`);
   const t = await resolveTarget(ctx, target);
   if (await FieldPlan.exists({ tenantId: ctx.tenantId, userId: u._id, date, 'target.id': t.id, status: 'planned' })) throw ApiError.conflict('This visit is already planned for that day');
   const plan = await FieldPlan.create({ tenantId: ctx.tenantId, userId: u._id, date, target: t, note, createdBy: ctx.userId });

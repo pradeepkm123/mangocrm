@@ -1,4 +1,5 @@
 import { Service, Customer, User, Payment, nextSeq } from '../models/index.js';
+import { effectivePermissions, OVERRIDE_FIELDS } from './access.service.js';
 import { SERVICE_STATUSES, OPEN_SERVICE_STATUSES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
@@ -93,14 +94,14 @@ export async function get(ctx, id) {
 
 /** Technicians with their current open-job load (for assignment dropdowns). */
 export async function technicians(ctx) {
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).populate({ path: 'roleId', select: 'key name permissions' }).select('name phone roleId');
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).populate({ path: 'roleId', select: 'key name permissions' }).select(`name phone ${OVERRIDE_FIELDS}`);
   const load = await Service.aggregate([
     { $match: { tenantId: ctx.tenantId, deletedAt: null, status: { $in: ['Assigned', 'In Progress', 'Work Pending'] }, technicianId: { $ne: null } } },
     { $group: { _id: '$technicianId', n: { $sum: 1 } } },
   ]);
   const m = new Map(load.map((l) => [String(l._id), l.n]));
   return users
-    .filter((u) => u.roleId?.permissions?.includes('services.edit'))
+    .filter((u) => effectivePermissions(u.roleId, u).has('services.edit'))
     .map((u) => ({ id: String(u._id), name: u.name, phone: u.phone, role: u.roleId?.name, openJobs: m.get(String(u._id)) || 0 }))
     .sort((a, b) => a.openJobs - b.openJobs);
 }

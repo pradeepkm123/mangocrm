@@ -4,6 +4,7 @@ import env from '../config/env.js';
 import { User, Role, Tenant } from '../models/index.js';
 import { FEATURES } from '../config/permissions.js';
 import { entitlement, platformConfig } from '../services/plan.service.js';
+import { effectivePermissions } from '../services/access.service.js';
 import { ApiError } from '../utils/errors.js';
 import { tenantStore } from '../utils/tenantContext.js';
 
@@ -20,6 +21,15 @@ export async function buildContext(token) {
     throw ApiError.unauthorized('Session expired, please sign in again');
   }
   const user = await User.findOne({ _id: payload.sub, tenantId: payload.tid });
+  return contextForUser(user);
+}
+
+/**
+ * Request context for an identified user: a session (buildContext) or a personal link token
+ * (calendar feed, Siri hook). Permissions are the role's plus the person's own grants minus their
+ * revokes (Roles & features), computed here on every request.
+ */
+export async function contextForUser(user) {
   if (!user || user.status !== 'active') throw ApiError.unauthorized('Account is not active');
   const [role, tenant, cfg] = await Promise.all([
     Role.findOne({ _id: user.roleId, tenantId: user.tenantId }),
@@ -46,8 +56,9 @@ export async function buildContext(token) {
     roleId: role?._id,
     roleName: role?.name,
     roleKey: role?.key,
+    roleWorksLike: role?.worksLike || null,
     scope: role?.scope || 'own',
-    permissions: new Set(role?.permissions || []),
+    permissions: effectivePermissions(role, user),
     platformRole: user.platformRole,
     teamIds,
     homeBranchId: user.branchId || null,

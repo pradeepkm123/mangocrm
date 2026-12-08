@@ -111,6 +111,138 @@ export const SYSTEM_ROLES = BASE_ROLES.map((r) => (
   r.key === 'tenant_admin' || r.key === 'read_only' ? r : { ...r, permissions: [...new Set([...r.permissions, ...additions(r.key)])] }
 ));
 
+/** Shipped defaults per system role ("Reset to standard" in Roles & features). */
+export const STANDARD_PERMISSIONS = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.permissions]));
+export const SYSTEM_ROLE_SCOPE = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.scope]));
+
+/**
+ * Roles & features checklist. Each permission key gets a plain label and a group; the dialog shows
+ * every key of ALL_PERMISSIONS that has an entry here, in this order, grouped like the reference.
+ * `feature` names the plan feature the key needs, so the checklist can say "not in your plan".
+ * A key added to MODULES without an entry still shows, under "Other", so nothing is hidden; an entry
+ * whose key is not in MODULES yet (nothing enforces it) is not shown.
+ */
+export const PERMISSION_GROUPS = ['Menus', 'Actions', 'Billing', 'Settings lists', 'Attendance & pay', 'Features', 'Administration'];
+export const PERMISSION_META = {
+  // ---- Menus ----
+  'dashboard.view': { group: 'Menus', label: 'Dashboard' },
+  'services.view': { group: 'Menus', label: 'Services & jobs', feature: 'service' },
+  'customers.view': { group: 'Menus', label: 'Customers' },
+  'team.view': { group: 'Menus', label: 'Team' },
+  'leads.view': { group: 'Menus', label: 'Leads', feature: 'leads' },
+  'payments.view': { group: 'Menus', label: 'Payments — customer payments received and their totals' },
+  'tasks.view': { group: 'Menus', label: 'To-do list, reminders & calendar link' },
+  'reports.view': { group: 'Menus', label: 'Reports — sales, GST, payments and staff performance' },
+  // ---- Actions ----
+  'services.create': { group: 'Actions', label: 'Create services & jobs', feature: 'service' },
+  'services.assign': { group: 'Actions', label: 'Assign technician, decide discount requests', feature: 'service' },
+  'services.edit': { group: 'Actions', label: 'Edit job status & details (start, photos, done, pending)', feature: 'service' },
+  'services.delete': { group: 'Actions', label: 'Delete services & jobs', feature: 'service' },
+  'payments.create': { group: 'Actions', label: 'Add payments & settle job bills' },
+  'payments.delete': { group: 'Actions', label: 'Delete payments' },
+  'customers.create': { group: 'Actions', label: 'Add customers' },
+  'customers.edit': { group: 'Actions', label: 'Edit customer name, company & phone' },
+  'customers.delete': { group: 'Actions', label: 'Delete customers' },
+  'customers.export': { group: 'Actions', label: 'Export customers to CSV' },
+  'leads.create': { group: 'Actions', label: 'Add leads', feature: 'leads' },
+  'leads.edit': { group: 'Actions', label: 'Edit leads, move stages & add notes', feature: 'leads' },
+  'leads.assign': { group: 'Actions', label: 'Give leads to other staff', feature: 'leads' },
+  'leads.delete': { group: 'Actions', label: 'Delete leads', feature: 'leads' },
+  'leads.import': { group: 'Actions', label: 'Import leads from CSV', feature: 'leads' },
+  'leads.export': { group: 'Actions', label: 'Export leads to CSV', feature: 'leads' },
+  'tasks.create': { group: 'Actions', label: 'Add to-dos & reminders (also by Siri)' },
+  'tasks.edit': { group: 'Actions', label: 'Edit & tick off to-dos' },
+  'tasks.delete': { group: 'Actions', label: 'Delete to-dos' },
+  'warranty.view': { group: 'Actions', label: 'Warranty & service — see material cases, W&S vendors and charges', feature: 'service' },
+  'warranty.create': { group: 'Actions', label: 'Warranty & service — open a case', feature: 'service' },
+  'warranty.edit': { group: 'Actions', label: 'Warranty & service — update cases and status', feature: 'service' },
+  'warranty.delete': { group: 'Actions', label: 'Warranty & service — delete cases', feature: 'service' },
+  'materials.use': { group: 'Actions', label: 'Ask for materials on a job', feature: 'service' },
+  'materials.approve': { group: 'Actions', label: 'Issue, approve & take back job materials', feature: 'service' },
+  'reports.export': { group: 'Actions', label: 'Download reports as CSV' },
+  // ---- Billing ----
+  'billing.view': { group: 'Billing', label: 'Billing menu — open Billing, see customers & bills', feature: 'billing' },
+  'billing.create': { group: 'Billing', label: 'Quotations, tax invoices, proformas, challans & credit notes — make', feature: 'billing' },
+  'billing.edit': { group: 'Billing', label: 'Billing documents — edit & change status', feature: 'billing' },
+  'billing.delete': { group: 'Billing', label: 'Billing documents — delete', feature: 'billing' },
+  'billing.approve': { group: 'Billing', label: 'Approve quotations and credit for customers', feature: 'billing' },
+  'billing.export': { group: 'Billing', label: 'Export billing documents', feature: 'billing' },
+  'products.view': { group: 'Billing', label: 'See products and prices' },
+  'products.create': { group: 'Billing', label: 'Add products and prices' },
+  'products.edit': { group: 'Billing', label: 'Edit products and prices' },
+  'products.delete': { group: 'Billing', label: 'Delete products' },
+  'inventory.view': { group: 'Billing', label: 'See stock', feature: 'billing' },
+  'inventory.adjust': { group: 'Billing', label: 'Edit stock by hand — stock in, stock out, set stock', feature: 'billing' },
+  'purchases.view': { group: 'Billing', label: 'Purchases — see', feature: 'billing' },
+  'purchases.create': { group: 'Billing', label: 'Purchases — record', feature: 'billing' },
+  'purchases.edit': { group: 'Billing', label: 'Purchases — edit & pay vendors', feature: 'billing' },
+  'purchases.delete': { group: 'Billing', label: 'Purchases — delete', feature: 'billing' },
+  'vendors.view': { group: 'Billing', label: 'Vendors — see', feature: 'billing' },
+  'vendors.create': { group: 'Billing', label: 'Vendors — add', feature: 'billing' },
+  'vendors.edit': { group: 'Billing', label: 'Vendors — edit', feature: 'billing' },
+  'vendors.delete': { group: 'Billing', label: 'Vendors — delete', feature: 'billing' },
+  'expenses.view': { group: 'Billing', label: 'Expenses — see', feature: 'billing' },
+  'expenses.create': { group: 'Billing', label: 'Expenses — add', feature: 'billing' },
+  'expenses.edit': { group: 'Billing', label: 'Expenses — edit, and the expense category list', feature: 'billing' },
+  'expenses.delete': { group: 'Billing', label: 'Expenses — delete', feature: 'billing' },
+  'accounts.view': { group: 'Billing', label: 'Cash & bank balances and statements', feature: 'billing' },
+  'accounts.manage': { group: 'Billing', label: 'Cash & bank accounts — add, edit and enter transfers', feature: 'billing' },
+  // ---- Settings lists ----
+  'settings.lists': { group: 'Settings lists', label: 'Lead sources, interests & call-reason lists' },
+  'lead_lists.manage': { group: 'Settings lists', label: 'Calling lists — make lists of leads and hand them out', feature: 'leads' },
+  // ---- Attendance & pay ----
+  'attendance.mark': { group: 'Attendance & pay', label: 'Mark own attendance (check in / out)', feature: 'attendance' },
+  'attendance.view_team': { group: 'Attendance & pay', label: 'See team attendance — who came, leave, absent, late', feature: 'attendance' },
+  'attendance.manage': { group: 'Attendance & pay', label: 'Mark attendance for staff (present, absent, half day, times)', feature: 'attendance' },
+  'leave.apply': { group: 'Attendance & pay', label: 'Apply for leave & permission', feature: 'attendance' },
+  'leave.approve': { group: 'Attendance & pay', label: 'Approve leave / permission / attendance requests', feature: 'attendance' },
+  'holidays.view': { group: 'Attendance & pay', label: 'See the holiday calendar', feature: 'attendance' },
+  'holidays.manage': { group: 'Attendance & pay', label: 'Edit the holiday calendar', feature: 'attendance' },
+  'payroll.self': { group: 'Attendance & pay', label: 'See own salary slips', feature: 'attendance' },
+  'payroll.manage': { group: 'Attendance & pay', label: 'Payroll — staff salaries & salary download', feature: 'attendance' },
+  'advances.manage': { group: 'Attendance & pay', label: 'Give salary advances', feature: 'attendance' },
+  'field.view_team': { group: 'Attendance & pay', label: 'See everyone’s field visits, routes & kilometres', feature: 'field' },
+  // ---- Features ----
+  'chat.use': { group: 'Features', label: 'Team chat' },
+  'projects.view': { group: 'Features', label: 'Projects', feature: 'leads' },
+  'projects.create': { group: 'Features', label: 'Projects — create', feature: 'leads' },
+  'projects.edit': { group: 'Features', label: 'Projects — edit and update tasks', feature: 'leads' },
+  'projects.delete': { group: 'Features', label: 'Projects — delete', feature: 'leads' },
+  'tasks.assign': { group: 'Features', label: 'Send voice messages, notes & to-dos to other staff' },
+  'whatsapp.view': { group: 'Features', label: 'WhatsApp — see conversations on the company numbers', feature: 'whatsapp' },
+  'whatsapp.send': { group: 'Features', label: 'WhatsApp — reply and send messages', feature: 'whatsapp' },
+  'whatsapp.bulk': { group: 'Features', label: 'Bulk WhatsApp — send one message to many leads / customers', feature: 'whatsapp' },
+  'whatsapp.templates': { group: 'Features', label: 'WhatsApp — message templates', feature: 'whatsapp' },
+  'field.use': { group: 'Features', label: 'Field visits — check in / out at customer sites with GPS, photos & km travelled', feature: 'field' },
+  'calls.view': { group: 'Features', label: 'Call leads — phone calls from the Android app come in as leads', feature: 'leads' },
+  'calls.view_team': { group: 'Features', label: 'Call leads — see the team’s calls', feature: 'leads' },
+  'mail.use': { group: 'Features', label: 'My email — send quotations and messages from my own mailbox', feature: 'whatsapp' },
+  // ---- Administration ----
+  'team.create': { group: 'Administration', label: 'Add team members' },
+  'team.edit': { group: 'Administration', label: 'Edit team members and reset passwords' },
+  'team.delete': { group: 'Administration', label: 'Remove team members' },
+  'roles.manage': { group: 'Administration', label: 'Roles & features — change roles and each person’s features' },
+  'settings.manage': { group: 'Administration', label: 'Organization settings (company, GST, issue & job types)' },
+  'audit.view': { group: 'Administration', label: 'Audit log' },
+  'calls.manage': { group: 'Administration', label: 'Call leads — phones, SIMs and approving ignored calls', feature: 'leads' },
+  'field.manage': { group: 'Administration', label: 'Field visit settings', feature: 'field' },
+  'whatsapp.manage': { group: 'Administration', label: 'WhatsApp numbers, limits & settings', feature: 'whatsapp' },
+  'mail.manage': { group: 'Administration', label: 'Company email settings', feature: 'whatsapp' },
+};
+
+/** The checklist: every enforced key, grouped and ordered. Keys without metadata go under "Other". */
+export function permissionCatalog() {
+  const order = Object.keys(PERMISSION_META);
+  const known = ALL_PERMISSIONS.filter((k) => PERMISSION_META[k]).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const other = ALL_PERMISSIONS.filter((k) => !PERMISSION_META[k]);
+  const items = [
+    ...known.map((key) => ({ key, ...PERMISSION_META[key] })),
+    ...other.map((key) => ({ key, group: 'Other', label: key })),
+  ];
+  const groups = [...PERMISSION_GROUPS, 'Other'].filter((g) => items.some((i) => i.group === g));
+  return { groups, items };
+}
+
 export const LEAD_STAGES = ['New Enquiry', 'Contacted', 'Site Visit', 'Quotation', 'Negotiation', 'Closed Won', 'Closed Lost'];
 export const OPEN_LEAD_STAGES = LEAD_STAGES.slice(0, 5);
 export const LEAD_PRIORITIES = ['Hot', 'Warm', 'Cold'];

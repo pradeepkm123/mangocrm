@@ -35,8 +35,21 @@ export const user = {
   me: z.object({ name: str(100).min(2).optional(), phone: optPhone, title: optStr(80), prefs: z.object({ theme: z.enum(['light', 'dark', 'system']).optional(), language: z.enum(['en', 'ta', 'hi']).optional() }).optional() }),
 };
 
+const permList = z.array(z.enum(ALL_PERMISSIONS)).max(ALL_PERMISSIONS.length);
+const scope = z.enum(['all', 'team', 'own']);
+const roleKey = z.string().regex(/^[a-z_]{2,40}$/, 'Pick a role');
 export const role = {
-  upsert: z.object({ name: str(60).min(2), scope: z.enum(['all', 'team', 'own']), permissions: z.array(z.enum(ALL_PERMISSIONS)).max(ALL_PERMISSIONS.length) }),
+  upsert: z.object({ name: str(60).min(2), scope, permissions: permList }),
+  create: z.object({ name: str(60).min(2, 'Give the role a name'), scope: scope.optional(), worksLike: roleKey.optional(), permissions: permList.optional() }),
+  update: z.object({ name: str(60).min(2), scope, permissions: permList, applyToExisting: z.boolean().optional() }),
+  // Roles & features dialog: everything saved at once (see services/roles.service.js saveRoles).
+  bulk: z.object({
+    applyToExisting: z.boolean().default(false),
+    roles: z.array(z.object({ id, name: str(60).min(2).optional(), scope: scope.optional(), worksLike: roleKey.optional(), permissions: permList.optional(), reset: z.boolean().optional() })).max(100).default([]),
+    create: z.array(z.object({ name: str(60).min(2, 'Give the role a name'), worksLike: roleKey, permissions: permList.optional() })).max(20).default([]),
+    remove: z.array(id).max(50).default([]),
+  }),
+  memberFeatures: z.union([z.object({ reset: z.literal(true) }), z.object({ permissions: permList, reset: z.literal(false).optional() })]),
 };
 
 const leadBase = {
@@ -154,6 +167,8 @@ export const task = {
     priority: z.enum(['Low', 'Normal', 'High']).optional(), type: z.enum(['Task', 'Call', 'Meeting', 'Follow-up']).optional(), assigneeId: optId,
     recurrence: z.enum(['none', 'daily', 'weekly', 'monthly']).optional(),
     related: z.object({ kind: z.enum(['lead', 'customer', 'service']), id }).optional().nullable(),
+    // Voice message (Record & schedule): an uploaded recording, purpose task.voice.
+    voiceFileId: optId, voiceSeconds: z.coerce.number().int().min(0).max(600).optional(),
   }),
 };
 task.update = task.create.partial().extend({ done: z.boolean().optional() });

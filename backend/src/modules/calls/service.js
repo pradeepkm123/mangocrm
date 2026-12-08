@@ -1,4 +1,5 @@
 import { User, Role, Tenant, Setting } from '../../models/index.js';
+import { userHasPermission } from '../../services/access.service.js';
 import { entitlement, platformConfig } from '../../services/plan.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
@@ -203,8 +204,7 @@ export async function registerDevice(ctx, { name, userId, deviceModel }) {
     if (!can(ctx, 'calls.manage')) throw ApiError.forbidden('You can only register your own phone');
     const u = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(userId), status: 'active' }).select('roleId name');
     if (!u) throw ApiError.badRequest('This person is not an active member of your organization');
-    const role = await Role.findOne({ tenantId: ctx.tenantId, _id: u.roleId }).select('permissions');
-    if (!role?.permissions.includes('calls.view')) throw ApiError.badRequest(`${u.name} does not have access to call leads`);
+    if (!(await userHasPermission(ctx.tenantId, u._id, 'calls.view'))) throw ApiError.badRequest(`${u.name} does not have access to call leads`);
     owner = u._id;
   }
   if ((await CallDevice.countDocuments({ tenantId: ctx.tenantId, userId: owner, revokedAt: null })) >= MAX_DEVICES) throw ApiError.conflict(`At most ${MAX_DEVICES} phones per person. Remove an old one first.`);
@@ -252,8 +252,7 @@ export async function deviceAuth(req, _res, next) {
     if (!user || user.status !== 'active') throw ApiError.unauthorized('The staff account for this phone is not active');
     if (!tenant || tenant.status !== 'active') throw ApiError.forbidden('Your organization is suspended');
     if (!entitlement(tenant, await platformConfig()).modules.includes('leads')) throw new ApiError(402, 'PLAN_UPGRADE_REQUIRED', 'Your plan does not include leads. Upgrade to use call leads.');
-    const role = await Role.findOne({ _id: user.roleId, tenantId: device.tenantId }).setOptions(X).select('permissions');
-    if (!role?.permissions.includes('calls.view')) throw ApiError.forbidden('This staff member no longer has access to call leads');
+    if (!(await userHasPermission(device.tenantId, user._id, 'calls.view', { crossTenant: true }))) throw ApiError.forbidden('This staff member no longer has access to call leads');
     req.device = device;
     req.ctx = { tenantId: device.tenantId, userId: user._id, userName: user.name, ip: req.ip, device: true };
     tenantStore.run({ tenantId: device.tenantId }, () => next());
