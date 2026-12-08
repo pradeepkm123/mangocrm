@@ -39,8 +39,8 @@ export async function list(ctx, q) {
 
 export async function picker(ctx, q) {
   const rx = q ? new RegExp(escapeRegex(q), 'i') : null;
-  return Customer.find({ tenantId: ctx.tenantId, ...(rx ? { $or: [{ name: rx }, { phone: rx }, { company: rx }] } : {}) })
-    .sort({ updatedAt: -1 }).limit(15).select('name company phone email gstin address state');
+  return Customer.find({ tenantId: ctx.tenantId, ...(rx ? { $or: [{ name: rx }, { phone: rx }, { company: rx }, { address: rx }, { city: rx }] } : {}) })
+    .sort({ updatedAt: -1 }).limit(15).select('name company phone email gstin address city state');
 }
 
 export async function get(ctx, id) { return findScoped(Customer, ctx, id); }

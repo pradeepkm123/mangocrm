@@ -268,7 +268,8 @@ describe('service operations permissions, settings and isolation', () => {
     expect((await api.get(`${V}/mat-issues`).set(staffA.auth)).status).toBe(403);
     expect((await api.get(`${V}/crew/stats`).set(techA.auth)).status).toBe(403);
     expect((await api.get(`${V}/collections`).set(techA.auth)).status).toBe(403);
-    expect((await api.post(`${V}/warranty/cases`).set(techA.auth).send({ customerId: ticketA.customer.id, item: 'X' })).status).toBe(403);
+    expect((await api.post(`${V}/warranty/cases`).set(staffA.auth).send({ customerId: ticketA.customer.id, item: 'X' })).status).toBe(403);
+    expect((await api.patch(`${V}/warranty/cases/${caseA.id}`).set(techA.auth).send({ item: 'X' })).status).toBe(403); // creates, does not edit
     expect((await api.put(`${V}/service-config`).set(techA.auth).send({ jobTypes: ['X'] })).status).toBe(403);
     expect((await api.get(`${V}/mat-requests`).set(supportA.auth)).status).toBe(403);
     // A technician not on the job cannot see it at all.
@@ -386,5 +387,190 @@ describe('warranty & service cases', () => {
     expect(ticket.description).toContain(`W&S #${c.caseNo}`);
     expect((await api.post(`${V}/warranty/cases/${c.id}/convert`).set(org.auth).send({})).status).toBe(409);
     expect((await api.post(`${V}/warranty/cases/${c.id}/status`).set(org.auth).send({ status: 'Cancelled' })).status).toBe(400);
+  });
+});
+
+describe('warranty & service: statuses, vendors, media and engineers in the field', () => {
+  let org, support, tech, otherTech, cust, vendor;
+  const AUDIO = Buffer.from('1a45dfa3010000000000001f4286810142f7810142f2810442f381084282847765626d', 'hex');
+  const voice = (who) => api.post(`${V}/files`).set(who.auth).field('purpose', 'warranty.voice').attach('file', AUDIO, { filename: 'v.webm', contentType: 'audio/webm' });
+  const status = (who, id, body) => api.post(`${V}/warranty/cases/${id}/status`).set(who.auth).send(body);
+  const newCase = async (who, body = {}) => {
+    const r = await api.post(`${V}/warranty/cases`).set(who.auth).send({ customerId: cust.id, item: 'Camera', ...body });
+    expect(r.status).toBe(201);
+    return r.body.data;
+  };
+  beforeAll(async () => {
+    org = await newOrg('WarrantyPlus');
+    [support, tech, otherTech] = await Promise.all([addMember(org, 'support_executive'), addMember(org, 'technician'), addMember(org, 'technician')]);
+    cust = (await api.post(`${V}/customers`).set(org.auth).send({ name: 'Ravi Stores', phone: '9333333333', address: '14 Car Street, Mylapore', city: 'Chennai' })).body.data;
+    vendor = (await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Zenith Repairs', phone: '9222222222', turnaroundDays: 5 })).body.data;
+  });
+
+  it('converts a case to a service visit once, and counts every tile from the database', async () => {
+    const a = await newCase(org, { engineerId: tech.id, kind: 'Repair' });
+    const conv = await api.post(`${V}/warranty/cases/${a.id}/convert`).set(org.auth).send({});
+    expect(conv.status).toBe(201);
+    expect(conv.body.data.case).toMatchObject({ status: 'Converted', convertedServiceId: { ticketNo: conv.body.data.service.ticketNo }, job: { state: 'Not started' } });
+    expect(conv.body.data.case.history.at(-1)).toMatchObject({ from: 'Received', to: 'Converted' });
+    expect(conv.body.data.case.can.convert).toBe(false);
+    const ticket = (await api.get(`${V}/services/${conv.body.data.service.id}`).set(org.auth)).body.data;
+    expect(ticket.history.some((h) => h.note?.includes(`Converted from W&S #${a.caseNo}`))).toBe(true);
+    expect((await api.post(`${V}/warranty/cases/${a.id}/convert`).set(org.auth).send({})).status).toBe(409);
+    expect((await status(org, a.id, { status: 'Closed', note: 'x', materialAt: 'with_us' })).status).toBe(400); // terminal
+    expect((await api.patch(`${V}/warranty/cases/${a.id}`).set(org.auth).send({ item: 'x' })).status).toBe(400);
+
+    // Ready = back from the vendor + awaiting the customer; Cancelled is its own tile.
+    const b = await newCase(org, { partnerId: vendor.id });
+    await status(org, b.id, { status: 'With partner' });
+    await status(org, b.id, { status: 'Back from partner' });
+    const c = await newCase(org);
+    await status(org, c.id, { status: 'Awaiting customer' });
+    const d = await newCase(org);
+    await status(org, d.id, { status: 'Cancelled', note: 'Customer took it back', materialAt: 'with_customer' });
+    const list = await api.get(`${V}/warranty/cases?tab=ready`).set(org.auth);
+    expect(list.body.data.map((x) => x.id).sort()).toEqual([b.id, c.id].sort());
+    expect(list.body.meta.counts).toMatchObject({ Converted: 1, Cancelled: 1, Closed: 0, ready: 2, 'Back from partner': 1, 'Awaiting customer': 1, open: 2, closed: 2, all: 4 });
+    expect((await api.get(`${V}/warranty/cases?tab=Converted`).set(org.auth)).body.data.map((x) => x.id)).toEqual([a.id]);
+    // Sorting by case number.
+    const byNo = (await api.get(`${V}/warranty/cases?tab=all&sort=caseNo`).set(org.auth)).body.data.map((x) => x.caseNo);
+    expect(byNo).toEqual([...byNo].sort((x, y) => x - y));
+    expect((await api.get(`${V}/warranty/cases?sort=bogus`).set(org.auth)).status).toBe(422);
+  });
+
+  it('closes and cancels from any open status with a reason and where the material is', async () => {
+    const a = await newCase(org);
+    expect((await status(support, a.id, { status: 'Closed', materialAt: 'with_us' })).status).toBe(400); // no reason
+    expect((await status(support, a.id, { status: 'Closed', note: 'Not repairable' })).status).toBe(400); // where is it?
+    expect((await status(support, a.id, { status: 'Closed', note: 'Not repairable', materialAt: 'with_partner' })).status).toBe(400); // no vendor
+    const closed = await status(support, a.id, { status: 'Closed', note: 'Not repairable', materialAt: 'with_us' });
+    expect(closed.status).toBe(200);
+    expect(closed.body.data).toMatchObject({ status: 'Closed', closeNote: 'Not repairable', materialAt: 'with_us', finalNote: 'Closed: Not repairable · material with us' });
+
+    // Cancel while the product is with the vendor.
+    const b = await newCase(org, { partnerId: vendor.id });
+    await status(support, b.id, { status: 'With partner' });
+    expect((await status(support, b.id, { status: 'Cancelled', materialAt: 'with_partner' })).status).toBe(400); // no reason
+    const cancelled = await status(support, b.id, { status: 'Cancelled', note: 'Customer bought a new one', materialAt: 'with_partner' });
+    expect(cancelled.body.data).toMatchObject({ status: 'Cancelled', finalNote: 'Cancelled: Customer bought a new one · material with the W&S vendor' });
+
+    // Money still due: Close asks for confirmation instead of refusing.
+    const c = await newCase(org, { chargeType: 'paid', customerCharge: 750 });
+    await status(support, c.id, { status: 'Awaiting customer' });
+    const ask = await status(support, c.id, { status: 'Closed', note: 'Customer will pay later', materialAt: 'with_customer' });
+    expect(ask.status).toBe(409);
+    expect(ask.body.error.details.customerDue).toBe(75000);
+    const ok = await status(support, c.id, { status: 'Closed', note: 'Customer will pay later', materialAt: 'with_customer', confirmDue: true });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.history.at(-1).text).toContain('₹750 still due');
+    // A delivered product is with the customer unless said otherwise.
+    const e = await newCase(org);
+    await status(support, e.id, { status: 'Delivered' });
+    expect((await status(support, e.id, { status: 'Closed', note: 'Done' })).body.data.materialAt).toBe('with_customer');
+  });
+
+  it('records, edits and removes transport entries; vendor legs only for off-site cases', async () => {
+    const onsite = await newCase(org, { engineerId: tech.id });
+    expect((await api.post(`${V}/warranty/cases/${onsite.id}/transport`).set(support.auth).send({ leg: 'to_partner', date: ymdOffset(0) })).status).toBe(400);
+    const off = await newCase(org, { partnerId: vendor.id });
+    const added = await api.post(`${V}/warranty/cases/${off.id}/transport`).set(support.auth).send({ leg: 'to_partner', date: ymdOffset(-1), courier: 'DTDC', docket: 'D9' });
+    expect(added.status).toBe(201);
+    const t = added.body.data.transport[0];
+    expect(t).toMatchObject({ leg: 'to_partner', courier: 'DTDC', byName: expect.any(String) });
+    const edited = await api.patch(`${V}/warranty/cases/${off.id}/transport/${t.id}`).set(support.auth).send({ leg: 'to_partner', date: ymdOffset(0), mode: 'hand', person: 'Kumar' });
+    expect(edited.status).toBe(200);
+    expect(edited.body.data.transport[0]).toMatchObject({ id: t.id, mode: 'hand', person: 'Kumar', date: ymdOffset(0), editedByName: expect.any(String) });
+    expect(edited.body.data.transport[0].courier).toBeUndefined();
+    expect(edited.body.data.history.at(-1).text).toContain('Transport entry edited');
+    expect((await api.patch(`${V}/warranty/cases/${off.id}/transport/${t.id}`).set(tech.auth).send({ leg: 'to_partner', date: ymdOffset(0) })).status).toBe(403);
+    expect((await api.patch(`${V}/warranty/cases/${onsite.id}/transport/${t.id}`).set(support.auth).send({ leg: 'to_customer', date: ymdOffset(0) })).status).toBe(404);
+    const removed = await api.delete(`${V}/warranty/cases/${off.id}/transport/${t.id}`).set(support.auth);
+    expect(removed.body.data.transport).toHaveLength(0);
+  });
+
+  it('keeps voice notes and photos from the engineer; only editors remove them, and it is logged', async () => {
+    // A technician collects the product at the customer's site and opens the case from their ticket.
+    const ticket = await newTicket(org, { technicianId: tech.id });
+    const up = await photo(tech, 'warranty.photo');
+    const v1 = await voice(tech);
+    expect(v1.status).toBe(201);
+    const created = await api.post(`${V}/warranty/cases`).set(tech.auth).send({ customerId: ticket.customer.id, serviceId: ticket.id, item: 'Door phone', problem: 'No display', photoIds: [up.body.data.id], voiceIds: [v1.body.data.id] });
+    expect(created.status).toBe(201);
+    const id = created.body.data.id;
+    const seen = (await api.get(`${V}/warranty/cases/${id}`).set(tech.auth)).body.data;
+    expect(seen).toMatchObject({ createdBy: { id: tech.id }, can: { creator: true, media: true, removeMedia: false } });
+    expect(seen.voices).toHaveLength(1);
+    expect(seen.voices[0].mime).toBe('audio/webm');
+
+    const v2 = await voice(tech);
+    const more = await api.post(`${V}/warranty/cases/${id}/voice`).set(tech.auth).send({ fileIds: [v2.body.data.id] });
+    expect(more.status).toBe(201);
+    expect(more.body.data.voices).toHaveLength(2);
+    expect(more.body.data.history.at(-1).text).toBe('Added a voice note');
+    // Wrong purpose is refused.
+    expect((await api.post(`${V}/warranty/cases/${id}/voice`).set(tech.auth).send({ fileIds: [up.body.data.id] })).status).toBe(400);
+    // The list shows the first photo as the thumbnail.
+    const row = (await api.get(`${V}/warranty/cases`).set(support.auth)).body.data.find((x) => x.id === id);
+    expect(row).toMatchObject({ thumb: { id: up.body.data.id }, voiceCount: 2, createdBy: { name: expect.any(String) } });
+
+    expect((await api.delete(`${V}/warranty/cases/${id}/voice/${v1.body.data.id}`).set(tech.auth)).status).toBe(403);
+    const gone = await api.delete(`${V}/warranty/cases/${id}/voice/${v1.body.data.id}`).set(support.auth);
+    expect(gone.status).toBe(200);
+    expect(gone.body.data.voices.map((f) => f.id)).toEqual([v2.body.data.id]);
+    expect(gone.body.data.history.at(-1).text).toBe('Removed a voice note');
+    expect((await api.delete(`${V}/warranty/cases/${id}/voice/${v1.body.data.id}`).set(support.auth)).status).toBe(404);
+    const noPhoto = await api.delete(`${V}/warranty/cases/${id}/photos/${up.body.data.id}`).set(support.auth);
+    expect(noPhoto.body.data.photos).toHaveLength(0);
+    expect(noPhoto.body.data.history.at(-1).text).toBe('Removed a photo');
+  });
+
+  it('lets a technician open a case but keeps cases in their scope', async () => {
+    const mine = await newCase(tech, { item: 'Adaptor' });
+    expect(mine.createdBy).toBe(tech.id);
+    expect((await api.get(`${V}/warranty/cases?tab=all`).set(tech.auth)).body.data.map((x) => x.id)).toContain(mine.id);
+    expect((await api.get(`${V}/warranty/cases?tab=all`).set(otherTech.auth)).body.data.map((x) => x.id)).not.toContain(mine.id);
+    expect((await api.get(`${V}/warranty/cases/${mine.id}`).set(otherTech.auth)).status).toBe(404);
+    expect((await api.post(`${V}/warranty/cases/${mine.id}/notes`).set(tech.auth).send({ text: 'Collected with the box' })).status).toBe(201);
+    expect((await api.get(`${V}/warranty/cases/${mine.id}`).set(tech.auth)).body.data.createdBy.name).toBeTruthy();
+    // Give to the vendor straight away from the new case dialog.
+    const given = await newCase(tech, { partnerId: vendor.id, giveNow: true });
+    expect(given).toMatchObject({ status: 'With partner', handling: 'offsite', sentOn: ymdOffset(0), expectedBackOn: ymdOffset(5) });
+    expect((await api.post(`${V}/warranty/cases`).set(tech.auth).send({ customerId: cust.id, item: 'X', giveNow: true })).status).toBe(422);
+  });
+
+  it('finds cases by vendor name, and edits the type and the customer note', async () => {
+    const other = (await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Quasar Brand Care' })).body.data;
+    const c = await newCase(org, { partnerId: other.id, item: 'Monitor' });
+    const found = (await api.get(`${V}/warranty/cases?tab=all&q=quasar`).set(support.auth)).body.data.map((x) => x.id);
+    expect(found).toEqual([c.id]);
+    const up = await api.patch(`${V}/warranty/cases/${c.id}`).set(support.auth).send({ kind: 'Repair', customerNote: 'Brand will replace the board in 7 days' });
+    expect(up.body.data).toMatchObject({ kind: 'Repair', customerNote: 'Brand will replace the board in 7 days' });
+    expect(up.body.data.history.map((h) => h.text)).toContain('Note for the customer: Brand will replace the board in 7 days');
+    // The customer picker also matches the area / address.
+    expect((await api.get(`${V}/customers/pick?q=mylapore`).set(support.auth)).body.data.map((x) => x.id)).toContain(cust.id);
+  });
+
+  it('checks GSTINs and counts the opening balance in what we owe a vendor', async () => {
+    expect((await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Bad GST', gstin: '33AABCV1234F1ZA' })).status).toBe(422); // check digit
+    expect((await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Bad GST', gstin: '99AABCV1234F1ZV' })).status).toBe(422); // state code
+    expect((await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Bad pin', pincode: '12345' })).status).toBe(422);
+    const p = await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Southern Service', gstin: '33aabcv1234f1zv', pincode: '600002', city: 'Chennai', openingBalance: 1000, handles: 'Cameras' });
+    expect(p.status).toBe(201);
+    expect(p.body.data).toMatchObject({ gstin: '33AABCV1234F1ZV', state: 'Tamil Nadu', openingBalance: 100000 });
+    expect((await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'Copy', gstin: '33AABCV1234F1ZV' })).status).toBe(409);
+    const look = await api.get(`${V}/warranty/gstin/33AABCV1234F1ZV`).set(support.auth);
+    expect(look.body.data).toEqual({ gstin: '33AABCV1234F1ZV', state: 'Tamil Nadu', provider: false }); // no provider configured: no made-up name
+    expect((await api.get(`${V}/warranty/gstin/33AABCV1234F1ZA`).set(support.auth)).status).toBe(400);
+    expect((await api.get(`${V}/warranty/gstin/33AABCV1234F1ZV`).set(otherTech.auth)).status).toBe(200); // technicians add vendors too
+
+    const c = await newCase(org, { partnerId: p.body.data.id, partnerCharge: 400 });
+    await status(org, c.id, { status: 'With partner' });
+    await api.post(`${V}/warranty/partners/${p.body.data.id}/payments`).set(org.auth).send({ amount: 300, paidOn: ymdOffset(0) });
+    const detail = (await api.get(`${V}/warranty/partners/${p.body.data.id}`).set(support.auth)).body.data;
+    expect(detail.totals).toMatchObject({ opening: 100000, charges: 40000, paid: 30000, balance: 110000, holding: 1, items: 1 });
+    const row = (await api.get(`${V}/warranty/partners`).set(support.auth)).body.data.find((x) => x.id === p.body.data.id);
+    expect(row.balance).toBe(110000);
+    const edited = await api.patch(`${V}/warranty/partners/${p.body.data.id}`).set(org.auth).send({ openingBalance: 0, state: 'Kerala' });
+    expect(edited.body.data).toMatchObject({ openingBalance: 0, state: 'Kerala' });
   });
 });

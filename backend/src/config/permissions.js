@@ -47,7 +47,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * Read-only every `.view` permission, so they are not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 2;
+export const PERM_VERSION = 3;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -63,6 +63,10 @@ export const ROLE_ADDITIONS = {
     support_executive: [...SELF_SERVICE, 'calls.view', 'mail.use', 'whatsapp.view', 'whatsapp.send', 'warranty.view', 'warranty.create', 'warranty.edit', 'materials.use', 'inventory.view'],
     technician: [...SELF_SERVICE, 'field.use', 'materials.use', 'warranty.view', 'projects.view'],
     staff: [...SELF_SERVICE],
+  },
+  // Engineers in the field collect customers' products on site and open the warranty & service case themselves.
+  3: {
+    technician: ['warranty.create'],
   },
 };
 const additions = (key) => Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] || []);
