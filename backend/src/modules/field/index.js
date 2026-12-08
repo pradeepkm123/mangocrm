@@ -14,9 +14,10 @@ const anyOf = (...perms) => {
 };
 
 /**
- * Field visits: a person's field day (start, live GPS track, check-ins at customers / leads,
- * check-outs with outcomes, end), distance and travel allowance, manager visit plans, a scope-aware
- * team view and reports. Plan feature `field`.
+ * Field visits: a person's field day (start, live GPS track, km noted by hand, check-ins at
+ * customers / leads, check-outs with outcomes, end), distance and travel claim (allowance + petrol),
+ * manager visit plans (also from a lead), a dashboard, a scope-aware team view and reports.
+ * Plan feature `field`.
  */
 export default {
   key: 'field',

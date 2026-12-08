@@ -1,18 +1,18 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { CalendarCheck, Car, Flag, LogIn, LogOut, MapPin, Navigation, Pencil, Play, Radio } from 'lucide-react'
+import { CalendarCheck, Car, Flag, LogIn, LogOut, MapPin, Navigation, Pencil, Play, Plus, Radio } from 'lucide-react'
 import { get, qs } from '@/lib/api'
 import { ago, cn, fmtYmd, inr } from '@/lib/utils'
 import { useCan } from '@/store/auth'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Badge, Empty, ErrorState, Panel, Skeleton, SkeletonRows } from '@/components/ui/misc'
 import { FileList } from '@/components/media'
 import type { MapPoint } from '@/components/map'
 import { Stat, targetLink } from './parts'
-import { CheckInDialog, CheckOutDialog, EndDayDialog, ManualKmDialog, StartDayDialog } from './dialogs'
+import { AddKmDialog, CheckInDialog, CheckOutDialog, EndDayDialog, ManualKmDialog, StartDayDialog } from './dialogs'
 import { startTracking, stopTracking, useTracker } from './tracker'
-import { STATUS_LABEL, STATUS_TONE, fmtMin, fmtTime, type DayView, type FieldMeta, type Plan } from './types'
+import { STATUS_LABEL, STATUS_TONE, directionsUrl, fmtMin, fmtTime, targetTitle, type DayView, type FieldMeta, type Plan } from './types'
 
 const MapView = lazy(() => import('@/components/map'))
 
@@ -24,7 +24,7 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
   const live = !!v && v.mine && v.date === v.today
   const running = live && (v.status === 'active' || v.status === 'at_site')
   const tracker = useTracker()
-  const [dlg, setDlg] = useState<'start' | 'checkin' | 'checkout' | 'end' | 'km' | null>(null)
+  const [dlg, setDlg] = useState<'start' | 'checkin' | 'checkout' | 'end' | 'km' | 'addkm' | null>(null)
   const [plan, setPlan] = useState<Plan | null>(null)
 
   // Keep the route recording while the person's own day is running.
@@ -47,8 +47,12 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!v) return <SkeletonRows rows={5} />
   const d = v.day
-  const plans = v.plans.filter((p) => p.status !== 'cancelled')
+  // Earlier plans still not done first, then the day's own plans.
+  const plans = [...v.overdue, ...v.plans.filter((p) => p.status !== 'cancelled')]
   const canCheckIn = live && v.status === 'active' && can('field.use')
+  const canAddKm = running && can('field.use') && d?.manualKm == null
+  const handKm = d ? (d.manualKm ?? d.addedKm) : null
+  const isToday = v.date === v.today
 
   return (
     <div className="space-y-4">
@@ -96,27 +100,62 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
       </Panel>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-        <Stat label="Visits" value={v.summary.visits} color="#b07d0e" hint={v.summary.created ? `${v.summary.created} new` : undefined} />
-        <Stat label="GPS km" value={d ? d.trackKm.toFixed(1) : '—'} color="#2fa38a" hint={d ? `${d.points} points${d.dropped ? ` · ${d.dropped} dropped` : ''}` : undefined} />
-        <Stat label="Km counted" value={d ? d.km.toFixed(1) : '—'} color={d?.kmFlag ? 'var(--bad)' : '#4a6fd1'} hint={d?.manualKm != null ? `by hand${d.kmFlag ? ' · differs from GPS' : ''}` : 'from GPS'} />
-        <Stat label="Travel allowance" value={inr(d?.allowance)} color="#8a63d2" hint={d ? (d.rate ? `${d.km.toFixed(1)} km × ${inr(d.rate, { decimals: true })}` : 'No rate set') : undefined} />
+        <Stat label="Visits" value={v.summary.visits} color="#b07d0e" />
+        <Stat label="KM (GPS)" value={d ? d.trackKm.toFixed(1) : '—'} color="#2fa38a" hint={d ? `${d.points} points${d.dropped ? ` · ${d.dropped} dropped` : ''}` : undefined} />
+        <Stat
+          label="KM noted by hand"
+          value={handKm != null ? handKm.toFixed(1) : '—'}
+          color={d?.kmFlag ? 'var(--bad)' : '#4a6fd1'}
+          hint={d ? <>{d.manualKm != null ? 'replaces GPS · ' : ''}{d.km.toFixed(1)} km counted{d.kmFlag && <span className="font-bold text-bad"> · differs from GPS</span>}</> : undefined}
+        >
+          {canAddKm && <Button size="sm" variant="soft" className="mt-2" onClick={() => setDlg('addkm')}><Plus className="h-3.5 w-3.5" /> Add km</Button>}
+        </Stat>
+        <Stat label="Travel claim" value={inr(d?.claim)} color="#8a63d2" hint={d ? (d.rate || d.petrolRate ? `petrol ${inr(d.petrol)}` : 'No rate set') : undefined} />
         <Stat label="Time on site" value={fmtMin(v.summary.onSiteMinutes)} color="#2f6fe4" />
-        <Stat label="Meter" value={d?.startOdometer != null ? (d.endOdometer != null ? `${(d.endOdometer - d.startOdometer).toFixed(1)} km` : 'Started') : '—'} color="#e07b2e" hint={d?.startOdometer != null ? `${d.startOdometer}${d.endOdometer != null ? ` → ${d.endOdometer}` : ''}` : 'Not noted'} />
+        <Stat label="New customers" value={v.summary.created} color="#e07b2e" />
       </div>
       {d?.manualReason && <p className="rounded-xl bg-s2 px-3 py-2 text-xs text-dim"><b>Kilometres noted by hand:</b> {d.manualReason}</p>}
+      {d && d.kmEntries.length > 0 && (
+        <p className="rounded-xl bg-s2 px-3 py-2 text-xs text-dim">
+          <b>Km added during the day:</b> {d.kmEntries.map((e) => `${e.km} km at ${fmtTime(e.at)}${e.note ? ` (${e.note})` : ''}`).join(' · ')}
+        </p>
+      )}
+      {d?.startOdometer != null && (
+        <p className="rounded-xl bg-s2 px-3 py-2 text-xs text-dim">
+          <b>Meter:</b> {d.startOdometer}{d.endOdometer != null ? ` → ${d.endOdometer} · ${(d.endOdometer - d.startOdometer).toFixed(1)} km` : ' at the start'}
+        </p>
+      )}
 
       {plans.length > 0 && (
-        <Panel title={<span className="flex items-center gap-2"><CalendarCheck className="h-4 w-4 text-accent" /> Planned visits</span>}>
+        <Panel
+          title={<span className="flex items-center gap-2"><CalendarCheck className="h-4 w-4 text-accent" /> Planned visits</span>}
+          actions={v.overdue.length > 0 ? <Badge tone="warn">{v.overdue.length} overdue</Badge> : undefined}
+        >
           <ul className="space-y-2">
-            {plans.map((p) => (
-              <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
-                <div className="min-w-0 flex-1">
-                  <Link to={targetLink(p.target)} className="block truncate text-[13.5px] font-bold hover:text-accent">{p.target.label}</Link>
-                  <span className="block truncate text-xs text-dim">{[p.target.phone, p.target.address, p.note, p.createdBy && `by ${p.createdBy.name}`].filter(Boolean).join(' · ')}</span>
-                </div>
-                {p.status === 'visited' ? <Badge tone="ok">Visited</Badge> : canCheckIn ? <Button size="sm" onClick={() => { setPlan(p); setDlg('checkin') }}><LogIn className="h-4 w-4" /> Check in</Button> : <Badge tone="info">Planned</Badge>}
-              </li>
-            ))}
+            {plans.map((p) => {
+              const go = p.status === 'planned' ? directionsUrl(p.target) : null
+              const title = targetTitle(p.target)
+              return (
+                <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
+                  <div className="min-w-0 flex-1 basis-56">
+                    {p.overdue && <Badge tone="warn" className="mb-1">Overdue · {fmtYmd(p.date)}</Badge>}
+                    <Link to={targetLink(p.target)} className="block truncate text-[13.5px] font-bold hover:text-accent">{title}</Link>
+                    {(p.target.phone || p.target.address) && <span className="block truncate text-xs text-dim">{[p.target.phone, p.target.address].filter(Boolean).join(' · ')}</span>}
+                    {(p.note || p.createdBy) && (
+                      <span className="block text-xs text-dim">
+                        {p.note}{p.note && p.createdBy ? ' · ' : ''}{p.createdBy && <span className="text-faint">by {p.createdBy.name}</span>}
+                      </span>
+                    )}
+                  </div>
+                  {go && (
+                    <a href={go} target="_blank" rel="noreferrer" className={buttonClass({ variant: 'secondary', size: 'sm' })} aria-label={`Go: directions to ${title}`}>
+                      <Navigation className="h-4 w-4" /> Go
+                    </a>
+                  )}
+                  {p.status === 'visited' ? <Badge tone="ok">Visited</Badge> : canCheckIn ? <Button size="sm" onClick={() => { setPlan(p); setDlg('checkin') }}><LogIn className="h-4 w-4" /> Check in</Button> : !p.overdue ? <Badge tone="info">Planned</Badge> : null}
+                </li>
+              )
+            })}
           </ul>
         </Panel>
       )}
@@ -132,9 +171,9 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
         </Panel>
       )}
 
-      <Panel title="Visits">
+      <Panel title={`${v.mine ? 'Your' : 'Their'} visits · ${fmtYmd(v.date)}`}>
         {v.visits.length === 0 ? (
-          <Empty title="No visits yet" icon={<Car className="h-6 w-6" />}>{live && v.status === 'active' ? 'Check in when you reach a customer or lead.' : undefined}</Empty>
+          <Empty title={isToday ? 'No visits yet today.' : 'No visits on this day.'} icon={<Car className="h-6 w-6" />}>{live && v.status === 'active' ? 'Check in when you reach a customer or lead.' : undefined}</Empty>
         ) : (
           <ol className="space-y-3">
             {v.visits.map((x, i) => (
@@ -173,6 +212,7 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
       {v.open && <CheckOutDialog open={dlg === 'checkout'} onOpenChange={(o) => setDlg(o ? 'checkout' : null)} meta={meta} visit={v.open} />}
       {d && <EndDayDialog open={dlg === 'end'} onOpenChange={(o) => setDlg(o ? 'end' : null)} meta={meta} view={v} />}
       {d && <ManualKmDialog open={dlg === 'km'} onOpenChange={(o) => setDlg(o ? 'km' : null)} view={v} />}
+      {d && <AddKmDialog open={dlg === 'addkm'} onOpenChange={(o) => setDlg(o ? 'addkm' : null)} view={v} />}
     </div>
   )
 }
