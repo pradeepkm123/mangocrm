@@ -1,5 +1,6 @@
 import { User, Role, Lead, Service, Customer, BillingDoc, Payment, AuditLog, Tenant, FileObject, nextSeq } from '../../models/index.js';
 import { branchMatch } from '../../models/plugins.js';
+import { effectivePermissions, OVERRIDE_FIELDS } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { can, hasFeature, scopeFilter, assertId } from '../../middleware/auth.js';
@@ -32,8 +33,8 @@ const load = (ctx, id) => findScoped(Project, ctx, id, PROJECT_SCOPE);
 async function teamUsers(ctx, ids, { strict = true } = {}) {
   const unique = [...new Set(ids.filter(Boolean).map(sid))];
   if (!unique.length) return [];
-  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: unique.map(assertId) }, status: 'active' }).select('name roleId').populate({ path: 'roleId', select: 'permissions' });
-  const ok = users.filter((u) => u.roleId?.permissions?.includes('projects.view'));
+  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: unique.map(assertId) }, status: 'active' }).select(`name ${OVERRIDE_FIELDS}`).populate({ path: 'roleId', select: 'key permissions' });
+  const ok = users.filter((u) => effectivePermissions(u.roleId, u).has('projects.view'));
   if (strict) {
     if (users.length !== unique.length) throw ApiError.badRequest('One or more people are not active members of your organization');
     const blocked = users.filter((u) => !ok.includes(u));

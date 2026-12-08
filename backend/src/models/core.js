@@ -54,6 +54,8 @@ const roleSchema = new Schema({
   system: { type: Boolean, default: false },
   scope: { type: String, enum: ['all', 'team', 'own'], default: 'own' },
   permissions: [{ type: String }],
+  // Custom roles: the system role they work like (data scope and starting checklist), e.g. sales_executive.
+  worksLike: { type: String, default: null },
 }, { timestamps: true });
 applyCommon(roleSchema, { soft: false });
 roleSchema.index({ tenantId: 1, key: 1 }, { unique: true });
@@ -80,8 +82,17 @@ const userSchema = new Schema({
   failedLogins: { type: Number, default: 0 },
   lockedUntil: Date,
   prefs: { theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' }, language: { type: String, default: 'en' }, lastDigest: String },
+  // Per-person feature overrides on top of the role (Roles & features). Effective permissions =
+  // role permissions + permGrants - permRevokes (see services/access.service.js).
+  permGrants: { type: [String], default: [] },
+  permRevokes: { type: [String], default: [] },
+  // Personal calendar feed + Siri hook link. The link token is HMAC(ENCRYPTION_KEY, id + nonce); only
+  // the nonce and the token's SHA-256 are stored, so the database alone cannot rebuild a working link.
+  feedNonce: { type: String, select: false },
+  feedTokenHash: { type: String, select: false },
 }, { timestamps: true });
 applyCommon(userSchema);
+userSchema.index({ feedTokenHash: 1 }, { unique: true, partialFilterExpression: { feedTokenHash: { $type: 'string' } } });
 userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { deletedAt: null } });
 userSchema.index({ tenantId: 1, status: 1 });
 userSchema.virtual('photoUrl').get(function photoUrl() { return this.photoFileId ? signedUrl(this.photoFileId) : null; });

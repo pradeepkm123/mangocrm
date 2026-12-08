@@ -232,7 +232,7 @@ export async function profile(ctx) {
     tenant: { id: String(tenant._id), name: tenant.name, slug: tenant.slug, plan: tenant.plan, planInfo: PLANS[tenant.plan], settings: tenant.settings },
     // Plan period for the banner and Plan page (kind, until, daysLeft, expired, seats).
     subscription: ctx.platformRole === 'superadmin' ? null : { kind: ent.kind, was: ent.was, plan: ent.plan, until: ent.until, daysLeft: ent.daysLeft, expired: ent.expired, seats: ent.seats, all: ent.all },
-    role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: ctx.scope },
+    role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: ctx.scope, worksLike: ctx.roleWorksLike || null },
     permissions: [...ctx.permissions],
     features: [...(ctx.features || [])],
     platformRole: ctx.platformRole,

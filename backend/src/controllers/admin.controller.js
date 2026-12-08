@@ -1,4 +1,5 @@
 import * as team from '../services/team.service.js';
+import * as rolesSvc from '../services/roles.service.js';
 import * as admin from '../services/admin.service.js';
 import * as dashboard from '../services/dashboard.service.js';
 import * as searchSvc from '../services/search.service.js';
@@ -20,10 +21,13 @@ export const users = {
 };
 
 export const roles = {
-  list: async (req, res) => ok(res, await team.listRoles(req.ctx)),
-  create: async (req, res) => ok(res, await team.createRole(req.ctx, req.body), undefined, 201),
-  update: async (req, res) => ok(res, await team.updateRole(req.ctx, req.params.id, req.body)),
-  remove: async (req, res) => { await team.removeRole(req.ctx, req.params.id); res.status(204).end(); },
+  list: async (req, res) => ok(res, await rolesSvc.listRoles(req.ctx)),
+  create: async (req, res) => ok(res, await rolesSvc.createRole(req.ctx, req.body), undefined, 201),
+  update: async (req, res) => ok(res, await rolesSvc.updateRole(req.ctx, req.params.id, req.body)),
+  remove: async (req, res) => { await rolesSvc.removeRole(req.ctx, req.params.id); res.status(204).end(); },
+  saveAll: async (req, res) => ok(res, await rolesSvc.saveRoles(req.ctx, req.body)),
+  memberFeatures: async (req, res) => ok(res, await rolesSvc.memberFeatures(req.ctx, req.params.id)),
+  setMemberFeatures: async (req, res) => ok(res, await rolesSvc.setMemberFeatures(req.ctx, req.params.id, req.body)),
 };
 
 export const misc = {

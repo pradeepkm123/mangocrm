@@ -154,12 +154,15 @@ r.get('/users', P('team.view'), users.list);
 r.post('/users', P('team.create'), validate({ body: V.user.create }), users.create);
 r.patch('/users/:id', P('team.edit'), validate({ body: V.user.update }), users.update);
 r.post('/users/:id/reset-password', P('team.edit'), users.resetPassword);
+r.get('/users/:id/features', P('team.view', 'roles.manage'), roles.memberFeatures);
+r.put('/users/:id/features', P('team.view', 'roles.manage'), validate({ body: V.role.memberFeatures }), roles.setMemberFeatures);
 r.post('/users/:id/resend-invite', P('team.create'), users.resendInvite);
 r.delete('/users/:id', P('team.delete'), users.remove);
 
 r.get('/roles', P('team.view'), roles.list);
-r.post('/roles', P('roles.manage'), validate({ body: V.role.upsert }), roles.create);
-r.put('/roles/:id', P('roles.manage'), validate({ body: V.role.upsert }), roles.update);
+r.put('/roles', P('roles.manage'), validate({ body: V.role.bulk }), roles.saveAll);
+r.post('/roles', P('roles.manage'), validate({ body: V.role.create }), roles.create);
+r.put('/roles/:id', P('roles.manage'), validate({ body: V.role.update }), roles.update);
 r.delete('/roles/:id', P('roles.manage'), roles.remove);
 
 r.get('/settings/organization', misc.org);

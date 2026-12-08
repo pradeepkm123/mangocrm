@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { User, Role, Tenant, Lead, Service, Task, Session } from '../models/index.js';
-import { PLANS, ALL_PERMISSIONS, MODULES } from '../config/permissions.js';
+import { PLANS } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { findScoped, assertTenantUser } from './helpers.js';
@@ -66,6 +66,8 @@ export async function updateUser(ctx, id, data) {
   }
   await assertBranch(ctx, data.branchId);
   if (await isLastAdmin(ctx, user) && (data.status === 'disabled' || data.roleId)) throw ApiError.badRequest('The organization needs at least one active Tenant Admin');
+  // A new role starts from that role's features: one-person overrides made for the old role are dropped.
+  if (data.roleId && String(data.roleId) !== String(user.roleId)) Object.assign(user, { permGrants: [], permRevokes: [] });
   Object.assign(user, data);
   await user.save();
   if (data.status === 'disabled') await Session.updateMany({ tenantId: ctx.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
@@ -116,37 +118,6 @@ export async function updateMe(ctx, data) {
   Object.assign(user, data);
   await user.save();
   return user;
-}
-
-// ---------------- Roles ----------------
-export async function listRoles(ctx) {
-  const roles = await Role.find({ tenantId: ctx.tenantId }).sort({ system: -1, name: 1 });
-  const counts = await User.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null } }, { $group: { _id: '$roleId', n: { $sum: 1 } } }]);
-  const m = new Map(counts.map((c) => [String(c._id), c.n]));
-  return { roles: roles.map((r) => ({ ...r.toJSON(), users: m.get(String(r._id)) || 0 })), catalogue: MODULES };
-}
-
-export async function createRole(ctx, data) {
-  const role = await Role.create({ ...data, tenantId: ctx.tenantId, key: `custom_${crypto.randomBytes(4).toString('hex')}`, system: false });
-  await audit(ctx, 'role.create', { entity: 'Role', entityId: role._id, summary: `Created role ${role.name}` });
-  return role;
-}
-
-export async function updateRole(ctx, id, data) {
-  const role = await findScoped(Role, ctx, id);
-  if (role.key === 'tenant_admin') throw ApiError.badRequest('The Tenant Admin role always has every permission');
-  role.name = data.name; role.scope = data.scope; role.permissions = data.permissions.filter((p) => ALL_PERMISSIONS.includes(p));
-  await role.save();
-  await audit(ctx, 'role.update', { entity: 'Role', entityId: role._id, summary: `Updated role ${role.name}`, changes: { permissions: role.permissions.length } });
-  return role;
-}
-
-export async function removeRole(ctx, id) {
-  const role = await findScoped(Role, ctx, id);
-  if (role.system) throw ApiError.badRequest('System roles cannot be deleted');
-  if (await User.exists({ tenantId: ctx.tenantId, roleId: role._id })) throw ApiError.conflict('Move users to another role first');
-  await Role.deleteOne({ tenantId: ctx.tenantId, _id: role._id });
-  await audit(ctx, 'role.delete', { entity: 'Role', entityId: role._id, summary: `Deleted role ${role.name}` });
 }
 
 /** Staff performance report used by Team and Reports. */
