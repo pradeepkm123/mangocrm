@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Note } from './model.js';
 import { parseReminder } from './reminder-parser.js';
+import { seed } from './seed.js';
 import { can, assertId } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { assertTenantUser, localDate } from '../../services/helpers.js';
@@ -10,21 +11,25 @@ import { ApiError, ok } from '../../utils/errors.js';
 import { fields } from '../../validators/index.js';
 
 /**
- * Personal notes (per day, pinned, searchable, checklists) shown on the To-do page, plus the
- * reminder parser behind "Speak a reminder".
+ * Personal notes (per day, pinned, searchable, checklists, optional reminder time) shown on the
+ * To-do page, plus the reminder parser behind "Speak a reminder".
  * - Everyone has their own notes.
- * - Users who can assign to-dos (tasks.assign) can write notes for people they manage and read
- *   those people's notes, limited by role scope (team leaders: their team; managers: everyone).
+ * - Users who can assign to-dos (tasks.assign: "send voice messages, notes & to-dos to other staff")
+ *   can write notes for people they manage and read those people's notes, limited by role scope
+ *   (team leaders: their team; managers: everyone). The author of a note can hand it to someone
+ *   else under the same rule.
  */
 const { str, ymd, optId } = fields;
+const hhmm = z.string().regex(/^\d{2}:\d{2}$/, 'Use HH:MM');
 const noteBody = z.object({
   title: str(200).optional().default(''),
   body: z.string().max(20000).optional().default(''),
   day: ymd.optional(),
+  time: hhmm.nullish(),
   pinned: z.boolean().optional(),
   userId: optId.optional(),
 });
-const noteUpdate = z.object({ title: str(200).optional(), body: z.string().max(20000).optional(), day: ymd.optional(), pinned: z.boolean().optional() });
+const noteUpdate = z.object({ title: str(200).optional(), body: z.string().max(20000).optional(), day: ymd.optional(), time: hhmm.nullish(), pinned: z.boolean().optional(), userId: fields.id.optional() });
 const listQuery = z.object({ day: ymd.optional(), q: str(100).optional(), user: z.string().max(30).optional() });
 
 /** May ctx manage (read / write notes for) this user? */
@@ -64,23 +69,40 @@ async function list(ctx, { day, q, user = 'me' }) {
   return { items, today: localDate() };
 }
 
+const tellOwner = (ctx, userId, n) => notify(ctx.tenantId, userId, { type: 'note.new', title: `New note from ${ctx.userName}`, body: n.title || n.body.slice(0, 80), link: `/todo?date=${n.day}` });
+
 async function create(ctx, input) {
   const userId = input.userId || ctx.userId;
   if (!canManage(ctx, userId)) throw ApiError.forbidden('You can only write notes for yourself or people you manage');
   if (String(userId) !== String(ctx.userId)) await assertTenantUser(ctx, userId, 'Person');
   if (!input.title?.trim() && !input.body?.trim()) throw ApiError.badRequest('Write something first');
-  const n = await Note.create({ tenantId: ctx.tenantId, userId, createdBy: ctx.userId, day: input.day || localDate(), title: input.title || '', body: input.body || '', pinned: Boolean(input.pinned) });
-  if (String(userId) !== String(ctx.userId)) await notify(ctx.tenantId, userId, { type: 'note.new', title: `New note from ${ctx.userName}`, body: n.title || n.body.slice(0, 80), link: `/todo?date=${n.day}` });
+  const n = await Note.create({ tenantId: ctx.tenantId, userId, createdBy: ctx.userId, day: input.day || localDate(), time: input.time || null, title: input.title || '', body: input.body || '', pinned: Boolean(input.pinned) });
+  if (String(userId) !== String(ctx.userId)) await tellOwner(ctx, userId, n);
   emitToUser(userId, 'changed', { entity: 'notes' });
   return findNote(ctx, n._id);
 }
 
 async function update(ctx, id, data) {
   const n = await findNote(ctx, id);
-  Object.assign(n, data);
+  const owner = String(n.userId?._id || n.userId);
+  const author = String(n.createdBy?._id || n.createdBy);
+  const { userId, ...rest } = data;
+  let moved = null;
+  if (userId && String(userId) !== owner) {
+    // Handing a note to someone else: only its author, and only to people they may write notes for.
+    if (author !== String(ctx.userId)) throw ApiError.forbidden('Only the person who wrote this note can give it to someone else');
+    if (!canManage(ctx, userId)) throw ApiError.forbidden('You can only give notes to yourself or people you manage');
+    await assertTenantUser(ctx, userId, 'Person');
+    moved = assertId(userId);
+  }
+  Object.assign(n, rest);
+  if ('day' in rest || 'time' in rest) n.remindedAt = null;
+  if (moved) n.userId = moved;
   await n.save();
-  emitToUser(n.userId?._id || n.userId, 'changed', { entity: 'notes' });
-  return n;
+  if (moved && String(moved) !== String(ctx.userId)) await tellOwner(ctx, moved, n);
+  emitToUser(owner, 'changed', { entity: 'notes' });
+  if (moved) emitToUser(moved, 'changed', { entity: 'notes' });
+  return findNote(ctx, n._id);
 }
 
 async function remove(ctx, id) {
@@ -88,6 +110,18 @@ async function remove(ctx, id) {
   n.deletedAt = new Date(); n.deletedBy = ctx.userId;
   await n.save();
   emitToUser(n.userId?._id || n.userId, 'changed', { entity: 'notes' });
+}
+
+/** Notes with a reminder time: notify the owner once the day and time are reached (IST). */
+export async function remindNotes({ tenantId, now = new Date() }) {
+  const today = localDate('Asia/Kolkata', now);
+  const at = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+  const due = await Note.find({ tenantId, remindedAt: null, time: { $ne: null }, $or: [{ day: { $lt: today } }, { day: today, time: { $lte: at } }] }).limit(500);
+  for (const n of due) {
+    await notify(tenantId, n.userId, { type: 'note.reminder', title: n.title || 'Note reminder', body: (n.body || '').split('\n')[0].slice(0, 120), link: `/todo?date=${n.day}` });
+    await Note.updateOne({ tenantId, _id: n._id }, { $set: { remindedAt: now } });
+  }
+  return due.length;
 }
 
 export default {
@@ -104,13 +138,6 @@ export default {
       return ok(res, parsed);
     });
   },
-  async seed({ users, ctxFor }) {
-    const ctx = await ctxFor(users.admin);
-    const today = localDate();
-    await Note.create([
-      { tenantId: ctx.tenantId, userId: users.admin._id, createdBy: users.admin._id, day: today, pinned: true, title: 'Monthly targets', body: '☐ Close 4 AMC renewals\n☑ Review technician workload\n☐ Follow up on pending invoices' },
-      { tenantId: ctx.tenantId, userId: users.admin._id, createdBy: users.admin._id, day: today, title: 'Vendor call', body: 'Ask about the new 4MP dome camera price and stock.' },
-      { tenantId: ctx.tenantId, userId: users.sales._id, createdBy: users.admin._id, day: today, title: 'Priority this week', body: 'Visit Green Leaf Hospital before Friday and share the revised quotation.' },
-    ]);
-  },
+  jobs: [{ name: 'note-reminders', everyMs: 60_000, run: remindNotes }],
+  seed,
 };

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { applyCommon, toJsonPlugin, branchPlugin } from './plugins.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES } from '../config/permissions.js';
+import { signedUrl } from '../utils/fileUrl.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -309,8 +310,12 @@ const taskSchema = new Schema({
   recurrence: { type: String, enum: ['none', 'daily', 'weekly', 'monthly'], default: 'none' },
   related: { kind: { type: String, enum: [null, 'lead', 'customer', 'service'] }, id: ObjectId, label: String },
   remindedAt: Date,
+  // Voice message (Record & schedule): the recording plays in the to-do list; the reminder at date + time delivers it.
+  voiceFileId: { type: ObjectId, ref: 'FileObject', default: null },
+  voiceSeconds: { type: Number, min: 0, max: 600 },
 }, { timestamps: true });
 applyCommon(taskSchema);
+taskSchema.virtual('voiceUrl').get(function voiceUrl() { return this.voiceFileId ? signedUrl(this.voiceFileId) : null; });
 taskSchema.index({ tenantId: 1, assigneeId: 1, date: 1 });
 taskSchema.index({ tenantId: 1, done: 1, date: 1 });
 export const Task = model('Task', taskSchema);

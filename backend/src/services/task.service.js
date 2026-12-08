@@ -7,6 +7,7 @@ import { audit } from './audit.service.js';
 import { notify } from './notification.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
+import { assertFiles, linkFiles } from './files.service.js';
 
 const SCOPE = ['assigneeId', 'createdBy'];
 const REL = { lead: Lead, customer: Customer, service: Service };
@@ -28,7 +29,7 @@ export async function day(ctx, { date, userId }) {
   if (userId && can(ctx, 'tasks.assign')) who = { assigneeId: assertId(userId) };
   const dateFilter = d === today ? { $or: [{ date: d }, { date: { $lt: d }, done: false }] } : { date: d };
   const [items, leads] = await Promise.all([
-    Task.find({ tenantId: ctx.tenantId, ...who, ...dateFilter }).sort({ done: 1, time: 1, createdAt: 1 }).populate({ path: 'assigneeId', select: 'name' }),
+    Task.find({ tenantId: ctx.tenantId, ...who, ...dateFilter }).sort({ done: 1, time: 1, createdAt: 1 }).populate([{ path: 'assigneeId', select: 'name' }, { path: 'createdBy', select: 'name' }]),
     can(ctx, 'leads.view')
       ? Lead.find({ tenantId: ctx.tenantId, ...scopeFilter(ctx, ['assigneeId', 'ownerId']), stage: { $in: OPEN_LEAD_STAGES }, followUp: d === today ? { $lte: d } : d })
         .sort({ followUp: 1 }).limit(100).select('leadNo firstName lastName phone stage followUp priority company')
@@ -44,14 +45,35 @@ export async function days(ctx, { from, to }) {
   return Object.fromEntries(rows.map((r) => [r._id, { n: r.n, open: r.open }]));
 }
 
+/** A voice message must be a recording the caller uploaded for a to-do (purpose task.voice). */
+async function voiceFile(ctx, id) {
+  if (!id) return null;
+  const [f] = await assertFiles(ctx, [id], { purpose: 'task.voice' });
+  if (!f.mime.startsWith('audio/')) throw ApiError.badRequest('A voice message must be an audio recording');
+  return f._id;
+}
+
+/** Is date + time still ahead (IST)? A voice message for later is delivered by the reminder job, not at once. */
+const isLater = (date, time) => {
+  const now = new Date();
+  const today = localDate('Asia/Kolkata', now);
+  const hhmm = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+  return date > today || (date === today && !!time && time > hhmm);
+};
+
 export async function create(ctx, input) {
   const assigneeId = input.assigneeId || ctx.userId;
   if (String(assigneeId) !== String(ctx.userId)) {
     if (!can(ctx, 'tasks.assign')) throw ApiError.forbidden('You can only create tasks for yourself');
     await assertTenantUser(ctx, assigneeId, 'Assignee');
   }
-  const t = await Task.create({ ...input, related: await resolveRelated(ctx, input.related), assigneeId, createdBy: ctx.userId, tenantId: ctx.tenantId });
-  if (String(assigneeId) !== String(ctx.userId)) await notify(ctx.tenantId, assigneeId, { type: 'task.assigned', title: 'New task for you', body: t.title, link: `/todo?date=${t.date}` });
+  const voiceFileId = await voiceFile(ctx, input.voiceFileId);
+  const t = await Task.create({ ...input, voiceFileId, voiceSeconds: voiceFileId ? input.voiceSeconds : undefined, related: await resolveRelated(ctx, input.related), assigneeId, createdBy: ctx.userId, tenantId: ctx.tenantId });
+  if (voiceFileId) await linkFiles(ctx, [voiceFileId], { kind: 'task', id: t._id });
+  const forOther = String(assigneeId) !== String(ctx.userId);
+  if (forOther && !(voiceFileId && isLater(t.date, t.time))) {
+    await notify(ctx.tenantId, assigneeId, { type: voiceFileId ? 'task.voice' : 'task.assigned', title: voiceFileId ? `Voice message from ${ctx.userName}` : 'New task for you', body: t.title, link: `/todo?date=${t.date}` });
+  }
   emitToTenant(ctx.tenantId, 'changed', { entity: 'task' });
   return t;
 }
@@ -71,6 +93,9 @@ export async function update(ctx, id, data) {
     await assertTenantUser(ctx, data.assigneeId, 'Assignee');
   }
   if ('related' in data) data.related = await resolveRelated(ctx, data.related);
+  // The recording of a voice message is fixed once sent; it can only be removed.
+  if (data.voiceFileId) delete data.voiceFileId;
+  if (data.voiceFileId === null) data.voiceSeconds = undefined;
   if (data.date && data.date !== t.date) data.remindedAt = null;
   const completing = data.done === true && !t.done;
   if (data.done !== undefined) data.doneAt = data.done ? new Date() : null;

@@ -32,11 +32,13 @@ async function remindTenant(tenantId, now, today, hhmm) {
     done: false,
     remindedAt: null,
     $or: [{ date: { $lt: today } }, { date: today, time: { $lte: hhmm } }, { date: today, time: null }],
-  }).limit(500);
+  }).limit(500).populate({ path: 'createdBy', select: 'name' });
   for (const t of tasks) {
+    // A voice message (Record & schedule) is delivered now; it plays from the to-do list.
+    const voice = t.voiceFileId && String(t.createdBy?._id || t.createdBy) !== String(t.assigneeId) ? `Voice message from ${t.createdBy?.name || 'a colleague'}` : t.voiceFileId ? 'Your voice reminder' : null;
     await notify(tenantId, t.assigneeId, {
-      type: 'task.due',
-      title: t.date < today ? 'Overdue task' : 'Task due',
+      type: t.voiceFileId ? 'task.voice' : 'task.due',
+      title: voice || (t.date < today ? 'Overdue task' : 'Task due'),
       body: t.title,
       link: `/todo?date=${t.date}`,
     });
