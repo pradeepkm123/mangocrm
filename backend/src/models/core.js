@@ -27,6 +27,7 @@ const tenantSchema = new Schema({
     email: String,
     invoiceTerms: String,
     leadSources: [String],
+    interests: [String], // "Interested in" choices on leads (Settings → Settings lists)
     issueTypes: [String],
     leadAutoAssign: { type: String, enum: ['off', 'round_robin'], default: 'off' },
     rrCursor: { type: Number, default: 0 },
@@ -81,7 +82,12 @@ const userSchema = new Schema({
   lastLoginAt: Date,
   failedLogins: { type: Number, default: 0 },
   lockedUntil: Date,
-  prefs: { theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' }, language: { type: String, default: 'en' }, lastDigest: String },
+  prefs: {
+    theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' },
+    language: { type: String, default: 'en' },
+    notifySound: { type: Boolean, default: true }, // play a chime in the app when a notification arrives
+    lastDigest: String,
+  },
   // Per-person feature overrides on top of the role (Roles & features). Effective permissions =
   // role permissions + permGrants - permRevokes (see services/access.service.js).
   permGrants: { type: [String], default: [] },

@@ -6,6 +6,7 @@ import * as tpl from './template.service.js';
 import * as bulk from './bulk.service.js';
 import * as setup from './setup.service.js';
 import * as limits from './limits.service.js';
+import * as hookLog from './events.service.js';
 
 const q = (req) => req.valid?.query || {};
 const created = (res, data) => ok(res, data, undefined, 201);
@@ -28,6 +29,7 @@ export const updateSettings = async (req, res) => ok(res, await setup.updateSett
 export const clearCredentials = async (req, res) => ok(res, await setup.clearCredentials(req.ctx));
 export const rotateWebhook = async (req, res) => ok(res, await setup.rotateWebhook(req.ctx));
 export const testConnection = async (req, res) => ok(res, await setup.testConnection(req.ctx));
+export const hookEvents = async (req, res) => ok(res, await hookLog.listEvents(req.ctx));
 export const createNumber = async (req, res) => created(res, await setup.createNumber(req.ctx, req.body));
 export const updateNumber = async (req, res) => ok(res, await setup.updateNumber(req.ctx, req.params.id, req.body));
 export const removeNumber = async (req, res) => { await setup.removeNumber(req.ctx, req.params.id); gone(res); };

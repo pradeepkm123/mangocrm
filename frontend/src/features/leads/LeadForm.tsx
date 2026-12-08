@@ -152,7 +152,18 @@ export function LeadForm({ open, onOpenChange, lead }: { open: boolean; onOpenCh
           </Select>
         </Field>
         <Field label="Interested in" error={errors.interest?.message}>
-          <Input {...register('interest')} placeholder="Product or service" />
+          {/* Settings → Lead sources, interests & call reasons. With no list, staff type it. */}
+          {settings?.interests?.length ? (
+            <Select {...register('interest')}>
+              <option value="">—</option>
+              {lead?.interest && !settings.interests.includes(lead.interest) && <option>{lead.interest}</option>}
+              {settings.interests.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </Select>
+          ) : (
+            <Input {...register('interest')} placeholder="Product or service" />
+          )}
         </Field>
         <Field label="Expected value (₹)" error={errors.value?.message}>
           <Input {...register('value')} inputMode="decimal" aria-invalid={!!errors.value} />

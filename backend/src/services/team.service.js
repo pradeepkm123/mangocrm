@@ -5,7 +5,7 @@ import { PLANS } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { findScoped, assertTenantUser } from './helpers.js';
-import { hashPassword, createInvite } from './auth.service.js';
+import { hashPassword, createInvite, changeEmail } from './auth.service.js';
 import { audit } from './audit.service.js';
 import { entitlement, platformConfig } from './plan.service.js';
 
@@ -112,12 +112,25 @@ export async function removeUser(ctx, id) {
   await audit(ctx, 'user.delete', { entity: 'User', entityId: user._id, summary: `Removed ${user.name}` });
 }
 
-export async function updateMe(ctx, data) {
+/**
+ * The signed-in user's own details (name, phone, job title, preferences) and login email.
+ * An email change goes through changeEmail(): current password, unique address, re-verification.
+ */
+export async function updateMe(ctx, input) {
+  const { email, currentPassword, prefs, ...data } = input;
   const user = await User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId });
-  if (data.prefs) { user.prefs = { ...user.prefs?.toObject?.() ?? user.prefs, ...data.prefs }; delete data.prefs; }
+  if (prefs) user.prefs = { ...(user.prefs?.toObject?.() ?? user.prefs), ...prefs };
+  const emailChange = email ? await changeEmail(ctx, user, { email, currentPassword }) : null;
   Object.assign(user, data);
-  await user.save();
-  return user;
+  try {
+    await user.save();
+  } catch (e) {
+    if (e?.code === 11000) throw ApiError.conflict('An account with this email already exists', { fieldErrors: { email: 'An account with this email already exists' } });
+    throw e;
+  }
+  const out = user.toJSON();
+  if (emailChange) out.emailChange = await emailChange.send();
+  return out;
 }
 
 /** Staff performance report used by Team and Reports. */

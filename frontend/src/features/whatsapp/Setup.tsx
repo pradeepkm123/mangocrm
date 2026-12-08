@@ -9,16 +9,17 @@ import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/component
 import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
 import { errMsg, usePeople } from '../shared'
+import { useBranches } from '../settings/Branches'
 import { shortDay, useLabels, useLimits, useQuickReplies, type AutoReplies, type Label, type QuickReply, type Visibility, type WaNumberFull, type WaSettings } from './api'
 
-type TestResult = {
+export type TestResult = {
   ok: boolean
   appSecret: boolean
   numbers: { id: string; label: string; ok: boolean; error?: string; displayNumber?: string; verifiedName?: string; qualityRating?: string }[]
   accounts: { wabaId: string; ok: boolean; error?: string; subscribedApps?: number }[]
 }
 
-const copy = async (text: string) => {
+export const copy = async (text: string) => {
   try {
     await navigator.clipboard.writeText(text)
     toast.success('Copied')
@@ -27,7 +28,10 @@ const copy = async (text: string) => {
   }
 }
 
-const VIS: { value: Visibility; label: string; hint: string }[] = [
+/** Callback URL for Meta: the server's public address when it knows it, else this browser's API origin. */
+export const webhookUrl = (s: Pick<WaSettings, 'webhookUrl' | 'webhookPath'>) => s.webhookUrl || (import.meta.env.VITE_API_URL || window.location.origin) + s.webhookPath
+
+export const VIS: { value: Visibility; label: string; hint: string }[] = [
   { value: 'mine_new', label: 'Own chats + unassigned', hint: 'People see chats assigned to them (and their team, by role scope) plus new, unassigned chats.' },
   { value: 'mine', label: 'Own chats only', hint: 'People see only chats assigned to them or their team. Managers assign new chats.' },
   { value: 'all', label: 'Every chat', hint: 'Everyone who can use a number sees all of its chats.' },
@@ -128,18 +132,17 @@ function Connection({ s }: { s: WaSettings }) {
   const runTest = useMutation({ mutationFn: () => post<TestResult>('/whatsapp/settings/test'), onSuccess: (r) => { setTest(r); refresh() }, onError: errMsg })
   const rotate = useMutation({ mutationFn: () => post('/whatsapp/settings/rotate-webhook'), onSuccess: () => { toast.success('New webhook URL generated — update it in the Meta app'); refresh() }, onError: errMsg })
   const clear = useMutation({ mutationFn: () => del('/whatsapp/settings/credentials'), onSuccess: () => { toast.success('Credentials removed'); setTest(null); refresh() }, onError: errMsg })
-  const base = import.meta.env.VITE_API_URL || window.location.origin
-  const url = base + s.webhookPath
+  const url = webhookUrl(s)
 
   return (
     <div className="space-y-4">
       <Panel title="Meta credentials" actions={<Badge tone={s.hasAccessToken ? 'ok' : 'warn'}>{s.hasAccessToken ? 'Token saved' : 'Not connected'}</Badge>}>
         <div className="space-y-3">
           <Field label="Permanent access token" hint={s.hasAccessToken ? 'A token is saved (encrypted). Leave empty to keep it.' : 'From Meta Business settings → System users → Generate token (whatsapp_business_messaging, whatsapp_business_management).'}>
-            <Input type="password" autoComplete="off" value={f.accessToken} onChange={(e) => setF({ ...f, accessToken: e.target.value })} placeholder={s.hasAccessToken ? '•••••••• saved' : 'EAAG…'} />
+            <Input type="password" autoComplete="off" value={f.accessToken} onChange={(e) => setF({ ...f, accessToken: e.target.value })} placeholder={s.accessTokenHint ? `${s.accessTokenHint} saved` : 'EAAG…'} />
           </Field>
           <Field label="App secret" hint={s.hasAppSecret ? 'Saved (encrypted). Used to check that webhooks really come from Meta.' : 'Meta app → App settings → Basic → App secret. Needed to receive messages.'}>
-            <Input type="password" autoComplete="off" value={f.appSecret} onChange={(e) => setF({ ...f, appSecret: e.target.value })} placeholder={s.hasAppSecret ? '•••••••• saved' : ''} />
+            <Input type="password" autoComplete="off" value={f.appSecret} onChange={(e) => setF({ ...f, appSecret: e.target.value })} placeholder={s.appSecretHint ? `${s.appSecretHint} saved` : ''} />
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Graph API version">
@@ -220,7 +223,7 @@ function Connection({ s }: { s: WaSettings }) {
   )
 }
 
-function TestReport({ r }: { r: TestResult }) {
+export function TestReport({ r }: { r: TestResult }) {
   const Row = ({ ok, title, detail }: { ok: boolean; title: string; detail?: string }) => (
     <li className="flex items-start gap-2">
       {ok ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" /> : <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-bad" />}
@@ -234,7 +237,7 @@ function TestReport({ r }: { r: TestResult }) {
     <div className={cn('rounded-xl border px-3 py-3 text-[13px]', r.ok ? 'border-ok/30 bg-ok-d' : 'border-bad/30 bg-bad-d')}>
       <p className="mb-2 font-extrabold">{r.ok ? 'Meta accepted the connection' : 'Meta reported problems'}</p>
       <ul className="space-y-1.5">
-        {r.numbers.length === 0 && <Row ok={false} title="No numbers" detail="Add your number on the Numbers tab." />}
+        {r.numbers.length === 0 && <Row ok={false} title="No numbers" detail="Add your number under Numbers." />}
         {r.numbers.map((n) => (
           <Row key={n.id} ok={n.ok} title={n.label} detail={n.ok ? [n.displayNumber, n.verifiedName, n.qualityRating && `quality ${n.qualityRating}`].filter(Boolean).join(' · ') : n.error} />
         ))}
@@ -303,15 +306,79 @@ function Numbers({ s }: { s: WaSettings }) {
 }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const defaultAuto = (a?: AutoReplies): Required<AutoReplies> => ({
+export const defaultAuto = (a?: AutoReplies): Required<AutoReplies> => ({
   welcome: { enabled: a?.welcome?.enabled ?? false, text: a?.welcome?.text || '' },
   away: { enabled: a?.away?.enabled ?? false, text: a?.away?.text || '', days: a?.away?.days || [1, 2, 3, 4, 5, 6], from: a?.away?.from || '09:30', to: a?.away?.to || '18:30' },
   keywords: a?.keywords || [],
 })
 
-function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => void }) {
+/** Welcome, away and keyword replies for one number (used in the number form and the auto-reply dialog). */
+export function AutoRepliesEditor({ auto, setAuto }: { auto: Required<AutoReplies>; setAuto: (a: Required<AutoReplies>) => void }) {
+  return (
+    <div className="rounded-xl border border-line p-3">
+      <p className="mb-2 text-[13px] font-extrabold">Automatic replies</p>
+      <p className="mb-3 text-xs text-dim">Sent only inside the 24-hour window and only while WhatsApp is connected. A keyword match wins over the welcome and away messages.</p>
+      <Checkbox checked={auto.welcome.enabled} onChange={(v) => setAuto({ ...auto, welcome: { ...auto.welcome, enabled: v } })} label="Welcome message (a customer’s first message, or the first after 24 hours of silence)" />
+      {auto.welcome.enabled && (
+        <Field label="Welcome message" className="mt-2">
+          <Textarea value={auto.welcome.text} onChange={(e) => setAuto({ ...auto, welcome: { ...auto.welcome, text: e.target.value } })} maxLength={1000} />
+        </Field>
+      )}
+      <div className="mt-3" />
+      <Checkbox checked={auto.away.enabled} onChange={(v) => setAuto({ ...auto, away: { ...auto.away, enabled: v } })} label="Away message outside working hours (IST)" />
+      {auto.away.enabled && (
+        <div className="mt-2 space-y-2">
+          <div className="flex flex-wrap gap-2">
+            {DAYS.map((d, i) => (
+              <Checkbox
+                key={d}
+                checked={auto.away.days.includes(i)}
+                onChange={(v) => setAuto({ ...auto, away: { ...auto.away, days: v ? [...auto.away.days, i].sort() : auto.away.days.filter((x) => x !== i) } })}
+                label={d}
+              />
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Working from">
+              <Input type="time" value={auto.away.from} onChange={(e) => setAuto({ ...auto, away: { ...auto.away, from: e.target.value } })} />
+            </Field>
+            <Field label="Working until">
+              <Input type="time" value={auto.away.to} onChange={(e) => setAuto({ ...auto, away: { ...auto.away, to: e.target.value } })} />
+            </Field>
+          </div>
+          <Field label="Away message">
+            <Textarea value={auto.away.text} onChange={(e) => setAuto({ ...auto, away: { ...auto.away, text: e.target.value } })} maxLength={1000} />
+          </Field>
+        </div>
+      )}
+      <p className="mb-2 mt-4 text-[13px] font-bold">Keyword replies</p>
+      <div className="space-y-2">
+        {auto.keywords.map((k, i) => (
+          <div key={i} className="grid gap-2 rounded-xl bg-s2 p-2 sm:grid-cols-[140px_1fr_auto]">
+            <Field label="Keyword">
+              <Input value={k.keyword} maxLength={40} onChange={(e) => setAuto({ ...auto, keywords: auto.keywords.map((x, j) => (j === i ? { ...x, keyword: e.target.value } : x)) })} placeholder="price" />
+            </Field>
+            <Field label="Reply">
+              <Input value={k.reply} maxLength={1000} onChange={(e) => setAuto({ ...auto, keywords: auto.keywords.map((x, j) => (j === i ? { ...x, reply: e.target.value } : x)) })} />
+            </Field>
+            <Button variant="ghost" size="icon" className="self-end text-bad" onClick={() => setAuto({ ...auto, keywords: auto.keywords.filter((_, j) => j !== i) })} aria-label={`Remove keyword ${k.keyword || i + 1}`}>
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </div>
+        ))}
+        <Button size="sm" variant="secondary" disabled={auto.keywords.length >= 30} onClick={() => setAuto({ ...auto, keywords: [...auto.keywords, { keyword: '', reply: '' }] })}>
+          <Plus className="h-4 w-4" /> Add keyword
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+export function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => void }) {
   const qc = useQueryClient()
   const people = usePeople()
+  const branches = useBranches()
+  const activeBranches = (branches.data || []).filter((b) => b.active)
   const [f, setF] = useState({
     label: n?.label || '',
     phoneNumberId: n?.phoneNumberId || '',
@@ -322,12 +389,16 @@ function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => voi
     memberIds: n?.memberIds || [],
     autoLead: n?.autoLead ?? true, // on by default for new numbers
     defaultAssigneeId: n?.defaultAssigneeId || '',
+    branchIds: n?.branchIds || [],
   })
   const [auto, setAuto] = useState(defaultAuto(n?.auto))
   const save = useMutation({
     mutationFn: () => {
+      const { branchIds, ...rest } = f
       const body = {
-        ...f,
+        ...rest,
+        // Only active branches can be saved; send the list once branches have loaded so nothing is wiped by accident.
+        ...(branches.data ? { branchIds: branchIds.filter((id) => activeBranches.some((b) => b.id === id)) } : {}),
         defaultAssigneeId: f.defaultAssigneeId || null,
         ...(n?.sample ? { phoneNumberId: undefined, wabaId: undefined } : {}),
         auto: { ...auto, keywords: auto.keywords.filter((k) => k.keyword.trim() && k.reply.trim()) },
@@ -342,6 +413,7 @@ function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => voi
     onError: errMsg,
   })
   const toggleMember = (id: string, on: boolean) => setF((x) => ({ ...x, memberIds: on ? [...x.memberIds, id] : x.memberIds.filter((m) => m !== id) }))
+  const toggleBranch = (id: string, on: boolean) => setF((x) => ({ ...x, branchIds: on ? [...x.branchIds, id] : x.branchIds.filter((m) => m !== id) }))
   return (
     <Dialog
       open
@@ -372,7 +444,7 @@ function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => voi
               <Field label="Phone number ID">
                 <Input inputMode="numeric" value={f.phoneNumberId} onChange={(e) => setF({ ...f, phoneNumberId: e.target.value.trim() })} />
               </Field>
-              <Field label="WhatsApp Business Account ID">
+              <Field label="WhatsApp Business Account ID" hint="Leave empty to use the main account from setup">
                 <Input inputMode="numeric" value={f.wabaId} onChange={(e) => setF({ ...f, wabaId: e.target.value.trim() })} />
               </Field>
             </>
@@ -411,70 +483,56 @@ function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => voi
           </div>
         )}
 
-        <div className="rounded-xl border border-line p-3">
-          <p className="mb-2 text-[13px] font-extrabold">Automatic replies</p>
-          <p className="mb-3 text-xs text-dim">Sent only inside the 24-hour window and only while WhatsApp is connected. A keyword match wins over the welcome and away messages.</p>
-          <Checkbox checked={auto.welcome.enabled} onChange={(v) => setAuto({ ...auto, welcome: { ...auto.welcome, enabled: v } })} label="Welcome message (a customer’s first message, or the first after 24 hours of silence)" />
-          {auto.welcome.enabled && (
-            <Field label="Welcome message" className="mt-2">
-              <Textarea value={auto.welcome.text} onChange={(e) => setAuto({ ...auto, welcome: { ...auto.welcome, text: e.target.value } })} maxLength={1000} />
-            </Field>
-          )}
-          <div className="mt-3" />
-          <Checkbox checked={auto.away.enabled} onChange={(v) => setAuto({ ...auto, away: { ...auto.away, enabled: v } })} label="Away message outside working hours (IST)" />
-          {auto.away.enabled && (
-            <div className="mt-2 space-y-2">
-              <div className="flex flex-wrap gap-2">
-                {DAYS.map((d, i) => (
-                  <Checkbox
-                    key={d}
-                    checked={auto.away.days.includes(i)}
-                    onChange={(v) => setAuto({ ...auto, away: { ...auto.away, days: v ? [...auto.away.days, i].sort() : auto.away.days.filter((x) => x !== i) } })}
-                    label={d}
-                  />
-                ))}
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Working from">
-                  <Input type="time" value={auto.away.from} onChange={(e) => setAuto({ ...auto, away: { ...auto.away, from: e.target.value } })} />
-                </Field>
-                <Field label="Working until">
-                  <Input type="time" value={auto.away.to} onChange={(e) => setAuto({ ...auto, away: { ...auto.away, to: e.target.value } })} />
-                </Field>
-              </div>
-              <Field label="Away message">
-                <Textarea value={auto.away.text} onChange={(e) => setAuto({ ...auto, away: { ...auto.away, text: e.target.value } })} maxLength={1000} />
-              </Field>
+        {activeBranches.length > 0 && (
+          <Field label="Branches" hint="Which branches this number serves. A lead from a new number gets the branch when exactly one is ticked.">
+            <div className="grid gap-1.5 rounded-xl border border-line p-3 sm:grid-cols-2">
+              {activeBranches.map((b) => (
+                <Checkbox key={b.id} checked={f.branchIds.includes(b.id)} onChange={(v) => toggleBranch(b.id, v)} label={b.name} />
+              ))}
             </div>
-          )}
-          <p className="mb-2 mt-4 text-[13px] font-bold">Keyword replies</p>
-          <div className="space-y-2">
-            {auto.keywords.map((k, i) => (
-              <div key={i} className="grid gap-2 rounded-xl bg-s2 p-2 sm:grid-cols-[140px_1fr_auto]">
-                <Field label="Keyword">
-                  <Input value={k.keyword} maxLength={40} onChange={(e) => setAuto({ ...auto, keywords: auto.keywords.map((x, j) => (j === i ? { ...x, keyword: e.target.value } : x)) })} placeholder="price" />
-                </Field>
-                <Field label="Reply">
-                  <Input value={k.reply} maxLength={1000} onChange={(e) => setAuto({ ...auto, keywords: auto.keywords.map((x, j) => (j === i ? { ...x, reply: e.target.value } : x)) })} />
-                </Field>
-                <Button variant="ghost" size="icon" className="self-end text-bad" onClick={() => setAuto({ ...auto, keywords: auto.keywords.filter((_, j) => j !== i) })} aria-label={`Remove keyword ${k.keyword || i + 1}`}>
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            ))}
-            <Button size="sm" variant="secondary" disabled={auto.keywords.length >= 30} onClick={() => setAuto({ ...auto, keywords: [...auto.keywords, { keyword: '', reply: '' }] })}>
-              <Plus className="h-4 w-4" /> Add keyword
-            </Button>
-          </div>
-        </div>
+          </Field>
+        )}
+
+        <AutoRepliesEditor auto={auto} setAuto={setAuto} />
       </div>
+    </Dialog>
+  )
+}
+
+/** The bot button on a number: edit only its automatic replies. */
+export function AutoRepliesDialog({ n, onClose }: { n: WaNumberFull; onClose: () => void }) {
+  const qc = useQueryClient()
+  const [auto, setAuto] = useState(defaultAuto(n.auto))
+  const save = useMutation({
+    mutationFn: () => patch(`/whatsapp/numbers/${n.id}`, { auto: { ...auto, keywords: auto.keywords.filter((k) => k.keyword.trim() && k.reply.trim()) } }),
+    onSuccess: () => {
+      toast.success('Automatic replies saved')
+      qc.invalidateQueries({ queryKey: ['whatsapp'] })
+      onClose()
+    },
+    onError: errMsg,
+  })
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Automatic replies · ${n.label}`}
+      className="max-w-2xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
+        </>
+      }
+    >
+      <AutoRepliesEditor auto={auto} setAuto={setAuto} />
     </Dialog>
   )
 }
 
 const COLORS = ['#2fa38a', '#2f6fe4', '#e07b2e', '#d9363e', '#8a63d2', '#b07d0e', '#6d4aff']
 
-function Labels() {
+export function Labels() {
   const qc = useQueryClient()
   const labels = useLabels()
   const [name, setName] = useState('')
@@ -536,7 +594,7 @@ function LabelRow({ l, onSave, onRemove }: { l: Label; onSave: (l: Label) => voi
   )
 }
 
-function QuickReplies() {
+export function QuickReplies() {
   const qc = useQueryClient()
   const list = useQuickReplies()
   const [edit, setEdit] = useState<QuickReply | { id?: undefined; title: string; body: string } | null>(null)

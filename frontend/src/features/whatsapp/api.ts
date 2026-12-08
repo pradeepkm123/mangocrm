@@ -20,6 +20,12 @@ export type WaNumberFull = WaNumber & {
   verifiedName?: string
   qualityRating?: string
   lastTest?: { at: string; ok: boolean; error?: string | null }
+  /** Branches this number serves; a new-number lead gets the branch when there is exactly one. */
+  branchIds?: string[]
+  /** True when the number uses a WhatsApp Business Account other than the main one. */
+  ownAccount?: boolean
+  /** Chats on this number. */
+  chats?: number
 }
 export type Visibility = 'mine_new' | 'mine' | 'all'
 export type WaStatus = {
@@ -33,6 +39,11 @@ export type WaStatus = {
 export type WaSettings = {
   hasAccessToken: boolean
   hasAppSecret: boolean
+  /** Masked, e.g. ••••ZDZD. The full token and secret never leave the server. */
+  accessTokenHint: string | null
+  appSecretHint: string | null
+  /** Main WhatsApp Business Account ID; numbers without their own use it. */
+  wabaId: string | null
   graphVersion: string
   defaultCountryCode: string
   chatVisibility: Visibility
@@ -40,11 +51,16 @@ export type WaSettings = {
   templateMonthlyLimit: number
   verifyToken: string
   webhookPath: string
+  /** Full callback URL from the server's public address; null when the server does not know it. */
+  webhookUrl: string | null
   lastEventAt: string | null
   lastSignatureFailAt: string | null
   lastSignatureFailReason: string | null
   numbers: WaNumberFull[]
 }
+/** GET /whatsapp/settings/events: the latest webhook deliveries Meta really sent (newest first, capped). */
+export type HookEvent = { id: string; kind: 'message' | 'status' | 'template' | 'other' | 'rejected'; ok: boolean; type: string | null; number: string | null; phoneNumberId: string | null; from: string | null; detail: string | null; at: string }
+export type HookEvents = { keep: number; items: HookEvent[] }
 export type Thread = {
   id: string
   numberId: string

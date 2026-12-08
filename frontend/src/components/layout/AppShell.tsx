@@ -1,19 +1,19 @@
 import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bell, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Settings, Sun, Monitor, UserCog } from 'lucide-react'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
+import { ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Settings, Sun, Monitor, UserCog } from 'lucide-react'
 import { Sheet } from '@/components/ui/dialog'
-import { cn, APP_NAME, ago } from '@/lib/utils'
-import { api, get, post } from '@/lib/api'
+import { cn, APP_NAME } from '@/lib/utils'
+import { api } from '@/lib/api'
 import { useAuth, useCan } from '@/store/auth'
 import { useUi } from '@/store/ui'
 import { disconnectSocket } from '@/lib/socket'
-import type { Notification } from '@/lib/types'
 import { visibleNav, navLabel, badgeText, NAV, type NavItem } from './nav'
 import { Avatar, SkeletonRows } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel } from '@/components/ui/menu'
 import { Tip, TipProvider } from '@/components/ui/tooltip'
 import { CommandPalette } from './CommandPalette'
+import { NotificationsMenu } from './Notifications'
 import { QuickCreate } from './QuickCreate'
 import { PlanBanner } from '@/features/plan/PlanBanner'
 import { BackupReminder } from '@/features/backup/Backup'
@@ -120,50 +120,6 @@ function Sidebar() {
 }
 
 const iconBtn = 'relative grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-dim transition hover:bg-surface hover:text-fg hover:shadow-panel'
-
-function Bell_() {
-  const navigate = useNavigate()
-  const qc = useQueryClient()
-  const { data } = useQuery({ queryKey: ['notifications'], queryFn: () => get<{ items: Notification[]; unread: number }>('/notifications'), refetchInterval: 120_000 })
-  const read = async (n?: Notification) => {
-    await post(n ? `/notifications/${n.id}/read` : '/notifications/read')
-    qc.invalidateQueries({ queryKey: ['notifications'] })
-    if (n?.link) navigate(n.link)
-  }
-  return (
-    <Menu>
-      <MenuTrigger asChild>
-        <button className={iconBtn} aria-label={`Notifications${data?.unread ? `, ${data.unread} unread` : ''}`}>
-          <Bell className="h-5 w-5" />
-          {!!data?.unread && <span className="absolute right-2 top-2 grid h-4 min-w-4 place-items-center rounded-full bg-bad px-1 text-[10px] font-extrabold text-white">{data.unread > 9 ? '9+' : data.unread}</span>}
-        </button>
-      </MenuTrigger>
-      <MenuContent className="w-[340px] max-w-[calc(100vw-24px)]">
-        <div className="flex items-center justify-between px-3 py-2">
-          <b className="text-sm">Notifications</b>
-          {!!data?.unread && (
-            <button className="text-xs font-bold text-accent" onClick={() => read()}>
-              Mark all read
-            </button>
-          )}
-        </div>
-        <div className="max-h-[60vh] overflow-y-auto">
-          {!data?.items.length && <p className="px-3 py-8 text-center text-[13px] text-faint">You’re all caught up.</p>}
-          {data?.items.map((n) => (
-            <MenuItem key={n.id} onSelect={() => read(n)}>
-              <span className={cn('mt-1 h-2 w-2 shrink-0 self-start rounded-full', n.readAt ? 'bg-transparent' : 'bg-accent')} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-bold">{n.title}</span>
-                {n.body && <span className="block truncate text-xs font-medium text-dim">{n.body}</span>}
-                <span className="text-[11px] font-medium text-faint">{ago(n.createdAt)}</span>
-              </span>
-            </MenuItem>
-          ))}
-        </div>
-      </MenuContent>
-    </Menu>
-  )
-}
 
 function UserMenu() {
   const profile = useAuth((s) => s.profile)
@@ -277,7 +233,7 @@ function Topbar() {
       </button>
       <BranchSwitcher className="hidden sm:flex" />
       <ThemeSwitch />
-      <Bell_ />
+      <NotificationsMenu buttonClassName={iconBtn} />
       <NavLink to={settingsTo} className={cn(iconBtn, 'hidden sm:grid')} aria-label="Settings">
         <Settings className="h-5 w-5" />
       </NavLink>

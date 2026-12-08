@@ -16,6 +16,8 @@ export const settings = z.object({
   chatVisibility: z.enum(VISIBILITY).optional(),
   bulkMonthlyLimit: z.coerce.number().int().min(0, 'Use 0 or more').max(1_000_000).optional(),
   templateMonthlyLimit: z.coerce.number().int().min(0, 'Use 0 or more').max(1_000_000).optional(),
+  // Main WhatsApp Business Account: numbers use it unless they have their own. '' clears it.
+  wabaId: metaId.or(z.literal('')).optional(),
 });
 
 const auto = z.object({
@@ -34,6 +36,7 @@ const numberBase = {
   memberIds: z.array(id).max(500).optional(),
   autoLead: z.boolean().optional(),
   defaultAssigneeId: optId,
+  branchIds: z.array(id).max(50).optional(), // branches it serves; empty = all
   auto: auto.optional(),
 };
 export const number = { create: z.object(numberBase), update: z.object(numberBase).partial() };

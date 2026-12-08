@@ -5,21 +5,29 @@ import { setSetting, getSecret, setSecret } from '../../services/settings.servic
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { randomToken } from '../../utils/crypto.js';
-import { WaNumber, WaMessage } from './model.js';
-import { KEY, loadSettings, loadConfig, requireReady } from './config.js';
+import mongoose from 'mongoose';
+import { WaNumber, WaMessage, WaThread } from './model.js';
+import { KEY, loadSettings, loadConfig, requireReady, publicBaseUrl } from './config.js';
 import { visibleNumbers } from './common.js';
 import * as graph from './graph.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'whatsapp' });
 const webhookPath = (hookKey) => `/api/v1/whatsapp/webhook/${hookKey}`;
 
-const numberJson = (n, { full = false } = {}) => ({
+/** A saved secret as shown in the UI: dots and, for long values, the last 4 characters. Never the value. */
+export const maskSecret = (s) => (s ? `••••${String(s).length >= 12 ? String(s).slice(-4) : ''}` : null);
+
+const numberJson = (n, { full = false, mainWabaId = null, chats } = {}) => ({
   id: String(n._id), label: n.label, displayNumber: n.displayNumber, enabled: n.enabled, sample: n.sample,
   ready: Boolean(!n.sample && n.enabled && n.phoneNumberId),
   ...(full ? {
     phoneNumberId: n.phoneNumberId, wabaId: n.wabaId, access: n.access, memberIds: (n.memberIds || []).map(String),
     autoLead: n.autoLead !== false, defaultAssigneeId: n.defaultAssigneeId ? String(n.defaultAssigneeId) : null,
     auto: n.auto, verifiedName: n.verifiedName, qualityRating: n.qualityRating, lastTest: n.lastTest,
+    branchIds: (n.branchIds || []).map(String),
+    // A WhatsApp Business Account of its own, other than the main one in settings.
+    ownAccount: Boolean(n.wabaId && n.wabaId !== mainWabaId),
+    ...(chats !== undefined ? { chats } : {}),
   } : {}),
 });
 
@@ -36,13 +44,29 @@ export async function status(ctx) {
   };
 }
 
+/** Chats per number (open and closed, not deleted). */
+async function chatCounts(ctx) {
+  const rows = await WaThread.aggregate([{ $match: { tenantId: new mongoose.Types.ObjectId(String(ctx.tenantId)), deletedAt: null } }, { $group: { _id: '$numberId', n: { $sum: 1 } } }]);
+  return new Map(rows.map((r) => [String(r._id), r.n]));
+}
+
+/**
+ * Setup screen data. Secrets are never returned: only whether they are saved and a masked hint
+ * ("••••ZDZD"). The callback URL is built from the server's public address (PUBLIC_API_URL, else
+ * APP_URL) — Meta must be able to reach it over HTTPS.
+ */
 export async function getSettings(ctx) {
   const s = await loadSettings(ctx);
   const secret = await getSecret(ctx, KEY);
-  const numbers = await WaNumber.find({ tenantId: ctx.tenantId }).sort({ createdAt: 1 });
+  const [numbers, chats] = await Promise.all([WaNumber.find({ tenantId: ctx.tenantId }).sort({ createdAt: 1 }), chatCounts(ctx)]);
+  const mainWabaId = s.wabaId || null;
+  const base = publicBaseUrl();
   return {
     hasAccessToken: Boolean(secret?.accessToken),
     hasAppSecret: Boolean(secret?.appSecret),
+    accessTokenHint: maskSecret(secret?.accessToken),
+    appSecretHint: maskSecret(secret?.appSecret),
+    wabaId: mainWabaId,
     graphVersion: s.graphVersion,
     defaultCountryCode: s.defaultCountryCode,
     chatVisibility: s.chatVisibility,
@@ -50,16 +74,35 @@ export async function getSettings(ctx) {
     templateMonthlyLimit: s.templateMonthlyLimit,
     verifyToken: s.verifyToken,
     webhookPath: webhookPath(s.hookKey),
+    webhookUrl: base ? `${base}${webhookPath(s.hookKey)}` : null,
     lastEventAt: s.lastEventAt || null,
     lastSignatureFailAt: s.lastSignatureFailAt || null,
     lastSignatureFailReason: s.lastSignatureFailReason || null,
-    numbers: numbers.map((n) => numberJson(n, { full: true })),
+    numbers: numbers.map((n) => numberJson(n, { full: true, mainWabaId, chats: chats.get(String(n._id)) || 0 })),
   };
+}
+
+/**
+ * The main WhatsApp Business Account changed: numbers that used the previous main account (or had
+ * none) move to the new one. Numbers with an account of their own keep it.
+ */
+async function moveToMainAccount(ctx, prev, next) {
+  if (!next || prev === next) return 0;
+  const r = await WaNumber.updateMany(
+    { tenantId: ctx.tenantId, sample: { $ne: true }, $or: [{ wabaId: { $in: [null, ''] } }, { wabaId: { $exists: false } }, ...(prev ? [{ wabaId: prev }] : [])] },
+    { $set: { wabaId: next } },
+  );
+  return r.modifiedCount;
 }
 
 /** Save connection settings. Secrets are replaced only when a new value is given; empty means "keep". */
 export async function updateSettings(ctx, input) {
   const { accessToken, appSecret, ...plain } = input;
+  if (plain.wabaId !== undefined) {
+    const prev = (await loadSettings(ctx)).wabaId || null;
+    plain.wabaId = plain.wabaId || null;
+    await moveToMainAccount(ctx, prev, plain.wabaId);
+  }
   if (Object.keys(plain).length) await setSetting(ctx, KEY, plain);
   if (accessToken || appSecret) {
     const prev = (await getSecret(ctx, KEY)) || {};
@@ -106,7 +149,7 @@ export async function testConnection(ctx) {
     }
     await n.save();
   }
-  for (const wabaId of [...new Set(numbers.map((n) => n.wabaId).filter(Boolean))]) {
+  for (const wabaId of [...new Set([cfg.settings.wabaId, ...numbers.map((n) => n.wabaId)].filter(Boolean))]) {
     try {
       const r = await graph.getSubscribedApps(cfg, wabaId);
       const apps = r.data || [];
@@ -127,14 +170,30 @@ async function cleanNumber(ctx, data) {
     for (const uid of d.memberIds) await assertTenantUser(ctx, uid, 'Member');
     d.memberIds = [...new Set(d.memberIds)];
   }
+  if (d.branchIds) {
+    d.branchIds = [...new Set(d.branchIds.map(String))];
+    const Branch = mongoose.models.Branch;
+    const found = Branch && d.branchIds.length ? await Branch.countDocuments({ tenantId: ctx.tenantId, _id: { $in: d.branchIds }, active: true }) : 0;
+    if (d.branchIds.length && found !== d.branchIds.length) throw ApiError.badRequest('Branch not found');
+  }
   return d;
 }
 
+/** Numbers without an account of their own use the main WhatsApp Business Account from settings. */
+async function withMainAccount(ctx, n) {
+  if (n.sample || n.wabaId) return n.wabaId || null;
+  const main = (await loadSettings(ctx)).wabaId || null;
+  if (main) n.wabaId = main;
+  return main;
+}
+
 export async function createNumber(ctx, data) {
-  const n = await WaNumber.create({ ...(await cleanNumber(ctx, data)), tenantId: ctx.tenantId });
+  const n = new WaNumber({ ...(await cleanNumber(ctx, data)), tenantId: ctx.tenantId });
+  await withMainAccount(ctx, n);
+  await n.save();
   await audit(ctx, 'whatsapp.number_add', { entity: 'WaNumber', entityId: n._id, summary: `Added WhatsApp number ${n.label}` });
   changed(ctx);
-  return numberJson(n, { full: true });
+  return numberJson(n, { full: true, mainWabaId: (await loadSettings(ctx)).wabaId || null, chats: 0 });
 }
 
 export async function updateNumber(ctx, id, data) {
@@ -143,10 +202,11 @@ export async function updateNumber(ctx, id, data) {
   const d = await cleanNumber(ctx, data);
   if (d.auto) d.auto = { ...(n.toObject().auto || {}), ...d.auto };
   Object.assign(n, d);
+  await withMainAccount(ctx, n);
   await n.save();
   await audit(ctx, 'whatsapp.number_edit', { entity: 'WaNumber', entityId: n._id, summary: `Updated WhatsApp number ${n.label}` });
   changed(ctx);
-  return numberJson(n, { full: true });
+  return numberJson(n, { full: true, mainWabaId: (await loadSettings(ctx)).wabaId || null, chats: (await chatCounts(ctx)).get(String(n._id)) || 0 });
 }
 
 export async function removeNumber(ctx, id) {

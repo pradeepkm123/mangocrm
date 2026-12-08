@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { AlertTriangle, Building2, RotateCcw, Trash2 } from 'lucide-react'
 import { api, get, post } from '@/lib/api'
 import { disconnectSocket } from '@/lib/socket'
-import { fmtDate } from '@/lib/utils'
+import { cn, fmtDate } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -38,8 +38,8 @@ export function DeleteAccountPanel() {
   if (!profile || profile.platformRole === 'superadmin') return null
   const admin = profile.role.key === 'tenant_admin'
   return (
-    <Panel title="Delete my account" actions={<Button size="sm" variant="danger" onClick={() => setOpen(true)}><Trash2 className="h-4 w-4" /> Delete…</Button>}>
-      <p className="text-[13px] text-dim">Removes your login and erases your name, phone, email and photo. Work records stay with {profile.tenant.name} as “Deleted user”.{admin ? ' To close the whole organization instead, use Settings → Danger zone.' : ''}</p>
+    <Panel title={admin ? 'Delete my login only' : 'Delete my account'} actions={<Button size="sm" variant="danger" onClick={() => setOpen(true)}><Trash2 className="h-4 w-4" /> Delete…</Button>}>
+      <p className="text-[13px] text-dim">Removes your login and erases your name, phone, email and photo. Work records stay with {profile.tenant.name} as “Deleted user”.{admin ? ' Another Tenant Admin must remain. To delete the whole company account instead, use Settings → Delete my account.' : ''}</p>
       <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) setPassword('') }} title="Delete my account" description="This cannot be undone."
         footer={<><Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button><Button variant="danger" loading={m.isPending} disabled={!password} onClick={() => m.mutate()}>Delete my account</Button></>}>
         <p className="mb-3 text-[13.5px]">Your login is removed now. Your name, phone, email and photo are erased. Work records stay with your organization as “Deleted user”.</p>
@@ -49,31 +49,59 @@ export function DeleteAccountPanel() {
   )
 }
 
-// ---------- Settings: danger zone (Tenant Admin) ----------
+// ---------- Settings: delete old data, delete the company account (Tenant Admin only) ----------
 
 type WipeCat = { key: string; label: string; count: number }
 
-export function DangerZone() {
+/** Matches PURGE_AFTER_DAYS in the backend data module. */
+const PURGE_DAYS = 30
+
+/** Only a Tenant Admin may wipe data or delete the company; the API checks the role and the password again. */
+function useTenantAdmin() {
   const profile = useAuth((s) => s.profile)
-  const [wipe, setWipe] = useState(false)
-  const [close, setClose] = useState(false)
-  if (profile?.role.key !== 'tenant_admin' || profile.platformRole === 'superadmin') return null
+  return profile?.role.key === 'tenant_admin' && profile.platformRole !== 'superadmin' ? profile : null
+}
+
+export function DeleteOldDataPanel({ className }: { className?: string }) {
+  const admin = useTenantAdmin()
+  const [open, setOpen] = useState(false)
+  if (!admin) return null
   return (
-    <Panel title={<span className="inline-flex items-center gap-2 text-bad"><AlertTriangle className="h-4 w-4" /> Danger zone</span>} className="border-bad/30 lg:col-span-2">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div>
-          <b className="text-[13.5px]">Delete old data</b>
-          <p className="mb-2 text-[13px] text-dim">Choose what to delete — leads, tickets, bills, to-dos, staff logins and more. Settings, roles and your own login stay.</p>
-          <Button size="sm" variant="secondary" onClick={() => setWipe(true)}>Delete old data…</Button>
-        </div>
-        <div>
-          <b className="text-[13.5px]">Delete organization</b>
-          <p className="mb-2 text-[13px] text-dim">Everyone’s login stops now. All data is deleted after 30 days.</p>
-          <Button size="sm" variant="danger" onClick={() => setClose(true)}><Building2 className="h-4 w-4" /> Delete organization…</Button>
-        </div>
-      </div>
-      {wipe && <WipeDialog onClose={() => setWipe(false)} />}
-      {close && <CloseDialog name={profile.tenant.name} onClose={() => setClose(false)} />}
+    <Panel title="Delete old data" className={className} actions={<Button size="sm" variant="secondary" onClick={() => setOpen(true)}><Trash2 className="h-4 w-4" /> Delete old data…</Button>}>
+      <p className="text-[13px] text-dim">Erase the records you choose — leads, tickets, bills, to-dos, staff logins and more — to start fresh. The company, its settings and roles, and your own login stay.</p>
+      {open && <WipeDialog onClose={() => setOpen(false)} />}
+    </Panel>
+  )
+}
+
+/** Settings → Delete my account: for a Tenant Admin this deletes the whole company account. */
+export function DeleteCompanyPanel({ className }: { className?: string }) {
+  const admin = useTenantAdmin()
+  const [open, setOpen] = useState(false)
+  const [how, setHow] = useState(false)
+  if (!admin) return null
+  return (
+    <Panel
+      title={<span className="inline-flex items-center gap-2 text-bad"><AlertTriangle className="h-4 w-4" /> Delete my account</span>}
+      className={cn('border-bad/30', className)}
+      actions={<Button size="sm" variant="danger" onClick={() => setOpen(true)}><Building2 className="h-4 w-4" /> Delete company account…</Button>}
+    >
+      <p className="text-[13px] text-dim">
+        Deletes your login and the whole company account with all its data.{' '}
+        <button type="button" onClick={() => setHow(true)} className="font-bold text-accent hover:underline">How deletion works</button>
+      </p>
+      {open && <CloseDialog name={admin.tenant.name} onClose={() => setOpen(false)} />}
+      <Dialog open={how} onOpenChange={setHow} title="How deletion works" footer={<Button variant="secondary" onClick={() => setHow(false)}>Close</Button>}>
+        <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
+          <li>Only a Tenant Admin can delete the company account. You confirm with your password and by typing the company name.</li>
+          <li>Everyone’s login stops at once, including yours, and every device is signed out.</li>
+          <li>The data is kept for {PURGE_DAYS} days in case it was a mistake. In that time the service provider can restore the company on request.</li>
+          <li>After {PURGE_DAYS} days everything is erased for good: leads, customers, tickets, bills, payments, attendance, chats, files and photos, and every staff login. It cannot be recovered.</li>
+          <li>Download a backup first (Settings → Backup) if you want to keep a copy.</li>
+          <li>To remove only your own login and keep the company, use Profile → Delete my login only. Another Tenant Admin must remain.</li>
+          <li>To clear old records but keep the company, use Delete old data instead.</li>
+        </ul>
+      </Dialog>
     </Panel>
   )
 }
@@ -111,12 +139,12 @@ function CloseDialog({ name, onClose }: { name: string; onClose: () => void }) {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const end = useEndSession()
-  const m = useMutation({ mutationFn: () => post('/data/delete-organization', { password, confirm }), onSuccess: () => end('The organization is deleted. All data will be removed within 30 days.'), onError: errMsg })
+  const m = useMutation({ mutationFn: () => post('/data/delete-organization', { password, confirm }), onSuccess: () => end(`The company account is deleted. All data will be removed after ${PURGE_DAYS} days.`), onError: errMsg })
   const match = confirm.trim().toLowerCase() === name.trim().toLowerCase()
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={`Delete ${name}?`} description="This cannot be undone."
-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="danger" loading={m.isPending} disabled={!match || !password} onClick={() => m.mutate()}>Delete organization</Button></>}>
-      <p className="mb-3 text-[13.5px]">Everyone’s login stops now, including yours. All of the organization’s data — leads, customers, tickets, bills, files — is deleted for good after 30 days. Download a backup first if you need one.</p>
+      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="danger" loading={m.isPending} disabled={!match || !password} onClick={() => m.mutate()}>Delete company account</Button></>}>
+      <p className="mb-3 text-[13.5px]">Everyone’s login stops now, including yours. All of the company’s data — leads, customers, tickets, bills, files — is deleted for good after {PURGE_DAYS} days. Download a backup first if you need one.</p>
       <div className="grid gap-3">
         <Field label="Your password"><Input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
         <Field label={<>Type <b>{name}</b> to confirm</>}><Input value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>

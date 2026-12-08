@@ -47,7 +47,9 @@ export function BackupPanel() {
         <Button onClick={() => run(false)} loading={busy === 'data'} disabled={!!busy}><Download className="h-4 w-4" /> Download backup</Button>
         <Button variant="secondary" onClick={() => run(true)} loading={busy === 'files'} disabled={!!busy}><Images className="h-4 w-4" /> With photos & files</Button>
       </div>
-      <p className="mt-3 text-xs text-faint">One ZIP: an Excel file with a sheet per table ({data?.tables.length ?? '…'} tables — leads, customers, tickets, bills, payments and more) and an exact copy for restoring. Passwords are never included. Keep it private: it holds your customers’ details.</p>
+      {/* The backup module's monthly job sends this reminder (a notification) until the month's backup is downloaded. */}
+      <p className="mt-3 text-[13px] text-dim">You get a reminder at the end of every month.</p>
+      <p className="mt-1 text-xs text-faint">One ZIP: an Excel file with a sheet per table ({data?.tables.length ?? '…'} tables — leads, customers, tickets, bills, payments and more) and an exact copy for restoring. Passwords are never included. Keep it private: it holds your customers’ details.</p>
     </Panel>
   )
 }

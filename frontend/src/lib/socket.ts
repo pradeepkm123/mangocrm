@@ -1,6 +1,8 @@
 import { io, type Socket } from 'socket.io-client'
 import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useAuth } from '@/store/auth'
+import { playChime } from './sound'
 import type { Notification } from './types'
 
 let socket: Socket | null = null
@@ -22,6 +24,8 @@ export function connectSocket(token: string, qc: QueryClient) {
   socket.on('notification', (n: Notification) => {
     qc.invalidateQueries({ queryKey: ['notifications'] })
     toast(n.title, { description: n.body })
+    // Profile → Notification sound (on unless the person turned it off).
+    if (useAuth.getState().profile?.user.prefs?.notifySound !== false) playChime()
   })
   socket.on('changed', ({ entity }: { entity: string }) => {
     // Known core entities map to their query keys; any other entity invalidates queries whose key starts with its name.

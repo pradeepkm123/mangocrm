@@ -33,14 +33,14 @@ test('owner creates a company; its admin deletes it; the owner restores it', asy
   await expect(d).toBeHidden()
   await expect(owner.getByText(name, { exact: true })).toBeVisible()
 
-  // Its admin deletes the organization from Settings → Danger zone.
+  // Its admin deletes the company account from Settings → Delete my account.
   await signInAs(page, email, password)
   await expect(page).not.toHaveURL(/\/login/)
   await page.goto('/settings')
-  await page.getByRole('button', { name: 'Delete organization…' }).click()
+  await page.getByRole('button', { name: 'Delete company account…' }).click()
   const c = page.getByRole('dialog', { name: `Delete ${name}?` })
   await c.getByLabel('Your password').fill(password)
-  const del = c.getByRole('button', { name: 'Delete organization' })
+  const del = c.getByRole('button', { name: 'Delete company account' })
   await expect(del).toBeDisabled()
   await c.getByLabel(/Type .* to confirm/).fill(name)
   await del.click()

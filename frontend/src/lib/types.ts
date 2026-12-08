@@ -2,7 +2,7 @@ export type Id = string
 export type Ref = { id: Id; name: string; phone?: string } | null
 
 export type Profile = {
-  user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string } }
+  user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string; notifySound?: boolean } }
   tenant: { id: Id; name: string; slug: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
   role: { id: Id; name: string; key: string; scope: 'all' | 'team' | 'own'; worksLike?: string | null }
   permissions: string[]
@@ -37,6 +37,8 @@ export type OrgSettings = {
   email?: string
   invoiceTerms?: string
   leadSources?: string[]
+  /** "Interested in" choices on the lead form (Settings → Lead sources, interests & call reasons). */
+  interests?: string[]
   issueTypes?: string[]
   leadAutoAssign?: 'off' | 'round_robin'
 }
