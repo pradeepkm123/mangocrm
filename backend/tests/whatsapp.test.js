@@ -555,8 +555,11 @@ describe('whatsapp: inbox additions', () => {
     let list = await threadsOf(org);
     expect(list.meta.unreadMessages[org.numberId]).toBe(2);
     expect(list.meta.unread[org.numberId]).toBe(1);
+    // Main-menu badge total.
+    expect((await api.get('/api/v1/whatsapp/unread').set(org.auth)).body.data.unread).toBe(2);
     const t = list.data[0];
     expect((await api.post(`/api/v1/whatsapp/threads/${t.id}/read`).set(org.auth)).body.data.unread).toBe(0);
+    expect((await api.get('/api/v1/whatsapp/unread').set(org.auth)).body.data.unread).toBe(0);
     const un = await api.post(`/api/v1/whatsapp/threads/${t.id}/unread`).set(org.auth);
     expect(un.status).toBe(200);
     expect(un.body.data.unread).toBe(1);

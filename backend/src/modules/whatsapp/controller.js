@@ -37,6 +37,7 @@ export const monthlyLimits = async (req, res) => ok(res, await limits.limits(req
 
 // ---------- Inbox ----------
 export const threads = async (req, res) => res.json(await inbox.listThreads(req.ctx, q(req)));
+export const unread = async (req, res) => res.json({ data: await inbox.unreadTotal(req.ctx) });
 export const startThread = async (req, res) => created(res, await inbox.startThread(req.ctx, req.body));
 export const thread = async (req, res) => ok(res, await inbox.getThread(req.ctx, req.params.id, q(req)));
 export const updateThread = async (req, res) => ok(res, await inbox.updateThread(req.ctx, req.params.id, req.body));

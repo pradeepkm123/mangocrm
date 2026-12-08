@@ -45,6 +45,7 @@ export default {
     r.get('/whatsapp/people', view, validate({ query: V.people }), C.people);
 
     r.get('/whatsapp/threads', view, validate({ query: V.threadList }), C.threads);
+    r.get('/whatsapp/unread', view, C.unread);
     r.post('/whatsapp/threads', sendP, validate({ body: V.threadStart }), C.startThread);
     r.get('/whatsapp/threads/:id', view, validate({ query: V.threadGet }), C.thread);
     r.patch('/whatsapp/threads/:id', sendP, validate({ body: V.threadUpdate }), C.updateThread);

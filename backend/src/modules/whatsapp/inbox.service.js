@@ -42,6 +42,19 @@ async function backfillReplied(ctx, settings) {
   await setSetting(ctx, KEY, { repliedBackfill: true });
 }
 
+/** Unread messages across the chats this person can see (main-menu badge). */
+export async function unreadTotal(ctx) {
+  const settings = await loadSettings(ctx);
+  const numbers = await visibleNumbers(ctx);
+  if (!numbers.length) return { unread: 0 };
+  const scope = threadScope(ctx, numbers, settings.chatVisibility);
+  const [row] = await WaThread.aggregate([
+    { $match: { ...scope, tenantId: ctx.tenantId, deletedAt: null, status: { $ne: 'closed' }, unread: { $gt: 0 } } },
+    { $group: { _id: null, n: { $sum: '$unread' } } },
+  ]);
+  return { unread: row?.n || 0 };
+}
+
 /** Chat list with tab counts and unread counts per number (chats and messages). */
 export async function listThreads(ctx, q) {
   const settings = await loadSettings(ctx);
