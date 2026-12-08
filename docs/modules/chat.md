@@ -4,7 +4,7 @@ Team chat inside the organization: direct messages, groups and discussion thread
 
 - Backend: `backend/src/modules/chat/` (models `Chat` and `ChatMessage`)
 - Frontend: `frontend/src/features/chat/`
-- Menu: **Chat** (`/chat`, order 150)
+- Menu: **Chat** (`/chat`, order 150), with an unread badge on the rail and the phone menu (the generic `NavItem.badge` in `components/layout/nav.ts`, fed by `GET /chats/unread`)
 
 ## What it does
 
@@ -16,7 +16,9 @@ Team chat inside the organization: direct messages, groups and discussion thread
   - Membership changes post a system line in the conversation.
 - **Messages.**
   - Messages can carry text (up to 4000 characters), a reply to an earlier message, and up to 10 attachments (photos, documents, audio, video).
-  - A voice note is a recorded audio clip sent on its own.
+  - A voice note is a recorded audio clip sent on its own, with its length (`duration`, seconds). Previews read "🎤 Voice message (0:14)".
+  - Typing `@` in the composer opens a member picker. Tagged members are stored with the message (`mentions`), highlighted in the bubble, and each gets a bell notification linking to the chat.
+  - Each message carries the sender's role (`userRole`), shown next to their name. The thread header lists the members' first names.
   - Authors can edit and delete their own messages. Deleted messages stay as a "message deleted" placeholder.
   - People with `settings.manage` can also delete other people's messages. That deletion is written to the audit log.
 - **Read state.**
@@ -29,7 +31,7 @@ Team chat inside the organization: direct messages, groups and discussion thread
 - **Notifications.**
   - A new direct message notifies the recipient, unless they muted the chat or read it in the last 2 minutes.
   - After that, at most one notification per 10 minutes until they read the chat.
-  - Group and record messages do not send notifications; they show as unread.
+  - Group and record messages do not send notifications; they show as unread. The exception is an `@mention`: the tagged member is always notified (`chat.mention`).
 
 ### Record discussions
 
@@ -39,8 +41,11 @@ Team chat inside the organization: direct messages, groups and discussion thread
   - Lead: `leads.view`, plan `leads`, scope assignee or owner.
   - Ticket: `services.view`, plan `service`, scope technician, helper or creator.
   - Project: `projects.view`, plan `leads`, scope manager, creator or team member.
-- **Who is a participant.** The record's people (lead assignee, ticket technician and helper, project team) are added when the thread is created. Project team changes are kept in step.
-- **In the chat list.** A thread shows up once it has a message, and only while the user can still see the record. A user who loses access to the record (for example, the lead is reassigned) loses the thread too.
+- **Who is a participant.** The record's people: lead assignee and owner; ticket technician, helper and creator; project manager and team.
+  - The thread is created as soon as two or more people work on the record. The lead, service and project services call `recordPeopleChanged()` from `modules/chat/service.js` when people are assigned.
+  - People assigned later are added with a system line, "<X> added A, B". Nobody is removed automatically.
+  - A project made from a lead or ticket starts its thread with "<X> made this project from lead #n" (or "service ticket #n").
+- **In the chat list.** The record's people see the thread before anyone writes, with the preview "Say hi 👋". Others who opened it see it once it has a message. Either way it shows only while the user can still see the record; a user who loses access (for example, the lead is reassigned) loses the thread too.
 - **Stop following.** "Stop following" removes the thread from your list. Opening the record again adds you back.
 - **In the UI.** The reusable `RecordChat` component (`features/chat/RecordChat.tsx`) shows the thread on a detail page. Lead and ticket pages show it through `features/projects/RecordCollab.tsx`, and the project page uses it for the team chat.
 
@@ -63,7 +68,7 @@ Every route needs `chat.use`. Record threads also need access to the record, as 
 | POST | `/chats/:id/mute` | `{ muted }` |
 | POST | `/chats/:id/read` | Mark read up to `{ messageId }` (or everything) |
 | GET | `/chats/:id/messages?before=&limit=` | Newest first in pages of up to 100 (default 40), returned oldest first; `meta.hasMore` |
-| POST | `/chats/:id/messages` | Send `{ text?, fileIds?, replyTo? }` |
+| POST | `/chats/:id/messages` | Send `{ text?, fileIds?, replyTo?, mentions?, duration? }` (mentions: member ids; duration: seconds, voice only) |
 | GET | `/chats/:id/files` | Files shared in the chat |
 | PATCH / DELETE | `/chat-messages/:id` | Edit own message `{ text }` / delete own (or any, with `settings.manage`) |
 

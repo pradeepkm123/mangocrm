@@ -68,7 +68,8 @@ Work delivered for a customer, such as an installation won from a lead. A projec
 | GET | `/projects/:id/finance` | view + (billing.view or payments.view) | Money summary, documents, payments |
 | POST / DELETE | `/projects/:id/docs[/:docId]` | edit + billing.view / edit | Link or unlink a billing document by hand |
 | GET | `/projects/:id/linkable` | projects.edit | The customer's tickets and documents not linked yet |
-| GET | `/projects/:id/history` | projects.view | Timeline (latest 200) |
+| GET | `/projects/:id/chat-files` | projects.view (+ chat.use, else empty) | Files shared in the project's team chat, newest first (the Files tab merges them with project files) |
+| GET | `/projects/:id/history` | projects.view | Timeline (latest 200). The History tab shows the linked services and documents above it |
 | GET | `/projects/:id/report` | projects.view | Data for the printable report (audited) |
 
 Every route also needs the plan feature `leads` (402 otherwise). A project outside the caller's scope answers 404.

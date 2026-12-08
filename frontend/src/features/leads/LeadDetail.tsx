@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, CalendarPlus, Check, Mail, MessageCircle, Pencil, Phone, Trash2, UserCheck } from 'lucide-react'
+import { ArrowLeft, CalendarPlus, Check, MessageCircle, Pencil, Phone, Trash2, UserCheck } from 'lucide-react'
 import { del, get, post } from '@/lib/api'
 import { LEAD_STAGES, STAGE_COLOR, type Lead, type LeadStage } from '@/lib/types'
 import { cn, fmtDateTime, fmtYmd, inr, ago } from '@/lib/utils'
@@ -15,6 +15,7 @@ import { errMsg, useOrgSettings } from '../shared'
 import { LeadForm } from './LeadForm'
 import { TaskForm } from '../tasks/TaskForm'
 import { RecordCollab } from '../projects/RecordCollab'
+import { EmailButton } from '../mail/Compose'
 
 export default function LeadDetail() {
   const { id = '' } = useParams()
@@ -98,11 +99,7 @@ export default function LeadDetail() {
               <Button variant="secondary"><MessageCircle className="h-4 w-4" /> WhatsApp</Button>
             </a>
           )}
-          {lead.email && (
-            <a href={`mailto:${lead.email}`}>
-              <Button variant="secondary"><Mail className="h-4 w-4" /> Email</Button>
-            </a>
-          )}
+          {lead.email && <EmailButton email={lead.email} related={{ kind: 'lead', id: lead.id }} />}
           {can('tasks.create') && (
             <Button variant="secondary" onClick={() => setTodo(true)}>
               <CalendarPlus className="h-4 w-4" /> Follow-up
