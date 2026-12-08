@@ -1,18 +1,23 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { X } from 'lucide-react'
+import { MessageCircle, Settings2, X } from 'lucide-react'
 import { get, patch } from '@/lib/api'
 import type { OrgSettings } from '@/lib/types'
+import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Textarea } from '@/components/ui/form'
 import { ErrorState, PageHeader, Panel, SkeletonRows, Badge } from '@/components/ui/misc'
 import { applyServerErrors } from '../shared'
 import { useSession } from '../auth/session'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { BackupPanel } from '../backup/Backup'
-import { DangerZone } from '../data/DataControls'
+import { DeleteCompanyPanel, DeleteOldDataPanel } from '../data/DataControls'
+import { WhatsAppSetupDialog } from '../whatsapp/SetupDialog'
+import type { WaSettings } from '../whatsapp/api'
 import { BranchesPanel } from './Branches'
+import { ListsPanel } from './Lists'
+import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
 
 type Org = { id: string; name: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
 
@@ -33,16 +38,48 @@ function ListEditor({ label, values, onChange, placeholder }: { label: string; v
   )
 }
 
+/** WhatsApp numbers at a glance, with "Set up" for the connection, numbers, team inbox and webhook log. */
+function WhatsAppNumbersPanel() {
+  const [open, setOpen] = useState(false)
+  const { data } = useQuery({ queryKey: ['whatsapp', 'settings'], queryFn: () => get<WaSettings>('/whatsapp/settings') })
+  const numbers = data?.numbers.filter((n) => !n.sample) || []
+  return (
+    <Panel title="WhatsApp numbers" actions={<Button size="sm" variant="secondary" onClick={() => setOpen(true)}><Settings2 className="h-3.5 w-3.5" /> Set up</Button>}>
+      <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-tint text-accent" aria-hidden><MessageCircle className="h-5 w-5" /></span>
+        <span className="min-w-0 flex-1 text-dim">
+          {!data ? 'Checking…' : !data.hasAccessToken ? 'Not connected yet. Set up connects your WhatsApp Business numbers.' : numbers.length ? `${numbers.length} ${numbers.length === 1 ? 'number' : 'numbers'} · ${numbers.filter((n) => n.enabled).length} active` : 'Connected, but no number added yet.'}
+        </span>
+        {data && <Badge tone={data.hasAccessToken ? 'ok' : 'warn'}>{data.hasAccessToken ? 'Connected' : 'Not connected'}</Badge>}
+      </div>
+      {numbers.length > 0 && (
+        <ul className="mt-3 flex flex-wrap gap-1.5">
+          {numbers.map((n) => (
+            <li key={n.id}><Badge tone={n.enabled ? 'accent' : 'neutral'}>{n.label}{n.displayNumber ? ` · ${n.displayNumber}` : ''}</Badge></li>
+          ))}
+        </ul>
+      )}
+      {open && <WhatsAppSetupDialog onClose={() => setOpen(false)} />}
+    </Panel>
+  )
+}
+
 export default function SettingsPage() {
   const { reloadProfile } = useSession()
+  const can = useCan()
+  const canMail = useCanMail()
+  const whatsapp = useAuth((s) => !!s.profile && (s.profile.platformRole === 'superadmin' || s.profile.features.includes('whatsapp'))) && can('whatsapp.manage')
+  const { hash } = useLocation()
   const { data, error, refetch } = useQuery({ queryKey: ['org'], queryFn: () => get<Org>('/settings/organization') })
   const [v, setV] = useState<OrgSettings & { name: string }>({ name: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   useEffect(() => { if (data) setV({ name: data.name, ...data.settings }) }, [data])
+  // Links such as /settings#backup (the monthly backup reminder) scroll to their panel once the page has loaded.
+  useEffect(() => { if (data && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, [data, hash])
   const save = useMutation({
     mutationFn: () => patch('/settings/organization', {
       name: v.name, gstin: v.gstin || '', legalName: v.legalName || '', address: v.address || '', state: v.state || '', phone: v.phone || '', email: v.email || '',
-      invoiceTerms: v.invoiceTerms || '', leadSources: v.leadSources, issueTypes: v.issueTypes, leadAutoAssign: v.leadAutoAssign,
+      invoiceTerms: v.invoiceTerms || '', issueTypes: v.issueTypes, leadAutoAssign: v.leadAutoAssign,
     }),
     onSuccess: async () => { setErrors({}); toast.success('Settings saved'); await reloadProfile(); refetch() },
     onError: (e) => applyServerErrors(e, ((k: string, o: { message?: string }) => setErrors((x) => ({ ...x, [k]: o.message || '' }))) as never),
@@ -67,19 +104,26 @@ export default function SettingsPage() {
           </div>
         </Panel>
         <Panel title="Leads">
-          <div className="space-y-4">
-            <Field label="Automatic lead assignment" hint="Round robin assigns new leads (with no assignee) across members who can edit leads">
-              <Select value={v.leadAutoAssign || 'off'} onChange={s('leadAutoAssign')}><option value="off">Off — assign to the creator</option><option value="round_robin">Round robin</option></Select>
-            </Field>
-            <ListEditor label="Lead sources" values={v.leadSources || []} onChange={(x) => setV({ ...v, leadSources: x })} placeholder="e.g. IndiaMART" />
-          </div>
+          <Field label="Automatic lead assignment" hint="Round robin assigns new leads (with no assignee) across members who can edit leads">
+            <Select value={v.leadAutoAssign || 'off'} onChange={s('leadAutoAssign')}><option value="off">Off — assign to the creator</option><option value="round_robin">Round robin</option></Select>
+          </Field>
         </Panel>
+        {/* Slot: Service report and Issue / Job types (jobs builder). */}
         <Panel title="Service desk">
           <ListEditor label="Issue & job types" values={v.issueTypes || []} onChange={(x) => setV({ ...v, issueTypes: x })} placeholder="e.g. Biometric Issue" />
         </Panel>
+        <ListsPanel />
+        {whatsapp && <WhatsAppNumbersPanel />}
+        {canMail && <MyEmailPanel />}
         <BranchesPanel />
-        <BackupPanel />
-        <DangerZone />
+        {/* Slot: Bank & cash accounts (accounts builder). */}
+        {/* Slot: Office location for attendance (attendance builder). */}
+        <div id="backup" className="scroll-mt-6">
+          <BackupPanel />
+        </div>
+        <DeleteOldDataPanel />
+        <DeleteCompanyPanel />
+        <VersionFooter className="lg:col-span-2" />
       </div>
     </div>
   )
