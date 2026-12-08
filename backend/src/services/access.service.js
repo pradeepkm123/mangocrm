@@ -28,6 +28,26 @@ export function overridesFor(rolePerms, wanted) {
 export const OVERRIDE_FIELDS = 'roleId permGrants permRevokes';
 
 /**
+ * Mongo filter for users whose EFFECTIVE permissions include `perm`: their role has it and they have not
+ * had it removed, or it was given to them personally. Tenant Admins always keep it (overrides never narrow
+ * them, and a personal grant on top of that role changes nothing). Combine with other conditions via $and.
+ */
+export async function permissionFilter(tenantId, perm, { crossTenant = false } = {}) {
+  const X = { crossTenant };
+  if (!ALL_PERMISSIONS.includes(perm)) return { _id: { $in: [] } };
+  const roles = await Role.find({ tenantId, $or: [{ permissions: perm }, { key: 'tenant_admin' }] }).select('_id key permissions').setOptions(X);
+  const admin = roles.filter((r) => r.key === 'tenant_admin');
+  const withPerm = roles.filter((r) => r.key !== 'tenant_admin' && r.permissions.includes(perm)).map((r) => r._id);
+  return {
+    $or: [
+      { roleId: { $in: admin.filter((r) => r.permissions.includes(perm)).map((r) => r._id) } },
+      { roleId: { $in: withPerm }, permRevokes: { $ne: perm } },
+      { roleId: { $nin: admin.map((r) => r._id) }, permGrants: perm },
+    ],
+  };
+}
+
+/**
  * Does this person have the permission? For checks about someone other than the caller (an assignee,
  * a phone's owner). Reads their role and their own overrides. `crossTenant` for token-authenticated routes.
  */

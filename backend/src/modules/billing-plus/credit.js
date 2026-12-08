@@ -1,4 +1,5 @@
-import { Customer, Role, User } from '../../models/index.js';
+import { Customer, User } from '../../models/index.js';
+import { permissionFilter } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId, can } from '../../middleware/auth.js';
 import { localDate, resolveRange } from '../../services/helpers.js';
@@ -70,8 +71,7 @@ export async function markApprovalUsed(approval, doc, session) {
 }
 
 async function approvers(ctx) {
-  const roles = await Role.find({ tenantId: ctx.tenantId, permissions: 'billing.approve' }).select('_id');
-  return User.find({ tenantId: ctx.tenantId, roleId: { $in: roles.map((r) => r._id) }, status: 'active' }).select('_id');
+  return User.find({ tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, 'billing.approve')) }).select('_id');
 }
 
 export async function requestApproval(ctx, { customerId, amount = 0, note }) {

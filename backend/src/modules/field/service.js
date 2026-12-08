@@ -1,5 +1,5 @@
-import { User, Role, Customer, Lead } from '../../models/index.js';
-import { userHasPermission } from '../../services/access.service.js';
+import { User, Customer, Lead } from '../../models/index.js';
+import { userHasPermission, permissionFilter } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
 import { findScoped, localDate, toCsv } from '../../services/helpers.js';
@@ -55,9 +55,8 @@ async function resolveUser(ctx, userId) {
 
 /** Active users whose role uses field visits, limited to the caller's scope. */
 export async function fieldStaff(ctx) {
-  const roles = await Role.find({ tenantId: ctx.tenantId, permissions: 'field.use' }).select('_id');
   const ids = teamScope(ctx);
-  const f = { tenantId: ctx.tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) } };
+  const f = { tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, 'field.use')) };
   if (ids) f._id = { $in: ids };
   return User.find(f).sort({ name: 1 }).select('name title phone');
 }

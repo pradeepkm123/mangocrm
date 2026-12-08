@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
-import { Lead, Customer, User, Tenant, Role, Service, nextSeq } from '../models/index.js';
+import { Lead, Customer, User, Tenant, Service, nextSeq } from '../models/index.js';
+import { permissionFilter } from './access.service.js';
 import { LEAD_STAGES, OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, parseSort, pageMeta } from '../utils/query.js';
@@ -84,8 +85,7 @@ export async function findDuplicates(ctx, { phone, email, excludeId }) {
 async function autoAssignee(tenantId) {
   const tenant = await Tenant.findById(tenantId);
   if (tenant?.settings?.leadAutoAssign !== 'round_robin') return null;
-  const roles = await Role.find({ tenantId, permissions: 'leads.edit' }).select('_id');
-  const users = await User.find({ tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) } }).sort({ createdAt: 1 }).select('_id');
+  const users = await User.find({ tenantId, status: 'active', ...(await permissionFilter(tenantId, 'leads.edit')) }).sort({ createdAt: 1 }).select('_id');
   if (!users.length) return null;
   const t = await Tenant.findOneAndUpdate({ _id: tenantId }, { $inc: { 'settings.rrCursor': 1 } }, { returnDocument: 'after' });
   return users[(t.settings.rrCursor - 1) % users.length]._id;

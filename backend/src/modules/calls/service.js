@@ -1,5 +1,5 @@
-import { User, Role, Tenant, Setting } from '../../models/index.js';
-import { userHasPermission } from '../../services/access.service.js';
+import { User, Tenant, Setting } from '../../models/index.js';
+import { userHasPermission, permissionFilter } from '../../services/access.service.js';
 import { entitlement, platformConfig } from '../../services/plan.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
@@ -459,8 +459,7 @@ async function offerLeadSource(ctx) {
 }
 
 async function managers(ctx) {
-  const roles = await Role.find({ tenantId: ctx.tenantId, permissions: 'calls.manage' }).select('_id');
-  return User.find({ tenantId: ctx.tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) } }).select('_id');
+  return User.find({ tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, 'calls.manage')) }).select('_id');
 }
 
 /** Ignore with a reason. Managers ignore at once; anyone else's ignore waits for a manager's approval. */

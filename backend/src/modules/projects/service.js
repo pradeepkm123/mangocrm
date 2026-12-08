@@ -1,6 +1,6 @@
 import { User, Role, Lead, Service, Customer, BillingDoc, Payment, AuditLog, Tenant, FileObject, nextSeq } from '../../models/index.js';
 import { branchMatch } from '../../models/plugins.js';
-import { effectivePermissions, OVERRIDE_FIELDS } from '../../services/access.service.js';
+import { effectivePermissions, OVERRIDE_FIELDS, permissionFilter } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { can, hasFeature, scopeFilter, assertId } from '../../middleware/auth.js';
@@ -302,9 +302,9 @@ export async function createFromRecord(ctx, kind, id, overrides = {}) {
 
 export async function candidates(ctx, id) {
   const p = await load(ctx, id);
-  const roles = await Role.find({ tenantId: ctx.tenantId, permissions: 'projects.view' }).select('_id name');
+  const roles = await Role.find({ tenantId: ctx.tenantId }).select('_id name');
   const roleName = new Map(roles.map((r) => [sid(r._id), r.name]));
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) }, _id: { $nin: p.members } }).sort({ name: 1 }).select('name title roleId');
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $nin: p.members }, ...(await permissionFilter(ctx.tenantId, 'projects.view')) }).sort({ name: 1 }).select('name title roleId');
   return users.map((u) => ({ id: sid(u._id), name: u.name, title: u.title || '', role: roleName.get(sid(u.roleId)) || '' }));
 }
 

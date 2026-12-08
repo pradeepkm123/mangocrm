@@ -53,7 +53,7 @@ export type NavItem = {
   mobile?: boolean
   /** Label that depends on the user, e.g. "Payroll" for managers and "My Salary" for everyone else. */
   labelFor?: (p: Profile) => string
-  /** Extra visibility rule for the menu only, e.g. "My Jobs" is shown to technicians (p.role.key === 'technician'). */
+  /** Extra visibility rule for the menu only, e.g. "My Jobs" is shown to technicians (their role is, or works like, Technician). */
   when?: (p: Profile) => boolean
   badge?: NavBadge
 }

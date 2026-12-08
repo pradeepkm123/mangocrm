@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import env from '../../config/env.js';
-import { Tenant, User, Role, PlatformConfig } from '../../models/index.js';
+import { Tenant, User, PlatformConfig } from '../../models/index.js';
+import { permissionFilter } from '../../services/access.service.js';
 import { PLANS, SELLABLE, FEATURES } from '../../config/permissions.js';
 import { SubscriptionPayment } from './model.js';
 import { quote, pricingSet, fromTotal, financialYear } from './pricing.js';
@@ -21,8 +22,7 @@ const activeUsers = (tenantId) => User.countDocuments({ tenantId, status: 'activ
 
 /** Users of a tenant who manage its settings (they get plan reminders). */
 async function tenantAdmins(tenantId) {
-  const roles = await Role.find({ tenantId, permissions: 'settings.manage' }).select('_id').setOptions(X);
-  return User.find({ tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) } }).select('_id name email').setOptions(X);
+  return User.find({ tenantId, status: 'active', ...(await permissionFilter(tenantId, 'settings.manage', X)) }).select('_id name email').setOptions(X);
 }
 const platformOwners = () => User.find({ platformRole: 'superadmin', status: 'active' }).select('_id tenantId').setOptions(X);
 
