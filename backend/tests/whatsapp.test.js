@@ -324,6 +324,8 @@ describe('whatsapp: inbox workflow, visibility and isolation', () => {
   it('notes, labels, assignment, close/reopen and lead creation with duplicate check', async () => {
     const org = await connectedOrg('WaFlow');
     const sales = await addMember(org, 'sales_executive');
+    // This test creates the lead by hand, so the number's automatic lead creation is switched off.
+    expect((await api.patch(`/api/v1/whatsapp/numbers/${org.numberId}`).set(org.auth).send({ autoLead: false })).body.data.autoLead).toBe(false);
     await post(org.path, inbound('919888888888', 'wamid.IN-l'));
     const t = (await api.get('/api/v1/whatsapp/threads').set(org.auth)).body.data[0];
     const label = await api.post('/api/v1/whatsapp/labels').set(org.auth).send({ name: 'Hot lead', color: '#e5334d' });
@@ -505,5 +507,425 @@ describe('whatsapp: bulk campaigns', () => {
     const det = await api.get(`/api/v1/whatsapp/campaigns/${c.body.data.id}`).set(org.auth);
     expect(det.body.data.campaign).toMatchObject({ status: 'stopped', lastError: 'WhatsApp is not connected any more' });
     expect(det.body.data.stats.queued).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Inbox additions, automatic leads, monthly limits, audiences, scheduling and templates.
+// ---------------------------------------------------------------------------------------------
+
+const threadsOf = async (org, q = '') => (await api.get(`/api/v1/whatsapp/threads${q}`).set(org.auth)).body;
+const tplUrl = (q) => `/api/v1/whatsapp/templates?${new URLSearchParams(q)}`;
+
+describe('whatsapp: inbox additions', () => {
+  it('New tab: chats the customer wrote that nobody answered; a reply removes them, an auto-reply does not', async () => {
+    const org = await connectedOrg('WaNew');
+    await post(org.path, inbound('919800100001', 'wamid.N1'));
+    await post(org.path, inbound('919800100002', 'wamid.N2'));
+    let list = await threadsOf(org, '?tab=new');
+    expect(list.data.map((t) => t.phone).sort()).toEqual(['919800100001', '919800100002']);
+    expect(list.meta.tabs).toMatchObject({ new: 2, open: 2 });
+    const a = list.data.find((t) => t.phone === '919800100001');
+    graph(okSend);
+    expect((await api.post(`/api/v1/whatsapp/threads/${a.id}/messages`).set(org.auth).send({ text: 'Hello, how can we help?' })).status).toBe(201);
+    vi.restoreAllMocks();
+    // The customer writes again: answered before, so it is not New any more.
+    await post(org.path, inbound('919800100001', 'wamid.N1b'));
+    list = await threadsOf(org, '?tab=new');
+    expect(list.data.map((t) => t.phone)).toEqual(['919800100002']);
+    expect(list.meta.tabs).toMatchObject({ new: 1, open: 2 });
+
+    // A keyword auto-reply is not an answer.
+    await api.patch(`/api/v1/whatsapp/numbers/${org.numberId}`).set(org.auth).send({ auto: { keywords: [{ keyword: 'price', reply: 'Our price list: example.com/prices' }] } });
+    graph(okSend);
+    await post(org.path, inbound('919800100003', 'wamid.N3', { text: { body: 'price?' } }));
+    vi.restoreAllMocks();
+    list = await threadsOf(org, '?tab=new');
+    expect(list.data.map((t) => t.phone).sort()).toEqual(['919800100002', '919800100003']);
+    // Closed chats leave New.
+    const b = list.data.find((t) => t.phone === '919800100002');
+    await api.patch(`/api/v1/whatsapp/threads/${b.id}`).set(org.auth).send({ status: 'closed' });
+    expect((await threadsOf(org, '?tab=new')).meta.tabs.new).toBe(1);
+  });
+
+  it('counts unread messages per number and marks a chat unread again', async () => {
+    const org = await connectedOrg('WaUnread');
+    await post(org.path, inbound('919800200001', 'wamid.U1'));
+    await post(org.path, inbound('919800200001', 'wamid.U2'));
+    let list = await threadsOf(org);
+    expect(list.meta.unreadMessages[org.numberId]).toBe(2);
+    expect(list.meta.unread[org.numberId]).toBe(1);
+    const t = list.data[0];
+    expect((await api.post(`/api/v1/whatsapp/threads/${t.id}/read`).set(org.auth)).body.data.unread).toBe(0);
+    const un = await api.post(`/api/v1/whatsapp/threads/${t.id}/unread`).set(org.auth);
+    expect(un.status).toBe(200);
+    expect(un.body.data.unread).toBe(1);
+    list = await threadsOf(org);
+    expect(list.data[0].unread).toBe(1);
+    expect(list.meta.unreadMessages[org.numberId]).toBe(1);
+    const other = await newOrg('WaUnreadOther');
+    expect((await api.post(`/api/v1/whatsapp/threads/${t.id}/unread`).set(other.auth)).status).toBe(404);
+  });
+
+  it('sends a voice note as audio through the media path; refuses formats WhatsApp rejects and sends nothing without a connection', async () => {
+    const org = await connectedOrg('WaVoice');
+    await post(org.path, inbound('919800300001', 'wamid.VN1'));
+    const t = (await threadsOf(org)).data[0];
+    const up = await api.post('/api/v1/files').set(org.auth).field('purpose', 'whatsapp.media').attach('file', Buffer.from('OggS voice note'), { filename: 'voice-1.ogg', contentType: 'audio/ogg' });
+    expect(up.status).toBe(201);
+    const calls = graph((url, method) => (url.pathname.endsWith(`/${PHONE_ID}/media`) ? { json: { id: 'VOICE1' } } : okSend(url, method)));
+    const r = await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ fileId: up.body.data.id });
+    expect(r.status).toBe(201);
+    expect(r.body.data).toMatchObject({ type: 'audio', status: 'sent' });
+    expect(calls[0].path).toContain(`/${PHONE_ID}/media`);
+    expect(calls[1].body).toMatchObject({ to: '919800300001', type: 'audio', audio: { id: 'VOICE1' } });
+    expect(calls[1].body.audio.caption).toBeUndefined();
+    vi.restoreAllMocks();
+    const webm = await api.post('/api/v1/files').set(org.auth).field('purpose', 'whatsapp.media').attach('file', Buffer.from('webm'), { filename: 'voice.webm', contentType: 'audio/webm' });
+    expect((await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ fileId: webm.body.data.id })).status).toBe(400);
+    await api.delete('/api/v1/whatsapp/settings/credentials').set(org.auth);
+    const spy = vi.spyOn(globalThis, 'fetch');
+    const no = await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ fileId: up.body.data.id });
+    expect(no.status).toBe(409);
+    expect(no.body.error.code).toBe('WHATSAPP_NOT_CONFIGURED');
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe('whatsapp: automatic leads for new numbers', () => {
+  it('creates one lead per unknown number (first stage, source WhatsApp, profile name), links and assigns it, and dedupes by phone', async () => {
+    const org = await connectedOrg('WaAutoLead');
+    const sales = await addMember(org, 'sales_executive');
+    const { Lead, Notification } = await import('../src/models/index.js');
+    const tid = org.user.tenantId;
+    await post(org.path, inbound('919811100001', 'wamid.AL1', { text: { body: 'Hi, I need a quote' } }));
+    await post(org.path, inbound('919811100001', 'wamid.AL2', { text: { body: 'For 4 cameras' } }));
+    const first = await Lead.find({ tenantId: tid, phone: '9811100001' }).lean();
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({ firstName: 'Ravi', lastName: 'Kumar', source: 'WhatsApp', stage: 'New Enquiry', whatsapp: '9811100001' });
+    const t = (await threadsOf(org)).data[0];
+    expect(t.lead).toMatchObject({ id: String(first[0]._id), leadNo: first[0].leadNo });
+    const msgs = (await api.get(`/api/v1/whatsapp/threads/${t.id}`).set(org.auth)).body.data.messages;
+    expect(msgs.some((m) => m.type === 'system' && m.body.includes(`Lead #${first[0].leadNo}`))).toBe(true);
+
+    // The number's default person gets the lead and the chat, and is notified. No profile name → the number.
+    const setDefault = await api.patch(`/api/v1/whatsapp/numbers/${org.numberId}`).set(org.auth).send({ defaultAssigneeId: sales.id });
+    expect(setDefault.body.data.defaultAssigneeId).toBe(sales.id);
+    const noName = inbound('919811100002', 'wamid.AL3');
+    noName.entry[0].changes[0].value.contacts = [];
+    await post(org.path, noName);
+    const second = await Lead.findOne({ tenantId: tid, phone: '9811100002' }).lean();
+    expect(second).toMatchObject({ firstName: '+919811100002', source: 'WhatsApp', stage: 'New Enquiry' });
+    expect(String(second.assigneeId)).toBe(sales.id);
+    const t2 = (await threadsOf(org)).data.find((x) => x.phone === '919811100002');
+    expect(t2.assignee.id).toBe(sales.id);
+    const notes = await Notification.find({ tenantId: tid, userId: sales.id }).lean();
+    expect(notes.map((n) => n.type)).toEqual(expect.arrayContaining(['lead.assigned', 'whatsapp.message']));
+
+    // Dedupe: a customer with the same number (any formatting) is linked instead.
+    expect((await api.post('/api/v1/customers').set(org.auth).send({ name: 'Old Customer', phone: '+91 98111-00003' })).status).toBe(201);
+    await post(org.path, inbound('919811100003', 'wamid.AL4'));
+    expect(await Lead.countDocuments({ tenantId: tid, phone: '9811100003' })).toBe(0);
+    const t3 = (await threadsOf(org)).data.find((x) => x.phone === '919811100003');
+    expect(t3.customer.name).toBe('Old Customer');
+    expect(t3.lead).toBeNull();
+
+    // Two numbers receiving the same new phone at the same moment still make one lead.
+    const n2 = await api.post('/api/v1/whatsapp/numbers').set(org.auth).send({ label: 'Support', phoneNumberId: '109876543210002', wabaId: WABA });
+    expect(n2.body.data).toMatchObject({ autoLead: true, defaultAssigneeId: null });
+    await Promise.all([post(org.path, inbound('919811100004', 'wamid.AL5')), post(org.path, inbound('919811100004', 'wamid.AL6', {}, '109876543210002'))]);
+    const dup = await Lead.find({ tenantId: tid, phone: '9811100004' }).lean();
+    expect(dup).toHaveLength(1);
+    const both = (await threadsOf(org)).data.filter((x) => x.phone === '919811100004');
+    expect(both).toHaveLength(2);
+    expect(both.every((x) => x.lead?.id === String(dup[0]._id))).toBe(true);
+
+    // Switched off for a number: nothing is created.
+    await api.patch(`/api/v1/whatsapp/numbers/${org.numberId}`).set(org.auth).send({ autoLead: false });
+    await post(org.path, inbound('919811100005', 'wamid.AL7'));
+    expect(await Lead.countDocuments({ tenantId: tid, phone: '9811100005' })).toBe(0);
+    const s = await api.get('/api/v1/whatsapp/settings').set(org.auth);
+    expect(s.body.data.numbers.find((n) => n.id === org.numberId)).toMatchObject({ autoLead: false, defaultAssigneeId: sales.id });
+  });
+});
+
+describe('whatsapp: monthly limits for paid messages', () => {
+  it('defaults to 1,000, counts from stored messages, refuses template and bulk sends beyond the limits', async () => {
+    const org = await connectedOrg('WaLimit');
+    const lim0 = await api.get('/api/v1/whatsapp/limits').set(org.auth);
+    expect(lim0.body.data).toMatchObject({ bulk: { limit: 1000, sent: 0, left: 1000 }, template: { limit: 1000, sent: 0, left: 1000 }, canEdit: true });
+    const sales = await addMember(org, 'sales_executive');
+    expect((await api.put('/api/v1/whatsapp/settings').set(sales.auth).send({ bulkMonthlyLimit: 5 })).status).toBe(403);
+    expect((await api.put('/api/v1/whatsapp/settings').set(org.auth).send({ bulkMonthlyLimit: -1 })).status).toBe(422);
+    const s = await api.put('/api/v1/whatsapp/settings').set(org.auth).send({ templateMonthlyLimit: 1, bulkMonthlyLimit: 2 });
+    expect(s.body.data).toMatchObject({ templateMonthlyLimit: 1, bulkMonthlyLimit: 2 });
+
+    const tpl = await approvedTemplate(org);
+    await post(org.path, inbound('919800400001', 'wamid.L1'));
+    const t = (await threadsOf(org)).data[0];
+    const calls = graph(okSend);
+    const sendTpl = () => api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ template: { templateId: tpl.id, params: ['Ravi', 'A1'] } });
+    expect((await sendTpl()).status).toBe(201);
+    const over = await sendTpl();
+    expect(over.status).toBe(409);
+    expect(over.body.error.code).toBe('TEMPLATE_LIMIT');
+    expect(over.body.error.message).toContain('limit of 1 template messages');
+    expect((await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ text: 'Free replies are not limited' })).status).toBe(201);
+    vi.restoreAllMocks();
+    expect(calls.filter((c) => c.path.endsWith('/messages'))).toHaveLength(2);
+    expect((await api.get('/api/v1/whatsapp/limits').set(org.auth)).body.data.template).toMatchObject({ limit: 1, sent: 1, left: 0 });
+
+    // Bulk: three people do not fit into two bulk messages.
+    await api.put('/api/v1/whatsapp/settings').set(org.auth).send({ templateMonthlyLimit: 100 });
+    for (const p of ['98100 40001', '98100 40002', '98100 40003']) await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Bulk', phone: p, stage: 'Quotation' });
+    const body = { numberId: org.numberId, templateId: tpl.id, mapping: [{ kind: 'field', field: 'firstName' }, { kind: 'text', text: 'B1' }], audience: { source: 'leads', stages: ['Quotation'] }, ratePerMinute: 60 };
+    const tooMany = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send(body);
+    expect(tooMany.status).toBe(409);
+    expect(tooMany.body.error.code).toBe('BULK_LIMIT');
+    expect(tooMany.body.error.details).toMatchObject({ limit: 2, left: 2, needed: 3 });
+    // Three fit after raising the limit; waiting people are reserved, so one more is refused.
+    await api.put('/api/v1/whatsapp/settings').set(org.auth).send({ bulkMonthlyLimit: 3 });
+    const camp = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send(body);
+    expect(camp.status).toBe(201);
+    expect((await api.get('/api/v1/whatsapp/limits').set(org.auth)).body.data.bulk).toMatchObject({ limit: 3, sent: 0, reserved: 3, left: 0 });
+    const one = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ ...body, audience: { source: 'paste', pasted: 'Gita, 98100 40009' } });
+    expect(one.body.error.code).toBe('BULK_LIMIT');
+
+    // Lowered while sending: the job stops at the limit instead of going over it.
+    await api.put('/api/v1/whatsapp/settings').set(org.auth).send({ bulkMonthlyLimit: 1 });
+    const { runBulk } = await import('../src/modules/whatsapp/bulk.service.js');
+    const bulkCalls = graph(okSend);
+    expect((await runBulk({ tenantId: org.user.tenantId })).sent).toBe(1);
+    vi.restoreAllMocks();
+    expect(bulkCalls.filter((c) => c.path.endsWith('/messages'))).toHaveLength(1);
+    const det = await api.get(`/api/v1/whatsapp/campaigns/${camp.body.data.id}`).set(org.auth);
+    expect(det.body.data.campaign.status).toBe('stopped');
+    expect(det.body.data.campaign.lastError).toContain('limit of 1 bulk messages');
+    expect(det.body.data.stats).toMatchObject({ sent: 1, queued: 2 });
+    const resume = await api.post(`/api/v1/whatsapp/campaigns/${camp.body.data.id}/resume`).set(org.auth);
+    expect(resume.status).toBe(409);
+    expect(resume.body.error.code).toBe('BULK_LIMIT');
+    expect((await api.get('/api/v1/whatsapp/limits').set(org.auth)).body.data).toMatchObject({ bulk: { limit: 1, sent: 1, left: 0 }, template: { sent: 2 } });
+  });
+});
+
+describe('whatsapp: bulk audiences and free text', () => {
+  it('paste-numbers and area/city audiences with a live summary', async () => {
+    const org = await connectedOrg('WaPaste');
+    await api.post('/api/v1/whatsapp/optouts').set(org.auth).send({ phone: '98400 33333' });
+    const pasted = ['Ravi Kumar, 98400 11111', '98400 22222', 'Asha; +91 98400 11111', 'not a number', 'Meena 98400 33333', '98400 44444, Gopal'].join('\n');
+    const preview = (audience, extra = {}) => api.post('/api/v1/whatsapp/campaigns/preview').set(org.auth).send({ numberId: org.numberId, audience, ...extra });
+    const pv = await preview({ source: 'paste', pasted });
+    expect(pv.status).toBe(200);
+    expect(pv.body.data).toMatchObject({ total: 6, count: 3, duplicates: 1, invalid: 1, optedOut: 1, more: 0 });
+    expect(pv.body.data.names).toEqual(['Ravi Kumar', '+919840022222', 'Gopal']);
+    expect(pv.body.data.limits.bulk).toMatchObject({ limit: 1000, left: 1000 });
+    const many = Array.from({ length: 9 }, (_, i) => `Person ${i + 1}, 98500 0000${i}`).join('\n');
+    const pv2 = await preview({ source: 'paste', pasted: many });
+    expect(pv2.body.data).toMatchObject({ count: 9, more: 3 });
+    expect(pv2.body.data.names).toHaveLength(6);
+
+    // Customers by area / city: the city field or an area in the address; empty means everyone.
+    for (const c of [{ name: 'Chennai Co', phone: '98600 00001', city: 'Chennai' }, { name: 'Anna Nagar Co', phone: '98600 00002', address: '5 2nd Avenue, Anna Nagar' }, { name: 'Kovai Co', phone: '98600 00003', city: 'Coimbatore' }]) {
+      expect((await api.post('/api/v1/customers').set(org.auth).send(c)).status).toBe(201);
+    }
+    expect((await preview({ source: 'customers', city: 'chennai' })).body.data.count).toBe(1);
+    expect((await preview({ source: 'customers', city: 'Anna Nagar' })).body.data.names).toEqual(['Anna Nagar Co']);
+    expect((await preview({ source: 'customers', city: '' })).body.data.count).toBe(3);
+
+    // With a template the first person's message is shown; the campaign keeps the people, not the pasted text.
+    const tpl = await approvedTemplate(org);
+    const mapping = [{ kind: 'field', field: 'firstName', fallback: 'there' }, { kind: 'text', text: 'P1' }];
+    const withTpl = await preview({ source: 'paste', pasted }, { templateId: tpl.id, mapping });
+    expect(withTpl.body.data.sample[0].text).toBe('Hello Ravi, your order P1 is ready.');
+    const c = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ numberId: org.numberId, templateId: tpl.id, mapping, audience: { source: 'paste', pasted } });
+    expect(c.status).toBe(201);
+    expect(c.body.data.audience).toMatchObject({ source: 'paste', pastedLines: 6 });
+    expect(c.body.data.audience.pasted).toBeUndefined();
+    const det = await api.get(`/api/v1/whatsapp/campaigns/${c.body.data.id}?result=queued`).set(org.auth);
+    expect(det.body.data.recipients.data.map((r) => r.name).filter(Boolean).sort()).toEqual(['Gopal', 'Ravi Kumar']);
+  });
+
+  it('free-text bulk goes only to open 24-hour chats, checked again when sending', async () => {
+    const org = await connectedOrg('WaFree');
+    for (const [p, id] of [['919800500001', 'F1'], ['919800500002', 'F2'], ['919800500003', 'F3']]) await post(org.path, inbound(p, `wamid.${id}`));
+    const { WaThread } = await models();
+    const tid = org.user.tenantId;
+    const closeWindow = (phone) => WaThread.updateOne({ tenantId: tid, phone }, { $set: { lastInboundAt: new Date(Date.now() - 25 * 3600e3) } });
+    await closeWindow('919800500003');
+    const body = { numberId: org.numberId, kind: 'text', text: 'Hi {name}, our office is open today till 8 pm.', audience: { source: 'paste', pasted: 'Ravi, 98005 00001\nAsha, 98005 00002\nOld, 98005 00003\nNever, 98005 00004' } };
+    const pv = await api.post('/api/v1/whatsapp/campaigns/preview').set(org.auth).send(body);
+    expect(pv.body.data).toMatchObject({ total: 4, count: 2, windowClosed: 2 });
+    expect(pv.body.data.sample[0].text).toBe('Hi Ravi, our office is open today till 8 pm.');
+    const c = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send(body);
+    expect(c.status).toBe(201);
+    expect(c.body.data).toMatchObject({ kind: 'text', status: 'sending' });
+    expect(c.body.data.templateId).toBeUndefined();
+
+    // Asha's window closes before the job runs: she is skipped, not sent.
+    await closeWindow('919800500002');
+    const { runBulk } = await import('../src/modules/whatsapp/bulk.service.js');
+    const calls = graph(okSend);
+    await runBulk({ tenantId: tid });
+    vi.restoreAllMocks();
+    const sends = calls.filter((x) => x.path.endsWith('/messages'));
+    expect(sends).toHaveLength(1);
+    expect(sends[0].body).toMatchObject({ to: '919800500001', type: 'text', text: { body: 'Hi Ravi, our office is open today till 8 pm.' } });
+    const det = await api.get(`/api/v1/whatsapp/campaigns/${c.body.data.id}`).set(org.auth);
+    expect(det.body.data.campaign.status).toBe('sent');
+    expect(det.body.data.stats).toMatchObject({ sent: 1, skipped: 3 });
+    expect(det.body.data.recipients.data.find((r) => r.phone === '919800500002').error).toBe('The 24-hour chat window closed before sending');
+
+    // Nobody with an open chat → refused; without a connection nothing is pretended.
+    const none = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ ...body, audience: { source: 'paste', pasted: '98005 00004' } });
+    expect(none.status).toBe(400);
+    await api.delete('/api/v1/whatsapp/settings/credentials').set(org.auth);
+    const nc = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send(body);
+    expect(nc.body.error.code).toBe('WHATSAPP_NOT_CONFIGURED');
+  });
+});
+
+describe('whatsapp: scheduled campaigns and follow-ups', () => {
+  it('schedules a campaign, starts it from the job at its time, and cancels another before it starts', async () => {
+    const org = await connectedOrg('WaSched');
+    const tid = org.user.tenantId;
+    const tpl = await approvedTemplate(org);
+    const body = { numberId: org.numberId, templateId: tpl.id, mapping: [{ kind: 'field', field: 'firstName' }, { kind: 'text', text: 'S1' }], audience: { source: 'paste', pasted: 'Ravi, 98007 00001\nAsha, 98007 00002' } };
+    const create = (extra) => api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ ...body, ...extra });
+    expect((await create({ when: 'later' })).status).toBe(422);
+    expect((await create({ when: 'later', scheduledAt: new Date(Date.now() - 60e3).toISOString() })).status).toBe(400);
+    const at = new Date(Date.now() + 3600e3);
+    const s = await create({ name: 'Morning', when: 'later', scheduledAt: at.toISOString() });
+    expect(s.status).toBe(201);
+    expect(s.body.data).toMatchObject({ status: 'scheduled', name: 'Morning' });
+    expect(new Date(s.body.data.scheduledAt).getTime()).toBe(at.getTime());
+
+    const { runBulk, startScheduled } = await import('../src/modules/whatsapp/bulk.service.js');
+    const calls = graph(okSend);
+    expect((await runBulk({ tenantId: tid })).sent).toBe(0);
+    expect(await startScheduled({ tenantId: tid, now: new Date() })).toMatchObject({ started: 0 });
+    expect(calls).toHaveLength(0);
+    const sched = await api.get('/api/v1/whatsapp/campaigns?status=scheduled').set(org.auth);
+    expect(sched.body.data.items.map((c) => c.id)).toEqual([s.body.data.id]);
+    expect(sched.body.data.counts).toMatchObject({ scheduled: 1, sending: 0 });
+    expect((await api.get('/api/v1/whatsapp/limits').set(org.auth)).body.data.bulk.reserved).toBe(2);
+
+    // At its time the job starts it and sends the first batch.
+    expect(await startScheduled({ tenantId: tid, now: new Date(at.getTime() + 1000) })).toMatchObject({ started: 1, sent: 2 });
+    vi.restoreAllMocks();
+    expect(calls.filter((c) => c.path.endsWith('/messages'))).toHaveLength(2);
+    const det = await api.get(`/api/v1/whatsapp/campaigns/${s.body.data.id}`).set(org.auth);
+    expect(det.body.data.campaign.status).toBe('sent');
+    expect(det.body.data.campaign.startedAt).toBeTruthy();
+
+    // Cancelled before it starts: nobody gets it, even when its time comes.
+    const s2 = await create({ name: 'Evening', when: 'later', scheduledAt: new Date(Date.now() + 7200e3).toISOString() });
+    const stopIt = await api.post(`/api/v1/whatsapp/campaigns/${s2.body.data.id}/stop`).set(org.auth);
+    expect(stopIt.status).toBe(400);
+    const other = await newOrg('WaSchedOther');
+    expect((await api.post(`/api/v1/whatsapp/campaigns/${s2.body.data.id}/cancel`).set(other.auth)).status).toBe(404);
+    const cancel = await api.post(`/api/v1/whatsapp/campaigns/${s2.body.data.id}/cancel`).set(org.auth);
+    expect(cancel.status).toBe(200);
+    expect(cancel.body.data.status).toBe('cancelled');
+    expect((await api.post(`/api/v1/whatsapp/campaigns/${s2.body.data.id}/cancel`).set(org.auth)).status).toBe(400);
+    const spy = vi.spyOn(globalThis, 'fetch');
+    expect(await startScheduled({ tenantId: tid, now: new Date(Date.now() + 10 * 3600e3) })).toMatchObject({ started: 0 });
+    expect(spy).not.toHaveBeenCalled();
+    const d2 = await api.get(`/api/v1/whatsapp/campaigns/${s2.body.data.id}`).set(org.auth);
+    expect(d2.body.data.stats).toMatchObject({ skipped: 2, queued: 0, sent: 0 });
+    const stopped = await api.get('/api/v1/whatsapp/campaigns?status=stopped').set(org.auth);
+    expect(stopped.body.data.items.map((c) => c.id)).toEqual([s2.body.data.id]);
+  });
+
+  it('stores follow-up campaigns built from an earlier campaign (source, campaign and who)', async () => {
+    const org = await connectedOrg('WaFollow');
+    const tpl = await approvedTemplate(org);
+    const body = { numberId: org.numberId, templateId: tpl.id, mapping: [{ kind: 'field', field: 'firstName' }, { kind: 'text', text: 'F1' }], audience: { source: 'paste', pasted: 'Ravi, 98008 00001\nAsha, 98008 00002' } };
+    const first = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send(body);
+    expect(first.status).toBe(201);
+    const { runBulk } = await import('../src/modules/whatsapp/bulk.service.js');
+    graph(okSend);
+    await runBulk({ tenantId: org.user.tenantId });
+    vi.restoreAllMocks();
+    await post(org.path, inbound('919800800001', 'wamid.FU1', { text: { body: 'Yes please' } }));
+
+    const fu = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ ...body, name: 'Follow-up', audience: { source: 'campaign', campaignId: first.body.data.id, who: 'no_reply' } });
+    expect(fu.status).toBe(201);
+    expect(fu.body.data.audience).toMatchObject({ source: 'campaign', campaignId: first.body.data.id, who: 'no_reply' });
+    const fd = await api.get(`/api/v1/whatsapp/campaigns/${fu.body.data.id}`).set(org.auth);
+    expect(fd.body.data.campaign.audience).toMatchObject({ source: 'campaign', campaignId: first.body.data.id, who: 'no_reply' });
+    expect(fd.body.data.recipients.data.map((r) => r.phone)).toEqual(['919800800002']);
+    expect((await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ ...body, audience: { source: 'campaign' } })).status).toBe(400);
+  });
+});
+
+describe('whatsapp: ready-made templates and usage counts', () => {
+  it('adds the ready-made library once per number account as drafts and never approves one locally', async () => {
+    const org = await connectedOrg('WaLib');
+    expect((await api.get(tplUrl({ numberId: org.numberId })).set(org.auth)).body.data.items).toHaveLength(0); // plain lists add nothing
+    const load = async (q, who = org) => (await api.get(tplUrl({ ...q, library: '1' })).set(who.auth)).body.data.items;
+    const items = await load({ numberId: org.numberId });
+    expect(items).toHaveLength(8);
+    expect(items.every((t) => t.readyMade && t.status === 'DRAFT' && t.wabaId === WABA && /^crm_[a-z_]+$/.test(t.name))).toBe(true);
+    expect(items.filter((t) => t.category === 'MARKETING').map((t) => t.name).sort()).toEqual(['crm_enquiry_followup', 'crm_festival_wishes', 'crm_greeting', 'crm_special_offer']);
+    expect(items.filter((t) => t.category === 'UTILITY').map((t) => t.name).sort()).toEqual(['crm_engineer_visit', 'crm_payment_reminder', 'crm_service_report', 'crm_service_update']);
+    expect(items.every((t) => t.paramCount > 0 && t.examples.length === t.paramCount && t.sent === 0)).toBe(true);
+
+    // Idempotent: loading again adds nothing, and a deleted ready-made draft does not come back.
+    expect(await load({ numberId: org.numberId })).toHaveLength(8);
+    expect((await api.delete(`/api/v1/whatsapp/templates/${items.find((t) => t.name === 'crm_greeting').id}`).set(org.auth)).status).toBe(204);
+    expect(await load({ numberId: org.numberId })).toHaveLength(7);
+
+    // A number of another account gets its own set; people without template rights add nothing.
+    const n2 = await api.post('/api/v1/whatsapp/numbers').set(org.auth).send({ label: 'Service', phoneNumberId: '109876543210009', wabaId: '200000000000009' });
+    const sales = await addMember(org, 'sales_executive');
+    expect(await load({ numberId: n2.body.data.id }, sales)).toHaveLength(0);
+    expect(await load({ numberId: n2.body.data.id })).toHaveLength(8);
+    expect(await load({ numberId: org.numberId })).toHaveLength(7);
+
+    // "Edit & send for approval": Meta's answer sets the status; nothing is approved locally.
+    const draft = items.find((t) => t.name === 'crm_service_update');
+    const calls = graph((u, m) => (m === 'POST' && u.pathname.endsWith(`/${WABA}/message_templates`) ? { json: { id: '999001', status: 'PENDING', category: 'UTILITY' } } : null));
+    const sub = await api.post(`/api/v1/whatsapp/templates/${draft.id}/submit`).set(org.auth).send({ numberId: org.numberId });
+    vi.restoreAllMocks();
+    expect(sub.status).toBe(200);
+    expect(sub.body.data).toMatchObject({ status: 'PENDING', metaId: '999001', readyMade: true });
+    expect(calls[0].body).toMatchObject({ name: 'crm_service_update', category: 'UTILITY', language: 'en' });
+    const approved = await api.get(tplUrl({ numberId: org.numberId, status: 'approved' })).set(org.auth);
+    expect(approved.body.data.items).toHaveLength(0);
+
+    // Without any real number one shared set is added, also only once.
+    const fresh = await newOrg('WaLibNone');
+    const shared = await load({}, fresh);
+    expect(shared).toHaveLength(8);
+    expect(shared.every((t) => t.wabaId === '')).toBe(true);
+    expect(await load({}, fresh)).toHaveLength(8);
+  });
+
+  it('counts messages sent per template and this month’s free replies, paid templates and bulk', async () => {
+    const org = await connectedOrg('WaUse');
+    const tpl = await approvedTemplate(org);
+    await post(org.path, inbound('919800900001', 'wamid.US1'));
+    const t = (await threadsOf(org)).data[0];
+    const sendTpl = () => api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ template: { templateId: tpl.id, params: ['Ravi', 'U1'] } });
+    graph(okSend);
+    expect((await sendTpl()).status).toBe(201);
+    expect((await sendTpl()).status).toBe(201);
+    expect((await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ text: 'A free reply' })).status).toBe(201);
+    vi.restoreAllMocks();
+    graph(() => ({ status: 400, json: { error: { message: 'Rejected', code: 100 } } }));
+    expect((await sendTpl()).status).toBe(502); // a failed send is not counted
+    vi.restoreAllMocks();
+    const c = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ numberId: org.numberId, templateId: tpl.id, mapping: [{ kind: 'field', field: 'firstName', fallback: 'there' }, { kind: 'text', text: 'U2' }], audience: { source: 'paste', pasted: 'Asha, 98009 00002' } });
+    expect(c.status).toBe(201);
+    const { runBulk } = await import('../src/modules/whatsapp/bulk.service.js');
+    graph(okSend);
+    await runBulk({ tenantId: org.user.tenantId });
+    vi.restoreAllMocks();
+
+    const list = await api.get(tplUrl({ numberId: org.numberId })).set(org.auth);
+    expect(list.body.data.items.find((x) => x.id === tpl.id).sent).toBe(3);
+    const usage = await api.get('/api/v1/whatsapp/usage').set(org.auth);
+    expect(usage.body.data.numbers[0]).toMatchObject({ free: 1, chatTemplates: 2, bulk: 1, templates: 3, failed: 1 });
   });
 });

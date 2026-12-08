@@ -3,7 +3,7 @@ import { validate } from '../../middleware/common.js';
 import { onEvent } from '../../jobs/events.js';
 import * as C from './controller.js';
 import * as V from './validators.js';
-import { runBulk, onLeadCreated } from './bulk.service.js';
+import { runBulk, startScheduled, onLeadCreated } from './bulk.service.js';
 import { watchJob } from './template.service.js';
 import { systemCtx } from './config.js';
 import { seedWhatsApp } from './seed.js';
@@ -41,6 +41,7 @@ export default {
     r.patch('/whatsapp/numbers/:id', manage, validate({ body: V.number.update }), C.updateNumber);
     r.delete('/whatsapp/numbers/:id', manage, C.removeNumber);
     r.get('/whatsapp/usage', view, validate({ query: V.usage }), C.usage);
+    r.get('/whatsapp/limits', view, C.monthlyLimits);
     r.get('/whatsapp/people', view, validate({ query: V.people }), C.people);
 
     r.get('/whatsapp/threads', view, validate({ query: V.threadList }), C.threads);
@@ -48,6 +49,7 @@ export default {
     r.get('/whatsapp/threads/:id', view, validate({ query: V.threadGet }), C.thread);
     r.patch('/whatsapp/threads/:id', sendP, validate({ body: V.threadUpdate }), C.updateThread);
     r.post('/whatsapp/threads/:id/read', view, C.readThread);
+    r.post('/whatsapp/threads/:id/unread', view, C.unreadThread);
     r.post('/whatsapp/threads/:id/messages', sendP, validate({ body: V.send }), C.sendMessage);
     r.post('/whatsapp/threads/:id/notes', sendP, validate({ body: V.note }), C.addNote);
     r.post('/whatsapp/threads/:id/lead', view, P('leads.create'), validate({ body: V.lead }), C.createLead);
@@ -78,12 +80,15 @@ export default {
     r.get('/whatsapp/campaigns/:id/export', bulkP, C.exportCampaign);
     r.post('/whatsapp/campaigns/:id/stop', bulkP, C.stopCampaign);
     r.post('/whatsapp/campaigns/:id/resume', bulkP, C.resumeCampaign);
+    r.post('/whatsapp/campaigns/:id/cancel', bulkP, C.cancelCampaign);
     r.get('/whatsapp/optouts', bulkP, validate({ query: V.optOut.list }), C.optOuts);
     r.post('/whatsapp/optouts', manage, validate({ body: V.optOut.create }), C.addOptOut);
     r.delete('/whatsapp/optouts/:id', manage, C.removeOptOut);
   },
   jobs: [
     { name: 'whatsapp.bulkSend', everyMs: 20_000, run: ({ tenantId, now }) => runBulk({ tenantId, now }) },
+    // Starts scheduled campaigns when their time comes (and sends their first batch).
+    { name: 'whatsapp.bulkSchedule', everyMs: 30_000, run: ({ tenantId, now }) => startScheduled({ tenantId, now }) },
     { name: 'whatsapp.templateWatch', everyMs: 10 * 60_000, run: ({ tenantId }) => watchJob(systemCtx(tenantId)) },
   ],
   seed: seedWhatsApp,

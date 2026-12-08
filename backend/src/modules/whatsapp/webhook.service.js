@@ -10,7 +10,7 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { WaNumber, WaThread, WaMessage, WaTemplate, WaRecipient, WaOptOut } from './model.js';
 import { KEY, loadConfig, normalizePhone, systemCtx } from './config.js';
 import { findOrCreateThread, previewOf } from './common.js';
-import { storeInboundMedia } from './inbox.service.js';
+import { storeInboundMedia, autoLead } from './inbox.service.js';
 import { autoReply } from './send.service.js';
 
 const STOP_WORDS = ['STOP', 'UNSUBSCRIBE', 'STOP ALL', 'OPT OUT', 'OPTOUT'];
@@ -149,6 +149,15 @@ async function inbound(ctx, cfg, number, m, profileName) {
   // Campaign result: the latest campaign message to this number (last 30 days) got a reply.
   const rec = await WaRecipient.findOne({ tenantId: ctx.tenantId, numberId: number._id, phone, status: 'sent', repliedAt: null, sentAt: { $gte: new Date(Date.now() - 30 * 864e5) } }).sort({ sentAt: -1 });
   if (rec) await WaRecipient.updateOne({ tenantId: ctx.tenantId, _id: rec._id }, { $set: { repliedAt: at } });
+
+  // A number the CRM does not know yet becomes a lead (per-number setting); not for a STOP reply.
+  if (!STOP_WORDS.includes(word)) {
+    try {
+      await autoLead(ctx, number, thread, profileName);
+    } catch (err) {
+      logger.error({ err, tenantId: String(ctx.tenantId) }, 'WhatsApp auto-lead failed');
+    }
+  }
 
   if (thread.assigneeId && !wasUnread) {
     await notify(ctx.tenantId, thread.assigneeId, { type: 'whatsapp.message', title: `WhatsApp from ${thread.name || `+${phone}`}`, body: previewOf(msg), link: `/whatsapp?t=${thread._id}` });

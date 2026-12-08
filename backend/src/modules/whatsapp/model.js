@@ -19,6 +19,9 @@ const numberSchema = new Schema({
   sample: { type: Boolean, default: false },
   access: { type: String, enum: ['everyone', 'selected'], default: 'everyone' },
   memberIds: [{ type: ObjectId, ref: 'User' }],
+  // A message from a phone that matches no lead or customer creates a lead (on for new numbers).
+  autoLead: { type: Boolean, default: true },
+  defaultAssigneeId: { type: ObjectId, ref: 'User', default: null }, // gets the auto-created leads and their chats
   auto: {
     welcome: { enabled: { type: Boolean, default: false }, text: { type: String, maxlength: 1000 } },
     away: {
@@ -53,6 +56,7 @@ const threadSchema = new Schema({
   lastPreview: { type: String, maxlength: 160 },
   lastDirection: { type: String, enum: ['in', 'out', 'note'] },
   lastInboundAt: { type: Date, default: null }, // starts the 24-hour customer-service window
+  repliedAt: { type: Date, default: null }, // first message from the business (not an auto-reply) that Meta accepted
   closedAt: Date,
   sample: { type: Boolean, default: false },
 }, { timestamps: true });
@@ -137,24 +141,35 @@ const templateSchema = new Schema({
   submittedAt: Date,
   syncedAt: Date,
   sample: { type: Boolean, default: false },
+  readyMade: { type: Boolean, default: false }, // from the built-in library (see library.js); Meta still reviews it
+  libraryKey: String,
 }, { timestamps: true });
 applyCommon(templateSchema);
 templateSchema.index({ tenantId: 1, wabaId: 1, name: 1, language: 1 }, { unique: true, partialFilterExpression: live });
 export const WaTemplate = model('WaTemplate', templateSchema);
 
-/** Bulk campaign: one approved template sent to an audience, throttled by the bulk job. */
+/**
+ * Bulk campaign, throttled by the bulk job: one approved template to an audience, or free text
+ * (kind 'text') to the people of the audience whose 24-hour chat window is open.
+ * Status: scheduled → sending → sent, or stopped (resumable) / cancelled (before it started).
+ */
 const campaignSchema = new Schema({
   name: { type: String, required: true, trim: true, maxlength: 120 },
   numberId: { type: ObjectId, ref: 'WaNumber', required: true },
-  templateId: { type: ObjectId, ref: 'WaTemplate', required: true },
+  kind: { type: String, enum: ['template', 'text'], default: 'template' },
+  text: { type: String, maxlength: 4096 },
+  templateId: { type: ObjectId, ref: 'WaTemplate', required() { return this.kind !== 'text'; } },
   template: { name: String, language: String, category: String, body: String, header: String, footer: String, paramCount: Number, headerParamCount: Number },
   mapping: [{ _id: false, kind: { type: String, enum: ['field', 'text'] }, field: String, text: String, fallback: String }],
   audience: {
-    source: { type: String, enum: ['leads', 'customers', 'csv'] },
-    stages: [String], priorities: [String], sources: [String], assigneeId: ObjectId, tag: String,
-    csvFileId: ObjectId, csvName: String,
+    source: { type: String, enum: ['leads', 'customers', 'csv', 'paste', 'campaign'] },
+    stages: [String], priorities: [String], sources: [String], assigneeId: ObjectId, tag: String, city: String,
+    csvFileId: ObjectId, csvName: String, pastedLines: Number,
+    campaignId: { type: ObjectId, ref: 'WaCampaign' }, who: { type: String, enum: ['no_reply', 'read_no_reply', 'failed', 'all'] },
   },
-  status: { type: String, enum: ['sending', 'sent', 'stopped'], default: 'sending' },
+  status: { type: String, enum: ['scheduled', 'sending', 'sent', 'stopped', 'cancelled'], default: 'sending' },
+  scheduledAt: Date,
+  cancelledAt: Date,
   ratePerMinute: { type: Number, default: 20, min: 1, max: 120 },
   total: { type: Number, default: 0 },
   createdBy: { type: ObjectId, ref: 'User' },
@@ -166,6 +181,7 @@ const campaignSchema = new Schema({
 }, { timestamps: true });
 applyCommon(campaignSchema);
 campaignSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
+campaignSchema.index({ tenantId: 1, status: 1, scheduledAt: 1 });
 export const WaCampaign = model('WaCampaign', campaignSchema);
 
 const recipientSchema = new Schema({

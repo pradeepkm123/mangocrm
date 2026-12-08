@@ -1,11 +1,11 @@
 import { Lead } from '../../models/index.js';
-import { WaNumber, WaThread, WaMessage, WaLabel, WaQuickReply, WaTemplate } from './model.js';
+import { WaNumber, WaThread, WaMessage, WaLabel, WaQuickReply } from './model.js';
 import { loadSettings, normalizePhone } from './config.js';
-import { buildComponents } from './template.service.js';
 
 /**
  * Demo data that does not pretend Meta sent or delivered anything:
- *  - labels, quick replies and template drafts (configuration-independent records);
+ *  - labels and quick replies (configuration-independent records); template drafts come from the
+ *    ready-made library (library.js), added when the templates page first opens;
  *  - one "sample" number with a few sample chats (inbound text and internal notes only). Sample
  *    numbers are clearly marked in the UI and can never send.
  */
@@ -24,15 +24,6 @@ export async function seedWhatsApp({ tenant, users, ctxFor }) {
     { title: 'visit', body: 'Our engineer can visit you tomorrow between 11 am and 1 pm. Shall I confirm the slot?' },
     { title: 'thanks', body: 'Thank you {name}! Please message us here any time you need help.' },
   ].map((q) => ({ ...q, tenantId })));
-
-  for (const d of [
-    { name: 'enquiry_followup', category: 'MARKETING', language: 'en', body: 'Hello {{1}}, thank you for your enquiry about {{2}}. Would you like a free quotation or a call from our team? Just reply here.', examples: ['Suresh', 'CCTV cameras'], buttons: [{ type: 'QUICK_REPLY', text: 'Send quotation' }, { type: 'QUICK_REPLY', text: 'Call me' }] },
-    { name: 'service_update', category: 'UTILITY', language: 'en', body: 'Hello {{1}}, an update on your service ticket {{2}}: {{3}}. Reply here if you need any help.', examples: ['Anitha', '1042', 'our engineer is on the way'], footer: 'Demo Services Pvt Ltd' },
-    { name: 'payment_reminder', category: 'UTILITY', language: 'en', body: 'Hello {{1}}, a payment of Rs. {{2}} is pending for invoice {{3}}. Please reply here for the payment details.', examples: ['Vikram', '4,500', 'INV/2026-27/0004'] },
-  ]) {
-    const built = buildComponents(d);
-    await WaTemplate.create({ tenantId, wabaId: '', status: 'DRAFT', ...d, examples: built.examples, paramCount: built.paramCount, headerParamCount: 0, components: built.components, submittedBy: users.admin._id });
-  }
 
   const number = await WaNumber.create({ tenantId, label: 'Sample number (demo data)', displayNumber: 'Sample', sample: true, enabled: true, access: 'everyone' });
   const leads = await Lead.find({ tenantId, stage: { $in: ['New Enquiry', 'Contacted', 'Quotation'] } }).sort({ leadNo: 1 }).limit(3);
