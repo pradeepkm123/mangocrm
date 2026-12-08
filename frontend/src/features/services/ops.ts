@@ -3,7 +3,13 @@ import { inr } from '@/lib/utils'
 
 /** Types and helpers for service operations (backend module `serviceops`). */
 
-export type Geo = { lat: number; lng: number; accuracy?: number; at?: string }
+export type Geo = { lat: number; lng: number; accuracy?: number; at?: string; byName?: string; source?: string }
+
+export type VisitMode = 'onsite' | 'carry_in' | 'remote'
+export const VISIT_MODE: Record<VisitMode, string> = { onsite: 'On site', carry_in: 'Carry-in', remote: 'Remote' }
+export type PhotoStage = 'before' | 'after' | 'report'
+export const STAGE_LABEL: Record<PhotoStage, string> = { before: 'Before', after: 'After', report: 'Report' }
+export type JobPhoto = FileRef & { stage: PhotoStage; at: string; by?: Id }
 
 export type JobMaterial = {
   id: Id
@@ -44,7 +50,10 @@ export type DiscountRequest = {
 
 /** A ticket with the job workflow fields. */
 export type Job = Service & {
-  customerId: Service['customerId'] & { whatsapp?: string }
+  customerId: Service['customerId'] & { whatsapp?: string; city?: string }
+  visitMode?: VisitMode
+  reportNo?: number
+  createdBy?: Id
   startedAt?: string
   doneAt?: string
   completedAt?: string
@@ -54,7 +63,7 @@ export type Job = Service & {
   extras: ExtraCharge[]
   discountRequest?: DiscountRequest
   pendingReason?: string
-  review?: { rating: number; comment?: string; byName?: string; at: string }
+  review?: { rating: number; comment?: string; byName?: string; at: string; approvedByName?: string; approvedAt?: string }
   billDocId?: { id: Id; number: string; status: string; type: string; totals?: { grandTotal: number }; amountPaid: number } | null
 }
 
@@ -74,7 +83,9 @@ export type MaterialIssue = {
   status: 'open' | 'with_technician' | 'awaiting_decision' | 'closed'
   reason?: { kind: IssueReason; note: string; byName?: string; at: string }
   outcome?: 'returned' | 'written_off' | 'deducted'
-  deductions?: { userId: Id; name?: string; amount: number }[]
+  deductions?: { userId: Id; name?: string; amount: number; advanceId?: Id }[]
+  receipts?: { qty: number; note?: string; byName?: string; at: string }[]
+  foundByName?: string
   decidedByName?: string
   decidedAt?: string
   decisionNote?: string
@@ -90,16 +101,96 @@ export const ISSUE_STATUS: Record<MaterialIssue['status'], { label: string; colo
   closed: { label: 'Closed', color: '#2e9e6a' },
 }
 
+export type Allocation = {
+  id: Id
+  technicianId?: Id
+  technicianName?: string
+  helperId?: Id
+  helperName?: string
+  status: ServiceStatus
+  assignedAt?: string
+  startedAt?: string
+  pendingReason?: string
+  startLocation?: Geo
+  photos: JobPhoto[]
+  byName?: string
+  at: string
+}
+export type VoiceNote = FileRef & { seconds: number; by: Id; byName?: string; at: string }
+export type WaNumberRef = { id: Id; label: string; displayNumber: string; ready: boolean }
+
 export type JobDetail = {
-  photos: (FileRef & { stage: 'before' | 'after'; at: string; by: Id })[]
+  photos: JobPhoto[]
   signature: (FileRef & { name: string; at: string }) | null
+  engineerSignature: (FileRef & { name: string; at: string }) | null
   parts: { base: number; extras: number; materials: number; total: number }
   issues: MaterialIssue[]
   cases: { id: Id; caseNo: number; item: string; status: string; partnerId?: { id: Id; name: string } | null }[]
   collections: { id: Id; paymentId: Id; amount: number; mode: string; status: 'with_collector' | 'confirmed'; userId?: { id: Id; name: string }; confirmedByName?: string; createdAt: string }[]
   previous: number
+  createdByName: string | null
+  assignedAt: string | null
+  allocations: Allocation[]
+  voice: VoiceNote[]
+  location: (Geo & { fromTicketNo: number | null }) | null
+  wa: { available: false } | { available: true; number: WaNumberRef | null }
+  report: { no: number; path: string } | null
   custody: { id: Id; name: string; qty: number; unit: string }[]
-  can: { crew: boolean; work: boolean; decide: boolean; issue: boolean; request: boolean; price: boolean; collect: boolean; bill: boolean; warranty: boolean }
+  can: {
+    crew: boolean; work: boolean; decide: boolean; issue: boolean; request: boolean; price: boolean; collect: boolean; bill: boolean; warranty: boolean
+    reallocate: boolean; editCustomer: boolean; voice: boolean; approveReview: boolean; cancel: boolean; remove: boolean
+  }
+}
+
+/** An earlier ticket of the same customer (customer history). */
+export type PrevVisit = {
+  id: Id; ticketNo: number; kind: string; issueType?: string; description?: string; status: ServiceStatus; technician?: string; helper?: string
+  createdAt: string; doneAt?: string; resolution?: string; total: number; paid: number; rating?: number; visitMode: VisitMode
+  branch: string | null; photos: number; allocations: number; materials: { name: string; used: number; unit: string }[]
+}
+/** One earlier visit, opened from the customer history. */
+export type PastVisit = {
+  id: Id; ticketNo: number; kind: string; issueType?: string; status: ServiceStatus; visitMode: VisitMode; branch: string | null
+  customer: { name: string; phone?: string; area: string }
+  times: { created: string; assigned: string | null; started: string | null; finished: string | null; resolved: string | null }
+  engineer: string | null; helper: string | null; createdBy: string | null
+  problem: string; workDone: string; photos: JobPhoto[]; materials: { name: string; qty: number; unit: string }[]
+  total: number; paid: number; rating: number | null
+  timeline: { from?: string; to?: string; byName?: string; at: string; note?: string }[]
+  report: { no: number; path: string } | null
+}
+
+/** The customer's service report (public page, no login). */
+export type PublicReport = {
+  org: { name: string; address: string; phone: string; gstin: string; logo: string | null }
+  reportNo: number | null
+  ticketNo: number
+  kind: string
+  issueType: string
+  paidService: boolean
+  visitMode: VisitMode
+  engineer: string | null
+  helper: string | null
+  customer: { name: string; phone: string; area: string }
+  times: { created: string; assigned: string | null; started: string | null; finished: string | null; resolved: string | null }
+  problem: string
+  workDone: string
+  materials: { name: string; qty: number; unit: string }[]
+  signatures: { engineer: { url: string; name: string; at: string } | null; customer: { url: string; name: string; at: string } | null }
+  feedback: { phone: string; message: string }
+  seal: { url: string; name: string } | null
+  review: { url: string } | null
+}
+
+/** Timestamp tiles that happened, in order. */
+export function timeTiles(t: { created: string; assigned: string | null; started: string | null; finished: string | null; resolved: string | null }) {
+  return [
+    ['Ticket created', t.created],
+    ['Assigned', t.assigned],
+    ['Work started', t.started],
+    ['Finished', t.finished],
+    ['Resolved', t.resolved],
+  ].filter((x): x is [string, string] => !!x[1])
 }
 
 export type JobCard = {
@@ -164,8 +255,8 @@ export const waLink = (phone: string | undefined | null, text: string) => {
 export const mapsFor = (loc?: Geo | null, address?: string | null) =>
   loc?.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}` : address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` : ''
 
-/** Plain-text job report for WhatsApp click-to-chat. */
-export function jobReport(s: Job, org?: string) {
+/** Plain-text job report for WhatsApp click-to-chat (with the customer's report link when there is one). */
+export function jobReport(s: Job, org?: string, reportUrl?: string) {
   const used = (s.materials || []).filter((m) => m.status === 'issued' && m.used > 0)
   const lines = [
     `${org ? `${org} — ` : ''}${s.kind} report #${s.ticketNo}`,
@@ -176,6 +267,7 @@ export function jobReport(s: Job, org?: string) {
     s.technicianId?.name ? `Technician: ${s.technicianId.name}` : '',
     `Total: ${inr(s.charges - s.discount)}${s.discount ? ` (after ${inr(s.discount)} discount)` : ''}`,
     `Paid: ${inr(s.paid)}${due(s) > 0 ? ` · Balance: ${inr(due(s))}` : ''}`,
+    reportUrl ? `Service report: ${reportUrl}` : '',
     'Thank you for choosing us.',
   ]
   return lines.filter(Boolean).join('\n')

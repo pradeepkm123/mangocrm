@@ -13,6 +13,9 @@ import { Link } from 'react-router-dom'
 import { BackupPanel } from '../backup/Backup'
 import { DangerZone } from '../data/DataControls'
 import { BranchesPanel } from './Branches'
+import { BankAccountsPanel, ServiceReportPanel, ServiceTypesPanel } from '../services/SettingsPanels'
+
+const EMPTY: string[] = []
 
 type Org = { id: string; name: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
 
@@ -42,7 +45,7 @@ export default function SettingsPage() {
   const save = useMutation({
     mutationFn: () => patch('/settings/organization', {
       name: v.name, gstin: v.gstin || '', legalName: v.legalName || '', address: v.address || '', state: v.state || '', phone: v.phone || '', email: v.email || '',
-      invoiceTerms: v.invoiceTerms || '', leadSources: v.leadSources, issueTypes: v.issueTypes, leadAutoAssign: v.leadAutoAssign,
+      invoiceTerms: v.invoiceTerms || '', leadSources: v.leadSources, leadAutoAssign: v.leadAutoAssign,
     }),
     onSuccess: async () => { setErrors({}); toast.success('Settings saved'); await reloadProfile(); refetch() },
     onError: (e) => applyServerErrors(e, ((k: string, o: { message?: string }) => setErrors((x) => ({ ...x, [k]: o.message || '' }))) as never),
@@ -74,9 +77,9 @@ export default function SettingsPage() {
             <ListEditor label="Lead sources" values={v.leadSources || []} onChange={(x) => setV({ ...v, leadSources: x })} placeholder="e.g. IndiaMART" />
           </div>
         </Panel>
-        <Panel title="Service desk">
-          <ListEditor label="Issue & job types" values={v.issueTypes || []} onChange={(x) => setV({ ...v, issueTypes: x })} placeholder="e.g. Biometric Issue" />
-        </Panel>
+        <ServiceTypesPanel initial={data.settings.issueTypes || EMPTY} />
+        <ServiceReportPanel />
+        <BankAccountsPanel />
         <BranchesPanel />
         <BackupPanel />
         <DangerZone />

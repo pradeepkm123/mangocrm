@@ -14,11 +14,13 @@ import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Textarea, Segmented } from '@/components/ui/form'
 import { applyServerErrors, CustomerPicker, useOrgSettings } from '../shared'
 import { customerSchema, customerBody, CustomerFields, type CustomerFormValues } from '../customers/CustomerForm'
+import { VISIT_MODE, type VisitMode } from './ops'
 
 const schema = z.object({
   issueType: z.string(),
   description: z.string().max(4000),
   priority: z.enum(['Low', 'Normal', 'High', 'Urgent']),
+  visitMode: z.enum(['onsite', 'carry_in', 'remote']),
   technicianId: z.string(),
   scheduledAt: z.string(),
   charges: z.string().regex(/^(\d+(\.\d{1,2})?)?$/, 'Enter an amount in rupees'),
@@ -40,7 +42,7 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
   const { data: config } = useQuery({ queryKey: ['service-config'], queryFn: () => get<{ jobTypes: string[] }>('/service-config'), enabled: open, staleTime: 5 * 60_000 })
   const types = kind === 'Job' && config?.jobTypes.length ? config.jobTypes : settings?.issueTypes || []
   const [branch, setBranch] = useState('')
-  const form = useForm<F>({ resolver: zodResolver(schema), defaultValues: { issueType: '', description: '', priority: 'Normal', technicianId: '', scheduledAt: '', charges: '', address: '' } })
+  const form = useForm<F>({ resolver: zodResolver(schema), defaultValues: { issueType: '', description: '', priority: 'Normal', visitMode: 'onsite', technicianId: '', scheduledAt: '', charges: '', address: '' } })
   const cform = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: { name: '', company: '', phone: '', whatsapp: '', email: '', gstin: '', address: '', city: '', state: '', tags: '' } })
   useEffect(() => {
     if (open) {
@@ -63,6 +65,7 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
         issueType: v.issueType || undefined,
         description: v.description || undefined,
         priority: v.priority,
+        visitMode: v.visitMode,
         technicianId: v.technicianId || undefined,
         scheduledAt: v.scheduledAt ? new Date(v.scheduledAt).toISOString() : undefined,
         charges: v.charges ? Number(v.charges) : undefined,
@@ -142,6 +145,13 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
           <Select {...form.register('priority')}>
             {['Low', 'Normal', 'High', 'Urgent'].map((p) => (
               <option key={p}>{p}</option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Visit mode">
+          <Select {...form.register('visitMode')}>
+            {(Object.keys(VISIT_MODE) as VisitMode[]).map((k) => (
+              <option key={k} value={k}>{VISIT_MODE[k]}</option>
             ))}
           </Select>
         </Field>

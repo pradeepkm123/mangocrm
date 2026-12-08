@@ -4,7 +4,7 @@ import * as desk from '../../services/service.service.js';
 import { moveStock } from '../../services/stock.service.js';
 import { getSetting } from '../../services/settings.service.js';
 import { assertTenantRef, findScoped, localDate } from '../../services/helpers.js';
-import { Advance } from '../hr/models.js';
+import * as advances from '../hr/advances.service.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { can, scopeFilter, assertId } from '../../middleware/auth.js';
@@ -13,7 +13,7 @@ import { escapeRegex } from '../../utils/query.js';
 import { logger } from '../../utils/logger.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { MaterialIssue } from './model.js';
-import { OPEN_WORK, q3, due, outstanding, loadTicket, assertCrewOr, history, notifyPerm, currentMonth, rupeesText } from './common.js';
+import { OPEN_WORK, q3, due, outstanding, loadTicket, assertCrewOr, history, notifyPerm, rupeesText } from './common.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
 const ref = (s) => ({ kind: 'Service', id: s._id, label: `Ticket #${s.ticketNo}` });
@@ -334,7 +334,9 @@ export async function receiveIssue(ctx, id, { qty, note }) {
 
 /**
  * Manager decision: approve the loss without a salary cut, or recover it from salaries. A salary
- * cut is an HR advance (Advance.ref → this issue) recovered in full in this month's payroll.
+ * cut is an HR advance (created through hr/advances.service with ref → this issue) recovered in
+ * full in this month's payroll. The issue is claimed first so two managers can't both decide it;
+ * if an advance can't be created, the ones already made are removed and the issue reopens.
  */
 export async function decide(ctx, id, { action, deductions = [], note }) {
   const issue = await loadIssue(ctx, id);
@@ -350,42 +352,44 @@ export async function decide(ctx, id, { action, deductions = [], note }) {
     }
   }
   const names = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: crew } }).select('name')).map((u) => [String(u._id), u.name]));
-  await inTransaction(async (session) => {
-    const fresh = await MaterialIssue.findOne({ tenantId: ctx.tenantId, _id: issue._id, status: { $ne: 'closed' } }).session(session);
-    if (!fresh) throw ApiError.conflict('This issue is already closed');
-    const rows = [];
-    if (action === 'deduct') {
-      const label = `Ticket #${fresh.ticketNo} · ${fresh.name} × ${missing} missing`.slice(0, 200);
+  const now = new Date();
+  const decision = { outcome: action === 'deduct' ? 'deducted' : 'written_off', decidedBy: ctx.userId, decidedByName: ctx.userName, decidedAt: now, decisionNote: note, closedAt: now };
+  const claimed = await MaterialIssue.findOneAndUpdate({ tenantId: ctx.tenantId, _id: issue._id, status: { $ne: 'closed' } }, { $set: { status: 'closed', ...decision } }, { returnDocument: 'after' });
+  if (!claimed) throw ApiError.conflict('This issue is already closed');
+  const rows = [];
+  if (action === 'deduct') {
+    const label = `Ticket #${claimed.ticketNo} · ${claimed.name} × ${missing} missing`.slice(0, 200);
+    const givenOn = localDate();
+    try {
       for (const d of deductions) {
-        const [adv] = await Advance.create([{
-          tenantId: ctx.tenantId, userId: d.userId, amount: d.amount, givenOn: localDate(), perMonth: d.amount, startMonth: currentMonth(),
-          note: `Salary cut: material not returned (${label})`.slice(0, 300), ref: { kind: 'issue', id: fresh._id, label },
-          createdBy: ctx.userId, createdByName: ctx.userName,
-        }], { session });
-        rows.push({ userId: d.userId, name: names.get(String(d.userId)), amount: d.amount, advanceId: adv._id });
+        const adv = await advances.create(ctx, {
+          userId: String(d.userId), amount: d.amount, givenOn, perMonth: d.amount, startMonth: givenOn.slice(0, 7),
+          note: `Salary cut: material not returned (${label})`.slice(0, 300), ref: { kind: 'issue', id: claimed._id, label },
+        });
+        rows.push({ userId: d.userId, name: names.get(String(d.userId)), amount: d.amount, advanceId: adv.id || adv._id });
       }
+    } catch (e) {
+      for (const r of rows) await advances.remove(ctx, String(r.advanceId)).catch((err) => logger.error({ err }, 'Could not undo a salary-cut advance'));
+      await MaterialIssue.updateOne({ tenantId: ctx.tenantId, _id: claimed._id }, { $set: { status: issue.status }, $unset: { outcome: 1, decidedBy: 1, decidedByName: 1, decidedAt: 1, decisionNote: 1, closedAt: 1 } });
+      throw e;
     }
-    Object.assign(fresh, {
-      status: 'closed', outcome: action === 'deduct' ? 'deducted' : 'written_off', deductions: rows,
-      decidedBy: ctx.userId, decidedByName: ctx.userName, decidedAt: new Date(), decisionNote: note, closedAt: new Date(),
-    });
-    fresh.history.push({ text: action === 'deduct' ? `Salary cut: ${rows.map((r) => `${r.name} ${rupeesText(r.amount)}`).join(', ')}` : `Approved without a salary cut${note ? ` — ${note}` : ''}`, by: ctx.userId, byName: ctx.userName });
-    await fresh.save({ session });
-  });
+  }
+  claimed.deductions = rows;
+  claimed.history.push({ text: action === 'deduct' ? `Salary cut: ${rows.map((r) => `${r.name} ${rupeesText(r.amount)}`).join(', ')}` : `Approved without a salary cut${note ? ` — ${note}` : ''}`, by: ctx.userId, byName: ctx.userName });
+  await claimed.save();
   await audit(ctx, 'materials.decide', { entity: 'MaterialIssue', entityId: issue._id, summary: `${action === 'deduct' ? 'Salary cut for' : 'Approved without a salary cut:'} ${issue.name} × ${missing} (ticket #${issue.ticketNo})` });
   for (const u of crew) {
     const d = action === 'deduct' ? deductions.find((x) => String(x.userId) === u) : null;
     await notify(ctx.tenantId, u, {
       type: 'materials.decided',
       title: d ? `Salary cut of ${rupeesText(d.amount)} for material from #${issue.ticketNo}` : `Material issue on #${issue.ticketNo} closed`,
-      body: `${issue.name} × ${missing} missing${d ? ' — recovered in this month\'s payroll' : ' — approved without a salary cut'}${note ? ` · ${note}` : ''}`,
+      body: `${issue.name} × ${missing} missing${d ? ' — recovered in this month’s payroll' : ' — approved without a salary cut'}${note ? ` · ${note}` : ''}`,
       link: '/issues',
     });
   }
   await autoResolve(ctx, issue.serviceId);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'materials' });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
-  if (action === 'deduct') emitToTenant(ctx.tenantId, 'changed', { entity: 'payroll' });
   return (await loadIssue(ctx, id)).populate(ISSUE_POP);
 }
 

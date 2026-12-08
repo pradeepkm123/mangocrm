@@ -1,12 +1,10 @@
 import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ChevronDown, ChevronUp, Copy, MessageCircle, PenLine, Plus, ShieldCheck, Star } from 'lucide-react'
-import { get, post } from '@/lib/api'
+import { BadgeCheck, Copy, ExternalLink, FileText, Link2, MessageCircle, PenLine, Plus, RefreshCw, ShieldCheck, Star } from 'lucide-react'
+import { post } from '@/lib/api'
 import { uploadFile } from '@/lib/files'
-import { SERVICE_COLOR, type ServiceStatus } from '@/lib/types'
-import { cn, fmtDate, fmtDateTime, inr } from '@/lib/utils'
+import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Input, Textarea } from '@/components/ui/form'
@@ -16,27 +14,34 @@ import { errMsg } from '../shared'
 import { SignaturePad, type SignaturePadHandle } from './SignaturePad'
 import { useJobAction, useJobRefresh } from './JobWorkflow'
 import { CaseForm } from './WarrantyForm'
-import { caseLabel, jobReport, qty, waLink, type Job, type JobDetail } from './ops'
+import { caseLabel, jobReport, waLink, type Job, type JobDetail } from './ops'
 
 // ---------------- Signature & customer rating ----------------
 
+function SignatureView({ sig, who }: { sig: NonNullable<JobDetail['signature']>; who: string }) {
+  return (
+    <div>
+      <a href={sig.url} target="_blank" rel="noreferrer"><img src={sig.url} alt={`${who} signature of ${sig.name}`} className="h-24 w-full rounded-xl border border-line bg-white object-contain" /></a>
+      <p className="mt-1 text-xs text-dim">{who}: <b>{sig.name}</b> · {fmtDateTime(sig.at)}</p>
+    </div>
+  )
+}
+
 export function SignOffPanel({ s, job }: { s: Job; job?: JobDetail }) {
-  const [signing, setSigning] = useState(false)
+  const [signing, setSigning] = useState<null | 'customer' | 'engineer'>(null)
   const [rating, setRating] = useState(false)
+  const approve = useJobAction(s.id, (ok: boolean) => post(`/services/${s.id}/review/approve`, { approve: ok }), (r) => ((r as Job).review?.approvedAt ? 'Rating approved for the report' : 'Approval removed'))
   if (!job) return null
   const canSign = job.can.work && s.status !== 'Cancelled' && s.status !== 'New'
+  const canEngineer = job.can.crew && s.status !== 'Cancelled' && s.status !== 'New'
   const canRate = job.can.work && ['In Progress', 'Awaiting Payment', 'Resolved'].includes(s.status)
-  if (!job.signature && !s.review && !canSign && !canRate) return null
+  if (!job.signature && !job.engineerSignature && !s.review && !canSign && !canRate) return null
   return (
-    <Panel title="Customer sign-off">
-      {job.signature ? (
-        <div>
-          <a href={job.signature.url} target="_blank" rel="noreferrer"><img src={job.signature.url} alt={`Signature of ${job.signature.name}`} className="h-24 w-full rounded-xl border border-line bg-white object-contain" /></a>
-          <p className="mt-1 text-xs text-dim">Signed by <b>{job.signature.name}</b> · {fmtDateTime(job.signature.at)}</p>
-        </div>
-      ) : (
-        <p className="text-[13px] text-faint">Not signed yet.</p>
-      )}
+    <Panel title="Sign-off & rating">
+      <div className="space-y-3">
+        {job.signature ? <SignatureView sig={job.signature} who="Customer" /> : <p className="text-[13px] text-faint">Customer: not signed yet.</p>}
+        {job.engineerSignature ? <SignatureView sig={job.engineerSignature} who="Engineer" /> : <p className="text-[13px] text-faint">Engineer: not signed yet.</p>}
+      </div>
       <div className="mt-3 border-t border-line pt-3">
         {s.review ? (
           <div className="text-[13px]">
@@ -45,26 +50,42 @@ export function SignOffPanel({ s, job }: { s: Job; job?: JobDetail }) {
             </div>
             {s.review.comment && <p className="mt-1 text-dim">“{s.review.comment}”</p>}
             <p className="text-xs text-faint">Recorded by {s.review.byName} · {fmtDate(s.review.at)}</p>
+            {s.review.approvedAt ? (
+              <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
+                <Badge tone="ok"><BadgeCheck className="mr-1 h-3.5 w-3.5" /> Approved by {s.review.approvedByName}</Badge>
+                <span className="text-faint">The report offers the Google review link.</span>
+                {job.can.approveReview && <Button size="sm" variant="ghost" loading={approve.isPending} onClick={() => approve.mutate(false)}>Remove approval</Button>}
+              </p>
+            ) : job.can.approveReview ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="secondary" loading={approve.isPending} onClick={() => approve.mutate(true)}><BadgeCheck className="h-4 w-4" /> Approve rating</Button>
+                <span className="text-xs text-faint">Only approved ratings show “Review us on Google” on the customer’s report.</span>
+              </div>
+            ) : (
+              <p className="mt-1 text-xs text-faint">Waiting for a manager to approve it for the report.</p>
+            )}
           </div>
         ) : (
           <p className="text-[13px] text-faint">No customer rating yet.</p>
         )}
       </div>
-      {(canSign || canRate) && (
+      {(canSign || canRate || canEngineer) && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {canSign && <Button size="sm" variant="secondary" onClick={() => setSigning(true)}><PenLine className="h-4 w-4" /> {job.signature ? 'Sign again' : 'Get signature'}</Button>}
+          {canSign && <Button size="sm" variant="secondary" onClick={() => setSigning('customer')}><PenLine className="h-4 w-4" /> {job.signature ? 'Customer signs again' : 'Customer signature'}</Button>}
+          {canEngineer && <Button size="sm" variant="secondary" onClick={() => setSigning('engineer')}><PenLine className="h-4 w-4" /> {job.engineerSignature ? 'Engineer signs again' : 'Engineer signature'}</Button>}
           {canRate && <Button size="sm" variant="secondary" onClick={() => setRating(true)}><Star className="h-4 w-4" /> {s.review ? 'Update rating' : 'Customer rating'}</Button>}
         </div>
       )}
-      {signing && <SignDialog s={s} onClose={() => setSigning(false)} />}
+      {signing && <SignDialog s={s} who={signing} onClose={() => setSigning(null)} />}
       {rating && <RatingDialog s={s} onClose={() => setRating(false)} />}
     </Panel>
   )
 }
 
-function SignDialog({ s, onClose }: { s: Job; onClose: () => void }) {
+function SignDialog({ s, who, onClose }: { s: Job; who: 'customer' | 'engineer'; onClose: () => void }) {
+  const me = useAuth((st) => st.profile?.user.name)
   const pad = useRef<SignaturePadHandle>(null)
-  const [name, setName] = useState(s.customerId.name)
+  const [name, setName] = useState(who === 'engineer' ? me || '' : s.customerId.name)
   const [empty, setEmpty] = useState(true)
   const [busy, setBusy] = useState(false)
   const refresh = useJobRefresh(s.id)
@@ -73,8 +94,8 @@ function SignDialog({ s, onClose }: { s: Job; onClose: () => void }) {
     try {
       const blob = await pad.current?.toBlob()
       if (!blob) throw new Error('Could not read the signature')
-      const f = await uploadFile(blob, 'service.signature', `signature-${s.ticketNo}.png`)
-      await post(`/services/${s.id}/signature`, { fileId: f.id, name: name.trim() })
+      const f = await uploadFile(blob, 'service.signature', `${who}-signature-${s.ticketNo}.png`)
+      await post(`/services/${s.id}/signature`, { fileId: f.id, name: name.trim(), who })
       toast.success('Signature saved')
       refresh()
       onClose()
@@ -84,10 +105,11 @@ function SignDialog({ s, onClose }: { s: Job; onClose: () => void }) {
       setBusy(false)
     }
   }
+  const title = who === 'engineer' ? 'Engineer signature' : 'Customer signature'
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title="Customer signature" description={`${s.kind} #${s.ticketNo} — the customer confirms the work.`} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={empty || !name.trim()} loading={busy} onClick={save}>Save signature</Button></>}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={title} description={who === 'engineer' ? `${s.kind} #${s.ticketNo} — signed by the engineer for the service report.` : `${s.kind} #${s.ticketNo} — the customer confirms the work.`} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={empty || !name.trim()} loading={busy} onClick={save}>Save signature</Button></>}>
       <div className="space-y-3">
-        <SignaturePad ref={pad} onChange={setEmpty} label="Customer signature" />
+        <SignaturePad ref={pad} onChange={setEmpty} label={title} />
         <Field label="Name of the person signing"><Input value={name} onChange={(e) => setName(e.target.value)} maxLength={100} /></Field>
       </div>
     </Dialog>
@@ -118,68 +140,39 @@ function RatingDialog({ s, onClose }: { s: Job; onClose: () => void }) {
 
 // ---------------- Share the job report ----------------
 
-export function SharePanel({ s }: { s: Job }) {
+export function SharePanel({ s, job }: { s: Job; job?: JobDetail }) {
   const org = useAuth((st) => st.profile?.tenant.name)
+  const rotate = useJobAction(s.id, () => post(`/services/${s.id}/report-link`), 'New report link made; the old one no longer works')
   if (!['In Progress', 'Awaiting Payment', 'Resolved'].includes(s.status)) return null
-  const text = jobReport(s, org)
+  const reportUrl = job?.report ? `${window.location.origin}${job.report.path}` : undefined
+  const text = jobReport(s, org, reportUrl)
   const wa = waLink(s.customerId.whatsapp || s.customerId.phone, text)
-  const copy = async () => {
+  const copy = async (value: string, what: string) => {
     try {
-      await navigator.clipboard.writeText(text)
-      toast.success('Report copied')
+      await navigator.clipboard.writeText(value)
+      toast.success(`${what} copied`)
     } catch {
       toast.error('Copy is blocked in this browser')
     }
   }
   return (
     <Panel title="Job report">
+      {job?.report && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2 text-[13px]">
+          <FileText className="h-4 w-4 text-accent" />
+          <span className="min-w-0 flex-1">Service report <b>#{job.report.no}</b> · the customer opens it without logging in</span>
+          <a href={job.report.path} target="_blank" rel="noreferrer" className={buttonClass({ size: 'sm', variant: 'ghost' })}><ExternalLink className="h-4 w-4" /> Open</a>
+          <Button size="sm" variant="ghost" onClick={() => copy(reportUrl!, 'Report link')}><Link2 className="h-4 w-4" /> Copy link</Button>
+          {job.can.decide && <Button size="sm" variant="ghost" loading={rotate.isPending} onClick={() => rotate.mutate(undefined)}><RefreshCw className="h-4 w-4" /> New link</Button>}
+        </div>
+      )}
       <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-xl bg-s2 p-3 font-sans text-xs text-dim">{text}</pre>
       <div className="mt-3 flex flex-wrap gap-2">
         {wa && <a href={wa} target="_blank" rel="noreferrer" className={buttonClass({ size: 'sm' })}><MessageCircle className="h-4 w-4" /> Send on WhatsApp</a>}
-        <Button size="sm" variant="secondary" onClick={copy}><Copy className="h-4 w-4" /> Copy</Button>
+        <Button size="sm" variant="secondary" onClick={() => copy(text, 'Report')}><Copy className="h-4 w-4" /> Copy</Button>
       </div>
       {!wa && <p className="mt-2 text-xs text-faint">Add the customer’s phone number to share on WhatsApp.</p>}
-    </Panel>
-  )
-}
-
-// ---------------- Previous jobs for the customer ----------------
-
-type Prev = { id: string; ticketNo: number; kind: string; issueType?: string; status: ServiceStatus; technician?: string; helper?: string; createdAt: string; doneAt?: string; resolution?: string; total: number; paid: number; rating?: number; materials: { name: string; used: number; unit: string }[] }
-
-export function PreviousJobs({ s, job }: { s: Job; job?: JobDetail }) {
-  const [open, setOpen] = useState(false)
-  const { data, isLoading } = useQuery({ queryKey: ['service', s.id, 'previous'], queryFn: () => get<Prev[]>(`/services/${s.id}/previous`), enabled: open })
-  if (!job?.previous) return null
-  return (
-    <Panel
-      title={`Customer history · ${job.previous} earlier`}
-      actions={<Button size="sm" variant="ghost" onClick={() => setOpen((o) => !o)} aria-expanded={open}>{open ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />} {open ? 'Hide' : 'Show'}</Button>}
-    >
-      {!open ? (
-        <p className="text-[13px] text-faint">Earlier visits for {s.customerId.name}.</p>
-      ) : isLoading ? (
-        <p className="text-[13px] text-faint">Loading…</p>
-      ) : (
-        <ul className="space-y-2">
-          {data?.map((p) => (
-            <li key={p.id}>
-              <Link to={`/services/${p.id}`} className="block rounded-xl border border-line p-3 text-[13px] hover:bg-hover">
-                <div className="flex flex-wrap items-center gap-2">
-                  <b>#{p.ticketNo}</b>
-                  <Badge color={SERVICE_COLOR[p.status]}>{p.status}</Badge>
-                  <span className="text-xs text-dim">{p.issueType || p.kind} · {fmtDate(p.createdAt)}</span>
-                  {p.rating && <span className="ml-auto inline-flex items-center gap-0.5 text-xs font-bold text-[#c98a12]"><Star className="h-3 w-3 fill-current" /> {p.rating}</span>}
-                </div>
-                {p.resolution && <p className="mt-1 line-clamp-2 text-dim">{p.resolution}</p>}
-                <p className="mt-1 text-xs text-faint">
-                  {[p.technician && `By ${p.technician}${p.helper ? ` + ${p.helper}` : ''}`, `${inr(p.total)} · paid ${inr(p.paid)}`, p.materials.length ? p.materials.map((m) => `${m.name} × ${qty(m.used)}`).join(', ') : ''].filter(Boolean).join(' · ')}
-                </p>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
+      {wa && <p className="mt-2 text-xs text-faint">Opens WhatsApp on this device with the message ready to send.</p>}
     </Panel>
   )
 }

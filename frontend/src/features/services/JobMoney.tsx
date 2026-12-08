@@ -9,6 +9,7 @@ import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Panel } from '@/components/ui/misc'
 import { useJobAction } from './JobWorkflow'
+import { ReceivedInto } from './AccountPick'
 import { PAY_MODES, due as dueOf, type Job, type JobDetail } from './ops'
 
 const clean = (v: string) => v.replace(/[^0-9.]/g, '')
@@ -197,7 +198,8 @@ function CollectDialog({ s, office, onClose }: { s: Job; office: boolean; onClos
   const [amount, setAmount] = useState(toRupees(max))
   const [mode, setMode] = useState<string>(office ? 'UPI' : 'Cash')
   const [reference, setReference] = useState('')
-  const m = useJobAction(s.id, () => post<{ resolved: boolean; message?: string }>(`/services/${s.id}/settle`, { amount: Number(amount), mode, reference: reference.trim() || undefined }), (r) =>
+  const [accountId, setAccountId] = useState('')
+  const m = useJobAction(s.id, () => post<{ resolved: boolean; message?: string }>(`/services/${s.id}/settle`, { amount: Number(amount), mode, reference: reference.trim() || undefined, accountId: accountId || undefined }), (r) =>
     r.resolved ? 'Payment recorded — ticket resolved' : r.message || 'Payment recorded',
   )
   const over = paise(amount) > max
@@ -207,6 +209,7 @@ function CollectDialog({ s, office, onClose }: { s: Job; office: boolean; onClos
         <Field label="Amount (₹)" className="col-span-2" error={over ? 'More than the balance due' : undefined}><Input inputMode="decimal" value={amount} onChange={(e) => setAmount(clean(e.target.value))} autoFocus /></Field>
         <Field label="Mode"><Select value={mode} onChange={(e) => setMode(e.target.value)}>{PAY_MODES.map((x) => <option key={x}>{x}</option>)}</Select></Field>
         <Field label="Reference" hint="UPI / cheque no."><Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} /></Field>
+        <ReceivedInto value={accountId} onChange={setAccountId} mode={mode} className="col-span-2" />
       </div>
       {!office && <p className="mt-4 rounded-xl bg-s2 px-3 py-2 text-xs text-dim">This amount stays with you until accounts confirm the hand-over. It shows on your My Jobs page.</p>}
     </Dialog>

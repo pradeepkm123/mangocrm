@@ -14,7 +14,7 @@ import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Panel } from '@/components/ui/misc'
 import { FileList, PhotoPicker } from '@/components/media'
 import { errMsg } from '../shared'
-import { ISSUE_STATUS, outstanding, qty, type Job, type JobDetail, type JobMaterial, type PickProduct } from './ops'
+import { ISSUE_STATUS, outstanding, qty, STAGE_LABEL, type Job, type JobDetail, type JobMaterial, type PhotoStage, type PickProduct } from './ops'
 
 /** Invalidate the ticket, its workflow block and the lists after a workflow action. */
 export function useJobRefresh(id: string) {
@@ -249,21 +249,21 @@ function DoneDialog({ open, onOpenChange, s, job }: { open: boolean; onOpenChang
 
 export function PhotosPanel({ s, job }: { s: Job; job?: JobDetail }) {
   const me = useAuth((st) => st.profile?.user.id)
-  const add = useJobAction(s.id, (b: { fileIds: string[]; stage: 'before' | 'after' }) => post(`/services/${s.id}/photos`, b), 'Photos added')
+  const add = useJobAction(s.id, (b: { fileIds: string[]; stage: PhotoStage }) => post(`/services/${s.id}/photos`, b), 'Photos added')
   const remove = useJobAction(s.id, (fileId: string) => del(`/services/${s.id}/photos/${fileId}`), 'Photo removed')
   if (!job) return null
   const canAdd = job.can.work && s.status !== 'Cancelled'
   if (!canAdd && !job.photos.length) return null
   return (
     <Panel title="Photos">
-      <div className="grid gap-4 sm:grid-cols-2">
-        {(['before', 'after'] as const).map((stage) => {
+      <div className="grid gap-4 sm:grid-cols-3">
+        {(['before', 'after', 'report'] as const).map((stage) => {
           const list = job.photos.filter((p) => p.stage === stage)
           return (
             <div key={stage}>
-              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">{stage === 'before' ? 'Before work' : 'After work'} · {list.length}</p>
+              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">{stage === 'report' ? 'Service report' : `${STAGE_LABEL[stage]} work`} · {list.length}</p>
               <FileList files={list} onRemove={(f: FileRef) => (list.find((p) => p.id === f.id)?.by === me || job.can.decide) && remove.mutate(f.id)} />
-              {canAdd && <PhotoPicker className="mt-2" value={[]} onChange={(files) => files.length && add.mutate({ fileIds: files.map((f) => f.id), stage })} purpose="service.photo" max={10} label={stage === 'before' ? 'Before' : 'After'} />}
+              {canAdd && <PhotoPicker className="mt-2" value={[]} onChange={(files) => files.length && add.mutate({ fileIds: files.map((f) => f.id), stage })} purpose="service.photo" max={10} label={STAGE_LABEL[stage]} />}
             </div>
           )
         })}
