@@ -42,6 +42,22 @@ const hrProfileSchema = new Schema({
 }, { timestamps: true });
 applyCommon(hrProfileSchema, { soft: false });
 hrProfileSchema.index({ tenantId: 1, userId: 1 }, { unique: true });
+/**
+ * Optional per-person shift rules laid over the organization's attendance settings (calendar.js
+ * effectiveRules). A missing field means "use the organization's"; weeklyOff [] means no week-off.
+ * Payroll and the register read the same effective rules.
+ */
+hrProfileSchema.add({
+  attendanceRules: {
+    type: new Schema({
+      shiftStart: { type: String, match: HM },
+      shiftEnd: { type: String, match: HM },
+      graceMinutes: { type: Number, min: 0, max: 240 },
+      weeklyOff: { type: [Number], default: undefined },
+    }, { _id: false }),
+    default: undefined,
+  },
+});
 export const HrProfile = model('HrProfile', hrProfileSchema);
 
 const punchSchema = new Schema({
@@ -53,7 +69,9 @@ const punchSchema = new Schema({
   officeName: String,
   outside: { type: Boolean, default: false }, // beyond the office radius (flagged)
   selfieId: { type: ObjectId, ref: 'FileObject' },
-  by: { type: String, enum: ['self', 'admin'], default: 'self' },
+  by: { type: String, enum: ['self', 'admin', 'request'], default: 'self' },
+  place: String, // customer site or place, for punches from an approved attendance request
+  requestId: { type: ObjectId, ref: 'LeaveRequest' },
 }, { _id: false });
 
 /**
@@ -89,13 +107,35 @@ attendanceSchema.index({ tenantId: 1, date: 1 });
 export const Attendance = model('Attendance', attendanceSchema);
 
 /**
- * Leave (date range, optional half day) or permission (a few hours on one date).
+ * A request that needs approval:
+ * - leave: a date range, optional half day;
+ * - permission: a few hours on one date (morning = come in late, evening = leave early);
+ * - weekoff: take `from` off instead of the usual week-off `workDate` of the same Monday–Sunday week;
+ * - attendance: a check-in or check-out made outside the office radius (`site`), which becomes a
+ *   punch once approved.
  * Cancelling an approved request needs approval again: `cancelRequest` holds the ask while the
  * request stays approved; approving it moves the request to `cancelled`.
  */
+const siteSchema = new Schema({
+  type: { type: String, enum: ['in', 'out'], required: true },
+  at: { type: Date, required: true },
+  place: { type: String, maxlength: 120 },
+  phone: { type: String, maxlength: 20 },
+  lat: Number,
+  lng: Number,
+  accuracy: Number,
+  distanceM: Number,
+  officeName: String,
+}, { _id: false });
+
 const leaveSchema = new Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
-  kind: { type: String, enum: ['leave', 'permission'], required: true },
+  kind: { type: String, enum: ['leave', 'permission', 'weekoff', 'attendance'], required: true },
+  slot: { type: String, enum: ['morning', 'evening'] }, // permission: come in late / leave early
+  workDate: { type: String, match: YMD }, // weekoff: the usual week-off that becomes a working day
+  site: { type: siteSchema, default: undefined }, // attendance request
+  appliedBy: { type: ObjectId, ref: 'User' }, // set when someone applied on the person's behalf
+  appliedByName: String,
   leaveType: { type: String, maxlength: 60 },
   paid: { type: Boolean, default: true }, // from the leave type at the time of applying
   from: { type: String, required: true, match: YMD },
@@ -116,6 +156,7 @@ const leaveSchema = new Schema({
 applyCommon(leaveSchema);
 leaveSchema.index({ tenantId: 1, userId: 1, from: 1 });
 leaveSchema.index({ tenantId: 1, status: 1, from: 1 });
+leaveSchema.index({ tenantId: 1, userId: 1, workDate: 1 }, { partialFilterExpression: { workDate: { $exists: true } } });
 export const LeaveRequest = model('LeaveRequest', leaveSchema);
 
 /**
