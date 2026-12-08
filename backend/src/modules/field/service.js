@@ -16,18 +16,20 @@ import { FieldDay, FieldPoint, FieldVisit, FieldPlan, OUTCOMES, PURPOSES } from 
 import { filterTrack, pathKm, round1, downsample } from './geo.js';
 
 const SETTINGS_KEY = 'field.settings';
-export const DEFAULT_SETTINGS = { ratePerKm: 0, minAccuracyM: 100, maxSpeedKmh: 150, requireCheckinPhoto: false, trackingIntervalSec: 60 };
+/** ratePerKm and petrolPerKm are paise per km; petrolPerKm 0 means no petrol amount. */
+export const DEFAULT_SETTINGS = { ratePerKm: 0, petrolPerKm: 0, minAccuracyM: 100, maxSpeedKmh: 150, requireCheckinPhoto: false, trackingIntervalSec: 60 };
 const LEAD_SCOPE = ['assigneeId', 'ownerId'];
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'field' });
 const leadName = (l) => [l.firstName, l.lastName].filter(Boolean).join(' ');
+const rupees = (paise) => `₹${((paise || 0) / 100).toFixed(2)}`;
 
 export const getSettings = (ctx) => getSetting(ctx, SETTINGS_KEY, DEFAULT_SETTINGS);
 
 export async function updateSettings(ctx, data) {
-  const s = await setSetting(ctx, SETTINGS_KEY, data);
-  await audit(ctx, 'field.settings', { entity: 'Setting', summary: `Updated field visit settings (rate ₹${(s.ratePerKm / 100).toFixed(2)}/km)` });
+  const s = { ...DEFAULT_SETTINGS, ...(await setSetting(ctx, SETTINGS_KEY, data)) };
+  await audit(ctx, 'field.settings', { entity: 'Setting', summary: `Updated field visit settings (rate ${rupees(s.ratePerKm)}/km, petrol ${s.petrolPerKm ? `${rupees(s.petrolPerKm)}/km` : 'off'})` });
   changed(ctx);
-  return { ...DEFAULT_SETTINGS, ...s };
+  return s;
 }
 
 // ---------- Who can see whom ----------
@@ -73,7 +75,14 @@ export async function meta(ctx) {
 // ---------- Views ----------
 
 const fix = (p) => (p?.lat != null ? { lat: p.lat, lng: p.lng, accuracy: p.acc, at: p.at } : null);
-const kmFlag = (d) => d.manualKm != null && Math.abs(d.manualKm - d.trackKm) > Math.max(2, d.trackKm * 0.2);
+/** Any kilometres noted by hand: an override of the whole day, or km added during the day. */
+const hasHandKm = (d) => d.manualKm != null || (d.addedKm || 0) > 0;
+/** The kilometres that count: the override when set, else GPS + km added by hand. */
+const countedKm = (d) => d.manualKm ?? (d.trackKm || 0) + (d.addedKm || 0);
+/** Kilometres noted by hand that differ from the GPS track by more than 2 km and 20 %. */
+const kmFlag = (d) => hasHandKm(d) && Math.abs(countedKm(d) - (d.trackKm || 0)) > Math.max(2, (d.trackKm || 0) * 0.2);
+/** Travel claim (paise) = allowance + petrol. */
+const claimOf = (d) => (d?.allowance || 0) + (d?.petrol || 0);
 
 function dayJson(d, files = new Map()) {
   if (!d) return null;
@@ -83,40 +92,66 @@ function dayJson(d, files = new Map()) {
     startPhoto: files.get(String(d.startPhotoId)) || null, endPhoto: files.get(String(d.endPhotoId)) || null,
     startOdometer: d.startOdometer ?? null, endOdometer: d.endOdometer ?? null,
     trackKm: round1(d.trackKm), manualKm: d.manualKm ?? null, manualReason: d.manualReason || null, km: round1(d.km),
-    rate: d.rate, allowance: d.allowance, points: d.points, dropped: d.dropped, kmFlag: kmFlag(d),
+    addedKm: round1(d.addedKm), kmEntries: (d.kmEntries || []).map((e) => ({ km: e.km, note: e.note || null, at: e.at })),
+    rate: d.rate, allowance: d.allowance, petrolRate: d.petrolRate || 0, petrol: d.petrol || 0, claim: claimOf(d),
+    points: d.points, dropped: d.dropped, kmFlag: kmFlag(d),
   };
 }
+
+/** A visit / plan target. `location` is where the last check-in at this customer or lead was made, when known. */
+const targetJson = (t, location) => ({
+  kind: t.kind, id: String(t.id), label: t.label, name: t.name || null, company: t.company || null, phone: t.phone, address: t.address,
+  location: location || null,
+});
 
 function visitJson(v, files = new Map()) {
   const photos = [...(v.checkInPhotoIds || []), ...(v.checkOutPhotoIds || [])].map((id) => files.get(String(id))).filter(Boolean);
   return {
     id: String(v._id), date: v.date, planId: v.planId ? String(v.planId) : null,
-    target: { kind: v.target.kind, id: String(v.target.id), label: v.target.label, phone: v.target.phone, address: v.target.address },
+    target: targetJson(v.target),
     createdHere: v.createdHere, purpose: v.purpose || null, checkIn: fix(v.checkIn), checkOut: fix(v.checkOut),
     outcome: v.outcome || null, notes: v.notes || null, nextStep: v.nextStep?.kind ? { kind: v.nextStep.kind, date: v.nextStep.date, title: v.nextStep.title, taskId: v.nextStep.taskId ? String(v.nextStep.taskId) : null } : null,
     minutes: v.checkOut?.at ? v.minutes : Math.round((Date.now() - v.checkIn.at) / 60_000), open: !v.checkOut?.at, autoClosed: v.autoClosed, photos,
   };
 }
 
-const planJson = (p) => ({
+/** `asOf`: the date being looked at; a plan still planned for an earlier date is overdue. */
+const planJson = (p, { locations = new Map(), asOf } = {}) => ({
   id: String(p._id), date: p.date, status: p.status, note: p.note || null, cancelReason: p.cancelReason || null,
-  target: { kind: p.target.kind, id: String(p.target.id), label: p.target.label, phone: p.target.phone, address: p.target.address },
+  overdue: !!asOf && p.status === 'planned' && p.date < asOf,
+  target: targetJson(p.target, locations.get(String(p.target.id))),
   user: p.userId?.name ? { id: String(p.userId._id), name: p.userId.name } : { id: String(p.userId) },
   createdBy: p.createdBy?.name ? { id: String(p.createdBy._id), name: p.createdBy.name } : null,
   visitId: p.visitId ? String(p.visitId) : null,
 });
 
+/** Where the latest check-in at each customer / lead was made: a saved location to navigate to. */
+async function savedLocations(ctx, targetIds) {
+  if (!targetIds.length) return new Map();
+  const rows = await FieldVisit.aggregate([
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, 'target.id': { $in: targetIds } } },
+    { $sort: { 'checkIn.at': -1 } },
+    { $group: { _id: '$target.id', lat: { $first: '$checkIn.lat' }, lng: { $first: '$checkIn.lng' } } },
+  ]);
+  return new Map(rows.filter((r) => r.lat != null && r.lng != null).map((r) => [String(r._id), { lat: r.lat, lng: r.lng }]));
+}
+
+/** Plans still waiting from before `date` for these people (oldest first). */
+const overdueFilter = (ctx, userIds, date) => ({ tenantId: ctx.tenantId, userId: { $in: userIds }, date: { $lt: date }, status: 'planned' });
+
 const statusOf = (day, open) => (!day ? 'not_started' : day.endedAt ? 'ended' : open ? 'at_site' : 'active');
 
-/** One person's day: status, distance, allowance, visits, track and plans. */
+/** One person's day: status, distance, claim, visits, track, the day's plans and earlier plans still not done. */
 export async function dayView(ctx, { date, userId } = {}) {
   const today = localDate();
   const d = date || today;
   const user = await resolveUser(ctx, userId);
-  const [day, plans] = await Promise.all([
+  const [day, plans, overdue] = await Promise.all([
     FieldDay.findOne({ tenantId: ctx.tenantId, userId: user._id, date: d }),
     FieldPlan.find({ tenantId: ctx.tenantId, userId: user._id, date: d }).sort({ status: 1, createdAt: 1 }).populate({ path: 'createdBy', select: 'name' }),
+    FieldPlan.find(overdueFilter(ctx, [user._id], d)).sort({ date: 1, createdAt: 1 }).limit(50).populate({ path: 'createdBy', select: 'name' }),
   ]);
+  const locations = await savedLocations(ctx, [...plans, ...overdue].filter((p) => p.status === 'planned').map((p) => p.target.id));
   const [visits, points] = day
     ? await Promise.all([
       FieldVisit.find({ tenantId: ctx.tenantId, dayId: day._id }).sort({ 'checkIn.at': 1 }),
@@ -133,7 +168,8 @@ export async function dayView(ctx, { date, userId } = {}) {
     mine: String(user._id) === String(ctx.userId),
     status: statusOf(day, open), day: dayJson(day, files), open: open ? visitJson(open, files) : null,
     visits: vs, track: track.map((p) => ({ lat: p.lat, lng: p.lng, at: p.at })),
-    plans: plans.map(planJson),
+    plans: plans.map((p) => planJson(p, { locations, asOf: d })),
+    overdue: overdue.map((p) => planJson(p, { locations, asOf: d })),
     summary: { visits: vs.length, created: vs.filter((v) => v.createdHere).length, onSiteMinutes: vs.reduce((a, v) => a + (v.minutes || 0), 0) },
   };
 }
@@ -149,12 +185,15 @@ async function todayOpenDay(ctx) {
 
 const openVisitOf = (ctx, day) => FieldVisit.findOne({ tenantId: ctx.tenantId, dayId: day._id, 'checkOut.at': null });
 
-/** km that counts, and the allowance it earns at `rate` paise/km. */
-function settle(day, rate) {
-  day.km = round1(day.manualKm ?? day.trackKm);
+/** km that counts, the allowance it earns at `rate` paise/km and the petrol amount at `petrolRate` paise/km. */
+function settle(day, rate, petrolRate = 0) {
+  day.km = round1(countedKm(day));
   day.rate = rate;
   day.allowance = Math.round(day.km * rate);
+  day.petrolRate = petrolRate;
+  day.petrol = Math.round(day.km * petrolRate);
 }
+const settleNow = (day, s) => settle(day, s.ratePerKm, s.petrolPerKm || 0);
 
 export async function startDay(ctx, { lat, lng, accuracy, photoId, odometer }) {
   const date = localDate();
@@ -164,7 +203,7 @@ export async function startDay(ctx, { lat, lng, accuracy, photoId, odometer }) {
   const s = await getSettings(ctx);
   const at = new Date();
   const p = { lat, lng, acc: accuracy, at };
-  const day = await FieldDay.create({ tenantId: ctx.tenantId, userId: ctx.userId, date, startedAt: at, start: p, lastPoint: p, startPhotoId: photo?._id, startOdometer: odometer, rate: s.ratePerKm });
+  const day = await FieldDay.create({ tenantId: ctx.tenantId, userId: ctx.userId, date, startedAt: at, start: p, lastPoint: p, startPhotoId: photo?._id, startOdometer: odometer, rate: s.ratePerKm, petrolRate: s.petrolPerKm || 0 });
   if (photo) await linkFiles(ctx, [photo], { kind: 'FieldDay', id: day._id });
   changed(ctx);
   return dayView(ctx);
@@ -184,7 +223,7 @@ export async function track(ctx, points) {
     { $inc: { trackKm: r.km, points: r.accepted.length, dropped: r.dropped }, $set: set },
     { returnDocument: 'after' },
   );
-  settle(updated, s.ratePerKm);
+  settleNow(updated, s);
   await updated.save();
   if (r.accepted.length || set.lastPoint) changed(ctx);
   return { active: true, accepted: r.accepted.length, dropped: r.dropped, skipped: r.skipped, km: updated.km };
@@ -215,10 +254,32 @@ export async function endDay(ctx, input) {
   }
   day.endedAt = at;
   await recomputeTrack(ctx, day);
-  settle(day, (await getSettings(ctx)).ratePerKm);
+  settleNow(day, await getSettings(ctx));
   await day.save();
   if (photo) await linkFiles(ctx, [photo], { kind: 'FieldDay', id: day._id });
-  await audit(ctx, 'field.day_end', { entity: 'FieldDay', entityId: day._id, summary: `Ended field day ${day.date}: ${day.km} km, allowance ₹${(day.allowance / 100).toFixed(2)}` });
+  await audit(ctx, 'field.day_end', { entity: 'FieldDay', entityId: day._id, summary: `Ended field day ${day.date}: ${day.km} km, travel claim ${rupees(claimOf(day))} (petrol ${rupees(day.petrol)})` });
+  changed(ctx);
+  return dayView(ctx);
+}
+
+/**
+ * Kilometres noted by hand while the caller's day is running (e.g. the phone lost GPS for a
+ * stretch). They add to the GPS distance; the GPS-vs-hand flag compares the total with the track.
+ */
+export async function addKm(ctx, { km, note }) {
+  const day = await todayOpenDay(ctx);
+  if (day.manualKm != null) throw ApiError.conflict('The kilometres for today are already set by hand; change them with Correct km');
+  const add = round1(km);
+  const updated = await FieldDay.findOneAndUpdate(
+    { tenantId: ctx.tenantId, _id: day._id, endedAt: null },
+    { $inc: { addedKm: add }, $push: { kmEntries: { km: add, note, at: new Date(), by: ctx.userId } } },
+    { returnDocument: 'after' },
+  );
+  if (!updated) throw ApiError.conflict('Your field day has already ended');
+  updated.addedKm = round1(updated.addedKm);
+  settleNow(updated, await getSettings(ctx));
+  await updated.save();
+  await audit(ctx, 'field.add_km', { entity: 'FieldDay', entityId: day._id, summary: `Added ${add} km by hand to ${day.date}${note ? `: ${note}` : ''}`, changes: { km: { from: day.km, to: updated.km } } });
   changed(ctx);
   return dayView(ctx);
 }
@@ -236,7 +297,8 @@ export async function setManualKm(ctx, dayId, { km, reason }) {
   day.manualKm = km == null ? null : round1(km);
   day.manualReason = km == null ? undefined : reason;
   day.manualBy = km == null ? undefined : ctx.userId;
-  settle(day, day.endedAt ? day.rate : (await getSettings(ctx)).ratePerKm);
+  if (day.endedAt) settle(day, day.rate, day.petrolRate || 0);
+  else settleNow(day, await getSettings(ctx));
   await day.save();
   await audit(ctx, 'field.manual_km', { entity: 'FieldDay', entityId: day._id, summary: km == null ? `Cleared manual km for ${day.date}` : `Set ${day.km} km for ${day.date}: ${reason}`, changes: { km: { from: before, to: day.km } } });
   changed(ctx);
@@ -262,7 +324,7 @@ export async function autoEnd({ tenantId, now = new Date() }) {
     day.endedAt = at;
     day.autoEnded = true;
     await recomputeTrack(ctx, day);
-    settle(day, s.ratePerKm);
+    settleNow(day, s);
     await day.save();
   }
   emitToTenant(tenantId, 'changed', { entity: 'field' });
@@ -277,12 +339,14 @@ async function resolveTarget(ctx, { kind, id }) {
     if (!can(ctx, 'customers.view')) throw ApiError.forbidden('You cannot view customers');
     const c = await Customer.findOne({ tenantId: ctx.tenantId, _id: assertId(id) });
     if (!c) throw ApiError.notFound('Customer not found');
-    return { kind, id: c._id, label: c.company && c.company !== c.name ? `${c.name} · ${c.company}` : c.name, phone: c.phone, address: [c.address, c.city].filter(Boolean).join(', ') };
+    const company = c.company && c.company !== c.name ? c.company : undefined;
+    return { kind, id: c._id, label: company ? `${c.name} · ${company}` : c.name, name: c.name, company, phone: c.phone, address: [c.address, c.city].filter(Boolean).join(', ') };
   }
   if (!can(ctx, 'leads.view')) throw ApiError.forbidden('You cannot view leads');
-  const l = await findScoped(Lead, ctx, id, LEAD_SCOPE);
-  return { kind: 'lead', id: l._id, label: `#${l.leadNo} ${leadName(l)}${l.company ? ` · ${l.company}` : ''}`, phone: l.phone, address: l.location };
+  return leadTarget(await findScoped(Lead, ctx, id, LEAD_SCOPE));
 }
+
+const leadTarget = (l) => ({ kind: 'lead', id: l._id, label: `#${l.leadNo} ${leadName(l)}${l.company ? ` · ${l.company}` : ''}`, name: leadName(l), company: l.company || undefined, phone: l.phone, address: l.location });
 
 /** New customer or lead created at the door, after a duplicate-phone check across customers and leads. */
 async function createTarget(ctx, c) {
@@ -299,7 +363,7 @@ async function createTarget(ctx, c) {
   }
   const [firstName, ...rest] = c.name.split(/\s+/);
   const doc = await leads.create(ctx, { firstName, lastName: rest.join(' ') || undefined, company: c.company, phone, location: c.address, source: 'Field visit', allowDuplicate: c.allowDuplicate }, { skipDuplicateCheck: !!c.allowDuplicate });
-  return { kind: 'lead', id: doc._id, label: `#${doc.leadNo} ${leadName(doc)}${doc.company ? ` · ${doc.company}` : ''}`, phone: doc.phone, address: doc.location };
+  return leadTarget(doc);
 }
 
 /** Would the caller's lead scope include this lead? */
@@ -414,14 +478,12 @@ export async function checkOut(ctx, id, input) {
 
 // ---------- Team, month and report ----------
 
-/** Everyone on the field for a date: status, last known location, visits, km and allowance. */
-export async function team(ctx, { date }) {
-  const d = date || localDate();
-  const staff = await fieldStaff(ctx);
+/** Per-person rows for a date (status, last location, visits, new records, km, allowance, petrol, claim) and their totals. */
+async function dayRows(ctx, d, staff) {
   const ids = staff.map((u) => u._id);
   const [days, visits] = await Promise.all([
     FieldDay.find({ tenantId: ctx.tenantId, date: d, userId: { $in: ids } }),
-    FieldVisit.find({ tenantId: ctx.tenantId, date: d, userId: { $in: ids } }).sort({ 'checkIn.at': 1 }).select('userId target checkIn checkOut outcome'),
+    FieldVisit.find({ tenantId: ctx.tenantId, date: d, userId: { $in: ids } }).sort({ 'checkIn.at': 1 }).select('userId target checkIn checkOut outcome createdHere'),
   ]);
   const dm = new Map(days.map((x) => [String(x.userId), x]));
   const rows = staff.map((u) => {
@@ -433,15 +495,65 @@ export async function team(ctx, { date }) {
       user: { id: String(u._id), name: u.name, title: u.title || null },
       status: statusOf(day, open), at: open ? open.target.label : null,
       startedAt: day?.startedAt || null, endedAt: day?.endedAt || null, lastPoint: fix(day?.lastPoint),
-      visits: vs.length, km: round1(day?.km || 0), allowance: day?.allowance || 0, kmFlag: day ? kmFlag(day) : false,
+      visits: vs.length, created: vs.filter((v) => v.createdHere).length,
+      km: round1(day?.km || 0), allowance: day?.allowance || 0, petrol: day?.petrol || 0, claim: claimOf(day), kmFlag: day ? kmFlag(day) : false,
       firstIn: vs[0]?.checkIn.at || null, lastOut: outs.length ? new Date(Math.max(...outs.map(Number))) : null,
     };
   });
   const ORDER = { at_site: 0, active: 1, ended: 2, not_started: 3 };
   rows.sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.user.name.localeCompare(b.user.name));
+  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
   return {
-    date: d, rows,
-    totals: { staff: rows.length, onField: rows.filter((r) => r.status !== 'not_started').length, visits: rows.reduce((a, r) => a + r.visits, 0), km: round1(rows.reduce((a, r) => a + r.km, 0)), allowance: rows.reduce((a, r) => a + r.allowance, 0) },
+    rows,
+    totals: { staff: rows.length, onField: rows.filter((r) => r.status !== 'not_started').length, visits: sum('visits'), created: sum('created'), km: round1(sum('km')), allowance: sum('allowance'), petrol: sum('petrol'), claim: sum('claim') },
+  };
+}
+
+/** Everyone on the field for a date: status, last known location, visits, km, allowance, petrol and claim. */
+export async function team(ctx, { date }) {
+  const d = date || localDate();
+  return { date: d, ...(await dayRows(ctx, d, await fieldStaff(ctx))) };
+}
+
+const shiftYmd = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
+
+/**
+ * The field dashboard for a date: who is out of how many, visits, km, travel claim and new
+ * customers; the day's planned visits and the overdue ones; one line per person; and visits
+ * over the 7 days ending on the date. Team viewers see their team (scope applies); everyone
+ * else sees only themselves.
+ */
+export async function dashboard(ctx, { date }) {
+  const today = localDate();
+  const d = date || today;
+  const teamView = can(ctx, 'field.view_team');
+  let staff;
+  if (teamView) staff = await fieldStaff(ctx);
+  else staff = [(await User.findOne({ tenantId: ctx.tenantId, _id: ctx.userId }).select('name title')) || { _id: ctx.userId, name: ctx.userName }];
+  const ids = staff.map((u) => u._id);
+  const from = shiftYmd(d, -6);
+  const populate = [{ path: 'userId', select: 'name' }, { path: 'createdBy', select: 'name' }];
+  const [summary, dayPlans, overdueCount, overdue, trend] = await Promise.all([
+    dayRows(ctx, d, staff),
+    FieldPlan.find({ tenantId: ctx.tenantId, userId: { $in: ids }, date: d, status: { $ne: 'cancelled' } }).sort({ status: 1, createdAt: 1 }).limit(200).populate(populate),
+    FieldPlan.countDocuments(overdueFilter(ctx, ids, d)),
+    FieldPlan.find(overdueFilter(ctx, ids, d)).sort({ date: 1, createdAt: 1 }).limit(20).populate(populate),
+    FieldVisit.aggregate([
+      { $match: { tenantId: ctx.tenantId, deletedAt: null, userId: { $in: ids }, date: { $gte: from, $lte: d } } },
+      { $group: { _id: '$date', n: { $sum: 1 } } },
+    ]),
+  ]);
+  const tm = new Map(trend.map((t) => [t._id, t.n]));
+  const visited = dayPlans.filter((p) => p.status === 'visited').length;
+  return {
+    date: d, today, self: !teamView,
+    totals: summary.totals,
+    plans: {
+      total: dayPlans.length, visited, pending: dayPlans.length - visited, overdue: overdueCount,
+      items: [...overdue, ...dayPlans].map((p) => planJson(p, { asOf: d })),
+    },
+    rows: summary.rows,
+    trend: Array.from({ length: 7 }, (_, i) => shiftYmd(from, i)).map((x) => ({ date: x, visits: tm.get(x) || 0 })),
   };
 }
 
@@ -465,15 +577,17 @@ export async function month(ctx, { month: m, userId }) {
   const vm = new Map(visits.map((v) => [v._id, v]));
   const rows = days.map((d) => ({
     date: d.date, startedAt: d.startedAt, endedAt: d.endedAt || null, autoEnded: d.autoEnded, visits: vm.get(d.date)?.n || 0, created: vm.get(d.date)?.created || 0,
-    onSiteMinutes: vm.get(d.date)?.minutes || 0, trackKm: round1(d.trackKm), manualKm: d.manualKm ?? null, km: round1(d.km), allowance: d.allowance, kmFlag: kmFlag(d),
+    onSiteMinutes: vm.get(d.date)?.minutes || 0, trackKm: round1(d.trackKm), manualKm: d.manualKm ?? null, addedKm: round1(d.addedKm), km: round1(d.km),
+    allowance: d.allowance, petrol: d.petrol || 0, claim: claimOf(d), kmFlag: kmFlag(d),
   }));
+  const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
   return {
     month: mm, user: { id: String(user._id), name: user.name }, rows,
-    totals: { days: rows.length, visits: rows.reduce((a, r) => a + r.visits, 0), km: round1(rows.reduce((a, r) => a + r.km, 0)), allowance: rows.reduce((a, r) => a + r.allowance, 0) },
+    totals: { days: rows.length, visits: sum('visits'), km: round1(sum('km')), allowance: sum('allowance'), petrol: sum('petrol'), claim: sum('claim') },
   };
 }
 
-/** Per-person totals for a date range: days on the field, visits, new records, time on site, km and allowance. */
+/** Per-person totals for a date range: days on the field, visits, new records, time on site, km, allowance, petrol and claim. */
 export async function report(ctx, { from, to, userId }) {
   let ids;
   if (userId) ids = [(await resolveUser(ctx, userId))._id];
@@ -483,7 +597,13 @@ export async function report(ctx, { from, to, userId }) {
   // People who left field roles still appear for days they worked.
   const userMatch = userId ? { userId: { $in: ids } } : scope ? { userId: { $in: scope } } : {};
   const [days, visits] = await Promise.all([
-    FieldDay.aggregate([{ $match: { ...match, ...userMatch } }, { $group: { _id: '$userId', days: { $sum: 1 }, km: { $sum: '$km' }, trackKm: { $sum: '$trackKm' }, allowance: { $sum: '$allowance' }, flagged: { $sum: { $cond: [{ $ne: ['$manualKm', null] }, 1, 0] } } } }]),
+    FieldDay.aggregate([{ $match: { ...match, ...userMatch } }, {
+      $group: {
+        _id: '$userId', days: { $sum: 1 }, km: { $sum: '$km' }, trackKm: { $sum: '$trackKm' }, allowance: { $sum: '$allowance' }, petrol: { $sum: '$petrol' },
+        // Days with kilometres noted by hand: an override, or km added during the day.
+        flagged: { $sum: { $cond: [{ $or: [{ $ne: ['$manualKm', null] }, { $gt: [{ $ifNull: ['$addedKm', 0] }, 0] }] }, 1, 0] } },
+      },
+    }]),
     FieldVisit.aggregate([{ $match: { ...match, ...userMatch } }, { $group: { _id: '$userId', visits: { $sum: 1 }, created: { $sum: { $cond: ['$createdHere', 1, 0] } }, minutes: { $sum: '$minutes' } } }]),
   ]);
   const all = [...new Set([...ids.map(String), ...days.map((d) => String(d._id))])];
@@ -492,12 +612,14 @@ export async function report(ctx, { from, to, userId }) {
   const vm = new Map(visits.map((v) => [String(v._id), v]));
   const rows = users.map((u) => {
     const d = dm.get(String(u._id)), v = vm.get(String(u._id));
-    return { user: { id: String(u._id), name: u.name, title: u.title || null }, days: d?.days || 0, visits: v?.visits || 0, created: v?.created || 0, onSiteMinutes: v?.minutes || 0, trackKm: round1(d?.trackKm || 0), km: round1(d?.km || 0), manualDays: d?.flagged || 0, allowance: d?.allowance || 0 };
+    const allowance = d?.allowance || 0, petrol = d?.petrol || 0;
+    return { user: { id: String(u._id), name: u.name, title: u.title || null }, days: d?.days || 0, visits: v?.visits || 0, created: v?.created || 0, onSiteMinutes: v?.minutes || 0, trackKm: round1(d?.trackKm || 0), km: round1(d?.km || 0), manualDays: d?.flagged || 0, allowance, petrol, claim: allowance + petrol };
   }).sort((a, b) => b.km - a.km || a.user.name.localeCompare(b.user.name));
   const sum = (k) => rows.reduce((a, r) => a + r[k], 0);
-  return { from, to, rows, totals: { days: sum('days'), visits: sum('visits'), created: sum('created'), onSiteMinutes: sum('onSiteMinutes'), km: round1(sum('km')), allowance: sum('allowance') } };
+  return { from, to, rows, totals: { days: sum('days'), visits: sum('visits'), created: sum('created'), onSiteMinutes: sum('onSiteMinutes'), km: round1(sum('km')), allowance: sum('allowance'), petrol: sum('petrol'), claim: sum('claim') } };
 }
 
+const inrCell = (paise) => (paise / 100).toFixed(2);
 const CSV_COLS = [
   { label: 'Person', get: (r) => r.user.name },
   { label: 'Days on field', get: (r) => r.days },
@@ -507,13 +629,16 @@ const CSV_COLS = [
   { label: 'GPS km', get: (r) => r.trackKm },
   { label: 'Km counted', get: (r) => r.km },
   { label: 'Days with manual km', get: (r) => r.manualDays },
-  { label: 'Travel allowance (INR)', get: (r) => (r.allowance / 100).toFixed(2) },
+  { label: 'Travel allowance (INR)', get: (r) => inrCell(r.allowance) },
+  { label: 'Petrol (INR)', get: (r) => inrCell(r.petrol) },
+  { label: 'Travel claim (INR)', get: (r) => inrCell(r.claim) },
 ];
 
 export async function exportReport(ctx, q) {
   const r = await report(ctx, q);
   await audit(ctx, 'field.export', { entity: 'FieldDay', summary: `Exported field visit report ${q.from} to ${q.to} (${r.rows.length} people)` });
-  return toCsv(r.rows, CSV_COLS);
+  const total = { user: { name: 'Total' }, ...r.totals, trackKm: round1(r.rows.reduce((a, x) => a + x.trackKm, 0)), manualDays: r.rows.reduce((a, x) => a + x.manualDays, 0) };
+  return toCsv([...r.rows, total], CSV_COLS);
 }
 
 // ---------- Visit plans ----------
@@ -529,7 +654,7 @@ export async function listPlans(ctx, { date, from, to, userId, status }) {
   else if (from || to) f.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
   if (status) f.status = status;
   const items = await FieldPlan.find(f).sort({ date: 1, createdAt: 1 }).limit(500).populate([{ path: 'userId', select: 'name' }, { path: 'createdBy', select: 'name' }]);
-  return items.map(planJson);
+  return items.map((p) => planJson(p));
 }
 
 export async function createPlan(ctx, { userId, date, target, note }) {

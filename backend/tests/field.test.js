@@ -254,3 +254,209 @@ describe('field day', () => {
     expect(r.body.error.code).toBe('PLAN_UPGRADE_REQUIRED');
   });
 });
+
+describe('field dashboard, petrol, hand-noted km and plans', () => {
+  let org, rep, rep2, staff, mgr;
+  const yday = () => new Date(Date.now() - 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const daysAgo = (n) => new Date(Date.now() - n * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  beforeAll(async () => {
+    org = await newOrg('FieldGaps');
+    const { Tenant } = await import('../src/models/index.js');
+    await Tenant.updateOne({ _id: org.user.tenantId }, { $set: { plan: 'enterprise' } }).setOptions({ crossTenant: true });
+    [rep, rep2, staff, mgr] = await Promise.all([addMember(org, 'sales_executive'), addMember(org, 'sales_executive'), addMember(org, 'staff'), addMember(org, 'sales_manager')]);
+  });
+
+  it('stores an optional petrol amount per km in the settings', async () => {
+    const meta = await api.get('/api/v1/field/meta').set(rep.auth);
+    expect(meta.body.data.settings.petrolPerKm).toBe(0); // off by default
+    const s = await api.put('/api/v1/field/settings').set(org.auth).send({ ratePerKm: 4, petrolPerKm: 2.5 });
+    expect(s.status).toBe(200);
+    expect(s.body.data).toMatchObject({ ratePerKm: 400, petrolPerKm: 250 });
+    expect((await api.put('/api/v1/field/settings').set(org.auth).send({ petrolPerKm: -1 })).status).toBe(422);
+    expect((await api.put('/api/v1/field/settings').set(mgr.auth).send({ petrolPerKm: 3 })).status).toBe(403);
+  });
+
+  it('adds hand-noted km during the day; petrol and the claim follow the km that count', async () => {
+    expect((await api.post('/api/v1/field/day/km').set(rep.auth).send({ km: 3 })).status).toBe(409); // day not started
+    expect((await api.post('/api/v1/field/day/km').set(staff.auth).send({ km: 3 })).status).toBe(403);
+    await api.post('/api/v1/field/day/start').set(rep.auth).send({ ...OFFICE, accuracy: 10 });
+    await backdate(org, rep.id, 90);
+    await api.post('/api/v1/field/track').set(rep.auth).send({ points: [{ ...TNAGAR, accuracy: 10, at: ago(60) }] });
+
+    expect((await api.post('/api/v1/field/day/km').set(rep.auth).send({ km: 0 })).status).toBe(422);
+    expect((await api.post('/api/v1/field/day/km').set(rep.auth).send({})).status).toBe(422);
+    const a = await api.post('/api/v1/field/day/km').set(rep.auth).send({ km: 3, note: 'GPS off near Guindy' });
+    expect(a.status).toBe(200);
+    let d = a.body.data.day;
+    expect(a.body.data.status).toBe('active');
+    expect(d.addedKm).toBe(3);
+    expect(d.kmEntries).toEqual([expect.objectContaining({ km: 3, note: 'GPS off near Guindy' })]);
+    expect(d.km).toBeCloseTo(d.trackKm + 3, 1);
+    expect(d).toMatchObject({ rate: 400, petrolRate: 250, allowance: Math.round(d.km * 400), petrol: Math.round(d.km * 250) });
+    expect(d.claim).toBe(d.allowance + d.petrol);
+    expect(d.kmFlag).toBe(true); // 3 km by hand on a ~2.6 km GPS track
+
+    const b = await api.post('/api/v1/field/day/km').set(rep.auth).send({ km: 0.4 });
+    d = b.body.data.day;
+    expect(d.addedKm).toBe(3.4);
+    expect(d.kmEntries).toHaveLength(2);
+
+    // Team today carries petrol and the claim, per person and in the totals.
+    const team = (await api.get('/api/v1/field/team').set(mgr.auth)).body.data;
+    const row = team.rows.find((r) => r.user.id === rep.id);
+    expect(row).toMatchObject({ km: d.km, allowance: d.allowance, petrol: d.petrol, claim: d.claim, kmFlag: true });
+    expect(team.totals.petrol).toBe(team.rows.reduce((s, r) => s + r.petrol, 0));
+    expect(team.totals.claim).toBe(team.totals.allowance + team.totals.petrol);
+
+    // Ending the day recomputes the track and keeps the hand-noted km on top of it.
+    const end = await api.post('/api/v1/field/day/end').set(rep.auth).send({ ...OFFICE, accuracy: 10 });
+    d = end.body.data.day;
+    expect(d.trackKm).toBeGreaterThan(5);
+    expect(d.km).toBeCloseTo(d.trackKm + 3.4, 1);
+    expect(d.petrol).toBe(Math.round(d.km * 250));
+    expect(d.claim).toBe(Math.round(d.km * 400) + Math.round(d.km * 250));
+    expect(d.kmFlag).toBe(true);
+    expect((await api.post('/api/v1/field/day/km').set(rep.auth).send({ km: 1 })).status).toBe(409); // day ended
+
+    // Month and report include petrol and the claim in their totals; the CSV has the columns.
+    const mon = (await api.get(`/api/v1/field/month?month=${today().slice(0, 7)}`).set(rep.auth)).body.data;
+    expect(mon.rows[0]).toMatchObject({ date: today(), addedKm: 3.4, petrol: d.petrol, claim: d.claim });
+    expect(mon.totals).toMatchObject({ petrol: d.petrol, claim: d.claim });
+    const rep_ = (await api.get(`/api/v1/field/report?from=${today()}&to=${today()}&userId=${rep.id}`).set(mgr.auth)).body.data;
+    expect(rep_.rows[0]).toMatchObject({ petrol: d.petrol, claim: d.claim, manualDays: 1 });
+    expect(rep_.totals).toMatchObject({ petrol: d.petrol, claim: d.claim });
+    const csv = await api.get(`/api/v1/field/report/export?from=${today()}&to=${today()}`).set(mgr.auth);
+    expect(csv.text).toContain('Petrol (INR),Travel claim (INR)');
+    expect(csv.text).toContain(`${(d.petrol / 100).toFixed(2)},${(d.claim / 100).toFixed(2)}`);
+    expect(csv.text.trim().split('\r\n').at(-1)).toMatch(/^Total,/);
+
+    // A later change of the rates does not touch an ended day: a correction uses the frozen rates.
+    await api.put('/api/v1/field/settings').set(org.auth).send({ petrolPerKm: 10 });
+    const fixKm = await api.post(`/api/v1/field/days/${d.id}/manual-km`).set(rep.auth).send({ km: 20, reason: 'Bike meter' });
+    expect(fixKm.body.data).toMatchObject({ km: 20, allowance: 8000, petrol: 5000, claim: 13000 });
+    await api.put('/api/v1/field/settings').set(org.auth).send({ petrolPerKm: 2.5 });
+  });
+
+  it('does not flag a small hand-noted addition and refuses additions over an override', async () => {
+    await api.post('/api/v1/field/day/start').set(rep2.auth).send({ ...OFFICE, accuracy: 10 });
+    await backdate(org, rep2.id, 90);
+    await api.post('/api/v1/field/track').set(rep2.auth).send({ points: [{ ...TNAGAR, accuracy: 10, at: ago(60) }] });
+    const r = await api.post('/api/v1/field/day/km').set(rep2.auth).send({ km: 1 });
+    expect(r.body.data.day).toMatchObject({ addedKm: 1, kmFlag: false });
+    const day = r.body.data.day;
+    // An override for the whole day replaces GPS + additions; more additions would not count, so they are refused.
+    const ov = await api.post(`/api/v1/field/days/${day.id}/manual-km`).set(rep2.auth).send({ km: 4, reason: 'Meter' });
+    expect(ov.body.data.km).toBe(4);
+    expect((await api.post('/api/v1/field/day/km').set(rep2.auth).send({ km: 1 })).status).toBe(409);
+    const cleared = await api.post(`/api/v1/field/days/${day.id}/manual-km`).set(rep2.auth).send({ km: null });
+    expect(cleared.body.data.km).toBeCloseTo(day.trackKm + 1, 1);
+  });
+
+  it('shows the day’s plans and earlier plans still not done, with contact details and a saved location', async () => {
+    const { FieldPlan } = await import('../src/modules/field/model.js');
+    const c = (await api.post('/api/v1/customers').set(org.auth).send({ name: 'Ravi', company: 'Sri Balaji Traders', phone: '9444455555', address: '12 Usman Road', city: 'Chennai' })).body.data;
+    const p = await api.post('/api/v1/field/plans').set(mgr.auth).send({ userId: rep2.id, date: today(), target: { kind: 'customer', id: c.id }, note: 'Bring the catalogue' });
+    expect(p.status).toBe(201);
+    // Plans cannot be made for past dates through the API, so move two of them back in time.
+    const old = await api.post('/api/v1/field/plans').set(mgr.auth).send({ userId: rep2.id, date: today(), target: { kind: 'customer', id: (await api.post('/api/v1/customers').set(org.auth).send({ name: 'Old Plan Co' })).body.data.id } });
+    const gone = await api.post('/api/v1/field/plans').set(mgr.auth).send({ userId: rep2.id, date: today(), target: { kind: 'customer', id: (await api.post('/api/v1/customers').set(org.auth).send({ name: 'Cancelled Co' })).body.data.id } });
+    await FieldPlan.updateOne({ tenantId: org.user.tenantId, _id: old.body.data.id }, { $set: { date: daysAgo(2) } });
+    await FieldPlan.updateOne({ tenantId: org.user.tenantId, _id: gone.body.data.id }, { $set: { date: daysAgo(2), status: 'cancelled' } });
+
+    // A check-in at the customer saves where they are; the plan can then be navigated to.
+    const ci = await api.post('/api/v1/field/visits').set(rep2.auth).send({ ...TNAGAR, accuracy: 8, target: { kind: 'customer', id: c.id } });
+    await api.post(`/api/v1/field/visits/${ci.body.data.id}/checkout`).set(rep2.auth).send({ ...TNAGAR, outcome: 'Interested' });
+
+    const v = (await api.get('/api/v1/field/day').set(rep2.auth)).body.data;
+    const plan = v.plans.find((x) => x.id === p.body.data.id);
+    expect(plan).toMatchObject({
+      overdue: false, note: 'Bring the catalogue', createdBy: { id: mgr.id },
+      target: { name: 'Ravi', company: 'Sri Balaji Traders', phone: '9444455555', address: '12 Usman Road, Chennai', location: { lat: TNAGAR.lat, lng: TNAGAR.lng } },
+    });
+    expect(v.overdue.map((x) => x.id)).toEqual([old.body.data.id]);
+    expect(v.overdue[0]).toMatchObject({ overdue: true, date: daysAgo(2), status: 'planned' });
+    expect(v.overdue[0].target.location).toBeNull();
+
+    // On the earlier date itself the plan is that day's plan, not overdue.
+    const then = (await api.get(`/api/v1/field/day?date=${daysAgo(2)}`).set(rep2.auth)).body.data;
+    expect(then.plans.find((x) => x.id === old.body.data.id)).toMatchObject({ overdue: false });
+    expect(then.overdue.map((x) => x.id)).not.toContain(old.body.data.id);
+
+    // A manager sees the same overdue plan on the person's day; checking in from it clears it.
+    expect((await api.get(`/api/v1/field/day?userId=${rep2.id}`).set(mgr.auth)).body.data.overdue.map((x) => x.id)).toEqual([old.body.data.id]);
+    const fromPlan = await api.post('/api/v1/field/visits').set(rep2.auth).send({ ...TNAGAR, planId: old.body.data.id });
+    expect(fromPlan.status).toBe(201);
+    await api.post(`/api/v1/field/visits/${fromPlan.body.data.id}/checkout`).set(rep2.auth).send({ ...TNAGAR, outcome: 'Interested' });
+    expect((await api.get('/api/v1/field/day').set(rep2.auth)).body.data.overdue).toEqual([]);
+  });
+
+  it('plans a visit from a lead; the person sees it with the lead’s details', async () => {
+    const lead = await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Meena', lastName: 'Iyer', company: 'Iyer Clinics', phone: '9555566666', location: 'Anna Nagar, Chennai' });
+    expect(lead.status).toBe(201);
+    const id = lead.body.data.id;
+    const target = { kind: 'lead', id };
+    expect((await api.post('/api/v1/field/plans').set(rep.auth).send({ userId: rep2.id, date: today(), target })).status).toBe(403); // no field.view_team
+    expect((await api.post('/api/v1/field/plans').set(mgr.auth).send({ userId: rep2.id, date: yday(), target })).status).toBe(400);
+    const p = await api.post('/api/v1/field/plans').set(mgr.auth).send({ userId: rep2.id, date: today(), target, note: 'Wants a quote for 10 cameras' });
+    expect(p.status).toBe(201);
+    expect(p.body.data.target).toMatchObject({ kind: 'lead', id, name: 'Meena Iyer', company: 'Iyer Clinics' });
+    const v = (await api.get('/api/v1/field/day').set(rep2.auth)).body.data;
+    expect(v.plans.find((x) => x.id === p.body.data.id)).toMatchObject({
+      status: 'planned', note: 'Wants a quote for 10 cameras', createdBy: { id: mgr.id },
+      target: { kind: 'lead', id, name: 'Meena Iyer', company: 'Iyer Clinics', phone: '9555566666', address: 'Anna Nagar, Chennai' },
+    });
+    const notif = await api.get('/api/v1/notifications').set(rep2.auth);
+    expect(notif.body.data.items.some((n) => n.type === 'field.plan' && n.body.includes('Meena Iyer'))).toBe(true);
+  });
+
+  it('serves a dashboard for the team, and for field staff only their own figures', async () => {
+    expect((await api.get('/api/v1/field/dashboard?date=08-12-2026').set(mgr.auth)).status).toBe(422);
+    expect((await api.get('/api/v1/field/dashboard').set(staff.auth)).status).toBe(403);
+    const dash = await api.get('/api/v1/field/dashboard').set(mgr.auth);
+    expect(dash.status).toBe(200);
+    const b = dash.body.data;
+    const team = (await api.get('/api/v1/field/team').set(mgr.auth)).body.data;
+    expect(b).toMatchObject({ date: today(), self: false });
+    expect(b.totals).toEqual(team.totals);
+    expect(b.totals).toMatchObject({ onField: 2, visits: 2 });
+    expect(b.rows.map((r) => r.user.id).sort()).toEqual(team.rows.map((r) => r.user.id).sort());
+    expect(b.rows.find((r) => r.user.id === rep2.id)).toMatchObject({ status: 'active', visits: 2 });
+    // Today's plans for rep2: the customer plan and the lead plan (both still planned); the old one was visited.
+    expect(b.plans).toMatchObject({ total: 2, visited: 0, pending: 2, overdue: 0 });
+    expect(b.trend).toHaveLength(7);
+    expect(b.trend.at(-1)).toEqual({ date: today(), visits: 2 });
+    expect(b.trend[0].date).toBe(daysAgo(6));
+
+    // Overdue is counted for the dashboard's people.
+    const { FieldPlan } = await import('../src/modules/field/model.js');
+    const c = (await api.post('/api/v1/customers').set(org.auth).send({ name: 'Late Co' })).body.data;
+    const late = await api.post('/api/v1/field/plans').set(mgr.auth).send({ userId: rep.id, date: today(), target: { kind: 'customer', id: c.id } });
+    await FieldPlan.updateOne({ tenantId: org.user.tenantId, _id: late.body.data.id }, { $set: { date: yday() } });
+    const b2 = (await api.get('/api/v1/field/dashboard').set(mgr.auth)).body.data;
+    expect(b2.plans.overdue).toBe(1);
+    expect(b2.plans.items.find((x) => x.id === late.body.data.id)).toMatchObject({ overdue: true, date: yday(), user: { id: rep.id } });
+
+    // Field staff without field.view_team: the same dashboard, limited to themselves.
+    const mine = (await api.get('/api/v1/field/dashboard').set(rep.auth)).body.data;
+    expect(mine.self).toBe(true);
+    expect(mine.rows.map((r) => r.user.id)).toEqual([rep.id]);
+    expect(mine.totals).toMatchObject({ staff: 1, onField: 1, visits: 0 });
+    expect(mine.totals.claim).toBe(mine.rows[0].claim);
+    expect(mine.plans).toMatchObject({ total: 0, overdue: 1 });
+    expect(mine.plans.items.every((x) => x.user.id === rep.id)).toBe(true);
+
+    // A past date: nothing recorded yet.
+    const past = (await api.get(`/api/v1/field/dashboard?date=${daysAgo(3)}`).set(mgr.auth)).body.data;
+    expect(past.totals).toMatchObject({ onField: 0, visits: 0, km: 0, claim: 0 });
+    expect(past.trend.at(-1).date).toBe(daysAgo(3));
+
+    // Another organization sees none of it.
+    const other = await newOrg('FieldGapsOther');
+    const { Tenant } = await import('../src/models/index.js');
+    await Tenant.updateOne({ _id: other.user.tenantId }, { $set: { plan: 'enterprise' } }).setOptions({ crossTenant: true });
+    const o = (await api.get('/api/v1/field/dashboard').set(other.auth)).body.data;
+    expect(o.rows.map((r) => r.user.id)).not.toContain(rep.id);
+    expect(o.totals).toMatchObject({ visits: 0, claim: 0 });
+    expect(o.plans).toMatchObject({ total: 0, overdue: 0, items: [] });
+  });
+});

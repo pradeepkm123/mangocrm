@@ -30,6 +30,9 @@ export const end = z.object({
 export const manualKm = z.object({ km: km.nullable(), reason: optStr(300) })
   .refine((v) => v.km == null || (v.reason && v.reason.length >= 3), { message: 'Say why the kilometres differ from the GPS track', path: ['reason'] });
 
+/** Kilometres noted by hand while the day is running; they add to the GPS distance. */
+export const addKm = z.object({ km: z.coerce.number().min(0.1, 'Enter at least 0.1 km').max(1000, 'Enter at most 1000 km'), note: optStr(300) });
+
 export const checkIn = z.object({
   ...gps,
   planId: optId,
@@ -49,6 +52,7 @@ export const checkOut = z.object({
 
 export const settings = z.object({
   ratePerKm: rupees.optional(),
+  petrolPerKm: rupees.optional(), // ₹/km added to the travel claim; 0 = off
   minAccuracyM: z.coerce.number().int().min(10).max(5000).optional(),
   maxSpeedKmh: z.coerce.number().min(20).max(400).optional(),
   requireCheckinPhoto: z.boolean().optional(),
@@ -61,6 +65,7 @@ export const planUpdate = z.object({ date: ymd.optional(), note: optStr(500), st
 export const q = {
   day: z.object({ date: ymd.optional(), userId: id.optional() }),
   team: z.object({ date: ymd.optional() }),
+  dashboard: z.object({ date: ymd.optional() }),
   month: z.object({ month: month.optional(), userId: id.optional() }),
   report: range(z.object({ from: ymd, to: ymd, userId: id.optional() })),
   plans: z.object({ date: ymd.optional(), from: ymd.optional(), to: ymd.optional(), userId: id.optional(), status: z.enum(['planned', 'visited', 'cancelled']).optional() }),

@@ -7,19 +7,29 @@ const ObjectId = Schema.Types.ObjectId;
 /** A GPS fix as stored by the field module. `acc` is the reported accuracy radius in metres. */
 const fixSchema = new Schema({ lat: Number, lng: Number, acc: Number, at: Date }, { _id: false });
 
-/** The customer or lead a visit or plan is for. `label` / `phone` are snapshots for lists and reports. */
+/**
+ * The customer or lead a visit or plan is for. `label` / `name` (the contact) / `company` /
+ * `phone` / `address` are snapshots for lists and reports.
+ */
 const targetSchema = new Schema({
   kind: { type: String, enum: ['customer', 'lead'], required: true },
   id: { type: ObjectId, required: true },
   label: { type: String, maxlength: 200 },
+  name: { type: String, maxlength: 200 },
+  company: { type: String, maxlength: 200 },
   phone: { type: String, maxlength: 20 },
   address: { type: String, maxlength: 300 },
 }, { _id: false });
 
+/** Kilometres the person noted by hand while the day was running (e.g. GPS off for a stretch). */
+const kmEntrySchema = new Schema({ km: { type: Number, min: 0 }, note: { type: String, maxlength: 300 }, at: Date, by: { type: ObjectId, ref: 'User' } }, { _id: false });
+
 /**
  * One person's field day (local date, Asia/Kolkata). Distance is computed on the server from
- * the stored track; `km` is the figure that counts (manual override when set, else the track),
- * and `allowance` (paise) = km × rate. The rate is frozen when the day ends.
+ * the stored track; `km` is the figure that counts: the manual override when set, else the
+ * track plus `addedKm` (kilometres noted by hand during the day). `allowance` (paise) = km × rate,
+ * `petrol` (paise) = km × petrolRate, and the travel claim is allowance + petrol. Both rates are
+ * frozen when the day ends.
  */
 const fieldDaySchema = new Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
@@ -37,9 +47,13 @@ const fieldDaySchema = new Schema({
   manualKm: { type: Number, default: null, min: 0 },
   manualReason: { type: String, maxlength: 300 },
   manualBy: { type: ObjectId, ref: 'User' },
+  addedKm: { type: Number, default: 0, min: 0 }, // sum of kmEntries
+  kmEntries: { type: [kmEntrySchema], default: [] },
   km: { type: Number, default: 0 },
   rate: { type: Number, default: 0 }, // paise per km
   allowance: { type: Number, default: 0 }, // paise
+  petrolRate: { type: Number, default: 0 }, // paise per km (0 = no petrol amount)
+  petrol: { type: Number, default: 0 }, // paise
   lastPoint: fixSchema, // last known location (track, check-in/out, start/end)
   points: { type: Number, default: 0 }, // accepted track points
   dropped: { type: Number, default: 0 }, // rejected track points (low accuracy / implausible)
