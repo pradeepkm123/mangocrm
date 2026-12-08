@@ -1,9 +1,10 @@
 import mongoose from 'mongoose';
 import { Service, Product, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
-import { moveStock, addPayAdjustment } from '../../services/stock.service.js';
+import { moveStock } from '../../services/stock.service.js';
 import { getSetting } from '../../services/settings.service.js';
-import { assertTenantRef, findScoped } from '../../services/helpers.js';
+import { assertTenantRef, findScoped, localDate } from '../../services/helpers.js';
+import { Advance } from '../hr/models.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { can, scopeFilter, assertId } from '../../middleware/auth.js';
@@ -199,7 +200,7 @@ export async function price(ctx, id, mid, { rate, chargeable }) {
 }
 
 /** Store keeper receives unused material back from the technician (job_return into stock). */
-export async function receiveOnLine(ctx, s, line, qty, session) {
+export async function receiveOnLine(ctx, s, line, qty, session, note) {
   const left = outstanding(line);
   if (qty > left) throw ApiError.badRequest(`Only ${left} ${line.unit} of ${line.name} is outstanding`);
   if (line.productId) await moveStock(ctx, { productId: line.productId, qty: q3(qty), kind: 'job_return', ref: ref(s), unitCost: line.unitCost, session });
@@ -208,7 +209,8 @@ export async function receiveOnLine(ctx, s, line, qty, session) {
   const issue = await MaterialIssue.findOne({ tenantId: ctx.tenantId, serviceId: s._id, lineId: line._id, status: { $ne: 'closed' } }).session(session);
   if (issue) {
     issue.receivedQty = q3(issue.receivedQty + qty);
-    issue.history.push({ text: `Received back ${qty} ${line.unit}`, by: ctx.userId, byName: ctx.userName });
+    issue.receipts.push({ qty: q3(qty), note, by: ctx.userId, byName: ctx.userName, at: new Date() });
+    issue.history.push({ text: `Received back ${qty} ${line.unit}${note ? ` (${note})` : ''}`, by: ctx.userId, byName: ctx.userName });
     if (issue.receivedQty >= issue.qty) Object.assign(issue, { status: 'closed', outcome: 'returned', closedAt: new Date(), decidedBy: ctx.userId, decidedByName: ctx.userName, decidedAt: new Date() });
     await issue.save({ session });
   }
@@ -219,7 +221,7 @@ export async function returns(ctx, id, { items, note }) {
   const scoped = await loadTicket(ctx, id);
   await inTransaction(async (session) => {
     const s = await Service.findOne({ tenantId: ctx.tenantId, _id: scoped._id }).session(session);
-    for (const it of items) await receiveOnLine(ctx, s, lineOf(s, it.id), q3(it.qty), session);
+    for (const it of items) await receiveOnLine(ctx, s, lineOf(s, it.id), q3(it.qty), session, note);
     history(ctx, s, `Material returned to store${note ? `: ${note}` : ''}`);
     await s.save({ session });
   });
@@ -244,6 +246,7 @@ export async function raiseIssues(ctx, s) {
     created.push(await MaterialIssue.create({
       tenantId: ctx.tenantId, serviceId: s._id, ticketNo: s.ticketNo, customerId: s.customerId, lineId: line._id, productId: line.productId,
       name: line.name, unit: line.unit, qty, unitCost: line.unitCost || line.rate || 0, technicianId: s.technicianId, helperId: s.helperId,
+      foundBy: ctx.userId, foundByName: ctx.userName,
       history: [{ text: `${qty} ${line.unit} not used or returned when work was marked done`, by: ctx.userId, byName: ctx.userName }],
     }));
   }
@@ -318,7 +321,7 @@ export async function receiveIssue(ctx, id, { qty, note }) {
     const s = await Service.findOne({ tenantId: ctx.tenantId, _id: issue.serviceId }).session(session);
     if (!s) throw ApiError.notFound('Ticket not found');
     const line = lineOf(s, issue.lineId);
-    await receiveOnLine(ctx, s, line, q3(qty), session);
+    await receiveOnLine(ctx, s, line, q3(qty), session, note);
     history(ctx, s, `Material received back: ${line.name} × ${qty}${note ? ` (${note})` : ''}`);
     await s.save({ session });
   });
@@ -329,7 +332,10 @@ export async function receiveIssue(ctx, id, { qty, note }) {
   return (await loadIssue(ctx, id)).populate(ISSUE_POP);
 }
 
-/** Manager decision: write the missing material off, or recover it from salaries (payroll deduction). */
+/**
+ * Manager decision: approve the loss without a salary cut, or recover it from salaries. A salary
+ * cut is an HR advance (Advance.ref → this issue) recovered in full in this month's payroll.
+ */
 export async function decide(ctx, id, { action, deductions = [], note }) {
   const issue = await loadIssue(ctx, id);
   if (issue.status === 'closed') throw ApiError.conflict('This issue is already closed');
@@ -349,30 +355,37 @@ export async function decide(ctx, id, { action, deductions = [], note }) {
     if (!fresh) throw ApiError.conflict('This issue is already closed');
     const rows = [];
     if (action === 'deduct') {
+      const label = `Ticket #${fresh.ticketNo} · ${fresh.name} × ${missing} missing`.slice(0, 200);
       for (const d of deductions) {
-        const adj = await addPayAdjustment(ctx, {
-          userId: d.userId, month: currentMonth(), kind: 'deduction', amount: d.amount,
-          reason: `Material not returned: ${fresh.name} × ${missing} (ticket #${fresh.ticketNo})`.slice(0, 300),
-          ref: { kind: 'MaterialIssue', id: fresh._id, label: `Ticket #${fresh.ticketNo}` }, session,
-        });
-        rows.push({ userId: d.userId, name: names.get(String(d.userId)), amount: d.amount, adjustmentId: adj._id });
+        const [adv] = await Advance.create([{
+          tenantId: ctx.tenantId, userId: d.userId, amount: d.amount, givenOn: localDate(), perMonth: d.amount, startMonth: currentMonth(),
+          note: `Salary cut: material not returned (${label})`.slice(0, 300), ref: { kind: 'issue', id: fresh._id, label },
+          createdBy: ctx.userId, createdByName: ctx.userName,
+        }], { session });
+        rows.push({ userId: d.userId, name: names.get(String(d.userId)), amount: d.amount, advanceId: adv._id });
       }
     }
     Object.assign(fresh, {
       status: 'closed', outcome: action === 'deduct' ? 'deducted' : 'written_off', deductions: rows,
       decidedBy: ctx.userId, decidedByName: ctx.userName, decidedAt: new Date(), decisionNote: note, closedAt: new Date(),
     });
-    fresh.history.push({ text: action === 'deduct' ? `Salary deduction: ${rows.map((r) => `${r.name} ${rupeesText(r.amount)}`).join(', ')}` : `Written off${note ? ` — ${note}` : ''}`, by: ctx.userId, byName: ctx.userName });
+    fresh.history.push({ text: action === 'deduct' ? `Salary cut: ${rows.map((r) => `${r.name} ${rupeesText(r.amount)}`).join(', ')}` : `Approved without a salary cut${note ? ` — ${note}` : ''}`, by: ctx.userId, byName: ctx.userName });
     await fresh.save({ session });
   });
-  await audit(ctx, 'materials.decide', { entity: 'MaterialIssue', entityId: issue._id, summary: `${action === 'deduct' ? 'Salary deduction for' : 'Wrote off'} ${issue.name} × ${missing} (ticket #${issue.ticketNo})` });
+  await audit(ctx, 'materials.decide', { entity: 'MaterialIssue', entityId: issue._id, summary: `${action === 'deduct' ? 'Salary cut for' : 'Approved without a salary cut:'} ${issue.name} × ${missing} (ticket #${issue.ticketNo})` });
   for (const u of crew) {
-    const d = deductions.find((x) => String(x.userId) === u);
-    await notify(ctx.tenantId, u, { type: 'materials.decided', title: d ? `${rupeesText(d.amount)} will be deducted from your salary` : `Material issue on #${issue.ticketNo} closed`, body: `${issue.name} × ${missing}${note ? ` — ${note}` : ''}`, link: '/issues' });
+    const d = action === 'deduct' ? deductions.find((x) => String(x.userId) === u) : null;
+    await notify(ctx.tenantId, u, {
+      type: 'materials.decided',
+      title: d ? `Salary cut of ${rupeesText(d.amount)} for material from #${issue.ticketNo}` : `Material issue on #${issue.ticketNo} closed`,
+      body: `${issue.name} × ${missing} missing${d ? ' — recovered in this month\'s payroll' : ' — approved without a salary cut'}${note ? ` · ${note}` : ''}`,
+      link: '/issues',
+    });
   }
   await autoResolve(ctx, issue.serviceId);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'materials' });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
+  if (action === 'deduct') emitToTenant(ctx.tenantId, 'changed', { entity: 'payroll' });
   return (await loadIssue(ctx, id)).populate(ISSUE_POP);
 }
 

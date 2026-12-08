@@ -94,10 +94,12 @@ export const service = {
     customer: z.object(customerBase).optional(), // create customer inline
     issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
     technicianId: optId, helperId: optId, scheduledAt: z.coerce.date().optional(), address: optStr(500), charges: rupees.optional(), branchId: optId,
+    visitMode: z.enum(['onsite', 'carry_in', 'remote']).optional(),
   }).refine((v) => v.customerId || v.customer, { message: 'Choose or create a customer', path: ['customerId'] }),
   update: z.object({
     issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
     scheduledAt: z.coerce.date().optional().nullable(), address: optStr(500), charges: rupees.optional(), discount: rupees.optional(), resolution: optStr(4000), branchId: optId,
+    visitMode: z.enum(['onsite', 'carry_in', 'remote']).optional(),
   }),
   assign: z.object({ technicianId: optId, helperId: optId }),
   status: z.object({ status: z.enum(SERVICE_STATUSES), note: optStr(500), resolution: optStr(4000), cancelReason: optStr(300) }),

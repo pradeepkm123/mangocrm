@@ -4,6 +4,8 @@ import * as J from './jobs.service.js';
 import * as M from './materials.service.js';
 import * as W from './warranty.service.js';
 import * as O from './ops.service.js';
+import * as R from './report.service.js';
+import * as X from './visits.service.js';
 
 const q = (req) => req.valid?.query || req.query;
 const ticket = (fn) => async (req, res) => { await fn(req); ok(res, await desk.get(req.ctx, req.params.id)); };
@@ -33,8 +35,27 @@ export const jobs = {
   pending: send((req) => J.markPending(req.ctx, req.params.id, req.body)),
   review: send((req) => J.review(req.ctx, req.params.id, req.body)),
   settle: send((req) => J.settle(req.ctx, req.params.id, req.body), 201),
-  previous: send((req) => J.previous(req.ctx, req.params.id)),
+  previous: send((req) => X.previous(req.ctx, req.params.id)),
+  visit: send((req) => X.visit(req.ctx, req.params.id, req.params.visitId)),
   workbill: send((req) => J.workbill(req.ctx, req.params.id, req.body), 201),
+  crewOptions: send((req) => X.crewOptions(req.ctx, req.params.id)),
+  reallocate: send((req) => X.reallocate(req.ctx, req.params.id, req.body)),
+  editCustomer: send((req) => X.editCustomer(req.ctx, req.params.id, req.body)),
+  addVoice: send((req) => X.addVoice(req.ctx, req.params.id, req.body), 201),
+  removeVoice: send((req) => X.removeVoice(req.ctx, req.params.id, req.params.fileId)),
+  approveReview: ticket((req) => R.approveReview(req.ctx, req.params.id, req.body)),
+  rotateReport: send((req) => R.rotateReportLink(req.ctx, req.params.id)),
+};
+
+export const report = {
+  settings: send((req) => R.getReportSettings(req.ctx)),
+  save: send((req) => R.saveReportSettings(req.ctx, req.body)),
+  /** No login: the token in the link is the capability. */
+  public: async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.set('X-Robots-Tag', 'noindex');
+    ok(res, await R.publicReport(req.params.token));
+  },
 };
 
 export const materials = {
@@ -85,5 +106,6 @@ export const ops = {
   setConfig: send((req) => O.setConfig(req.ctx, req.body)),
   crew: send((req) => O.crewStats(req.ctx, q(req))),
   collections: send((req) => O.overview(req.ctx)),
+  accounts: send((req) => O.pickAccounts(req.ctx)),
   confirm: send((req) => O.confirm(req.ctx, req.body)),
 };

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
 import { Product, PayAdjustment, StockMove } from '../src/models/index.js';
 import { FieldCollection } from '../src/modules/serviceops/model.js';
+import { Advance } from '../src/modules/hr/models.js';
 import { overdueDigest } from '../src/modules/serviceops/warranty.service.js';
 import { moveStock } from '../src/services/stock.service.js';
 import { buildContext } from '../src/middleware/auth.js';
@@ -133,9 +134,14 @@ describe('job workflow', () => {
     const decided = await api.post(`${V}/mat-issues/${issue.id}/decide`).set(org.auth).send({ action: 'deduct', deductions: [{ userId: tech.id, amount: 20 }, { userId: helper.id, amount: 15.5 }], note: 'Split' });
     expect(decided.status).toBe(200);
     expect(decided.body.data).toMatchObject({ status: 'closed', outcome: 'deducted' });
-    const adj = await PayAdjustment.find({ tenantId: org.user.tenantId, 'ref.id': issue.id }).sort({ amount: -1 });
-    expect(adj.map((a) => [String(a.userId), a.amount, a.kind])).toEqual([[tech.id, 2000, 'deduction'], [helper.id, 1550, 'deduction']]);
-    expect(adj[0].month).toBe(ymdOffset(0).slice(0, 7));
+    // Each salary cut is an HR advance that points back at the issue and is recovered this month.
+    const adv = await Advance.find({ tenantId: org.user.tenantId, 'ref.id': issue.id }).sort({ amount: -1 });
+    expect(adv.map((a) => [String(a.userId), a.amount, a.perMonth, a.ref.kind])).toEqual([[tech.id, 2000, 2000, 'issue'], [helper.id, 1550, 1550, 'issue']]);
+    expect(adv[0].startMonth).toBe(ymdOffset(0).slice(0, 7));
+    expect(adv[0].ref.label).toBe(`Ticket #${t.ticketNo} · CAT6 cable × 3 missing`);
+    expect(decided.body.data.deductions.map((d) => d.advanceId)).toEqual(expect.arrayContaining([String(adv[0]._id)]));
+    expect(await PayAdjustment.countDocuments({ tenantId: org.user.tenantId, 'ref.id': issue.id })).toBe(0);
+    expect((await api.get(`${V}/notifications`).set(helper.auth)).body.data.items.some((n) => n.title.includes('Salary cut of ₹15.5'))).toBe(true);
     expect((await api.post(`${V}/mat-issues/${issue.id}/decide`).set(org.auth).send({ action: 'write_off' })).status).toBe(409);
 
     // Closing the last issue resolves the fully paid ticket.

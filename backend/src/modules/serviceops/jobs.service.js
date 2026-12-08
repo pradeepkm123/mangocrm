@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { Service, Payment, BillingDoc, Customer, Product } from '../../models/index.js';
+import { Service, Payment, BillingDoc, Customer, Product, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import * as billing from '../../services/billing.service.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
@@ -13,6 +13,8 @@ import { computeTotals } from '../../utils/money.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { MaterialIssue, FieldCollection, WarrantyCase } from './model.js';
 import { raiseIssues } from './materials.service.js';
+import { ensureReport, waFor } from './report.service.js';
+import { voiceList, lastAssignedAt } from './visits.service.js';
 import { OPEN_WORK, due, outstanding, loadTicket, isCrew, assertCrewOr, assertOpen, history, notifyPerm, rupeesText } from './common.js';
 
 const ORDER = { 'In Progress': 0, Assigned: 1, 'Work Pending': 2 };
@@ -118,26 +120,55 @@ export async function myJobs(ctx, { tab = 'open', role = 'all', q }) {
 
 // ---------------- Ticket workflow block ----------------
 
+/** Where the customer is: this ticket's pin, else the latest pin on another ticket of the customer. */
+async function customerLocation(ctx, s) {
+  let pin = s.siteLocation?.lat != null ? { ...s.siteLocation.toObject(), fromTicketNo: null } : null;
+  if (!pin) {
+    const other = await Service.findOne({ tenantId: ctx.tenantId, customerId: s.customerId, _id: { $ne: s._id }, 'siteLocation.lat': { $ne: null } })
+      .sort({ 'siteLocation.at': -1 }).select('ticketNo siteLocation');
+    if (other) pin = { ...other.siteLocation.toObject(), fromTicketNo: other.ticketNo };
+  }
+  if (pin && !pin.byName && pin.by) pin.byName = (await User.findOne({ tenantId: ctx.tenantId, _id: pin.by }).select('name'))?.name;
+  return pin ? { lat: pin.lat, lng: pin.lng, accuracy: pin.accuracy, at: pin.at, byName: pin.byName || null, source: pin.source || null, fromTicketNo: pin.fromTicketNo } : null;
+}
+
+const photoOf = (byId) => (p) => byId.get(String(p.fileId)) && { ...byId.get(String(p.fileId)), stage: p.stage, at: p.at, by: String(p.by || '') };
+
 export async function jobDetail(ctx, id) {
   const s = await loadTicket(ctx, id);
-  const [photos, sign, issues, cases, collections, previous] = await Promise.all([
-    loadFiles(ctx, s.photos.map((p) => p.fileId)),
-    s.signature?.fileId ? loadFiles(ctx, [s.signature.fileId]) : [],
+  const allocPhotos = s.allocations.flatMap((a) => a.photos.map((p) => p.fileId));
+  const [photos, signs, issues, cases, collections, previous, creator, voice, location, wa] = await Promise.all([
+    loadFiles(ctx, [...s.photos.map((p) => p.fileId), ...allocPhotos]),
+    loadFiles(ctx, [s.signature?.fileId, s.engineerSignature?.fileId].filter(Boolean)),
     MaterialIssue.find({ tenantId: ctx.tenantId, serviceId: s._id }).sort({ createdAt: -1 }),
     can(ctx, 'warranty.view') ? WarrantyCase.find({ tenantId: ctx.tenantId, $or: [{ serviceId: s._id }, { convertedServiceId: s._id }] }).select('caseNo item status partnerId serviceId').populate({ path: 'partnerId', select: 'name' }) : [],
     FieldCollection.find({ tenantId: ctx.tenantId, serviceId: s._id }).populate({ path: 'userId', select: 'name' }),
-    Service.countDocuments({ tenantId: ctx.tenantId, customerId: s.customerId, _id: { $ne: s._id } }),
+    Service.countDocuments({ tenantId: ctx.tenantId, customerId: s.customerId, _id: { $ne: s._id } }).setOptions({ allBranches: true }),
+    s.createdBy ? User.findOne({ tenantId: ctx.tenantId, _id: s.createdBy }).select('name') : null,
+    voiceList(ctx, s),
+    customerLocation(ctx, s),
+    waFor(ctx, s),
   ]);
   const byId = new Map(photos.map((f) => [f.id, f]));
+  const signFile = (x) => (x?.fileId ? signs.find((f) => f.id === String(x.fileId)) : null);
   const crew = isCrew(ctx, s);
+  const report = s.doneAt && s.status !== 'Cancelled' ? await ensureReport(ctx, s) : null;
   return {
-    photos: s.photos.map((p) => byId.get(String(p.fileId)) && { ...byId.get(String(p.fileId)), stage: p.stage, at: p.at, by: String(p.by || '') }).filter(Boolean),
-    signature: sign[0] ? { ...sign[0], name: s.signature.name, at: s.signature.at } : null,
+    photos: s.photos.map(photoOf(byId)).filter(Boolean),
+    signature: signFile(s.signature) ? { ...signFile(s.signature), name: s.signature.name, at: s.signature.at } : null,
+    engineerSignature: signFile(s.engineerSignature) ? { ...signFile(s.engineerSignature), name: s.engineerSignature.name, at: s.engineerSignature.at } : null,
     parts: desk.chargeParts(s),
     issues,
     cases,
     collections,
     previous,
+    createdByName: creator?.name || null,
+    assignedAt: lastAssignedAt(s),
+    allocations: s.allocations.map((a) => ({ ...a.toJSON(), photos: a.photos.map(photoOf(byId)).filter(Boolean) })),
+    voice,
+    location,
+    wa,
+    report,
     custody: s.materials.filter((m) => outstanding(m) > 0).map((m) => ({ id: String(m._id), name: m.name, qty: outstanding(m), unit: m.unit })),
     can: {
       crew,
@@ -149,6 +180,12 @@ export async function jobDetail(ctx, id) {
       collect: can(ctx, 'payments.create') || (crew && can(ctx, 'services.edit')),
       bill: can(ctx, 'billing.create'),
       warranty: can(ctx, 'warranty.create'),
+      reallocate: can(ctx, 'services.assign'),
+      editCustomer: can(ctx, 'customers.edit'),
+      voice: crew || can(ctx, 'services.assign'),
+      approveReview: can(ctx, 'services.assign'),
+      cancel: can(ctx, 'services.edit') && (crew || can(ctx, 'services.assign')),
+      remove: can(ctx, 'services.delete'),
     },
   };
 }
@@ -159,20 +196,30 @@ export async function start(ctx, id, { lat, lng, accuracy, note }) {
   if (s.status === 'In Progress') throw ApiError.conflict('Work has already started');
   if (!['Assigned', 'Work Pending'].includes(s.status)) throw ApiError.badRequest(`A ticket that is "${s.status}" cannot be started`);
   const resumed = s.status === 'Work Pending';
-  const point = lat != null ? { lat, lng, accuracy, at: new Date(), by: ctx.userId } : null;
+  const point = lat != null ? { lat, lng, accuracy, at: new Date(), by: ctx.userId, byName: ctx.userName } : null;
   const where = point ? `at ${lat.toFixed(5)}, ${lng.toFixed(5)}${accuracy ? ` (±${Math.round(accuracy)} m)` : ''}` : '(location not shared)';
   await desk.changeStatus(ctx, id, { status: 'In Progress', note: [resumed ? `Work resumed ${where}` : `Work started ${where}`, note].filter(Boolean).join(' — ') });
   const set = {};
+  const push = [];
   if (point && (!s.startLocation?.lat || resumed)) set.startLocation = point;
-  if (point && !s.siteLocation?.lat) set.siteLocation = point; // first visit pins the customer site
-  await Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, { ...(Object.keys(set).length ? { $set: set } : {}), $unset: { pendingReason: 1 } });
+  // On-site work: the technician's GPS at the start is the customer's location (first pin, or an update).
+  if (point && (s.visitMode || 'onsite') === 'onsite') {
+    const moved = s.siteLocation?.lat != null && (Math.abs(s.siteLocation.lat - lat) > 1e-4 || Math.abs(s.siteLocation.lng - lng) > 1e-4);
+    if (!s.siteLocation?.lat || moved) {
+      set.siteLocation = { ...point, source: 'work_start' };
+      push.push({ from: 'In Progress', to: 'In Progress', by: ctx.userId, byName: ctx.userName, at: new Date(), note: moved ? 'Customer location updated from the site GPS at work start' : 'Customer location pinned from the site GPS at work start' });
+    }
+  }
+  await Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, {
+    ...(Object.keys(set).length ? { $set: set } : {}), $unset: { pendingReason: 1 }, ...(push.length ? { $push: { history: { $each: push } } } : {}),
+  });
   return desk.get(ctx, id);
 }
 
 export async function pinLocation(ctx, id, { lat, lng, accuracy }) {
   const s = await loadTicket(ctx, id);
   assertCrewOr(ctx, s, 'services.assign');
-  s.siteLocation = { lat, lng, accuracy, at: new Date(), by: ctx.userId };
+  s.siteLocation = { lat, lng, accuracy, at: new Date(), by: ctx.userId, byName: ctx.userName, source: 'manual' };
   history(ctx, s, `Customer location pinned (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
   await s.save();
   changed(ctx);
@@ -295,14 +342,18 @@ export async function pendingDiscounts(ctx) {
 
 // ---------------- Signature, work done, pending, review ----------------
 
-export async function sign(ctx, id, { fileId, name }) {
+/** Customer's sign-off, or the engineer's own signature for the service report (crew only). */
+export async function sign(ctx, id, { fileId, name, who = 'customer' }) {
   const s = await loadTicket(ctx, id);
-  assertCrewOr(ctx, s, 'services.assign');
+  if (who === 'engineer') {
+    if (!isCrew(ctx, s)) throw ApiError.forbidden('Only the technician or helper on this job can sign as the engineer');
+  } else assertCrewOr(ctx, s, 'services.assign');
   if (s.status === 'Cancelled') throw ApiError.badRequest('This ticket is cancelled');
   const [f] = await assertFiles(ctx, [fileId], { purpose: 'service.signature' });
   if (!/^image\/(png|jpeg|webp)$/.test(f.mime)) throw ApiError.badRequest('The signature must be an image');
-  s.signature = { fileId: f._id, name, by: ctx.userId, at: new Date() };
-  history(ctx, s, `Signed by ${name}`);
+  if (who === 'engineer') s.engineerSignature = { fileId: f._id, name, by: ctx.userId, at: new Date() };
+  else s.signature = { fileId: f._id, name, by: ctx.userId, at: new Date() };
+  history(ctx, s, who === 'engineer' ? `Engineer signed: ${name}` : `Signed by ${name}`);
   await s.save();
   await linkFiles(ctx, [f], { kind: 'Service', id: s._id });
   changed(ctx);
@@ -319,6 +370,7 @@ export async function done(ctx, id, { resolution }) {
   s.doneBy = ctx.userId;
   s.resolution = resolution;
   await s.save();
+  await ensureReport(ctx, s); // report number and the customer's link
   const raised = await raiseIssues(ctx, s);
   const open = raised.length > 0 || Boolean(await MaterialIssue.exists({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } }));
   const to = due(s) <= 0 && !open ? 'Resolved' : 'Awaiting Payment';
@@ -353,7 +405,7 @@ export async function review(ctx, id, { rating, comment }) {
  * technician or helper on the job records what they collected on site, which stays "with the
  * collector" until accounts confirm the hand-over. A fully paid ticket waiting for payment resolves.
  */
-export async function settle(ctx, id, { amount, mode, reference, note }) {
+export async function settle(ctx, id, { amount, mode, reference, note, accountId }) {
   const s = await loadTicket(ctx, id);
   const office = can(ctx, 'payments.create');
   const crew = isCrew(ctx, s) && can(ctx, 'services.edit');
@@ -366,7 +418,7 @@ export async function settle(ctx, id, { amount, mode, reference, note }) {
     if (d && d.status !== 'Cancelled' && d.totals.grandTotal - d.amountPaid >= amount) docId = String(d._id);
   }
   const payment = await billing.recordPayment(ctx, {
-    serviceId: String(s._id), docId, amount, mode, reference,
+    serviceId: String(s._id), docId, amount, mode, reference, accountId,
     note: note || (office ? `Ticket #${s.ticketNo}` : `Collected on site by ${ctx.userName} (ticket #${s.ticketNo})`),
   });
   if (!office) await FieldCollection.create({ tenantId: ctx.tenantId, paymentId: payment._id, serviceId: s._id, ticketNo: s.ticketNo, userId: ctx.userId, amount, mode, reference });
@@ -385,21 +437,6 @@ export async function settle(ctx, id, { amount, mode, reference, note }) {
   emitToTenant(ctx.tenantId, 'changed', { entity: 'collections' });
   changed(ctx);
   return { payment, resolved, message, service: await desk.get(ctx, id) };
-}
-
-// ---------------- Previous jobs for the customer ----------------
-
-export async function previous(ctx, id) {
-  const s = await loadTicket(ctx, id);
-  const rows = await Service.find({ tenantId: ctx.tenantId, customerId: s.customerId, _id: { $ne: s._id } }).sort({ createdAt: -1 }).limit(20)
-    .populate([{ path: 'technicianId', select: 'name' }, { path: 'helperId', select: 'name' }])
-    .select('ticketNo kind issueType description status technicianId helperId createdAt doneAt completedAt resolution charges discount paid materials review');
-  return rows.map((p) => ({
-    id: String(p._id), ticketNo: p.ticketNo, kind: p.kind, issueType: p.issueType, description: p.description, status: p.status,
-    technician: p.technicianId?.name, helper: p.helperId?.name, createdAt: p.createdAt, doneAt: p.doneAt || p.completedAt, resolution: p.resolution,
-    total: p.charges - p.discount, paid: p.paid, rating: p.review?.rating,
-    materials: (p.materials || []).filter((m) => m.status === 'issued' && m.used > 0).map((m) => ({ name: m.name, used: m.used, unit: m.unit })),
-  }));
 }
 
 // ---------------- Work bill (GST invoice from the ticket) ----------------

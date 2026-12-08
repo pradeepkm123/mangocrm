@@ -28,13 +28,17 @@ const materialIssueSchema = new Schema({
   unit: String,
   qty: { type: Number, required: true, min: 0 }, // quantity missing when the issue was raised
   receivedQty: { type: Number, default: 0, min: 0 },
+  receipts: [{ _id: false, qty: Number, note: String, by: { type: ObjectId, ref: 'User' }, byName: String, at: { type: Date, default: Date.now } }], // each return to the store
+  foundBy: { type: ObjectId, ref: 'User' }, // who marked the work done and so raised the issue
+  foundByName: String,
   unitCost: { type: Number, default: 0 }, // paise, for the value shown to the decider
   technicianId: { type: ObjectId, ref: 'User' },
   helperId: { type: ObjectId, ref: 'User' },
   status: { type: String, enum: ISSUE_STATUSES, default: 'open' },
   reason: { kind: { type: String, enum: ISSUE_REASONS }, note: String, by: { type: ObjectId, ref: 'User' }, byName: String, at: Date },
   outcome: { type: String, enum: ['returned', 'written_off', 'deducted'] },
-  deductions: [{ _id: false, userId: { type: ObjectId, ref: 'User' }, name: String, amount: Number, adjustmentId: ObjectId }],
+  // Salary cuts: each is an HR advance recovered in that month's payroll (Advance.ref → this issue).
+  deductions: [{ _id: false, userId: { type: ObjectId, ref: 'User' }, name: String, amount: Number, advanceId: ObjectId, adjustmentId: ObjectId }],
   decidedBy: { type: ObjectId, ref: 'User' },
   decidedByName: String,
   decidedAt: Date,

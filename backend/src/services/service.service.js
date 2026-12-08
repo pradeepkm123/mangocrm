@@ -14,7 +14,7 @@ import { recordPeopleChanged } from '../modules/chat/service.js';
 // Technicians (scope "own") see tickets where they are technician or helper.
 export const SCOPE = ['technicianId', 'helperId', 'createdBy'];
 export const POP = [
-  { path: 'customerId', select: 'name company phone whatsapp address' },
+  { path: 'customerId', select: 'name company phone whatsapp address city' },
   { path: 'technicianId', select: 'name phone' },
   { path: 'helperId', select: 'name phone' },
 ];

@@ -7,6 +7,7 @@ import { notify } from '../../services/notification.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { FieldCollection, MaterialIssue } from './model.js';
+import { BillingAccount } from '../billing-plus/model.js';
 import { rupeesText } from './common.js';
 
 export const CONFIG_KEY = 'service.config';
@@ -41,6 +42,15 @@ export async function setConfig(ctx, body) {
   await audit(ctx, 'settings.service', { entity: 'Setting', summary: 'Updated service settings' });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service-config' });
   return getConfig(ctx);
+}
+
+/**
+ * Cash and bank accounts staff can pick when they record money on a ticket or a warranty case
+ * (Settings → Bank & cash accounts). Names only; balances stay with accounts.view.
+ */
+export async function pickAccounts(ctx) {
+  const rows = await BillingAccount.find({ tenantId: ctx.tenantId, active: true }).sort({ kind: 1, isDefault: -1, name: 1 }).select('name kind isDefault');
+  return rows.map((a) => ({ id: String(a._id), name: a.name, kind: a.kind, isDefault: Boolean(a.isDefault) }));
 }
 
 // ---------------- Crew stats ----------------

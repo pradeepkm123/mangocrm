@@ -386,14 +386,14 @@ export const addVoice = (ctx, id, { fileIds }) => addMedia(ctx, id, fileIds, 'vo
 export const removeVoice = (ctx, id, fileId) => removeMedia(ctx, id, fileId, 'voice');
 
 /** Payment from the customer for a chargeable repair, recorded through billing (Payments ledger). */
-export async function customerPayment(ctx, id, { amount, mode, reference, receivedAt }) {
+export async function customerPayment(ctx, id, { amount, mode, reference, receivedAt, accountId }) {
   const c = await loadCase(ctx, id);
   if (c.chargeType !== 'paid') throw ApiError.badRequest('This case is free for the customer');
   if (c.status === 'Cancelled') throw ApiError.badRequest('This case is cancelled');
   const [received] = (await receivedFor(ctx, [c])).values();
   const left = c.customerCharge - (received || 0);
   if (amount > left) throw ApiError.badRequest(`Amount exceeds the balance of ${rupeesText(Math.max(0, left))}`);
-  const p = await billing.recordPayment(ctx, { customerId: String(c.customerId), amount, mode, reference, receivedAt, note: `${label(c)}: ${c.item}` });
+  const p = await billing.recordPayment(ctx, { customerId: String(c.customerId), amount, mode, reference, receivedAt, accountId, note: `${label(c)}: ${c.item}` });
   c.customerPaymentIds.push(p._id);
   log(ctx, c, `Received ${rupeesText(amount)} from the customer (${mode})`);
   await c.save();
