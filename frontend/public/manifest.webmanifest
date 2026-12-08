@@ -15,6 +15,7 @@
     { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
+    { "name": "Say a reminder", "short_name": "Say a reminder", "description": "Speak a reminder and save it to your to-do list", "url": "/?say=1" },
     { "name": "To-do list", "url": "/todo" },
     { "name": "Leads", "url": "/leads" },
     { "name": "Services", "url": "/services" }

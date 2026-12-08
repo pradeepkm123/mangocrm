@@ -4,7 +4,7 @@ export type Ref = { id: Id; name: string; phone?: string } | null
 export type Profile = {
   user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string } }
   tenant: { id: Id; name: string; slug: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
-  role: { id: Id; name: string; key: string; scope: 'all' | 'team' | 'own' }
+  role: { id: Id; name: string; key: string; scope: 'all' | 'team' | 'own'; worksLike?: string | null }
   permissions: string[]
   /** Plan features: leads, service, billing, attendance, field, whatsapp, automation, ai. */
   features: string[]
@@ -226,6 +226,10 @@ export type Task = {
   done: boolean
   recurrence: 'none' | 'daily' | 'weekly' | 'monthly'
   related?: { kind: 'lead' | 'customer' | 'service'; id: Id; label: string } | null
+  createdBy?: Ref | Id
+  /** Voice message: signed, time-limited URL of the recording. */
+  voiceUrl?: string | null
+  voiceSeconds?: number
 }
 
 export type Member = {
@@ -240,9 +244,12 @@ export type Member = {
   managerId?: { id: Id; name: string } | null
   branchId?: { id: Id; name: string } | null
   lastLoginAt?: string
+  /** One-person feature overrides on top of the role (Roles & features). */
+  permGrants?: string[]
+  permRevokes?: string[]
 }
 
-export type Role = { id: Id; key: string; name: string; system: boolean; scope: 'all' | 'team' | 'own'; permissions: string[]; users: number }
+export type Role = { id: Id; key: string; name: string; system: boolean; scope: 'all' | 'team' | 'own'; permissions: string[]; users: number; worksLike?: string | null }
 
 export type Notification = { id: Id; type: string; title: string; body?: string; link?: string; readAt?: string | null; createdAt: string }
 export type AuditEntry = { id: Id; userName?: string; action: string; entity?: string; entityId?: Id; summary?: string; createdAt: string; changes?: unknown }

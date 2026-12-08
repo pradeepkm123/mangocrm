@@ -145,7 +145,7 @@ const RECORD_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg', 'audi
  * onRecorded with the stored file and the recorded length in seconds. Needs microphone permission
  * and HTTPS (or localhost). `mimeTypes` limits recording to those formats, in order of preference
  * (a browser that supports none of them is told `unsupportedText`); `compact` shows an icon-only
- * microphone button.
+ * microphone button; `hero` shows a large round microphone with a title and hint (Record & schedule).
  */
 export function VoiceRecorder({
   purpose,
@@ -156,6 +156,7 @@ export function VoiceRecorder({
   unsupportedText,
   compact = false,
   disabled = false,
+  hero,
 }: {
   purpose: string
   onRecorded: (f: FileRef, meta: { seconds: number }) => void
@@ -165,6 +166,7 @@ export function VoiceRecorder({
   unsupportedText?: string
   compact?: boolean
   disabled?: boolean
+  hero?: { title: string; hint: string }
 }) {
   const [state, setState] = useState<'idle' | 'recording' | 'uploading'>('idle')
   const [secs, setSecs] = useState(0)
@@ -211,6 +213,25 @@ export function VoiceRecorder({
     } catch {
       toast.error('Microphone permission is blocked. Allow it in your browser settings.')
     }
+  }
+  if (hero) {
+    const recording = state === 'recording'
+    const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+    return (
+      <div className="flex flex-col items-center gap-2 text-center">
+        <button
+          type="button"
+          onClick={recording ? () => rec.current?.stop() : start}
+          disabled={disabled || state === 'uploading'}
+          aria-label={recording ? 'Stop recording' : hero.title}
+          className={cn('grid h-20 w-20 place-items-center rounded-full text-white shadow-lg transition disabled:opacity-60', recording ? 'animate-pulse bg-bad' : 'bg-accent hover:brightness-110')}
+        >
+          {state === 'uploading' ? <Loader2 className="h-8 w-8 animate-spin" /> : recording ? <Square className="h-7 w-7" /> : <Mic className="h-8 w-8" />}
+        </button>
+        <b className="text-[14px]">{state === 'uploading' ? 'Saving the recording…' : recording ? `Recording · ${clock} — tap to stop` : hero.title}</b>
+        <span className="text-xs text-dim" role="status">{hero.hint}</span>
+      </div>
+    )
   }
   if (state === 'recording')
     return (

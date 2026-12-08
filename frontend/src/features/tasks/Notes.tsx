@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import * as D from '@radix-ui/react-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { CheckSquare, NotebookPen, Pin, PinOff, Plus, Search, Trash2 } from 'lucide-react'
+import { Bell, CalendarDays, ChevronLeft, ListChecks, NotebookPen, Pin, Plus, Search, SquarePen, Trash2, UserRound } from 'lucide-react'
 import { api, get, patch, post, qs } from '@/lib/api'
-import { cn, fmtDateTime, fmtYmd, ymd } from '@/lib/utils'
+import { cn, fmtYmd, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
-import { Field, Input, Select, Textarea } from '@/components/ui/form'
-import { Badge, Empty, Panel, SkeletonRows } from '@/components/ui/misc'
+import { Sheet, useConfirm } from '@/components/ui/dialog'
+import { Field, Input, Select } from '@/components/ui/form'
+import { Empty, Panel, SkeletonRows } from '@/components/ui/misc'
 import { errMsg, usePeople } from '../shared'
 
 export type Note = {
@@ -16,9 +17,11 @@ export type Note = {
   title: string
   body: string
   day: string
+  time?: string | null
   pinned: boolean
   userId: { id: string; name: string } | string
   createdBy: { id: string; name: string } | string
+  createdAt?: string
   updatedAt: string
 }
 type List = { items: Note[]; today: string }
@@ -27,6 +30,20 @@ const nameOf = (v: Note['userId']) => (typeof v === 'object' && v ? v.name : '')
 const idOf = (v: Note['userId']) => (typeof v === 'object' && v ? v.id : String(v))
 const CHECK_OPEN = '☐ '
 const CHECK_DONE = '☑ '
+const TZ = 'Asia/Kolkata'
+
+/** "8 December 2026 at 1:24 pm" (India time). */
+const stamp = (d: string | Date) => {
+  const x = new Date(d)
+  return `${x.toLocaleDateString('en-IN', { timeZone: TZ, day: 'numeric', month: 'long', year: 'numeric' })} at ${x.toLocaleTimeString('en-IN', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase()}`
+}
+/** "17:00" → "5:00 PM" */
+const hm12 = (t: string) => {
+  const [h, m] = t.split(':').map(Number)
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
+}
+/** Start of the line the caret is on. */
+const lineStart = (text: string, pos: number) => (pos <= 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1)
 
 /** Note body with tappable checklist lines (☐ / ☑). */
 function NoteBody({ note, onToggle, clamp }: { note: Note; onToggle?: (body: string) => void; clamp?: boolean }) {
@@ -58,124 +75,277 @@ function NoteBody({ note, onToggle, clamp }: { note: Note; onToggle?: (body: str
   )
 }
 
-/** Editor dialog with autosave. Creating a note happens on the first save that has content. */
-export function NoteEditor({ open, onOpenChange, note, day }: { open: boolean; onOpenChange: (o: boolean) => void; note?: Note | null; day: string }) {
+type Draft = { title: string; body: string; day: string; time: string; pinned: boolean; userId: string }
+const blank = (day: string): Draft => ({ title: '', body: '', day, time: '', pinned: false, userId: '' })
+const fromNote = (n: Note): Draft => ({ title: n.title, body: n.body, day: n.day, time: n.time || '', pinned: n.pinned, userId: idOf(n.userId) })
+
+const chip = (on?: boolean) =>
+  cn('inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-bold transition', on ? 'border-accent/40 bg-tint text-accent' : 'border-line bg-s2 text-fg hover:border-accent/40')
+const barBtn = 'grid h-10 w-10 place-items-center rounded-xl transition hover:bg-hover disabled:opacity-40'
+
+/**
+ * Full-page style note editor: ‹ Notes, Pin, Done; the edit time; Today / Me chips (day, reminder
+ * time, and who the note is for); title and body; checklist, delete and new-note buttons at the
+ * bottom. Saves as you type. Creating a note happens on the first save that has content.
+ */
+export function NoteEditor({ open, onOpenChange, note, day, onBack }: { open: boolean; onOpenChange: (o: boolean) => void; note?: Note | null; day: string; onBack?: () => void }) {
   const qc = useQueryClient()
   const can = useCan()
   const me = useAuth((s) => s.profile?.user)
   const { data: people } = usePeople()
   const confirm = useConfirm()
-  const [v, setV] = useState({ title: '', body: '', day, pinned: false, userId: '' })
-  const [id, setId] = useState<string | null>(null)
+  const [v, setV] = useState<Draft>(() => blank(day))
+  const [cur, setCurState] = useState<Note | null>(null)
+  const [openedAt, setOpenedAt] = useState(() => new Date())
+  const [panel, setPanel] = useState<'when' | 'who' | null>(null)
   const [state, setState] = useState<'idle' | 'dirty' | 'saving' | 'saved' | 'error'>('idle')
   const timer = useRef<number | undefined>(undefined)
+  const curRef = useRef<Note | null>(null)
+  const queue = useRef<Promise<void>>(Promise.resolve())
+  const title = useRef<HTMLInputElement>(null)
   const body = useRef<HTMLTextAreaElement>(null)
+  const setCur = (n: Note | null) => { curRef.current = n; setCurState(n) }
 
   useEffect(() => {
     if (!open) return
-    setV({ title: note?.title || '', body: note?.body || '', day: note?.day || day, pinned: note?.pinned || false, userId: '' })
-    setId(note?.id || null)
+    curRef.current = note || null
+    setCurState(note || null)
+    setV(note ? fromNote(note) : blank(day))
+    setOpenedAt(new Date())
+    setPanel(null)
     setState('idle')
   }, [open, note, day])
 
-  const save = async (next = v) => {
-    if (!id && !next.title.trim() && !next.body.trim()) return
+  // Saves run one after another, so a slow first save can't create the note twice.
+  const save = (next: Draft) => {
+    queue.current = queue.current.then(() => persist(next))
+    return queue.current
+  }
+  const persist = async (next: Draft) => {
+    const was = curRef.current
+    if (!was && !next.title.trim() && !next.body.trim()) return
     setState('saving')
     try {
-      if (id) await patch(`/notes/${id}`, { title: next.title, body: next.body, day: next.day, pinned: next.pinned })
-      else {
-        const created = await post<Note>('/notes', { title: next.title, body: next.body, day: next.day, pinned: next.pinned, userId: next.userId || undefined })
-        setId(created.id)
-      }
+      const fields = { title: next.title, body: next.body, day: next.day, time: next.time || null, pinned: next.pinned }
+      const handOff = was && next.userId && next.userId !== idOf(was.userId) ? { userId: next.userId } : {}
+      const saved = was ? await patch<Note>(`/notes/${was.id}`, { ...fields, ...handOff }) : await post<Note>('/notes', { ...fields, userId: next.userId && next.userId !== me?.id ? next.userId : undefined })
+      setCur(saved)
       setState('saved')
       qc.invalidateQueries({ queryKey: ['notes'] })
     } catch (e) {
       setState('error')
       errMsg(e)
+      // A refused hand-off falls back to the note's current person.
+      if (was) setV((d) => ({ ...d, userId: idOf(was.userId) }))
     }
   }
-  const change = (patchV: Partial<typeof v>) => {
-    const next = { ...v, ...patchV }
+  const change = (p: Partial<Draft>, now = false) => {
+    const next = { ...v, ...p }
     setV(next)
     setState('dirty')
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => save(next), 700)
+    if (now) void save(next)
+    else timer.current = window.setTimeout(() => void save(next), 700)
+  }
+  const flush = async () => {
+    window.clearTimeout(timer.current)
+    if (state === 'dirty') await save(v)
+    else await queue.current
   }
   const close = async (o: boolean) => {
-    if (!o) {
-      window.clearTimeout(timer.current)
-      if (state === 'dirty') await save()
-    }
+    if (!o) await flush()
     onOpenChange(o)
   }
-  const addCheckbox = () => {
-    const el = body.current
-    const pos = el?.selectionStart ?? v.body.length
-    const start = v.body.lastIndexOf('\n', pos - 1) + 1
-    const line = v.body.slice(start)
-    if (line.startsWith('☐') || line.startsWith('☑')) return
-    change({ body: v.body.slice(0, start) + CHECK_OPEN + v.body.slice(start) })
-    requestAnimationFrame(() => el?.focus())
+  const back = async () => {
+    await flush()
+    onOpenChange(false)
+    onBack?.()
+  }
+  const newNote = async () => {
+    await flush()
+    setCur(null)
+    setV(blank(day))
+    setOpenedAt(new Date())
+    setPanel(null)
+    setState('idle')
+    requestAnimationFrame(() => title.current?.focus())
   }
   const remove = async () => {
-    if (!id) return onOpenChange(false)
-    const r = await confirm({ title: 'Delete this note?', danger: true, confirm: 'Delete' })
-    if (!r.ok) return
-    await api(`/notes/${id}`, { method: 'DELETE' })
+    window.clearTimeout(timer.current)
+    await queue.current
+    const n = curRef.current
+    if (!n) return onOpenChange(false)
+    if (!(await confirm({ title: 'Delete this note?', danger: true, confirm: 'Delete' })).ok) return
+    try {
+      await api(`/notes/${n.id}`, { method: 'DELETE' })
+    } catch (e) {
+      return errMsg(e)
+    }
     qc.invalidateQueries({ queryKey: ['notes'] })
     toast.success('Note deleted')
     onOpenChange(false)
   }
-  const forOther = note && idOf(note.userId) !== me?.id ? nameOf(note.userId) : null
-  const fromOther = note && idOf(note.createdBy) !== me?.id ? nameOf(note.createdBy) : null
+
+  const caretTo = (p: number) => requestAnimationFrame(() => { body.current?.focus(); body.current?.setSelectionRange(p, p) })
+  /** Checklist button: turn the caret's line into a ☐ item, or back into plain text. */
+  const toggleChecklist = () => {
+    const text = v.body
+    const pos = body.current?.selectionStart ?? text.length
+    const start = lineStart(text, pos)
+    const m = /^[☐☑] ?/.exec(text.slice(start))
+    if (m) {
+      change({ body: text.slice(0, start) + text.slice(start + m[0].length) })
+      caretTo(Math.max(start, pos - m[0].length))
+    } else {
+      change({ body: text.slice(0, start) + CHECK_OPEN + text.slice(start) })
+      caretTo(pos + CHECK_OPEN.length)
+    }
+  }
+  /** Enter on a checklist line starts the next item; Enter on an empty item ends the list. */
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+    const el = e.currentTarget, text = v.body, pos = el.selectionStart
+    if (pos !== el.selectionEnd) return
+    const start = lineStart(text, pos)
+    const m = /^[☐☑] ?/.exec(text.slice(start))
+    if (!m || pos < start + m[0].length) return
+    e.preventDefault()
+    const end = text.indexOf('\n', start) === -1 ? text.length : text.indexOf('\n', start)
+    if (!text.slice(start + m[0].length, end).trim()) {
+      change({ body: text.slice(0, start) + text.slice(start + m[0].length) })
+      caretTo(start)
+    } else {
+      change({ body: `${text.slice(0, pos)}\n${CHECK_OPEN}${text.slice(pos)}` })
+      caretTo(pos + 1 + CHECK_OPEN.length)
+    }
+  }
+  /** Tapping a box (☐ / ☑) at the start of a line ticks or unticks it. */
+  const onBodyClick = (e: MouseEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget, text = v.body, pos = el.selectionStart
+    if (pos !== el.selectionEnd) return
+    const start = lineStart(text, pos)
+    const box = text[start]
+    if (pos - start > 1 || (box !== '☐' && box !== '☑')) return
+    change({ body: text.slice(0, start) + (box === '☐' ? '☑' : '☐') + text.slice(start + 1) })
+    caretTo(pos)
+  }
+
+  const today = ymd()
+  const ownerId = v.userId || me?.id || ''
+  const ownerName = ownerId === me?.id ? 'Me' : people?.find((p) => p.id === ownerId)?.name || (cur ? nameOf(cur.userId) : '') || 'Someone else'
+  const fromOther = cur && idOf(cur.createdBy) !== me?.id ? nameOf(cur.createdBy) : null
+  // Notes for other people: only with "send … notes & to-dos to other staff"; an existing note can be handed on only by its author.
+  const canPick = can('tasks.assign') && (people?.length || 0) > 1 && (!cur || idOf(cur.createdBy) === me?.id)
+  const status = state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : state === 'error' ? 'Not saved — check your connection' : ''
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={close}
-      title={id ? 'Note' : 'New note'}
-      description={state === 'saving' ? 'Saving…' : state === 'saved' ? 'Saved' : state === 'dirty' ? 'Editing…' : state === 'error' ? 'Not saved — check your connection' : note ? `Edited ${fmtDateTime(note.updatedAt)}` : 'Saves automatically as you type'}
-      footer={
-        <>
-          <Button variant="ghost" onClick={remove} className="mr-auto text-bad">
-            <Trash2 className="h-4 w-4" /> Delete
-          </Button>
-          <Button onClick={() => close(false)}>Done</Button>
-        </>
-      }
-    >
-      <div className="grid gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant={v.pinned ? 'soft' : 'secondary'} onClick={() => change({ pinned: !v.pinned })} aria-pressed={v.pinned}>
-            {v.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />} {v.pinned ? 'Unpin' : 'Pin'}
-          </Button>
-          <Button size="sm" variant="secondary" onClick={addCheckbox}>
-            <CheckSquare className="h-4 w-4" /> Checkbox
-          </Button>
-          {forOther && <Badge tone="info">For {forOther}</Badge>}
-          {fromOther && <Badge tone="accent">From {fromOther}</Badge>}
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Day">
-            <Input type="date" value={v.day} onChange={(e) => e.target.value && change({ day: e.target.value })} />
-          </Field>
-          {!id && can('tasks.assign') && people && people.length > 1 && (
-            <Field label="For">
-              <Select value={v.userId} onChange={(e) => setV({ ...v, userId: e.target.value })}>
-                <option value="">Me</option>
-                {people.filter((p) => p.id !== me?.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </Select>
-            </Field>
-          )}
-        </div>
-        <Field label="Title">
-          <Input value={v.title} onChange={(e) => change({ title: e.target.value })} placeholder="Title" autoFocus={!id} />
-        </Field>
-        <Field label="Note" hint="Tap Checkbox to start a checklist line.">
-          <Textarea ref={body} rows={9} value={v.body} onChange={(e) => change({ body: e.target.value })} />
-        </Field>
-      </div>
-    </Dialog>
+    <D.Root open={open} onOpenChange={close}>
+      <D.Portal>
+        <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.35)] backdrop-blur-[3px] data-[state=open]:animate-in" />
+        <D.Content
+          aria-describedby={undefined}
+          className="fixed left-1/2 top-1/2 z-50 flex h-[min(760px,92vh)] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] border border-card-line bg-surface shadow-pop outline-none"
+        >
+          <D.Title className="sr-only">{cur ? cur.title || 'Note' : 'New note'}</D.Title>
+          <div className="flex items-center gap-1 border-b border-line px-2 py-2">
+            <button type="button" onClick={back} className="flex items-center rounded-xl py-1.5 pl-1 pr-2.5 text-[15px] font-bold text-accent transition hover:bg-hover">
+              <ChevronLeft className="h-5 w-5" /> Notes
+            </button>
+            <div className="ml-auto flex items-center gap-1">
+              <button type="button" aria-pressed={v.pinned} onClick={() => change({ pinned: !v.pinned }, true)} className={cn('flex h-9 items-center gap-1.5 rounded-xl px-3 text-[13px] font-bold transition', v.pinned ? 'bg-tint text-accent' : 'text-dim hover:bg-hover hover:text-fg')}>
+                <Pin className={cn('h-4 w-4', v.pinned && 'fill-current')} /> {v.pinned ? 'Pinned' : 'Pin'}
+              </button>
+              <button type="button" onClick={() => close(false)} className="h-9 rounded-xl px-3 text-[15px] font-extrabold text-accent transition hover:bg-hover">
+                Done
+              </button>
+            </div>
+          </div>
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-4 pt-3">
+            <p className="text-center text-xs text-faint">
+              {stamp(cur?.updatedAt || openedAt)}
+              <span aria-live="polite">{status && ` · ${status}`}</span>
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+              <button type="button" className={chip(panel === 'when' || !!v.time)} aria-expanded={panel === 'when'} onClick={() => setPanel(panel === 'when' ? null : 'when')}>
+                {v.time ? <Bell className="h-3.5 w-3.5" /> : <CalendarDays className="h-3.5 w-3.5" />}
+                {v.day === today ? 'Today' : fmtYmd(v.day)}
+                {v.time && ` · ${hm12(v.time)}`}
+              </button>
+              {canPick ? (
+                <button type="button" className={chip(panel === 'who')} aria-expanded={panel === 'who'} onClick={() => setPanel(panel === 'who' ? null : 'who')}>
+                  <UserRound className="h-3.5 w-3.5" /> {ownerName}
+                </button>
+              ) : (
+                <span className={chip()}><UserRound className="h-3.5 w-3.5" /> {ownerName}</span>
+              )}
+              {fromOther && <span className={chip()}>From {fromOther}</span>}
+            </div>
+
+            {panel === 'when' && (
+              <div className="mt-3 grid gap-2 rounded-2xl bg-s2 p-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label="Day">
+                    <Input type="date" value={v.day} onChange={(e) => e.target.value && change({ day: e.target.value })} />
+                  </Field>
+                  <Field label="Remind me at" hint="Optional">
+                    <Input type="time" value={v.time} onChange={(e) => change({ time: e.target.value })} />
+                  </Field>
+                </div>
+                {v.time && (
+                  <button type="button" className="justify-self-start text-xs font-bold text-accent hover:underline" onClick={() => change({ time: '' })}>
+                    No reminder
+                  </button>
+                )}
+              </div>
+            )}
+            {panel === 'who' && canPick && (
+              <div className="mt-3 rounded-2xl bg-s2 p-3">
+                <Field label="For" hint={cur ? 'They get a notification and the note moves to their list.' : 'They get a notification when the note is saved.'}>
+                  <Select value={ownerId} onChange={(e) => change({ userId: e.target.value === me?.id ? (cur ? e.target.value : '') : e.target.value }, !!cur)}>
+                    <option value={me?.id || ''}>Me</option>
+                    {people?.filter((p) => p.id !== me?.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </Select>
+                </Field>
+              </div>
+            )}
+
+            <input
+              ref={title}
+              value={v.title}
+              onChange={(e) => change({ title: e.target.value })}
+              placeholder="Title"
+              aria-label="Title"
+              autoFocus={!note}
+              maxLength={200}
+              className="mt-4 w-full bg-transparent text-2xl font-extrabold tracking-tight outline-none placeholder:text-faint"
+            />
+            <textarea
+              ref={body}
+              value={v.body}
+              onChange={(e) => change({ body: e.target.value })}
+              onKeyDown={onKey}
+              onClick={onBodyClick}
+              placeholder="Start writing…"
+              aria-label="Note"
+              className="mt-2 min-h-[220px] w-full flex-1 resize-none bg-transparent text-[15px] leading-relaxed outline-none placeholder:text-faint"
+            />
+          </div>
+
+          <div className="flex items-center justify-between border-t border-line px-3 py-2">
+            <button type="button" onClick={toggleChecklist} className={cn(barBtn, 'text-accent')} aria-label="Checklist" title="Checklist — tap a box to tick it">
+              <ListChecks className="h-5 w-5" />
+            </button>
+            <button type="button" onClick={remove} disabled={!cur} className={cn(barBtn, 'text-bad')} aria-label="Delete note" title="Delete note">
+              <Trash2 className="h-5 w-5" />
+            </button>
+            <button type="button" onClick={newNote} className={cn(barBtn, 'text-accent')} aria-label="New note" title="New note">
+              <SquarePen className="h-5 w-5" />
+            </button>
+          </div>
+        </D.Content>
+      </D.Portal>
+    </D.Root>
   )
 }
 
@@ -195,6 +365,11 @@ function NoteCard({ note, onOpen, showOwner }: { note: Note; onOpen: () => void;
       <button className="mb-1 flex w-full items-center gap-1.5 text-left" onClick={onOpen}>
         {note.pinned && <Pin className="h-3.5 w-3.5 shrink-0 text-accent" aria-label="Pinned" />}
         <b className="min-w-0 flex-1 truncate">{note.title || note.body.split('\n')[0].replace(/^[☐☑]\s*/, '') || 'Untitled'}</b>
+        {note.time && (
+          <span className="flex shrink-0 items-center gap-1 text-xs text-faint" title="Reminder">
+            <Bell className="h-3 w-3" /> {hm12(note.time)}
+          </span>
+        )}
         {showOwner && <span className="shrink-0 text-xs text-faint">{nameOf(note.userId)}</span>}
       </button>
       {shown.body && <NoteBody note={shown} clamp onToggle={(b) => toggle.mutate(b)} />}
@@ -231,7 +406,7 @@ export function DayNotes({ date }: { date: string }) {
           {notes.data.items.map((n) => <NoteCard key={n.id} note={n} onOpen={() => setEditor({ open: true, note: n })} />)}
         </ul>
       )}
-      <NoteEditor open={editor.open} onOpenChange={(o) => setEditor({ open: o })} note={editor.note} day={date} />
+      <NoteEditor open={editor.open} onOpenChange={(o) => setEditor({ open: o })} note={editor.note} day={date} onBack={() => setAll(true)} />
       <AllNotes open={all} onOpenChange={setAll} />
     </Panel>
   )
@@ -253,7 +428,17 @@ function AllNotes({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boo
   const today = ymd()
   const label = (d: string) => (d === today ? 'Today' : fmtYmd(d))
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="All notes" description={`${items.length} note${items.length === 1 ? '' : 's'}`}>
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title="All notes"
+      description={`${items.length} note${items.length === 1 ? '' : 's'}`}
+      footer={
+        <Button onClick={() => setEditor({ open: true, note: null })}>
+          <SquarePen className="h-4 w-4" /> New note
+        </Button>
+      }
+    >
       <div className="mb-4 grid gap-2 sm:grid-cols-[1fr_auto]">
         <Field label="Search notes">
           <div className="relative">

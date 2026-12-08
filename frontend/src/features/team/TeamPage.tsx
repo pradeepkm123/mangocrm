@@ -12,6 +12,8 @@ import { Avatar, Badge, Empty, ErrorState, PageHeader, Panel, SkeletonRows } fro
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { applyServerErrors, errMsg } from '../shared'
 import { useBranches } from '../settings/Branches'
+import { RolesButton } from './RolesDialog'
+import { MemberFeatures } from './MemberFeatures'
 
 type RolesRes = { roles: Role[]; catalogue: Record<string, string[]> }
 type LoginEvent = { id: string; email: string; success: boolean; reason?: string; ip?: string; userAgent?: string; createdAt: string }
@@ -21,7 +23,7 @@ export default function TeamPage() {
   const can = useCan()
   return (
     <div className="page-in">
-      <PageHeader kicker="People" title="Team" subtitle="Members, roles and permissions, and sign-in activity" />
+      <PageHeader kicker="People" title="Team" subtitle="Members, roles and permissions, and sign-in activity" actions={<RolesButton />} />
       <Segmented
         className="mb-4"
         value={tab}
@@ -69,6 +71,7 @@ function Members() {
                 <span className="block truncate text-xs text-dim">{[u.email, u.phone, u.branchId?.name, u.managerId && `reports to ${u.managerId.name}`].filter(Boolean).join(' · ')}</span>
               </button>
               <Badge tone="accent">{u.roleId?.name}</Badge>
+              {!!(u.permGrants?.length || u.permRevokes?.length) && <Badge>Own features</Badge>}
               {u.status === 'invited' && <Badge tone="warn">Invited</Badge>}
               {u.status === 'disabled' && <Badge tone="bad">Disabled</Badge>}
               <span className="hidden w-28 text-right text-xs text-faint sm:block">{u.lastLoginAt ? `Seen ${ago(u.lastLoginAt)}` : 'Never signed in'}</span>
@@ -133,6 +136,7 @@ function MemberForm({ open, onOpenChange, member, roles, members }: { open: bool
             {v.setPassword && <Field error={errors.password} hint="At least 8 characters with a letter and a number"><Input type="password" value={v.password} onChange={s('password')} autoComplete="new-password" /></Field>}
           </div>
         )}
+        {member && <MemberFeatures member={member} />}
       </div>
     </Dialog>
   )

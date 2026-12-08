@@ -16,6 +16,7 @@ import { Avatar, Badge, PageHeader, Panel } from '@/components/ui/misc'
 import { applyServerErrors, errMsg } from '../shared'
 import { useSession } from '../auth/session'
 import { DeleteAccountPanel } from '../data/DataControls'
+import { CalendarLinks } from '../tasks/CalendarLinks'
 
 type Sess = { id: string; ip?: string; userAgent?: string; createdAt: string }
 
@@ -193,6 +194,7 @@ export default function ProfilePage() {
             ))}
           </ul>
         </Panel>
+        <CalendarLinks />
         <DeleteAccountPanel />
       </div>
     </div>

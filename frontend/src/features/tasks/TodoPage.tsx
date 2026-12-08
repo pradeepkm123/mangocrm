@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { CalendarClock, Mic, Phone, Plus, Repeat, Trash2, Users } from 'lucide-react'
+import { AudioLines, CalendarClock, Mic, Phone, Plus, Repeat, Trash2, Users } from 'lucide-react'
 import { del, get, patch, qs } from '@/lib/api'
 import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
 import { addDays, cn, fmtYmd, greet, ymd } from '@/lib/utils'
@@ -14,6 +14,7 @@ import { errMsg, usePeople } from '../shared'
 import { TaskForm } from './TaskForm'
 import { DayNotes } from './Notes'
 import { SpeakReminder } from './SpeakReminder'
+import { VoiceMessage } from './VoiceMessage'
 
 type Day = { date: string; today: string; items: Task[]; leads: Lead[] }
 const TYPE_ICON = { Task: '✓', Call: '📞', Meeting: '👥', 'Follow-up': '↩' }
@@ -22,6 +23,7 @@ export default function TodoPage() {
   const [sp, setSp] = useSearchParams()
   const today = ymd()
   const date = sp.get('date') || today
+  const say = sp.get('say') === '1'
   const [userId, setUserId] = useState('')
   const can = useCan()
   const me = useAuth((s) => s.profile?.user)
@@ -29,6 +31,13 @@ export default function TodoPage() {
   const { data: people } = usePeople()
   const [form, setForm] = useState<{ open: boolean; task?: Task }>({ open: false })
   const [speak, setSpeak] = useState(false)
+  const [voice, setVoice] = useState(false)
+  // "/?say=1" and the app icon's "Say a reminder" shortcut land here (see App.tsx and the PWA manifest).
+  useEffect(() => {
+    if (!say) return
+    if (can('tasks.create')) setSpeak(true)
+    setSp((p) => { const n = new URLSearchParams(p); n.delete('say'); return n }, { replace: true })
+  }, [say]) // eslint-disable-line react-hooks/exhaustive-deps
   const from = addDays(today, -3), to = addDays(today, 27)
   const day = useQuery({ queryKey: ['tasks', 'day', date, userId], queryFn: () => get<Day>(`/tasks${qs({ date, userId })}`) })
   const strip = useQuery({ queryKey: ['tasks', 'days', from, to], queryFn: () => get<Record<string, { n: number; open: number }>>(`/tasks/days${qs({ from, to })}`) })
@@ -67,6 +76,7 @@ export default function TodoPage() {
             </Select>
           )}
           {can('tasks.create') && <Button variant="secondary" onClick={() => setSpeak(true)}><Mic className="h-4 w-4" /> Speak a reminder</Button>}
+          {can('tasks.create') && <Button variant="secondary" onClick={() => setVoice(true)}><AudioLines className="h-4 w-4" /> Voice message</Button>}
           {can('tasks.create') && <Button onClick={() => setForm({ open: true })}><Plus className="h-4 w-4" /> Add to-do</Button>}
         </div>
       </div>
@@ -96,7 +106,7 @@ export default function TodoPage() {
                 {day.data.items.map((t) => {
                   const overdue = !t.done && t.date < today
                   return (
-                    <li key={t.id} className={cn('group flex items-start gap-3 rounded-2xl border border-line px-3 py-2.5', t.done && 'opacity-55')}>
+                    <li key={t.id} className={cn('group flex flex-wrap items-start gap-3 rounded-2xl border border-line px-3 py-2.5 sm:flex-nowrap', t.done && 'opacity-55')}>
                       <input type="checkbox" checked={t.done} onChange={() => toggle.mutate(t)} className="mt-1 h-[18px] w-[18px] cursor-pointer accent-[var(--accent)]" aria-label={`Mark "${t.title}" ${t.done ? 'not done' : 'done'}`} disabled={!can('tasks.edit')} />
                       <button className="min-w-0 flex-1 text-left" onClick={() => can('tasks.edit') && setForm({ open: true, task: t })}>
                         <span className={cn('block font-semibold', t.done && 'line-through')}>{TYPE_ICON[t.type]} {t.title}</span>
@@ -107,8 +117,10 @@ export default function TodoPage() {
                           {t.recurrence !== 'none' && <span className="inline-flex items-center gap-0.5"><Repeat className="h-3 w-3" />{t.recurrence}</span>}
                           {t.related && <Link onClick={(e) => e.stopPropagation()} className="text-accent" to={`/${t.related.kind === 'service' ? 'services' : t.related.kind + 's'}/${t.related.id}`}>{t.related.label}</Link>}
                           {typeof t.assigneeId === 'object' && t.assigneeId && t.assigneeId.id !== me?.id && <span className="inline-flex items-center gap-0.5"><Users className="h-3 w-3" />{t.assigneeId.name}</span>}
+                          {t.voiceUrl && typeof t.createdBy === 'object' && t.createdBy && t.createdBy.id !== me?.id && <span>from {t.createdBy.name}</span>}
                         </span>
                       </button>
+                      {t.voiceUrl && <audio controls preload="none" src={t.voiceUrl} className="order-last h-9 w-full sm:order-none sm:w-56 sm:shrink-0" aria-label={`Voice message: ${t.title}`} />}
                       {can('tasks.delete') && <button onClick={() => remove.mutate(t.id)} className="rounded-lg p-1.5 text-faint opacity-0 hover:bg-hover hover:text-bad group-hover:opacity-100 focus:opacity-100" aria-label="Delete"><Trash2 className="h-4 w-4" /></button>}
                     </li>
                   )
@@ -140,6 +152,7 @@ export default function TodoPage() {
         </div>
       )}
       <SpeakReminder open={speak} onOpenChange={setSpeak} />
+      <VoiceMessage open={voice} onOpenChange={setVoice} />
       <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} date={date} />
     </div>
   )
