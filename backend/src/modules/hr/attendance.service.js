@@ -416,8 +416,8 @@ export async function overview(ctx, { month = currentMonth() } = {}) {
   }
   const horizon = addDays(today, 14);
   const [upcoming, pending] = await Promise.all([
-    LeaveRequest.find({ tenantId: ctx.tenantId, kind: 'leave', status: 'approved', from: { $lte: horizon }, to: { $gte: today } }).sort({ from: 1 }).limit(30).populate({ path: 'userId', select: 'name' }),
-    LeaveRequest.countDocuments({ tenantId: ctx.tenantId, $or: [{ status: 'pending' }, { status: 'approved', 'cancelRequest.at': { $exists: true } }] }),
+    LeaveRequest.find({ tenantId: ctx.tenantId, userId: { $in: users.map((u) => u._id) }, kind: 'leave', status: 'approved', from: { $lte: horizon }, to: { $gte: today } }).sort({ from: 1 }).limit(30).populate({ path: 'userId', select: 'name' }),
+    LeaveRequest.countDocuments({ tenantId: ctx.tenantId, userId: { $in: users.map((u) => u._id) }, $or: [{ status: 'pending' }, { status: 'approved', 'cancelRequest.at': { $exists: true } }] }),
   ]);
   return {
     month, label: monthLabel(month), today, from, to, staff: rows.length, totals, daily,

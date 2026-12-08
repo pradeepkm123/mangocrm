@@ -24,7 +24,8 @@ export function createApp() {
       directives: {
         defaultSrc: ["'self'"],
         scriptSrc: ["'self'", ...(rzp ? ['https://checkout.razorpay.com'] : [])],
-        frameSrc: ["'self'", ...(rzp ? ['https://api.razorpay.com', 'https://checkout.razorpay.com'] : [])],
+        // The office-location preview in Settings is a keyless Google Maps embed.
+        frameSrc: ["'self'", 'https://maps.google.com', 'https://www.google.com', ...(rzp ? ['https://api.razorpay.com', 'https://checkout.razorpay.com'] : [])],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
         // Map tiles for field visits / attendance locations come from OpenStreetMap.
