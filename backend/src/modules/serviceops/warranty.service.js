@@ -30,6 +30,9 @@ const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 864e5)
 const log = (ctx, c, text, extra = {}) => c.history.push({ text, by: ctx.userId, byName: ctx.userName, at: new Date(), ...extra });
 const label = (c) => `W&S #${c.caseNo}`;
 const idOf = (v) => v && String(v._id || v);
+/** Status names as the UI shows them (the stored names stay, e.g. "With partner"). */
+const STATUS_TEXT = { Received: 'New', 'In repair': 'In progress', 'With partner': 'With vendor', 'Back from partner': 'Back from vendor' };
+const statusText = (s) => STATUS_TEXT[s] || s;
 const AT_LABEL = { with_us: 'material with us', with_customer: 'material returned to customer', with_partner: 'material with the W&S vendor' };
 /** What a linked service visit means for the case: has the engineer started? */
 const JOB_STATE = { New: 'Not started', Assigned: 'Not started', 'In Progress': 'In progress', 'Work Pending': 'On hold', 'Awaiting Payment': 'Awaiting payment', Resolved: 'Done', Cancelled: 'Cancelled' };
@@ -219,7 +222,7 @@ export async function update(ctx, id, body) {
   if ((received || 0) > (c.chargeType === 'paid' ? c.customerCharge : 0)) throw ApiError.badRequest('The charge cannot be less than what the customer already paid');
   log(ctx, c, 'Details updated');
   if (body.kind && body.kind !== prevKind) log(ctx, c, `Type changed to ${body.kind === 'Repair' ? 'Service (paid repair)' : 'Warranty'}`);
-  if (body.customerNote !== undefined && (body.customerNote || '') !== prevNote) log(ctx, c, body.customerNote ? `Note for the customer: ${body.customerNote}` : 'Note for the customer removed');
+  if ('customerNote' in body && (body.customerNote || '') !== prevNote) log(ctx, c, body.customerNote ? `Note for the customer: ${body.customerNote}` : 'Note for the customer removed');
   await c.save();
   await audit(ctx, 'warranty.update', { entity: 'WarrantyCase', entityId: c._id, summary: `Updated ${label(c)}` });
   if (c.engineerId && String(c.engineerId) !== prevEngineer && String(c.engineerId) !== String(ctx.userId)) await notify(ctx.tenantId, c.engineerId, { type: 'warranty.assigned', title: `${label(c)} assigned to you`, body: c.item, link: `/warranty/${c._id}` });
@@ -271,8 +274,8 @@ export async function setStatus(ctx, id, { status, note, date, materialAt, confi
   log(ctx, c, text, { from: c.status, to: status });
   c.status = status;
   await c.save();
-  await audit(ctx, 'warranty.status', { entity: 'WarrantyCase', entityId: c._id, summary: `${label(c)} → ${status}` });
-  if (c.createdBy && String(c.createdBy) !== String(ctx.userId)) await notify(ctx.tenantId, c.createdBy, { type: 'warranty.status', title: `${label(c)} is now ${status}`, body: c.item, link: `/warranty/${c._id}` });
+  await audit(ctx, 'warranty.status', { entity: 'WarrantyCase', entityId: c._id, summary: `${label(c)} → ${statusText(status)}` });
+  if (c.createdBy && String(c.createdBy) !== String(ctx.userId)) await notify(ctx.tenantId, c.createdBy, { type: 'warranty.status', title: `${label(c)} is now ${statusText(status)}`, body: c.item, link: `/warranty/${c._id}` });
   changed(ctx);
   return get(ctx, id);
 }

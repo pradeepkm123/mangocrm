@@ -4,7 +4,7 @@ Field work on service tickets. It covers:
 - the technician's dashboard and My Jobs;
 - the job workflow on a ticket;
 - job material and material issues;
-- warranty and service cases with service partners;
+- warranty and service cases with W&S vendors (`ServicePartner` in the code);
 - crew stats and on-site collections.
 
 The module is plan-gated by the `service` feature.
@@ -92,31 +92,41 @@ The module is plan-gated by the `service` feature.
 
 ## Warranty & service cases
 
+The UI calls a service partner a **W&S vendor**, and shows Received as "New", In repair as "In progress", With partner as "With vendor" and Back from partner as "Back from vendor". The stored names do not change.
+
 ### Case fields
-- Customer, optional source ticket, Warranty or Repair (paid).
-- Product: item, brand, model, serial, qty, problem, accessories.
+- Customer, optional source ticket, Warranty or Repair (shown as Service).
+- Product: item, brand, model, serial, qty, problem, accessories, and a note for the customer (`customerNote`).
 - Handling:
   - on site: our engineer;
   - off site: a `ServicePartner`, with a docket/RMA number.
-- Transport log, with each leg: from customer, to partner, back from partner, to customer.
+- Transport log, with each leg: from customer, to vendor, back from vendor, to customer. Entries can be edited and removed. Vendor legs are accepted only for off-site cases with a vendor.
 - Charge to the customer: free or paid.
-- Partner charge.
-- Photos: purpose `warranty.photo`.
+- Vendor charge.
+- Photos (purpose `warranty.photo`) and voice notes (`warranty.voice`). The desk, the case engineer or whoever opened the case adds them; `warranty.edit` removes them. Both are logged.
+- `createdBy`: shown as "From the engineer". Technicians hold `warranty.create` (permission catalogue v3), so they can open a case from their ticket. They still see only cases where they are the engineer or the creator.
 - History.
 
 ### Status flow
 - Main path: Received → In repair (our engineer) or With partner → Back from partner → Awaiting customer → Delivered → Closed.
-- A case can also be Cancelled; this needs a reason.
-- Sending to a partner sets `sentOn` and `expectedBackOn`. The expected date uses the partner's turnaround, or else the `overdueDays` setting (default 15).
-- Closing is refused while the customer still owes money.
+- "Give to vendor now" on a new case starts it With partner, with `sentOn`.
+- Close and Cancel are allowed from any open status. Each needs a reason and where the material is (`materialAt`: with us, returned to customer, with the vendor), shown as the final note, e.g. "Closed: reason · material with us". A Delivered case defaults to "returned to customer".
+- Closing with money still due needs `confirmDue: true`; without it the API answers 409 with `customerDue`.
+- Converted: set when the case becomes a service visit. It is terminal.
+- Tiles count every status from one aggregation. They also count `ready` (Back from partner + Awaiting customer), `open`, `closed` (Closed, Cancelled, Converted), `all` and `overdue`.
+- Sending to a vendor sets `sentOn` and `expectedBackOn`. The expected date uses the vendor's turnaround, or else the `overdueDays` setting (default 15).
 
 ### Money
 - Customer payments go through `billing.recordPayment` (customer-level payment).
-- Partner payments are this module's own `PartnerPayment` rows.
-- Partner balance = partner charges − payments.
+- Vendor payments are this module's own `PartnerPayment` rows.
+- Vendor balance = opening balance (what we owed before the CRM) + vendor charges − payments.
+
+### W&S vendor GSTIN
+- The GSTIN is checked for format, GST state code and check digit (`gstin.js`, mirrored in `ops.ts`). The state is filled from the first two digits.
+- The legal name and address come only from a GST data provider set with `GST_LOOKUP_URL`, `GST_LOOKUP_KEY` and `GST_LOOKUP_KEY_HEADER` (see `.env.example`). Without one, `GET /warranty/gstin/:gstin` returns `provider: false` and nothing else.
 
 ### Convert and overdue
-- Convert to ticket creates a service ticket (`services.create`) and links it.
+- Convert to a service visit creates a service ticket (`services.create`), links it, notes it in the ticket history and sets the case to Converted. Only an open case can be converted, and only once.
 - Overdue: a case With partner past `expectedBackOn`. It shows in the Overdue tab.
 - The job `warranty.overdue` (every 6 h) sends `warranty.edit` holders one digest per day.
 
@@ -153,18 +163,20 @@ The module is plan-gated by the `service` feature.
 
 | Method | Path | Permission |
 |---|---|---|
-| GET | `/warranty/cases` (tabs: open, overdue, closed, all, or a status), `/warranty/cases/:id` | warranty.view (engineer/creator scope for "own" roles) |
+| GET | `/warranty/cases` (tabs: open, overdue, ready, closed, all, or a status; `sort`: updated, newest, oldest, caseNo; `q` also matches the vendor), `/warranty/cases/:id` | warranty.view (engineer/creator scope for "own" roles) |
 | POST | `/warranty/cases` | warranty.create |
 | PATCH | `/warranty/cases/:id` | warranty.edit |
 | POST | `/warranty/cases/:id/status`, `/warranty/cases/:id/transport` | warranty.edit |
-| DELETE | `/warranty/cases/:id/transport/:tid` | warranty.edit |
-| POST | `/warranty/cases/:id/notes`, `/warranty/cases/:id/photos` | warranty.view, plus being the case engineer or holding warranty.edit |
+| PATCH, DELETE | `/warranty/cases/:id/transport/:tid` | warranty.edit |
+| POST | `/warranty/cases/:id/notes`, `/warranty/cases/:id/photos`, `/warranty/cases/:id/voice` | warranty.view, plus being the case engineer or creator, or holding warranty.edit |
+| DELETE | `/warranty/cases/:id/photos/:fileId`, `/warranty/cases/:id/voice/:fileId` | warranty.edit |
 | POST | `/warranty/cases/:id/payments` | warranty.edit + payments.create |
 | POST | `/warranty/cases/:id/convert` | warranty.edit + services.create |
 | DELETE | `/warranty/cases/:id` | warranty.delete |
 | GET | `/warranty/partners`, `/warranty/partners/:id` | warranty.view |
 | POST | `/warranty/partners` | warranty.create |
 | PATCH | `/warranty/partners/:id` | warranty.edit |
+| GET | `/warranty/gstin/:gstin` | warranty.create or warranty.edit |
 | POST | `/warranty/partners/:id/payments` | warranty.edit + payments.create |
 | DELETE | `/warranty/partner-payments/:id` | warranty.edit + payments.delete |
 

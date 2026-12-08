@@ -16,7 +16,7 @@ import { errMsg } from '../shared'
 import { SignaturePad, type SignaturePadHandle } from './SignaturePad'
 import { useJobAction, useJobRefresh } from './JobWorkflow'
 import { CaseForm } from './WarrantyForm'
-import { jobReport, qty, waLink, type Job, type JobDetail } from './ops'
+import { caseLabel, jobReport, qty, waLink, type Job, type JobDetail } from './ops'
 
 // ---------------- Signature & customer rating ----------------
 
@@ -197,7 +197,7 @@ export function LinkedCases({ s, job }: { s: Job; job?: JobDetail }) {
             <li key={c.id}>
               <Link to={`/warranty/${c.id}`} className="flex items-center justify-between gap-2 rounded-xl bg-s2 px-3 py-2 hover:bg-hover">
                 <span className="min-w-0 truncate"><ShieldCheck className="mr-1 inline h-3.5 w-3.5 text-accent" /><b>W&amp;S #{c.caseNo}</b> {c.item}{c.partnerId ? ` · ${c.partnerId.name}` : ''}</span>
-                <Badge>{c.status}</Badge>
+                <Badge>{caseLabel(c.status)}</Badge>
               </Link>
             </li>
           ))}
