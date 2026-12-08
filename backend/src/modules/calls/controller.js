@@ -6,15 +6,16 @@ const query = (req) => req.valid?.query || {};
 const sent = (res, r) => res.json(r);
 
 // Companion app (device token)
-export const ingest = async (req, res) => ok(res, await S.ingest(req.ctx, req.device, req.body.calls));
+export const ingest = async (req, res) => ok(res, await S.ingest(req.ctx, req.device, req.body.calls, { deviceModel: req.body.deviceModel }));
 export const deviceStatus = async (req, res) => ok(res, await S.deviceStatus(req.ctx, req.device));
 
-export const settings = async (req, res) => ok(res, await S.getSettings(req.ctx));
+export const settings = async (req, res) => ok(res, await S.publicSettings(req.ctx));
 export const updateSettings = async (req, res) => ok(res, await S.updateSettings(req.ctx, req.body));
 
 export const devices = async (req, res) => ok(res, await S.listDevices(req.ctx));
 export const registerDevice = async (req, res) => ok(res, await S.registerDevice(req.ctx, req.body), undefined, 201);
 export const revokeDevice = async (req, res) => { await S.revokeDevice(req.ctx, req.params.id); res.status(204).end(); };
+export const setTrack = async (req, res) => ok(res, await S.setTrack(req.ctx, req.params.userId, req.body));
 
 export const list = async (req, res) => sent(res, await S.list(req.ctx, query(req)));
 export const counts = async (req, res) => ok(res, await S.counts(req.ctx, query(req)));
@@ -24,6 +25,7 @@ export const accept = async (req, res) => ok(res, await S.accept(req.ctx, req.pa
 export const ignore = async (req, res) => ok(res, await S.ignore(req.ctx, req.params.id, req.body));
 export const decide = async (req, res) => ok(res, await S.decide(req.ctx, req.params.id, req.body));
 export const undo = async (req, res) => ok(res, await S.undo(req.ctx, req.params.id));
+export const calledBack = async (req, res) => ok(res, await S.markCalledBack(req.ctx, req.params.id));
 
 export const report = async (req, res) => ok(res, await S.report(req.ctx, query(req)));
 export const exportReport = async (req, res) => {

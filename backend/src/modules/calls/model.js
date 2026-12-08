@@ -11,6 +11,8 @@ const ObjectId = Schema.Types.ObjectId;
 const callDeviceSchema = new Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
   name: { type: String, required: true, trim: true, maxlength: 80 },
+  deviceModel: { type: String, trim: true, maxlength: 80 }, // as reported by the app (registration or upload)
+  sims: { type: [String], default: [] }, // SIM labels seen in uploads, e.g. "SIM 1"
   tokenHash: { type: String, required: true, select: false },
   tokenTail: { type: String, maxlength: 8 },
   createdBy: { type: ObjectId, ref: 'User' },
@@ -26,14 +28,19 @@ callDeviceSchema.index({ tenantId: 1, userId: 1 });
 export const CallDevice = model('CallDevice', callDeviceSchema);
 
 /**
- * Review state of an incoming call from an unknown number ("call lead"):
+ * Review state of a call from an unknown number ("call lead"), incoming or (when enabled) outgoing:
  *   pending → accepted (lead created) | existing (number already a lead)
  *   pending → ignore_requested (staff) → ignored (approved) | pending (rejected)
  *   pending → ignored (calls.manage)
- * Calls that are not call leads (outgoing, too short, known customers, staff) have status null.
+ * Missed and rejected calls (when enabled), whatever their length or caller:
+ *   missed → called_back (a later outgoing or answered incoming call with the number, or marked by hand)
+ * Calls that are not call leads (too short, known customers, staff, untracked SIM, capture
+ * switched off) have status null.
  */
-export const CALL_STATUSES = ['pending', 'accepted', 'existing', 'ignore_requested', 'ignored'];
-export const DIRECTIONS = ['incoming', 'outgoing', 'missed'];
+export const CALL_STATUSES = ['pending', 'missed', 'called_back', 'accepted', 'existing', 'ignore_requested', 'ignored'];
+export const DIRECTIONS = ['incoming', 'outgoing', 'missed', 'rejected'];
+/** Which SIM of a staff member's phones produces call leads. */
+export const TRACK_OPTIONS = ['all', 'sim1', 'sim2'];
 
 const callLogSchema = new Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
@@ -45,6 +52,8 @@ const callLogSchema = new Schema({
   direction: { type: String, enum: DIRECTIONS, required: true },
   startedAt: { type: Date, required: true },
   durationSec: { type: Number, default: 0, min: 0 },
+  simSlot: { type: Number, min: 1, max: 4 }, // 1 = first SIM slot, when the phone reports it
+  simLabel: { type: String, maxlength: 40 }, // SIM name as the phone reports it (carrier or "SIM 1")
   match: { kind: { type: String, enum: [null, 'lead', 'customer', 'staff'], default: null }, id: ObjectId, label: String },
   status: { type: String, enum: [null, ...CALL_STATUSES], default: null },
   leadId: { type: ObjectId, ref: 'Lead' },
@@ -57,6 +66,9 @@ const callLogSchema = new Schema({
   decisionNote: { type: String, maxlength: 300 },
   reviewedBy: { type: ObjectId, ref: 'User' },
   reviewedAt: Date,
+  calledBackAt: Date, // missed → called_back: when the number was called back
+  calledBackBy: { type: ObjectId, ref: 'User' },
+  calledBackCallId: { type: ObjectId, ref: 'CallLog' }, // the call that cleared it (none when marked by hand)
   note: { type: String, maxlength: 500 },
 }, { timestamps: true });
 applyCommon(callLogSchema);
@@ -64,6 +76,7 @@ applyCommon(callLogSchema);
 callLogSchema.index({ tenantId: 1, deviceId: 1, phone: 1, startedAt: 1 }, { unique: true, partialFilterExpression: { deviceId: { $type: 'objectId' } } });
 callLogSchema.index({ tenantId: 1, userId: 1, startedAt: -1 });
 callLogSchema.index({ tenantId: 1, status: 1, startedAt: -1 });
+callLogSchema.index({ tenantId: 1, phone: 1, startedAt: 1 }); // missed-call call-back lookups
 export const CallLog = model('CallLog', callLogSchema);
 
 /** Calling list: leads handed to one person to call, with per-lead progress. */

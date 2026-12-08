@@ -60,7 +60,7 @@ describe('call leads', () => {
     expect((await api.post('/api/v1/calls/ingest').set(device('cdv_forged')).send({ calls: [{ number: '1', direction: 'incoming', startedAt: minsAgo(1) }] })).status).toBe(401);
     const status = await api.get('/api/v1/calls/ingest').set(device(token));
     expect(status.status).toBe(200);
-    expect(status.body.data).toMatchObject({ user: { id: sales.id }, minCallSeconds: 60 });
+    expect(status.body.data).toMatchObject({ user: { id: sales.id }, minCallSeconds: 60, track: 'all', trackSimSlot: null, capture: { incoming: true, outgoing: false, missed: true } });
 
     const calls = [
       { number: '+91 99999 00001', direction: 'incoming', startedAt: minsAgo(50), durationSec: 240 }, // unknown → call lead
@@ -75,18 +75,19 @@ describe('call leads', () => {
     ];
     const r = await api.post('/api/v1/calls/ingest').set(device(token)).send({ calls });
     expect(r.status).toBe(200);
-    expect(r.body.data).toMatchObject({ received: 9, created: 8, duplicates: 0, invalid: 1, callLeads: 3 });
+    expect(r.body.data).toMatchObject({ received: 9, created: 8, duplicates: 0, invalid: 1, callLeads: 3, missed: 1 });
     const again = await api.post('/api/v1/calls/ingest').set(device(token)).send({ calls });
     expect(again.body.data).toMatchObject({ created: 0, duplicates: 8 });
 
     const counts = (await api.get('/api/v1/calls/counts').set(sales.auth)).body.data;
-    expect(counts).toMatchObject({ pending: 3, existing: 1, all: 8 });
+    expect(counts).toMatchObject({ pending: 3, existing: 1, missed: 1, all: 8 });
     const all = (await api.get('/api/v1/calls?status=all').set(sales.auth)).body.data;
     const byPhone = Object.fromEntries(all.map((c) => [c.phone, c]));
     expect(byPhone['9841000001']).toMatchObject({ status: 'existing', match: { kind: 'lead' } });
     expect(byPhone['9841000001'].leadId.id).toBe(lead.id);
     expect(byPhone['9752000000']).toMatchObject({ status: null, match: { kind: 'customer', label: 'Known Customer' } });
-    expect(byPhone['9999900006']).toMatchObject({ direction: 'missed', durationSec: 0, status: null });
+    expect(byPhone['9999900006']).toMatchObject({ direction: 'missed', durationSec: 0, status: 'missed' }); // listed under "Missed — call back"
+    expect(byPhone['9999900005']).toMatchObject({ direction: 'outgoing', status: null }); // outgoing capture is off by default
     // Other staff do not see these calls.
     expect((await api.get('/api/v1/calls/counts').set(sales2.auth)).body.data.all).toBe(0);
     const notif = await api.get('/api/v1/notifications').set(sales.auth);
@@ -102,7 +103,9 @@ describe('call leads', () => {
     expect(acc.status).toBe(200);
     expect(acc.body.data.status).toBe('accepted');
     const created = (await api.get(`/api/v1/leads/${acc.body.data.lead.id}`).set(org.auth)).body.data;
-    expect(created).toMatchObject({ firstName: 'Ravi', company: 'Ravi Agencies', source: 'Phone call', phone: '9999900001' });
+    expect(created).toMatchObject({ firstName: 'Ravi', company: 'Ravi Agencies', source: 'Call', phone: '9999900001' });
+    // "Call" joins the organization's lead sources so lead forms and filters can show it.
+    expect((await api.get('/api/v1/settings/organization').set(org.auth)).body.data.settings.leadSources).toContain('Call');
     expect(created.notes[0].text).toContain('incoming call');
     expect((await api.post(`/api/v1/calls/${c1.id}/accept`).set(sales.auth).send({ firstName: 'Ravi' })).status).toBe(409);
 
@@ -210,6 +213,195 @@ describe('call leads', () => {
       expect((await api.get('/api/v1/calls/ingest').set(device(d.token))).status).toBe(402);
     } finally {
       PLANS.enterprise.modules = before;
+    }
+  });
+});
+
+describe('missed calls, capture toggles and SIM tracking', () => {
+  let org, sales, sales2, manager, tA, tB, devA;
+  const upload = (token, calls, extra = {}) => api.post('/api/v1/calls/ingest').set(device(token)).send({ calls, ...extra });
+  const byNumber = async (who, n) => (await api.get(`/api/v1/calls?status=all&q=${n}`).set(who.auth)).body.data;
+  const missedCount = async (who) => (await api.get('/api/v1/calls/counts').set(who.auth)).body.data.missed;
+  beforeAll(async () => {
+    org = await newOrg('Missed');
+    await enterprise(org);
+    [sales, sales2, manager] = await Promise.all([addMember(org, 'sales_executive'), addMember(org, 'sales_executive'), addMember(org, 'sales_manager')]);
+    await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Old', lastName: 'Friend', phone: '9842000001' });
+    const a = (await api.post('/api/v1/calls/devices').set(sales.auth).send({ name: 'A', deviceModel: 'Pixel 7' })).body.data;
+    [tA, devA] = [a.token, a.device];
+    tB = (await api.post('/api/v1/calls/devices').set(sales2.auth).send({ name: 'B' })).body.data.token;
+  });
+
+  it('stores the SIM of each call and the phone model of each upload', async () => {
+    expect(devA).toMatchObject({ deviceModel: 'Pixel 7', sims: [], stale: false });
+    const r = await upload(tA, [
+      { number: '9811100001', direction: 'incoming', startedAt: minsAgo(90), durationSec: 30, simSlot: 1, simLabel: 'Jio' },
+      { number: '9811100002', direction: 'incoming', startedAt: minsAgo(89), durationSec: 30, simLabel: 'SIM 2' },
+      { number: '9811100003', direction: 'incoming', startedAt: minsAgo(88), durationSec: 30 },
+    ], { deviceModel: 'Redmi Note 12' });
+    expect(r.body.data).toMatchObject({ received: 3, created: 3 });
+    expect((await byNumber(sales, '9811100001'))[0]).toMatchObject({ simSlot: 1, simLabel: 'Jio' });
+    expect((await byNumber(sales, '9811100002'))[0]).toMatchObject({ simSlot: 2, simLabel: 'SIM 2' });
+    expect((await byNumber(sales, '9811100003'))[0].simSlot).toBeUndefined();
+    const dev = (await api.get('/api/v1/calls/devices').set(sales.auth)).body.data;
+    expect(dev).toHaveLength(1); // staff see only their own phones
+    expect(dev[0]).toMatchObject({ deviceModel: 'Redmi Note 12', lastBatch: { received: 3, created: 3 }, stale: false, user: { id: sales.id, track: 'all', role: 'Sales Executive' } });
+    expect([...dev[0].sims].sort()).toEqual(['SIM 1 (Jio)', 'SIM 2']);
+    expect((await api.get('/api/v1/calls/ingest').set(device(tA))).body.data.device.deviceModel).toBe('Redmi Note 12');
+    expect((await upload(tA, [{ number: '9811100004', direction: 'incoming', startedAt: minsAgo(87), simSlot: 0 }])).status).toBe(422);
+    // A phone that has not synced for over a day is flagged.
+    const { CallDevice } = await import('../src/modules/calls/model.js');
+    await CallDevice.updateOne({ tenantId: org.user.tenantId, _id: devA.id }, { $set: { lastSeenAt: new Date(Date.now() - 2 * 864e5) } });
+    expect((await api.get('/api/v1/calls/devices').set(sales.auth)).body.data[0].stale).toBe(true);
+  });
+
+  it('lists missed and rejected calls whatever their length until someone calls back', async () => {
+    await api.put('/api/v1/calls/settings').set(org.auth).send({ minCallMinutes: 5 });
+    const [m1, m2, back1] = [minsAgo(80), minsAgo(70), minsAgo(60)];
+    const r = await upload(tA, [
+      { number: '9822200001', direction: 'missed', startedAt: m1, durationSec: 12 },
+      { number: '9822200001', direction: 'missed', startedAt: m2 },
+      { number: '9822200002', direction: 'incoming', startedAt: minsAgo(79), durationSec: 400 }, // before the rejected call: does not clear it
+      { number: '9822200002', direction: 'rejected', startedAt: minsAgo(75) },
+      { number: '9842000001', direction: 'missed', startedAt: minsAgo(74) }, // an existing lead
+    ]);
+    expect(r.body.data).toMatchObject({ created: 5, missed: 4, calledBack: 0 });
+    expect(await missedCount(sales)).toBe(4);
+    const missed = (await api.get('/api/v1/calls?status=missed').set(sales.auth)).body.data;
+    expect(missed.map((c) => c.direction).sort()).toEqual(['missed', 'missed', 'missed', 'rejected']);
+    expect(missed.every((c) => c.durationSec === 0)).toBe(true);
+    expect(missed.find((c) => c.phone === '9842000001').leadId).toMatchObject({ firstName: 'Old', lastName: 'Friend' });
+    const bell = await api.get('/api/v1/notifications').set(sales.auth);
+    expect(bell.body.data.items.some((n) => n.type === 'calls.missed')).toBe(true);
+    expect((await api.post(`/api/v1/calls/${missed[0].id}/accept`).set(sales.auth).send({ firstName: 'Too early' })).status).toBe(409);
+
+    // Anyone in the company calling the number back clears every earlier missed call from it.
+    const back = await upload(tB, [{ number: '+91 98222 00001', direction: 'outgoing', startedAt: back1, durationSec: 0 }]);
+    expect(back.body.data).toMatchObject({ created: 1, calledBack: 2 });
+    const cleared = await byNumber(sales, '9822200001');
+    expect(cleared).toHaveLength(2);
+    for (const c of cleared) {
+      expect(c).toMatchObject({ status: 'called_back', calledBackBy: { id: sales2.id } });
+      expect(new Date(c.calledBackAt).getTime()).toBe(new Date(back1).getTime());
+      expect(c.calledBackCallId).toBeTruthy();
+    }
+    // Sending the same calls again changes nothing.
+    const again = await upload(tA, [{ number: '9822200001', direction: 'missed', startedAt: m1, durationSec: 12 }, { number: '9822200001', direction: 'missed', startedAt: m2 }]);
+    expect(again.body.data).toMatchObject({ created: 0, duplicates: 2, missed: 0, calledBack: 0 });
+    expect((await byNumber(sales, '9822200001')).every((c) => c.status === 'called_back')).toBe(true);
+    // After the call-back the unknown number can be added to leads.
+    const acc = await api.post(`/api/v1/calls/${cleared[0].id}/accept`).set(sales.auth).send({ firstName: 'Called', lastName: 'Back' });
+    expect(acc.body.data.status).toBe('accepted');
+
+    // An answered incoming call logged by hand clears it too.
+    expect((await api.post('/api/v1/calls').set(sales.auth).send({ phone: '98222 00002', direction: 'incoming', startedAt: minsAgo(50), durationSec: 40 })).status).toBe(201);
+    expect((await byNumber(sales, '9822200002')).find((c) => c.direction === 'rejected')).toMatchObject({ status: 'called_back', calledBackBy: { id: sales.id } });
+
+    // A missed call uploaded after its call-back is cleared straight away.
+    const late = await upload(tA, [
+      { number: '9822200003', direction: 'outgoing', startedAt: minsAgo(44), durationSec: 5 },
+      { number: '9822200003', direction: 'missed', startedAt: minsAgo(45) },
+    ]);
+    expect(late.body.data).toMatchObject({ created: 2, missed: 0, calledBack: 1 });
+
+    // "Mark called back" by hand; an earlier outgoing call does not count.
+    const before = (await api.post('/api/v1/calls').set(sales.auth).send({ phone: '9822200004', direction: 'outgoing', startedAt: minsAgo(40), durationSec: 30 })).body.data;
+    const miss = (await api.post('/api/v1/calls').set(sales.auth).send({ phone: '9822200004', direction: 'missed', startedAt: minsAgo(30) })).body.data;
+    expect(miss.status).toBe('missed');
+    expect((await api.post(`/api/v1/calls/${miss.id}/called-back`).set(sales2.auth)).status).toBe(404);
+    const marked = await api.post(`/api/v1/calls/${miss.id}/called-back`).set(sales.auth);
+    expect(marked.status).toBe(200);
+    expect(marked.body.data).toMatchObject({ status: 'called_back', calledBackBy: { id: sales.id } });
+    expect(marked.body.data.calledBackCallId).toBeFalsy();
+    expect((await api.post(`/api/v1/calls/${miss.id}/called-back`).set(sales.auth)).status).toBe(409);
+    expect((await api.post(`/api/v1/calls/${before.id}/called-back`).set(sales.auth)).status).toBe(409);
+    expect(await missedCount(sales)).toBe(1); // only the lead's missed call is left
+  });
+
+  it('turns incoming, outgoing and missed capture on and off', async () => {
+    await api.put('/api/v1/calls/settings').set(org.auth).send({ minCallMinutes: 1 });
+    expect((await upload(tA, [{ number: '9833300001', direction: 'outgoing', startedAt: minsAgo(36), durationSec: 300 }])).body.data.callLeads).toBe(0);
+    expect((await byNumber(sales, '9833300001'))[0].status).toBeNull();
+
+    const set = await api.put('/api/v1/calls/settings').set(org.auth).send({ outgoingCalls: true });
+    expect(set.body.data).toMatchObject({ minCallMinutes: 1, incomingCalls: true, outgoingCalls: true, missedCalls: true });
+    expect((await api.get('/api/v1/calls/settings').set(sales.auth)).body.data).toMatchObject({ outgoingCalls: true });
+    const on = await upload(tA, [
+      { number: '9833300002', direction: 'outgoing', startedAt: minsAgo(34), durationSec: 300 },
+      { number: '9842000001', direction: 'outgoing', startedAt: minsAgo(33), durationSec: 300 }, // existing lead; also calls back its missed call
+      { number: '9833300003', direction: 'outgoing', startedAt: minsAgo(32), durationSec: 20 }, // too short
+    ]);
+    expect(on.body.data).toMatchObject({ created: 3, callLeads: 1, calledBack: 1 });
+    expect((await byNumber(sales, '9833300002'))[0].status).toBe('pending');
+    expect((await byNumber(sales, '9842000001')).find((c) => c.direction === 'outgoing').status).toBe('existing');
+    expect((await byNumber(sales, '9833300003'))[0].status).toBeNull();
+    expect(await missedCount(sales)).toBe(0);
+
+    await api.put('/api/v1/calls/settings').set(org.auth).send({ incomingCalls: false, missedCalls: false });
+    const quiet = await upload(tA, [
+      { number: '9833300004', direction: 'incoming', startedAt: minsAgo(31), durationSec: 300 },
+      { number: '9833300005', direction: 'missed', startedAt: minsAgo(30) },
+    ]);
+    expect(quiet.body.data).toMatchObject({ created: 2, callLeads: 0, missed: 0 });
+    expect((await byNumber(sales, '9833300004'))[0].status).toBeNull();
+    expect((await byNumber(sales, '9833300005'))[0].status).toBeNull();
+    expect((await api.get('/api/v1/calls/ingest').set(device(tA))).body.data.capture).toEqual({ incoming: false, outgoing: true, missed: false });
+    expect((await api.put('/api/v1/calls/settings').set(manager.auth).send({ outgoingCalls: false })).status).toBe(403);
+    expect((await api.put('/api/v1/calls/settings').set(org.auth).send({ outgoingCalls: 'yes' })).status).toBe(422);
+    await api.put('/api/v1/calls/settings').set(org.auth).send({ incomingCalls: true, outgoingCalls: false, missedCalls: true });
+  });
+
+  it('lets only a manager choose the tracked SIM, and keeps untracked SIM calls out of call leads', async () => {
+    const url = `/api/v1/calls/track/${sales.id}`;
+    expect((await api.put(url).set(sales.auth).send({ track: 'sim1' })).status).toBe(403);
+    expect((await api.put(url).set(manager.auth).send({ track: 'sim1' })).status).toBe(403); // sees the team, but no calls.manage
+    expect((await api.put(url).set(org.auth).send({ track: 'sim3' })).status).toBe(422);
+    expect((await api.put(`/api/v1/calls/track/${'0'.repeat(24)}`).set(org.auth).send({ track: 'sim1' })).status).toBe(404);
+    const other = await newOrg('TrackOther');
+    expect((await api.put(url).set(other.auth).send({ track: 'sim2' })).status).toBe(404);
+    const ok = await api.put(url).set(org.auth).send({ track: 'sim1' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toEqual({ userId: sales.id, track: 'sim1' });
+
+    // The phone app reads the choice; managers see it on the staff card.
+    expect((await api.get('/api/v1/calls/ingest').set(device(tA))).body.data).toMatchObject({ track: 'sim1', trackSimSlot: 1 });
+    const devs = (await api.get('/api/v1/calls/devices').set(manager.auth)).body.data;
+    expect(devs.find((d) => d.user.id === sales.id).user).toMatchObject({ track: 'sim1', name: expect.any(String) });
+    expect(devs.find((d) => d.user.id === sales2.id).user.track).toBe('all');
+    expect((await api.get('/api/v1/notifications').set(sales.auth)).body.data.items.some((n) => n.type === 'calls.track')).toBe(true);
+
+    const r = await upload(tA, [
+      { number: '9844400001', direction: 'incoming', startedAt: minsAgo(25), durationSec: 300, simSlot: 2 },
+      { number: '9844400002', direction: 'incoming', startedAt: minsAgo(24), durationSec: 300, simSlot: 1 },
+      { number: '9844400003', direction: 'incoming', startedAt: minsAgo(23), durationSec: 300, simLabel: 'sim2' },
+      { number: '9844400004', direction: 'missed', startedAt: minsAgo(22), simSlot: 2 },
+      { number: '9844400005', direction: 'incoming', startedAt: minsAgo(21), durationSec: 300 }, // no SIM data: counted
+    ]);
+    expect(r.body.data).toMatchObject({ created: 5, callLeads: 2, missed: 0 });
+    const st = async (n) => (await byNumber(sales, n))[0];
+    expect(await st('9844400001')).toMatchObject({ status: null, simSlot: 2 }); // stored, not a call lead
+    expect((await st('9844400002')).status).toBe('pending');
+    expect(await st('9844400003')).toMatchObject({ status: null, simSlot: 2 });
+    expect((await st('9844400004')).status).toBeNull();
+    expect((await st('9844400005')).status).toBe('pending');
+    // Other people's phones are not affected.
+    expect((await upload(tB, [{ number: '9844400006', direction: 'incoming', startedAt: minsAgo(20), durationSec: 300, simSlot: 2 }])).body.data.callLeads).toBe(1);
+    expect((await api.put(url).set(org.auth).send({ track: 'all' })).body.data.track).toBe('all');
+  });
+
+  it('passes on the app download link only when one is configured', async () => {
+    const prev = process.env.CALLS_APP_DOWNLOAD_URL;
+    const link = async () => (await api.get('/api/v1/calls/settings').set(sales.auth)).body.data.appDownloadUrl;
+    try {
+      delete process.env.CALLS_APP_DOWNLOAD_URL;
+      expect(await link()).toBeNull();
+      process.env.CALLS_APP_DOWNLOAD_URL = 'https://downloads.example.com/crm-calls.apk';
+      expect(await link()).toBe('https://downloads.example.com/crm-calls.apk');
+      process.env.CALLS_APP_DOWNLOAD_URL = 'javascript:alert(1)';
+      expect(await link()).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.CALLS_APP_DOWNLOAD_URL;
+      else process.env.CALLS_APP_DOWNLOAD_URL = prev;
     }
   });
 });
