@@ -22,6 +22,9 @@ const numberSchema = new Schema({
   // A message from a phone that matches no lead or customer creates a lead (on for new numbers).
   autoLead: { type: Boolean, default: true },
   defaultAssigneeId: { type: ObjectId, ref: 'User', default: null }, // gets the auto-created leads and their chats
+  // Branches this number serves (multi-branch companies); empty = all branches. With exactly one,
+  // leads created automatically from its chats are tagged with that branch.
+  branchIds: [{ type: ObjectId, ref: 'Branch' }],
   auto: {
     welcome: { enabled: { type: Boolean, default: false }, text: { type: String, maxlength: 1000 } },
     away: {
@@ -222,3 +225,25 @@ const optOutSchema = new Schema({
 applyCommon(optOutSchema);
 optOutSchema.index({ tenantId: 1, phone: 1 }, { unique: true, partialFilterExpression: live });
 export const WaOptOut = model('WaOptOut', optOutSchema);
+
+/**
+ * "Last messages from Meta": a short log of webhook calls this server really received, newest
+ * first, capped per organization (see events.service.js). Only what is needed to check the
+ * connection is kept — the kind of event, which number, and the last 4 digits of the other phone.
+ *   kind: message (a customer wrote) · status (sent / delivered / read / failed) · template
+ *         (template review result) · other (another webhook field) · rejected (bad signature / body)
+ */
+const hookEventSchema = new Schema({
+  kind: { type: String, enum: ['message', 'status', 'template', 'other', 'rejected'], required: true },
+  ok: { type: Boolean, default: true },
+  numberId: { type: ObjectId, ref: 'WaNumber', default: null },
+  numberLabel: { type: String, maxlength: 60 },
+  phoneNumberId: { type: String, maxlength: 40 },
+  type: { type: String, maxlength: 30 }, // message type (text, image…) or delivery status
+  phoneTail: { type: String, maxlength: 4 }, // last 4 digits of the customer's number, never the whole number
+  detail: { type: String, maxlength: 200 },
+  at: { type: Date, default: Date.now },
+}, { timestamps: { createdAt: true, updatedAt: false } });
+applyCommon(hookEventSchema, { soft: false });
+hookEventSchema.index({ tenantId: 1, _id: -1 });
+export const WaHookEvent = model('WaHookEvent', hookEventSchema);

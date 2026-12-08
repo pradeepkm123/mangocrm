@@ -204,6 +204,38 @@ export async function changePassword(ctx, current, next) {
   await audit(ctx, 'auth.password_change', { entity: 'User', entityId: user._id });
 }
 
+/**
+ * Changes the signed-in user's login email. The current password is required (the email is the
+ * sign-in name), the address must be free across all organizations, and the new address starts
+ * unverified with a fresh verification link — the same flow as sign-up. The old address gets a
+ * notice so an unwanted change is noticed. Earlier verification links stop working.
+ */
+export async function changeEmail(ctx, user, { email, currentPassword }) {
+  const next = String(email).trim().toLowerCase();
+  if (next === user.email) return null;
+  if (!currentPassword || !(await bcrypt.compare(currentPassword, user.passwordHash || ''))) {
+    throw new ApiError(422, 'VALIDATION_ERROR', 'Enter your current password to change your email', { fieldErrors: { currentPassword: 'Your current password is needed to change your email' } });
+  }
+  if (await User.exists({ email: next, _id: { $ne: user._id } }).setOptions(X)) {
+    throw ApiError.conflict('An account with this email already exists', { fieldErrors: { email: 'An account with this email already exists' } });
+  }
+  const previous = user.email;
+  user.email = next;
+  user.emailVerified = false;
+  return {
+    previous,
+    // Call once the user is saved: retires older links, then mails the new and the old address.
+    send: async () => {
+      await OneTimeToken.updateMany({ tenantId: user.tenantId, userId: user._id, purpose: 'verify_email', usedAt: null }, { $set: { usedAt: new Date() } });
+      const token = await createOneTimeToken(user, 'verify_email', 48);
+      const mail = await sendMail({ to: next, subject: 'Verify your new email', text: `Your login email was changed to this address. Verify it: ${env.APP_URL}/verify-email?token=${token}` });
+      await sendMail({ to: previous, subject: 'Your login email was changed', text: `The login email of your account was changed to ${next}. If you did not do this, reset your password and contact your administrator.` }).catch(() => undefined);
+      await audit(ctx, 'auth.email_change', { entity: 'User', entityId: user._id, summary: `Changed login email from ${previous} to ${next}` });
+      return { emailDelivered: mail.delivered, devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
+    },
+  };
+}
+
 export async function createInvite(user) {
   const token = await createOneTimeToken(user, 'invite', 72);
   const link = `${env.APP_URL}/accept-invite?token=${token}`;

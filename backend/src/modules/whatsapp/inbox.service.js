@@ -292,6 +292,8 @@ export async function autoLead(ctx, number, thread, profileName) {
     const lead = await leads.create(lctx, {
       firstName: first.slice(0, 80), lastName: rest.join(' ').slice(0, 80) || undefined,
       phone, whatsapp: phone, source: 'WhatsApp', stage: LEAD_STAGES[0], ...(assigneeId ? { assigneeId } : {}),
+      // A number that serves exactly one branch tags its leads with that branch.
+      ...(number.branchIds?.length === 1 ? { branchId: number.branchIds[0] } : {}),
     }, { skipDuplicateCheck: true });
     const set = { leadId: lead._id };
     if (!fresh.assigneeId && lead.assigneeId && await userCanSeeNumber(ctx, number, lead.assigneeId)) set.assigneeId = lead.assigneeId;

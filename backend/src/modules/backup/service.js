@@ -1,9 +1,11 @@
 import { once } from 'node:events';
 import mongoose from 'mongoose';
 import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
-import { Tenant, FileObject } from '../../models/index.js';
+import { Tenant, FileObject, Role, User } from '../../models/index.js';
 import { audit } from '../../services/audit.service.js';
 import { localDate } from '../../services/helpers.js';
+import { notify } from '../../services/notification.service.js';
+import { getSetting, setSetting } from '../../services/settings.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { BackupLog } from './model.js';
 import { buildXlsx } from './xlsx.js';
@@ -180,4 +182,36 @@ export async function status(ctx) {
     month,
     tables: backupModels().map((m) => m.collection.collectionName),
   };
+}
+
+const REMINDER_KEY = 'backup.reminder';
+const monthLabel = (ym) => new Date(`${ym}-15T12:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+/**
+ * Month-end job: once a month, when that month's backup is due (from the 25th) and nobody has
+ * downloaded it yet, every active member who manages the organization's settings gets a bell
+ * notification. Remembers the month it reminded for, so each month is reminded once.
+ */
+export async function remindMonthly(tenantId, now = new Date()) {
+  const tenant = await Tenant.findById(tenantId).select('status');
+  if (tenant?.status !== 'active') return { sent: 0 };
+  const ctx = { tenantId };
+  const last = await BackupLog.findOne({ tenantId }).sort({ createdAt: -1 }).select('createdAt').lean();
+  const { due, month } = backupDue(localDate('Asia/Kolkata', now), last?.createdAt);
+  if (!due) return { sent: 0 };
+  const done = await getSetting(ctx, REMINDER_KEY, {});
+  if (done.month === month) return { sent: 0 };
+  const roles = await Role.find({ tenantId, permissions: 'settings.manage' }).select('_id').lean();
+  const admins = await User.find({ tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) }, platformRole: { $ne: 'superadmin' } }).select('_id').lean();
+  if (!admins.length) return { sent: 0 };
+  await setSetting(ctx, REMINDER_KEY, { month, at: now });
+  for (const u of admins) {
+    await notify(tenantId, u._id, {
+      type: 'backup.reminder',
+      title: `Time for the ${monthLabel(month)} backup`,
+      body: 'Download a backup of all your data and keep it somewhere safe — a pen drive or your own cloud storage.',
+      link: '/settings#backup',
+    });
+  }
+  return { sent: admins.length, month };
 }

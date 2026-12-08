@@ -11,7 +11,8 @@ export const MODULES = {
   team: ['view', 'create', 'edit', 'delete'],
   roles: ['manage'],
   reports: ['view', 'export'],
-  settings: ['manage'],
+  // settings.lists: edit the lead sources, interests and call-ignore reasons staff pick from.
+  settings: ['manage', 'lists'],
   audit: ['view'],
   // ---- Phase 5+ modules (reference parity) ----
   attendance: ['mark', 'view_team', 'manage'],
@@ -47,7 +48,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * Read-only every `.view` permission, so they are not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 3;
+export const PERM_VERSION = 4;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -68,6 +69,9 @@ export const ROLE_ADDITIONS = {
   3: {
     technician: ['warranty.create'],
   },
+  // settings.lists (Settings → Lead sources, interests & call reasons): Tenant Admin only by default.
+  // The upgrade gives Tenant Admin every permission, so no other system role is listed here.
+  4: {},
 };
 const additions = (key) => Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] || []);
 

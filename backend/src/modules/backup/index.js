@@ -3,12 +3,12 @@ import { requirePerm } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { ok } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
-import { status, streamBackup } from './service.js';
+import { remindMonthly, status, streamBackup } from './service.js';
 
 /**
  * Organization backup: one ZIP with an Excel workbook (a sheet per table), an exact JSON copy
- * of every table for restoring, and optionally all uploaded files. Month-end reminder status.
- * Only for users who manage the organization's settings.
+ * of every table for restoring, and optionally all uploaded files. Month-end reminder status,
+ * and a month-end bell notification (job). Only for users who manage the organization's settings.
  */
 const admin = requirePerm('settings.manage');
 
@@ -27,4 +27,5 @@ export default {
       }
     });
   },
+  jobs: [{ name: 'backup.monthlyReminder', everyMs: 3 * 3600_000, run: ({ tenantId, now }) => remindMonthly(tenantId, now) }],
 };

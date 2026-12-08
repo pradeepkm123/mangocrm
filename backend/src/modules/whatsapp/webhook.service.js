@@ -12,6 +12,7 @@ import { KEY, loadConfig, normalizePhone, systemCtx } from './config.js';
 import { findOrCreateThread, previewOf } from './common.js';
 import { storeInboundMedia, autoLead } from './inbox.service.js';
 import { autoReply } from './send.service.js';
+import { eventsFromPayload, logEvents, logRejected } from './events.service.js';
 
 const STOP_WORDS = ['STOP', 'UNSUBSCRIBE', 'STOP ALL', 'OPT OUT', 'OPTOUT'];
 const START_WORDS = ['START', 'SUBSCRIBE', 'UNSTOP'];
@@ -60,12 +61,19 @@ export async function receive(hookKey, { rawBody, signature }) {
     if (!cfg.appSecret || !signatureOk(rawBody, signature, cfg.appSecret)) {
       const reason = !cfg.appSecret ? 'The app secret is not saved, so the signature cannot be checked' : 'Signature did not match the app secret';
       await setSetting(ctx, KEY, { lastSignatureFailAt: new Date(), lastSignatureFailReason: reason });
+      await logRejected(ctx, `Refused: ${reason}`);
       logger.warn({ tenantId: String(t.tenantId), reason }, 'WhatsApp webhook rejected');
       return { status: 401, body: 'Invalid signature' };
     }
     let payload;
-    try { payload = JSON.parse(rawBody.toString('utf8')); } catch { return { status: 400, body: 'Bad JSON' }; }
+    try {
+      payload = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      await logRejected(ctx, 'Refused: the body was not valid JSON');
+      return { status: 400, body: 'Bad JSON' };
+    }
     await setSetting(ctx, KEY, { lastEventAt: new Date() });
+    await logEvents(ctx, eventsFromPayload(payload));
     for (const entry of payload.entry || []) {
       for (const change of entry.changes || []) {
         try {

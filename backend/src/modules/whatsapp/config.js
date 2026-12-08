@@ -1,16 +1,23 @@
+import env from '../../config/env.js';
 import { getSetting, setSetting, getSecret } from '../../services/settings.service.js';
 import { randomToken } from '../../utils/crypto.js';
 import { ApiError } from '../../utils/errors.js';
 
 /**
  * Per-tenant WhatsApp Cloud API connection.
- *   setting `whatsapp.cloud`  → { hookKey, verifyToken, graphVersion, defaultCountryCode, chatVisibility, lastEventAt, … }
+ *   setting `whatsapp.cloud`  → { hookKey, verifyToken, graphVersion, defaultCountryCode, chatVisibility, wabaId (main account), lastEventAt, … }
  *   secret  `whatsapp.cloud`  → { accessToken, appSecret } (AES-256-GCM, never returned to clients)
  *
  * The Graph API base URL comes from the server environment only (WHATSAPP_GRAPH_BASE), so a tenant
  * administrator cannot point the server at an arbitrary host with the access token attached.
  */
 export const KEY = 'whatsapp.cloud';
+
+/**
+ * The address Meta calls for webhooks: PUBLIC_API_URL when the API has its own public address,
+ * otherwise APP_URL (the app and the API on one origin, or /api proxied to the API).
+ */
+export const publicBaseUrl = () => String(process.env.PUBLIC_API_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
 export const GRAPH_BASE = (process.env.WHATSAPP_GRAPH_BASE || 'https://graph.facebook.com').replace(/\/+$/, '');
 export const DEFAULT_GRAPH_VERSION = process.env.WHATSAPP_GRAPH_VERSION || 'v21.0';
 export const WINDOW_MS = 24 * 60 * 60 * 1000;

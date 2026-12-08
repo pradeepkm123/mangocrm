@@ -32,7 +32,15 @@ export const auth = {
 export const user = {
   create: z.object({ name: str(100).min(2), email, phone: optPhone, roleId: id, managerId: optId, branchId: optId, title: optStr(80), password: password.optional() }),
   update: z.object({ name: str(100).min(2).optional(), phone: optPhone, roleId: id.optional(), managerId: optId, branchId: optId, title: optStr(80), status: z.enum(['active', 'disabled']).optional() }),
-  me: z.object({ name: str(100).min(2).optional(), phone: optPhone, title: optStr(80), prefs: z.object({ theme: z.enum(['light', 'dark', 'system']).optional(), language: z.enum(['en', 'ta', 'hi']).optional() }).optional() }),
+  me: z.object({
+    name: str(100).min(2).optional(),
+    phone: phone.optional().or(z.literal('').transform(() => null)), // '' clears it
+    title: optStr(80),
+    // Changing the sign-in email needs the current password; the new address must be verified again.
+    email: email.optional(),
+    currentPassword: z.string().max(128).optional(),
+    prefs: z.object({ theme: z.enum(['light', 'dark', 'system']).optional(), language: z.enum(['en', 'ta', 'hi']).optional(), notifySound: z.boolean().optional() }).optional(),
+  }),
 };
 
 export const role = {

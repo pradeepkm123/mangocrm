@@ -27,6 +27,7 @@ const tenantSchema = new Schema({
     email: String,
     invoiceTerms: String,
     leadSources: [String],
+    interests: [String], // "Interested in" choices on leads (Settings → Settings lists)
     issueTypes: [String],
     leadAutoAssign: { type: String, enum: ['off', 'round_robin'], default: 'off' },
     rrCursor: { type: Number, default: 0 },
@@ -79,7 +80,12 @@ const userSchema = new Schema({
   lastLoginAt: Date,
   failedLogins: { type: Number, default: 0 },
   lockedUntil: Date,
-  prefs: { theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' }, language: { type: String, default: 'en' }, lastDigest: String },
+  prefs: {
+    theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' },
+    language: { type: String, default: 'en' },
+    notifySound: { type: Boolean, default: true }, // play a chime in the app when a notification arrives
+    lastDigest: String,
+  },
 }, { timestamps: true });
 applyCommon(userSchema);
 userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { deletedAt: null } });

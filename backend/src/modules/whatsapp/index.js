@@ -17,7 +17,7 @@ onEvent('lead.created', onLeadCreated);
  */
 export default {
   key: 'whatsapp',
-  wipe: [{ key: 'whatsapp', label: 'WhatsApp chats, messages & campaigns', models: ['WaThread', 'WaMessage', 'WaCampaign', 'WaRecipient'] }],
+  wipe: [{ key: 'whatsapp', label: 'WhatsApp chats, messages & campaigns', models: ['WaThread', 'WaMessage', 'WaCampaign', 'WaRecipient', 'WaHookEvent'] }],
   feature: 'whatsapp',
   paths: ['/whatsapp'],
   publicRoutes(r) {
@@ -37,6 +37,7 @@ export default {
     r.delete('/whatsapp/settings/credentials', manage, C.clearCredentials);
     r.post('/whatsapp/settings/rotate-webhook', manage, C.rotateWebhook);
     r.post('/whatsapp/settings/test', manage, C.testConnection);
+    r.get('/whatsapp/settings/events', manage, C.hookEvents);
     r.post('/whatsapp/numbers', manage, validate({ body: V.number.create }), C.createNumber);
     r.patch('/whatsapp/numbers/:id', manage, validate({ body: V.number.update }), C.updateNumber);
     r.delete('/whatsapp/numbers/:id', manage, C.removeNumber);
