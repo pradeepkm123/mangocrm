@@ -1,0 +1,173 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import mongoose from 'mongoose';
+import { useTestApp, api } from './helpers.js';
+
+useTestApp();
+
+/** True when any number in a JSON value is above zero (figures computed from records). */
+const anyPositive = (v) => (typeof v === 'number' ? v > 0 : v && typeof v === 'object' ? Object.values(v).some(anyPositive) : false);
+
+/**
+ * The demo organization (scripts/seed-lib.js and the module seeds). Assertions are lower bounds on
+ * the records the demo builds itself, so other seeds adding more data do not break them.
+ */
+describe('demo seed', () => {
+  const X = { crossTenant: true, withDeleted: true };
+  let r, ms, tenantId, M, auth;
+  const count = (model, f = {}) => M[model].countDocuments({ tenantId, ...f }).setOptions(X);
+  const distinct = (model, field, f = {}) => M[model].distinct(field, { tenantId, ...f }).setOptions(X);
+  const today = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+
+  beforeAll(async () => {
+    const { seedDemo } = await import('../src/scripts/seed-lib.js');
+    const t0 = Date.now();
+    r = await seedDemo();
+    ms = Date.now() - t0;
+    process.stdout.write(`\nseedDemo took ${ms} ms (reported ${r?.ms} ms)\n`);
+    M = mongoose.models;
+    tenantId = (await M.User.findOne({ email: 'admin@demo.local' }).setOptions(X)).tenantId;
+    const login = await api.post('/api/v1/auth/login').send({ email: 'admin@demo.local', password: r.password });
+    auth = { Authorization: `Bearer ${login.body.data.accessToken}` };
+  }, 300_000);
+
+  it('builds without failures, in reasonable time, and only once', async () => {
+    expect(r.failures).toEqual([]);
+    expect(ms).toBeLessThan(60_000);
+    const { seedDemo } = await import('../src/scripts/seed-lib.js');
+    expect(await seedDemo()).toBeNull();
+  });
+
+  it('has the team and three branches, each with its own records', async () => {
+    expect(await count('User')).toBeGreaterThanOrEqual(20);
+    for (const email of ['admin', 'manager', 'leader', 'sales', 'sales2', 'tech', 'tech2', 'support', 'staff'].map((k) => `${k}@demo.local`)) {
+      expect(await M.User.exists({ email }).setOptions(X)).toBeTruthy();
+    }
+    const branches = await M.Branch.find({ tenantId }).setOptions(X);
+    expect(branches.length).toBeGreaterThanOrEqual(3);
+    expect(await count('User', { branchId: null })).toBe(0);
+    for (const b of branches) {
+      expect(await count('Lead', { branchId: b._id })).toBeGreaterThan(5);
+      expect(await count('Customer', { branchId: b._id })).toBeGreaterThan(3);
+      expect(await count('Service', { branchId: b._id })).toBeGreaterThan(2);
+      expect(await count('BillingDoc', { branchId: b._id })).toBeGreaterThan(3);
+    }
+  });
+
+  it('has leads in every stage and source, with follow-ups and history', async () => {
+    expect(await count('Lead')).toBeGreaterThanOrEqual(50);
+    const stages = await distinct('Lead', 'stage');
+    for (const s of ['New Enquiry', 'Contacted', 'Site Visit', 'Quotation', 'Negotiation', 'Closed Won', 'Closed Lost']) expect(stages).toContain(s);
+    const sources = await distinct('Lead', 'source');
+    for (const s of ['Call', 'WhatsApp', 'Walk-in', 'Website', 'Instagram', 'Referral', 'Other']) expect(sources).toContain(s);
+    const open = { stage: { $nin: ['Closed Won', 'Closed Lost'] } };
+    expect(await count('Lead', { ...open, followUp: { $lt: today() } })).toBeGreaterThan(0);
+    expect(await count('Lead', { ...open, followUp: today() })).toBeGreaterThan(0);
+    expect(await count('Lead', { ...open, followUp: { $gt: today() } })).toBeGreaterThan(0);
+    expect(await count('Lead', { stage: 'Closed Lost', lostReason: { $nin: [null, ''] } })).toBeGreaterThan(0);
+    expect(await count('Lead', { createdAt: { $lt: new Date(Date.now() - 60 * 864e5) } })).toBeGreaterThan(5);
+  });
+
+  it('has customers, tickets in every status and payments on them', async () => {
+    expect(await count('Customer')).toBeGreaterThanOrEqual(35);
+    expect(await count('Customer', { gstin: { $nin: [null, ''] } })).toBeGreaterThan(5);
+    expect((await distinct('Service', 'status')).length).toBeGreaterThanOrEqual(6);
+    expect(await count('Payment', { serviceId: { $ne: null } })).toBeGreaterThan(5);
+    expect(await count('Service', { createdAt: { $lt: new Date(Date.now() - 30 * 864e5) } })).toBeGreaterThan(5);
+  });
+
+  it('has three months of billing, purchases and expenses', async () => {
+    const types = await distinct('BillingDoc', 'type');
+    for (const t of ['quotation', 'proforma', 'invoice', 'credit_note', 'challan']) expect(types).toContain(t);
+    const invStatus = await distinct('BillingDoc', 'status', { type: 'invoice' });
+    for (const s of ['Paid', 'Partially Paid', 'Unpaid']) expect(invStatus).toContain(s);
+    expect(await count('BillingDoc', { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: new Date() } })).toBeGreaterThan(0);
+    expect(await count('Payment', { docId: { $ne: null } })).toBeGreaterThan(15);
+    expect(await count('BillingDoc', { date: { $lt: new Date(Date.now() - 60 * 864e5) } })).toBeGreaterThan(5);
+    expect(await count('Product')).toBeGreaterThanOrEqual(25);
+    expect(await count('StockMove', { balance: { $lt: 0 } })).toBe(0);
+    const tracked = await M.Product.find({ tenantId, trackStock: true }).setOptions(X).select('stock lowStockAt');
+    expect(tracked.filter((p) => p.stock <= (p.lowStockAt || 0)).length).toBeGreaterThan(2);
+    expect(await count('Purchase')).toBeGreaterThanOrEqual(10);
+    for (const s of ['Paid', 'Partially Paid', 'Unpaid']) expect(await count('Purchase', { status: s })).toBeGreaterThan(0);
+    expect(await count('VendorPayment')).toBeGreaterThan(5);
+    expect(await count('Vendor')).toBeGreaterThanOrEqual(5);
+    expect(await count('Expense')).toBeGreaterThanOrEqual(30);
+    expect((await distinct('Expense', 'category')).length).toBeGreaterThanOrEqual(8);
+    expect(await count('Expense', { category: 'Salaries & wages' })).toBe(0); // payroll owns salaries
+  });
+
+  it('fills every call-leads tab, the phones list and the report', async () => {
+    const counts = await api.get('/api/v1/calls/counts').set(auth);
+    expect(counts.status).toBe(200);
+    for (const s of ['pending', 'missed', 'called_back', 'accepted', 'existing', 'ignore_requested', 'ignored']) expect(counts.body.data[s]).toBeGreaterThan(0);
+    const devices = await M.CallDevice.find({ tenantId }).setOptions(X);
+    expect(devices.length).toBeGreaterThanOrEqual(6);
+    expect(devices.filter((d) => d.lastSeenAt && d.lastSeenAt < new Date(Date.now() - 864e5)).length).toBeGreaterThanOrEqual(2);
+    expect(devices.some((d) => !d.lastSeenAt)).toBe(true);
+    expect(await count('CallLog')).toBeGreaterThan(80);
+    expect(await count('LeadList')).toBeGreaterThanOrEqual(2);
+  });
+
+  it('has WhatsApp chats with inbound messages only, on sample numbers', async () => {
+    expect(await count('WaNumber')).toBeGreaterThanOrEqual(2);
+    expect(await count('WaNumber', { sample: { $ne: true } })).toBe(0);
+    expect(await count('WaThread')).toBeGreaterThanOrEqual(15);
+    expect(await count('WaThread', { leadId: { $ne: null } })).toBeGreaterThan(3);
+    expect(await count('WaThread', { customerId: { $ne: null } })).toBeGreaterThan(3);
+    expect(await count('WaThread', { status: 'closed' })).toBeGreaterThan(0);
+    expect(await count('WaMessage', { direction: 'in' })).toBeGreaterThan(25);
+    expect(await count('WaMessage', { direction: 'note' })).toBeGreaterThan(10);
+    // Nothing pretends Meta sent, delivered or read a message.
+    expect(await count('WaMessage', { direction: 'out' })).toBe(0);
+    expect(await count('WaMessage', { status: { $in: ['sent', 'delivered', 'read'] } })).toBe(0);
+    expect(await count('WaRecipient', { status: 'sent' })).toBe(0);
+    const list = await api.get('/api/v1/whatsapp/threads?tab=new').set(auth);
+    expect(list.status).toBe(200);
+    expect(anyPositive(list.body)).toBe(true);
+    const unread = await api.get('/api/v1/whatsapp/unread').set(auth);
+    expect(unread.body.data.unread).toBeGreaterThan(0);
+  });
+
+  it('has team chats with history, mentions and unread messages', async () => {
+    expect(await count('Chat', { kind: 'group' })).toBeGreaterThanOrEqual(4);
+    expect(await count('Chat', { kind: 'dm' })).toBeGreaterThanOrEqual(4);
+    expect(await count('ChatMessage', { kind: 'text' })).toBeGreaterThan(60);
+    expect(await count('ChatMessage', { 'mentions.0': { $exists: true } })).toBeGreaterThan(3);
+    const recordChats = await distinct('Chat', '_id', { kind: 'record' });
+    expect((await distinct('ChatMessage', 'chatId', { kind: 'text', chatId: { $in: recordChats } })).length).toBeGreaterThanOrEqual(3);
+    const unread = await api.get('/api/v1/chats/unread').set(auth);
+    expect(unread.status).toBe(200);
+    expect(unread.body.data.unread).toBeGreaterThan(0);
+  });
+
+  it('has projects in every status with tasks and teams', async () => {
+    expect(await count('Project')).toBeGreaterThanOrEqual(8);
+    const statuses = await distinct('Project', 'status');
+    for (const s of ['Planning', 'In progress', 'On hold', 'Completed', 'Cancelled']) expect(statuses).toContain(s);
+    expect(await count('Project', { status: 'Completed', completedAt: { $lt: new Date(Date.now() - 864e5) } })).toBeGreaterThan(0);
+    expect(await count('ProjectTask')).toBeGreaterThanOrEqual(25);
+    expect(await count('ProjectTask', { status: 'done', doneAt: { $ne: null } })).toBeGreaterThan(8);
+    expect(await count('Project', { leadId: { $ne: null } })).toBeGreaterThan(2);
+    expect(await count('Project', { 'serviceIds.0': { $exists: true } })).toBeGreaterThan(1);
+  });
+
+  it('has three weeks of field work across the branches', async () => {
+    const days = await M.FieldDay.find({ tenantId }).setOptions(X).select('date userId petrol endedAt');
+    expect(days.length).toBeGreaterThanOrEqual(40);
+    expect(new Set(days.map((d) => d.date)).size).toBeGreaterThanOrEqual(15);
+    expect(new Set(days.map((d) => String(d.userId))).size).toBeGreaterThanOrEqual(5);
+    expect(days.every((d) => !d.endedAt || d.petrol > 0)).toBe(true);
+    expect(days.some((d) => !d.endedAt)).toBe(true); // running today
+    expect(await count('FieldVisit')).toBeGreaterThanOrEqual(80);
+    expect(await count('FieldPlan', { status: 'planned', date: { $lt: today() } })).toBeGreaterThan(0); // overdue
+    expect(await count('FieldPlan', { status: 'cancelled' })).toBeGreaterThan(0);
+    expect(await count('FieldPlan', { status: 'visited' })).toBeGreaterThan(5);
+    expect(await count('FieldPlan', { date: { $gt: today() } })).toBeGreaterThan(0);
+  });
+
+  it('serves the dashboard with figures computed from the records', async () => {
+    const res = await api.get('/api/v1/dashboard').set(auth);
+    expect(res.status).toBe(200);
+    expect(anyPositive(res.body.data)).toBe(true);
+  });
+});

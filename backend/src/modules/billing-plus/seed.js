@@ -1,21 +1,109 @@
-import { Customer, Payment, Product } from '../../models/index.js';
+import { Customer, Payment, Product, BillingDoc } from '../../models/index.js';
 import { moveStock } from '../../services/stock.service.js';
 import { setSetting } from '../../services/settings.service.js';
 import * as billing from '../../services/billing.service.js';
-import { BillingProfile } from './model.js';
+import { BillingProfile, Vendor, Purchase, VendorPayment, Expense, BillingAccount, AccountEntry } from './model.js';
 import { SETTINGS_KEY, DEFAULT_EXPENSE_CATEGORIES } from './settings.js';
 import { createVendor } from './parties.js';
 import { createPurchase, payVendor } from './purchases.js';
 import { createExpense } from './expenses.js';
 import { addEntry, createAccount } from './accounts.js';
+import { timeline, backdate, rebalanceStock, ago, inBranch } from '../../scripts/demo-kit.js';
+import { sampleGstin } from '../../scripts/demo-data.js';
 
-const daysAgo = (n) => new Date(Date.now() - n * 864e5);
 const R = (rupees) => Math.round(rupees * 100);
+const DAY = 864e5;
+
+/** Vendors: [key, fields]. */
+const VENDORS = [
+  ['sv', { name: 'Secure Vision Distributors', company: 'Secure Vision Pvt Ltd', contactPerson: 'Anand Rao', phone: '9845012345', email: 'sales@securevision.example', gstin: '29AABCS1234K1Z5', address: '4 Industrial Area, Peenya', city: 'Bengaluru', state: 'Karnataka', openingBalance: R(12000) }],
+  ['cet', { name: 'Chennai Electronics Traders', company: 'CET Traders', contactPerson: 'Mohan', phone: '9840098400', gstin: '33AAFCC5678M1Z2', address: '21 Ritchie Street', city: 'Chennai', state: 'Tamil Nadu' }],
+  ['bca', { name: 'Bharat Cables & Accessories', phone: '9444012345', city: 'Chennai', state: 'Tamil Nadu', notes: 'Cables, connectors, SMPS' }],
+  ['kss', { name: 'Kovai Security Supplies', contactPerson: 'Ramesh Kannan', phone: '9843012345', email: 'orders@kovaisecurity.example', gstin: sampleGstin('Tamil Nadu', 41), address: '18 Avinashi Road', city: 'Coimbatore', state: 'Tamil Nadu', notes: 'Cameras and DVRs for the Coimbatore branch' }],
+  ['wps', { name: 'Western Power Systems', company: 'Western Power Systems LLP', contactPerson: 'Sachin Patil', phone: '9822012345', email: 'accounts@westernpower.example', gstin: sampleGstin('Maharashtra', 42), address: 'Plot 22, Bhosari MIDC', city: 'Pune', state: 'Maharashtra', notes: 'UPS and batteries (inter-state, IGST)' }],
+  ['sns', { name: 'Star Networking Solutions', contactPerson: 'Imran Khan', phone: '9840512345', gstin: sampleGstin('Tamil Nadu', 43), address: '7 Mount Road', city: 'Chennai', state: 'Tamil Nadu', notes: 'PoE switches and routers' }],
+  ['mtd', { name: 'Madurai Tech Distributors', contactPerson: 'Pandi Selvam', phone: '9842012345', gstin: sampleGstin('Tamil Nadu', 44), address: '55 Town Hall Road', city: 'Madurai', state: 'Tamil Nadu', notes: 'Hard disks and access control' }],
+];
+
+/**
+ * Purchase bills over three months: [daysAgo, vendor, billNo, [[sku, qty]], creditDays, payments].
+ * payments: [daysAgo, share of the bill (1 = all of it, a fraction, 'rest', or rupees), mode]. Only
+ * goods with healthy stock are bought, so the low-stock and out-of-stock products stay that way.
+ */
+const PURCHASES = [
+  [86, 'sv', 'SV/2627/0712', [['CAM-IP4', 6], ['NVR-16', 1]], 30, [[80, 1, 'Bank transfer']]],
+  [78, 'cet', 'CET-4102', [['SMPS-10', 20], ['BNC-10', 20]], 0, [[78, 1, 'Cash']]],
+  [71, 'bca', 'BCA/1187', [['CBL-COAX', 6]], 15, [[66, 1, 'UPI']]],
+  [63, 'kss', 'KSS/26-27/339', [['CAM-B2', 12], ['DVR-4', 4]], 30, [[60, 0.5, 'Bank transfer'], [33, 'rest', 'Cheque']]],
+  [56, 'wps', 'WPS/INV/2291', [['BAT-7AH', 10]], 30, [[50, 1, 'Bank transfer']]],
+  [49, 'sns', 'SNS-0456', [['POE-8', 4]], 15, [[47, 1, 'UPI']]],
+  [42, 'mtd', 'MTD/778', [['HDD-2T', 4], ['EM-600', 3]], 21, [[35, 0.4, 'Bank transfer']]], // balance overdue
+  [34, 'sv', 'SV/2627/0803', [['ACC-RFID', 2], ['ALM-WL', 2]], 45, [[30, 0.5, 'Bank transfer']]],
+  [20, 'sv', 'SV/2627/0881', [['CAM-D2', 10], ['NVR-8', 1]], 30, [[15, 15000, 'Bank transfer']]], // the original demo bill
+  [15, 'kss', 'KSS/26-27/402', [['CAM-B2', 10]], 30, []],
+  [8, 'cet', 'CET-4471', [['BIO-1', 3]], 0, [[7, 1, 'UPI']]], // the original demo bill
+  [5, 'bca', 'BCA/1240', [['CBL-COAX', 4], ['BNC-10', 10]], 15, []],
+  [2, 'wps', 'WPS/INV/2410', [['BAT-7AH', 6]], 30, []],
+];
+
+/** Expenses: [daysAgo, category, payee, description, rupees, mode, gstRate, supplierGstin]. No salaries (payroll has those). */
+const EXPENSES = [
+  [88, 'Fuel', 'Indian Oil', 'Service van diesel', 2200, 'Cash'],
+  [84, 'Marketing', 'Dinamalar Classifieds', 'Newspaper classified ad', 4500, 'Bank transfer', 5],
+  [76, 'Office supplies', 'Sri Ganesh Stationers', 'Printer paper and files', 1850, 'Cash'],
+  [72, 'Electricity', 'TANGEDCO', 'Chennai office, Sep–Oct', 3150, 'UPI'],
+  [70, 'Fuel', 'Indian Oil', 'Service van diesel', 2600, 'Cash'],
+  [66, 'Travel & conveyance', 'Ola Cabs', 'Client meeting, Coimbatore', 640, 'UPI'],
+  [64, 'Rent', 'Lakshmi Properties', 'Chennai office rent', 18000, 'Bank transfer'],
+  [63, 'Rent', 'RS Puram Estates', 'Coimbatore office rent', 12000, 'Bank transfer'],
+  [63, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZQ'],
+  [62, 'Rent', 'Meenakshi Complex', 'Madurai office rent', 9000, 'UPI'],
+  [60, 'Bank charges', 'HDFC Bank', 'NEFT / RTGS charges', 118, 'Bank transfer'],
+  [58, 'Internet & phone', 'Jio', 'Staff mobile plans', 2000, 'Bank transfer', 18],
+  [56, 'Fuel', 'Bharat Petroleum', 'Service van diesel', 2400, 'Cash'],
+  [52, 'Repairs & maintenance', 'Cool Air Services', 'Office AC service', 2800, 'UPI', 18],
+  [50, 'Other', 'Ayudha Pooja', 'Pooja and sweets for the team', 2500, 'Cash'],
+  [47, 'Marketing', 'Sri Murugan Printers', 'Pamphlets, 5,000 nos', 3800, 'Cash', 18],
+  [45, 'Fuel', 'Indian Oil', 'Service van diesel', 2500, 'Cash'],
+  [42, 'Electricity', 'TANGEDCO', 'Chennai office, Oct–Nov', 3620, 'UPI'],
+  [41, 'Electricity', 'TANGEDCO', 'Madurai office', 1650, 'UPI'],
+  [40, 'Electricity', 'TANGEDCO', 'Coimbatore office', 2100, 'UPI'],
+  [38, 'Travel & conveyance', 'TNSTC', 'Bus fare, technician to Madurai site', 420, 'Cash'],
+  [36, 'Office supplies', 'Sri Ganesh Stationers', 'Toner cartridge', 3200, 'UPI', 18],
+  [35, 'Fuel', 'Indian Oil', 'Service van diesel', 2300, 'Cash'],
+  [33, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZQ'],
+  [32, 'Rent', 'RS Puram Estates', 'Coimbatore office rent', 12000, 'Bank transfer'],
+  [31, 'Rent', 'Meenakshi Complex', 'Madurai office rent', 9000, 'UPI'],
+  [30, 'Bank charges', 'HDFC Bank', 'Quarterly SMS charges', 59, 'Bank transfer'],
+  [28, 'Internet & phone', 'Jio', 'Staff mobile plans', 2000, 'Bank transfer', 18],
+  [25, 'Rent', 'Lakshmi Properties', 'Office rent', 18000, 'Bank transfer'], // the original demo expenses: here and below
+  [24, 'Marketing', 'Social media promotion', 'Instagram promotion, festive offer', 3000, 'Card'],
+  [21, 'Fuel', 'Bharat Petroleum', 'Service van diesel', 2700, 'Cash'],
+  [19, 'Repairs & maintenance', 'TVS Service Centre', 'Service van servicing', 6400, 'Bank transfer', 18],
+  [17, 'Travel & conveyance', 'Auto fare', 'Material pick-up, Ritchie Street', 280, 'Cash'],
+  [14, 'Fuel', 'Indian Oil', 'Service van diesel', 2450, 'Cash'],
+  [12, 'Electricity', 'TANGEDCO', undefined, 3400, 'UPI'],
+  [9, 'Office supplies', 'Online order', 'Label printer rolls', 1100, 'UPI', 18],
+  [5, 'Fuel', 'Indian Oil', 'Service van diesel', 2500, 'Cash'],
+  [3, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZQ'],
+  [3, 'Rent', 'Lakshmi Properties', 'Chennai office rent', 18000, 'Bank transfer'],
+  [2, 'Rent', 'RS Puram Estates', 'Coimbatore office rent', 12000, 'Bank transfer'],
+  [1, 'Rent', 'Meenakshi Complex', 'Madurai office rent', 9000, 'UPI'],
+];
 
 /** Demo data so every billing tab has something to show in development. */
 export async function seed({ users, ctxFor }) {
   const ctx = await ctxFor(users.admin);
-  const t = { tenantId: ctx.tenantId };
+  const tenantId = ctx.tenantId;
+  const t = { tenantId };
+  const tl = timeline(tenantId);
+  // [Model, id, when]: rows whose createdAt is moved to the moment they "happened".
+  const made = [];
+  const step = (when, fn) => tl.at(when, async () => {
+    const r = await fn();
+    if (r?._id && r.constructor?.modelName) made.push([r.constructor, r._id, when]);
+    return r;
+  });
 
   await setSetting(ctx, SETTINGS_KEY, {
     banks: [{ label: 'Current account', holder: 'Demo Services Private Limited', bankName: 'HDFC Bank', accountNo: '50200012345678', ifsc: 'HDFC0001234', branch: 'Anna Salai, Chennai' }],
@@ -29,57 +117,81 @@ export async function seed({ users, ctxFor }) {
   });
 
   // Cash and bank accounts; earlier demo payments are posted to them by mode.
-  const cash = await createAccount(ctx, { name: 'Cash in hand', kind: 'cash', openingBalance: R(15000), isDefault: true });
-  const bank = await createAccount(ctx, { name: 'HDFC Current A/c', kind: 'bank', bankName: 'HDFC Bank', accountNo: '50200012345678', ifsc: 'HDFC0001234', openingBalance: R(250000), isDefault: true });
+  const cash = await step(ago(100, 9), () => createAccount(ctx, { name: 'Cash in hand', kind: 'cash', openingBalance: R(15000), isDefault: true }));
+  const bank = await step(ago(100, 9, 5), () => createAccount(ctx, { name: 'HDFC Current A/c', kind: 'bank', bankName: 'HDFC Bank', accountNo: '50200012345678', ifsc: 'HDFC0001234', openingBalance: R(250000), isDefault: true }));
   await Payment.updateMany({ ...t, accountId: null, mode: 'Cash' }, { $set: { accountId: cash._id } });
   await Payment.updateMany({ ...t, accountId: null, mode: { $ne: 'Cash' } }, { $set: { accountId: bank._id } });
 
-  // Stock on the demo goods (services stay untracked).
+  // Stock on the original demo goods (services stay untracked).
   const goods = {
     'CAM-D2': { brand: 'Hikvision', purchasePrice: R(1750), lowStockAt: 5, opening: 12 },
     'NVR-8': { brand: 'Hikvision', purchasePrice: R(5900), lowStockAt: 3, opening: 1 },
     'BIO-1': { brand: 'eSSL', purchasePrice: R(4300), lowStockAt: 4, opening: 0 },
     'VDP-7': { brand: 'CP Plus', purchasePrice: R(7100), lowStockAt: 2, opening: 0 },
   };
-  const P = {};
   for (const [sku, g] of Object.entries(goods)) {
     const p = await Product.findOneAndUpdate({ ...t, sku }, { $set: { trackStock: true, brand: g.brand, purchasePrice: g.purchasePrice, lowStockAt: g.lowStockAt } }, { returnDocument: 'after' });
-    if (!p) continue;
-    P[sku] = p;
-    if (g.opening) await moveStock(ctx, { productId: p._id, qty: g.opening, kind: 'opening', unitCost: g.purchasePrice, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: 'Opening stock' });
+    if (p && g.opening) await tl.at(ago(100, 9, 30), () => moveStock(ctx, { productId: p._id, qty: g.opening, kind: 'opening', unitCost: g.purchasePrice, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: 'Opening stock' }));
   }
-  if (!P['CAM-D2'] || !P['NVR-8'] || !P['BIO-1']) return;
+  const P = Object.fromEntries((await Product.find(t)).map((p) => [p.sku, p]));
   const line = (p, qty, unitPrice) => ({ productId: String(p._id), name: p.name, hsn: p.hsn, qty, unit: p.unit, unitPrice, gstRate: p.gstRate });
 
-  // Vendors and purchases (stock in).
-  const v1 = await createVendor(ctx, { name: 'Secure Vision Distributors', company: 'Secure Vision Pvt Ltd', contactPerson: 'Anand Rao', phone: '9845012345', email: 'sales@securevision.example', gstin: '29AABCS1234K1Z5', address: '4 Industrial Area, Peenya', city: 'Bengaluru', state: 'Karnataka', openingBalance: R(12000) });
-  const v2 = await createVendor(ctx, { name: 'Chennai Electronics Traders', company: 'CET Traders', contactPerson: 'Mohan', phone: '9840098400', gstin: '33AAFCC5678M1Z2', address: '21 Ritchie Street', city: 'Chennai', state: 'Tamil Nadu' });
-  await createVendor(ctx, { name: 'Bharat Cables & Accessories', phone: '9444012345', city: 'Chennai', state: 'Tamil Nadu', notes: 'Cables, connectors, SMPS' });
-  const p1 = await createPurchase(ctx, { vendorId: String(v1._id), billNo: 'SV/2526/0881', date: daysAgo(20), dueDate: daysAgo(-10), items: [line(P['CAM-D2'], 10, R(1750)), line(P['NVR-8'], 1, R(5900))], notes: 'Monthly stock order' });
-  await payVendor(ctx, { purchaseId: String(p1._id), amount: R(15000), mode: 'Bank transfer', reference: 'NEFT 88123', accountId: String(bank._id), paidAt: daysAgo(15) });
-  const p2 = await createPurchase(ctx, { vendorId: String(v2._id), billNo: 'CET-4471', date: daysAgo(8), items: [line(P['BIO-1'], 3, R(4300))] });
-  await payVendor(ctx, { purchaseId: String(p2._id), amount: p2.totals.grandTotal, mode: 'UPI', reference: 'UPI 5561', accountId: String(bank._id), paidAt: daysAgo(7) });
+  // Vendors, purchase bills (stock in) and what was paid against them.
+  const V = {};
+  for (const [i, [key, data]] of VENDORS.entries()) V[key] = await step(ago(99 - i, 11), () => createVendor(ctx, data));
+  await step(ago(75, 12), () => payVendor(ctx, { vendorId: String(V.sv._id), amount: R(12000), mode: 'Bank transfer', reference: 'NEFT 87310', accountId: String(bank._id), paidAt: ago(75, 12), note: 'Old balance cleared' }));
+  for (const [days, vk, billNo, lines, creditDays, pays] of PURCHASES) {
+    const items = lines.filter(([sku]) => P[sku]).map(([sku, qty]) => line(P[sku], qty, P[sku].purchasePrice || Math.round(P[sku].price * 0.7)));
+    if (!items.length || !V[vk]) continue;
+    const date = ago(days, 11);
+    const bill = await step(date, () => createPurchase(ctx, { vendorId: String(V[vk]._id), billNo, date, dueDate: creditDays ? new Date(date.getTime() + creditDays * DAY) : undefined, items, notes: days === 20 ? 'Monthly stock order' : undefined }));
+    let paid = 0;
+    for (const [pd, share, mode] of pays) {
+      const total = bill.totals.grandTotal;
+      const amount = share === 'rest' ? total - paid : share > 1 ? R(share) : share === 1 ? total : Math.round((total * share) / 10000) * 100;
+      if (amount <= 0) continue;
+      paid += amount;
+      const account = mode === 'Cash' ? cash : bank;
+      const ref = mode === 'Cash' ? undefined : `${mode === 'UPI' ? 'UPI' : mode === 'Cheque' ? 'CHQ' : 'NEFT'} ${String(88000 + days * 37 + pd).slice(-5)}`;
+      await step(ago(pd, 15), () => payVendor(ctx, { purchaseId: String(bill._id), amount, mode, reference: ref, accountId: String(account._id), paidAt: ago(pd, 15) }));
+    }
+  }
 
   // Expenses in several categories, paid from cash and bank.
-  await createExpense(ctx, { date: daysAgo(25), category: 'Rent', payee: 'Lakshmi Properties', description: 'Office rent', amount: R(18000), mode: 'Bank transfer', accountId: String(bank._id) });
-  await createExpense(ctx, { date: daysAgo(12), category: 'Electricity', payee: 'TANGEDCO', amount: R(3400), mode: 'UPI', accountId: String(bank._id) });
-  await createExpense(ctx, { date: daysAgo(5), category: 'Fuel', payee: 'Indian Oil', description: 'Service van diesel', amount: R(2500), mode: 'Cash', accountId: String(cash._id) });
-  await createExpense(ctx, { date: daysAgo(3), category: 'Internet & phone', payee: 'Airtel', description: 'Office broadband', amount: R(1000), gstRate: 18, supplierGstin: '33AAACB2894G1ZQ', mode: 'Bank transfer', accountId: String(bank._id) });
+  for (const [days, category, payee, description, rupees, mode, gstRate, supplierGstin] of EXPENSES) {
+    const account = mode === 'Cash' ? cash : bank;
+    await step(ago(days, 12), () => createExpense(ctx, { date: ago(days, 12), category, payee, description, amount: R(rupees), gstRate, supplierGstin, mode, accountId: String(account._id) }));
+  }
 
   // Money in / transfer entries.
-  await addEntry(ctx, { kind: 'receipt', accountId: String(bank._id), amount: R(50000), party: 'Priya Raman', note: 'Owner capital introduced', date: daysAgo(28) });
-  await addEntry(ctx, { kind: 'contra', accountId: String(cash._id), toAccountId: String(bank._id), amount: R(10000), note: 'Cash deposited in bank', date: daysAgo(6) });
+  await step(ago(28, 10), () => addEntry(ctx, { kind: 'receipt', accountId: String(bank._id), amount: R(50000), party: 'Priya Raman', note: 'Owner capital introduced', date: ago(28, 10) }));
+  await step(ago(57, 17), () => addEntry(ctx, { kind: 'contra', accountId: String(cash._id), toAccountId: String(bank._id), amount: R(8000), note: 'Cash deposited in bank', date: ago(57, 17) }));
+  await step(ago(6, 17), () => addEntry(ctx, { kind: 'contra', accountId: String(cash._id), toAccountId: String(bank._id), amount: R(10000), note: 'Cash deposited in bank', date: ago(6, 17) }));
 
   // A fresh invoice and challan that take goods out, and a credit note that brings one back.
   const custs = await Customer.find(t).sort({ createdAt: 1 }).limit(9);
-  if (custs.length >= 6) {
-    const inv = await billing.createDoc(ctx, { type: 'invoice', customerId: String(custs[5]._id), date: daysAgo(2), items: [line(P['CAM-D2'], 4, P['CAM-D2'].price), { name: 'Installation charges', qty: 1, unitPrice: R(1500), gstRate: 18, hsn: '998732', unit: 'Job' }] });
-    await billing.recordPayment(ctx, { docId: String(inv._id), amount: Math.round(inv.totals.grandTotal / 2), mode: 'Cash', accountId: String(cash._id) });
+  if (custs.length >= 6 && P['CAM-D2'] && P['NVR-8']) {
+    const c5 = custs[5];
+    const c4 = custs[4];
+    const inv = await inBranch(tenantId, c5.branchId, () => step(ago(2, 11, 15), () => billing.createDoc(ctx, { type: 'invoice', customerId: String(c5._id), date: ago(2, 11, 15), items: [line(P['CAM-D2'], 4, P['CAM-D2'].price), { name: 'Installation charges', qty: 1, unitPrice: R(1500), gstRate: 18, hsn: '998732', unit: 'Job' }] })));
+    await step(ago(2, 17), () => billing.recordPayment(ctx, { docId: String(inv._id), amount: Math.round(inv.totals.grandTotal / 2), mode: 'Cash', accountId: String(cash._id), receivedAt: ago(2, 17) }));
     const cam = inv.items[0];
-    await billing.createDoc(ctx, { type: 'credit_note', customerId: String(custs[5]._id), againstDocId: String(inv._id), issue: true, items: [{ productId: String(P['CAM-D2']._id), name: cam.name, hsn: cam.hsn, qty: 1, unit: cam.unit, unitPrice: cam.unitPrice, gstRate: cam.gstRate }], notes: `Against invoice ${inv.number}: one camera returned (damaged in transit)` });
-    const ch = await billing.createDoc(ctx, { type: 'challan', customerId: String(custs[4]._id), issue: true, items: [line(P['NVR-8'], 1, P['NVR-8'].price)], notes: 'Demo unit for site trial' });
-    await billing.setDelivery(ctx, ch._id, { vehicle: 'TN 09 AB 1234', driver: 'Ramesh', driverPhone: '9840000009', deliveredTo: 'Site supervisor', deliveredAt: daysAgo(1) });
+    await inBranch(tenantId, c5.branchId, () => step(ago(1, 10, 30), () => billing.createDoc(ctx, { type: 'credit_note', customerId: String(c5._id), againstDocId: String(inv._id), date: ago(1, 10, 30), issue: true, items: [{ productId: String(P['CAM-D2']._id), name: cam.name, hsn: cam.hsn, qty: 1, unit: cam.unit, unitPrice: cam.unitPrice, gstRate: cam.gstRate }], notes: `Against invoice ${inv.number}: one camera returned (damaged in transit)` })));
+    const ch = await inBranch(tenantId, c4.branchId, () => step(ago(1, 12), () => billing.createDoc(ctx, { type: 'challan', customerId: String(c4._id), date: ago(1, 12), issue: true, items: [line(P['NVR-8'], 1, P['NVR-8'].price)], notes: 'Demo unit for site trial' })));
+    await tl.at(ago(1, 16), () => billing.setDelivery(ctx, ch._id, { vehicle: 'TN 09 AB 1234', driver: 'Ramesh', driverPhone: '9840000009', deliveredTo: 'Site supervisor', deliveredAt: ago(1, 16) }));
     await BillingProfile.create({ ...t, customerId: custs[0]._id, creditLimit: R(50000), creditDays: 15 });
     await BillingProfile.create({ ...t, customerId: custs[1]._id, openingBalance: R(8500), creditDays: 30 });
   }
+
+  // Move everything to when it happened, then fix the stock ledger's running balances.
+  await tl.apply();
+  const keep = [Vendor, Purchase, VendorPayment, Expense, BillingAccount, AccountEntry, BillingDoc, Payment];
+  const byModel = new Map();
+  for (const [Model, id, when] of made) {
+    if (!keep.includes(Model)) continue;
+    if (!byModel.has(Model)) byModel.set(Model, []);
+    byModel.get(Model).push([id, { createdAt: when, updatedAt: when }]);
+  }
+  for (const [Model, rows] of byModel) await backdate(Model, tenantId, rows);
+  await rebalanceStock(tenantId);
 }

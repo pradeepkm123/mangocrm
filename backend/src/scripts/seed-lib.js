@@ -1,18 +1,20 @@
 import crypto from 'node:crypto';
+import mongoose from 'mongoose';
 import { Tenant, User, Role } from '../models/index.js';
 import { SYSTEM_ROLES, DEFAULT_LEAD_SOURCES } from '../config/permissions.js';
 import { hashPassword } from '../services/auth.service.js';
-import * as leads from '../services/lead.service.js';
-import * as customers from '../services/customer.service.js';
-import * as services from '../services/service.service.js';
-import * as billing from '../services/billing.service.js';
 import * as tasks from '../services/task.service.js';
+import { audit } from '../services/audit.service.js';
 import { buildContext } from '../middleware/auth.js';
 import { signAccess } from '../services/auth.service.js';
 import { localDate } from '../services/helpers.js';
 import { logger } from '../utils/logger.js';
 import { runWithTenant } from '../utils/tenantContext.js';
 import { modules } from '../modules/index.js';
+import { Branch } from '../modules/branches/index.js';
+import { BRANCHES, STAFF, ORIGINAL_STAFF } from './demo-data.js';
+import { populateCore, EXTRA_SOURCES } from './demo-core.js';
+import { rng } from './demo-kit.js';
 
 const X = { crossTenant: true };
 
@@ -33,133 +35,112 @@ export async function ensureSuperAdmin() {
 const pick = (a, i) => a[i % a.length];
 const addDays = (n) => localDate('Asia/Kolkata', new Date(Date.now() + n * 864e5));
 
+/** The nine original demo logins (keys of the users map handed to module seeds). */
+const ORIGINAL = [
+  ['admin', 'Priya Raman', null, 'tenant_admin', '9840000001'],
+  ['manager', 'Arjun Mehta', 'manager@demo.local', 'sales_manager', '9840000002'],
+  ['leader', 'Kavya Iyer', 'leader@demo.local', 'team_leader', '9840000003'],
+  ['sales', 'Rahul Verma', 'sales@demo.local', 'sales_executive', '9840000004'],
+  ['sales2', 'Sneha Pillai', 'sales2@demo.local', 'sales_executive', '9840000005'],
+  ['tech', 'Murugan K', 'tech@demo.local', 'technician', '9840000006'],
+  ['tech2', 'Imran Shaikh', 'tech2@demo.local', 'technician', '9840000007'],
+  ['support', 'Deepa S', 'support@demo.local', 'support_executive', '9840000008'],
+  ['staff', 'Ramesh Driver', 'staff@demo.local', 'staff', '9840000009'],
+];
+
 /**
  * Demo organization for local development. Uses DEMO_PASSWORD (or a random one, printed once).
- * Idempotent: does nothing if the demo tenant already exists.
+ * Idempotent: does nothing (returns null) if the demo tenant already exists.
+ *
+ * Returns { email, password, failures, ms }: `failures` lists every part of the demo that could not
+ * be built ({ module, error }); at boot they are only logged, so a broken demo never stops the API.
  */
 export async function seedDemo({ email = 'admin@demo.local' } = {}) {
   if (await User.exists({ email }).setOptions(X)) return null;
+  const started = Date.now();
   const password = process.env.DEMO_PASSWORD || `${crypto.randomBytes(5).toString('hex')}A1`;
 
   const tenant = await Tenant.create({
     name: 'Demo Services Pvt Ltd', slug: `demo-${crypto.randomBytes(2).toString('hex')}`, plan: 'enterprise',
-    settings: { leadSources: DEFAULT_LEAD_SOURCES, issueTypes: ['Installation', 'Repair', 'Maintenance', 'AMC Visit', 'Inspection'], state: 'Tamil Nadu', gstin: '33ABCDE1234F1Z5', legalName: 'Demo Services Private Limited', address: '12 Anna Salai, Chennai 600002', invoiceTerms: 'Payment due within 15 days. Goods once sold will not be taken back.' },
+    settings: {
+      leadSources: [...DEFAULT_LEAD_SOURCES, ...EXTRA_SOURCES], issueTypes: ['Installation', 'Repair', 'Maintenance', 'AMC Visit', 'Inspection'],
+      state: 'Tamil Nadu', gstin: '33ABCDE1234F1Z5', legalName: 'Demo Services Private Limited', address: '12 Anna Salai, Chennai 600002',
+      phone: '044 2855 0100', email: 'hello@demoservices.example', invoiceTerms: 'Payment due within 15 days. Goods once sold will not be taken back.',
+    },
   });
   const roles = await Role.insertMany(SYSTEM_ROLES.map((r) => ({ ...r, tenantId: tenant._id, system: true })));
   const R = Object.fromEntries(roles.map((r) => [r.key, r._id]));
   const hash = await hashPassword(password);
-  const mk = (name, mail, role, extra = {}) => ({ tenantId: tenant._id, name, email: mail, passwordHash: hash, roleId: R[role], emailVerified: true, ...extra });
-  const [admin] = await User.create([mk('Priya Raman', email, 'tenant_admin', { phone: '9840000001', title: 'Managing Director' })]);
-  const [manager] = await User.create([mk('Arjun Mehta', 'manager@demo.local', 'sales_manager', { phone: '9840000002' })]);
-  const [lead1] = await User.create([mk('Kavya Iyer', 'leader@demo.local', 'team_leader', { phone: '9840000003', managerId: manager._id })]);
-  const execs = await User.create([
-    mk('Rahul Verma', 'sales@demo.local', 'sales_executive', { phone: '9840000004', managerId: lead1._id }),
-    mk('Sneha Pillai', 'sales2@demo.local', 'sales_executive', { phone: '9840000005', managerId: lead1._id }),
-  ]);
-  const techs = await User.create([
-    mk('Murugan K', 'tech@demo.local', 'technician', { phone: '9840000006' }),
-    mk('Imran Shaikh', 'tech2@demo.local', 'technician', { phone: '9840000007' }),
-  ]);
-  const [support] = await User.create([mk('Deepa S', 'support@demo.local', 'support_executive', { phone: '9840000008' })]);
-  const [staff] = await User.create([mk('Ramesh Driver', 'staff@demo.local', 'staff', { phone: '9840000009' })]);
+
+  // Branches first (people get a home branch), created by the admin.
+  const adminId = new mongoose.Types.ObjectId();
+  const branches = await Branch.insertMany(BRANCHES.map((b) => ({ tenantId: tenant._id, name: b.name, code: b.code, phone: b.phone, address: b.address, createdBy: adminId })));
+  const branchOf = Object.fromEntries(branches.map((b) => [b.code, b._id]));
+
+  // Everyone in one insert (ids are made up front so managers can be referenced).
+  const ids = Object.fromEntries([...ORIGINAL.map(([k]) => k), ...STAFF.map(([k]) => k)].map((k) => [k, k === 'admin' ? adminId : new mongoose.Types.ObjectId()]));
+  const mk = (key, name, mail, role, phone, title, branch, manager) => ({
+    _id: ids[key], tenantId: tenant._id, name, email: mail, passwordHash: hash, roleId: R[role], emailVerified: true, phone, title,
+    branchId: branchOf[branch] || null, managerId: manager ? ids[manager] : null,
+  });
+  const docs = [
+    ...ORIGINAL.map(([key, name, mail, role, phone]) => mk(key, name, mail || email, role, phone, ORIGINAL_STAFF[key].title, ORIGINAL_STAFF[key].branch, ORIGINAL_STAFF[key].manager)),
+    ...STAFF.map(([key, name, role, title, phone, branch, manager]) => mk(key, name, `${key}@demo.local`, role, phone, title, branch, manager)),
+  ];
+  const team = await User.insertMany(docs);
+  const byKey = Object.fromEntries(team.map((u, i) => [i < ORIGINAL.length ? ORIGINAL[i][0] : STAFF[i - ORIGINAL.length][0], u]));
 
   return runWithTenant(tenant._id, async () => {
-    const result = await populateDemo({ tenant, admin, manager, lead1, execs, techs, email, password });
-    // Feature modules add their own demo data.
-    const users = { admin, manager, leader: lead1, sales: execs[0], sales2: execs[1], tech: techs[0], tech2: techs[1], support, staff };
+    const failures = [];
     const ctxFor = async (u) => buildContext(signAccess(u));
+    // The map module seeds receive: the original nine keys, plus `team` (all 22 people) and `branches`
+    // (non-enumerable, so seeds that walk Object.values(users) still see only the original nine).
+    const users = Object.fromEntries(ORIGINAL.map(([k]) => [k, byKey[k]]));
+    Object.defineProperty(users, 'team', { value: team, enumerable: false });
+    Object.defineProperty(users, 'branches', { value: branches, enumerable: false });
+
+    let result = { email, password };
+    try {
+      const admin = await ctxFor(byKey.admin);
+      for (const b of branches) await audit(admin, 'branch.create', { entity: 'Branch', entityId: b._id, summary: `Added branch ${b.name}` });
+      const { problems, ...login } = await populateDemo({ tenant, users, people: byKey, ctxFor, email, password });
+      result = login;
+      for (const error of problems) {
+        failures.push({ module: 'core', error });
+        logger.error({ module: 'core', error }, 'demo seed: a core record failed');
+      }
+    } catch (err) {
+      failures.push({ module: 'core', error: err?.message || String(err) });
+      logger.error({ err }, 'demo seed: core records failed');
+    }
+    // Feature modules add their own demo data.
     for (const m of modules) {
       if (!m.seed) continue;
       try {
         await m.seed({ tenant, users, ctxFor });
       } catch (err) {
+        failures.push({ module: m.key, error: err?.message || String(err) });
         logger.error({ err, module: m.key }, 'module demo seed failed');
       }
     }
-    return result;
+    const ms = Date.now() - started;
+    if (failures.length) logger.warn({ failures }, `Demo organization seeded with ${failures.length} failure(s)`);
+    else logger.info({ ms }, 'Demo data complete');
+    return { ...result, failures, ms };
   });
 }
 
-async function populateDemo({ admin, manager, lead1, execs, techs, email, password }) {
-  const ctx = await buildContext(signAccess(admin));
-  const sellers = [admin, manager, lead1, ...execs];
-
-  const products = [];
-  for (const p of [
-    { name: 'CCTV Dome Camera 2MP', sku: 'CAM-D2', hsn: '852580', category: 'Cameras', price: 2450, gstRate: 18 },
-    { name: 'NVR 8 Channel', sku: 'NVR-8', hsn: '852190', category: 'Recorders', price: 7800, gstRate: 18 },
-    { name: 'Biometric Attendance Device', sku: 'BIO-1', hsn: '847150', category: 'Access control', price: 6200, gstRate: 18 },
-    { name: 'Video Door Phone', sku: 'VDP-7', hsn: '851762', category: 'Intercom', price: 9500, gstRate: 18 },
-    { name: 'Installation charges', sku: 'SRV-INST', hsn: '998732', category: 'Services', price: 1500, gstRate: 18, unit: 'Job' },
-    { name: 'Annual Maintenance Contract', sku: 'SRV-AMC', hsn: '998713', category: 'Services', price: 12000, gstRate: 18, unit: 'Year' },
-  ]) products.push(await billing.createProduct(ctx, { ...p, price: p.price * 100 }));
-
-  const people = [
-    ['Mr.', 'Suresh', 'Kumar', 'Sri Lakshmi Textiles', 'Chennai'], ['Ms.', 'Anitha', 'Rao', 'Green Leaf Hospital', 'Coimbatore'],
-    ['Dr.', 'Ravi', 'Shankar', 'Shankar Clinic', 'Madurai'], ['Mr.', 'Vikram', 'Singh', 'Singh Logistics', 'Bengaluru'],
-    ['Mrs.', 'Meena', 'Krishnan', 'Krishna Sweets', 'Chennai'], ['Mr.', 'Arun', 'Prakash', 'Prakash Builders', 'Trichy'],
-    ['Ms.', 'Fathima', 'Begum', 'Al Noor School', 'Vellore'], ['Mr.', 'Karthik', 'Subramanian', 'KS Engineering', 'Salem'],
-    ['M/s.', 'Bharat', 'Electricals', 'Bharat Electricals', 'Hosur'], ['Mr.', 'Naveen', 'Reddy', 'Reddy Apartments', 'Hyderabad'],
-    ['Ms.', 'Lakshmi', 'Narayanan', 'LN Jewellers', 'Chennai'], ['Mr.', 'George', 'Thomas', 'St. Thomas College', 'Kochi'],
-    ['Mr.', 'Senthil', 'Nathan', 'SN Motors', 'Erode'], ['Ms.', 'Divya', 'Menon', 'Menon & Co', 'Chennai'],
-  ];
-  const stages = ['New Enquiry', 'New Enquiry', 'Contacted', 'Contacted', 'Site Visit', 'Quotation', 'Negotiation', 'Closed Won', 'Closed Lost', 'New Enquiry', 'Contacted', 'Quotation', 'Site Visit', 'Negotiation'];
-  const interests = ['CCTV installation', 'Biometric attendance', 'Video door phone', 'AMC contract', 'Access control'];
-  const allLeads = [];
-  for (const [i, [title, firstName, lastName, company, location]] of people.entries()) {
-    const l = await leads.create(ctx, {
-      title, firstName, lastName, company, location, phone: `98${String(41000000 + i * 7919).slice(0, 8)}`, email: `${firstName.toLowerCase()}@${company.toLowerCase().replace(/[^a-z]/g, '')}.in`,
-      source: pick(DEFAULT_LEAD_SOURCES, i), interest: pick(interests, i), value: (25 + ((i * 37) % 180)) * 1000 * 100,
-      priority: pick(['Hot', 'Warm', 'Cold'], i), score: 20 + ((i * 13) % 75), followUp: addDays((i % 7) - 2), assigneeId: String(pick(sellers, i)._id),
-      note: 'Enquired over phone. Wants a site visit and quotation.',
-    }, { skipDuplicateCheck: true });
-    if (stages[i] !== 'New Enquiry') await leads.changeStage(ctx, l._id, { stage: stages[i], lostReason: stages[i] === 'Closed Lost' ? 'Price too high' : undefined });
-    allLeads.push(l);
-  }
-
-  const custs = [];
-  for (const [i, [title, firstName, lastName, company, location]] of people.slice(0, 9).entries()) {
-    custs.push(await customers.create(ctx, {
-      name: `${title} ${firstName} ${lastName}`, company, city: location, state: location === 'Bengaluru' || location === 'Hyderabad' || location === 'Kochi' ? (location === 'Bengaluru' ? 'Karnataka' : location === 'Hyderabad' ? 'Telangana' : 'Kerala') : 'Tamil Nadu',
-      phone: `97${String(52000000 + i * 6007).slice(0, 8)}`, email: `accounts@${company.toLowerCase().replace(/[^a-z]/g, '')}.in`, address: `${10 + i}, Main Road, ${location}`,
-    }));
-  }
-
-  const issues = ['Installation', 'Repair', 'Maintenance', 'AMC Visit', 'Inspection'];
-  const flows = [[], ['assign'], ['assign', 'In Progress'], ['assign', 'In Progress', 'Work Pending'], ['assign', 'In Progress', 'Awaiting Payment'], ['assign', 'In Progress', 'Resolved'], ['assign', 'In Progress', 'Resolved'], [], ['assign']];
-  for (const [i, c] of custs.entries()) {
-    const s = await services.create(ctx, { customerId: String(c._id), kind: i % 3 === 0 ? 'Job' : 'Service', issueType: pick(issues, i), description: pick(['Camera not recording since yesterday', 'New installation of 4 cameras', 'Biometric device not syncing', 'Quarterly AMC visit', 'Door phone screen flickering'], i), priority: pick(['Normal', 'High', 'Urgent', 'Low'], i), charges: (1500 + i * 500) * 100 });
-    for (const step of flows[i]) {
-      if (step === 'assign') await services.assign(ctx, s._id, { technicianId: String(pick(techs, i)._id) });
-      else if (step === 'Resolved') {
-        await billing.recordPayment(ctx, { serviceId: String(s._id), amount: (1500 + i * 500) * 100, mode: pick(['UPI', 'Cash'], i) });
-        await services.changeStatus(ctx, s._id, { status: 'Resolved', resolution: 'Issue fixed and tested with the customer.' });
-      } else await services.changeStatus(ctx, s._id, { status: step });
-    }
-  }
-
-  // Quotations and invoices
-  for (const [i, c] of custs.slice(0, 6).entries()) {
-    const items = [
-      { productId: String(products[i % 4]._id), name: products[i % 4].name, hsn: products[i % 4].hsn, qty: 2 + (i % 3), unitPrice: products[i % 4].price, gstRate: 18, discountPct: i % 2 ? 5 : 0 },
-      { productId: String(products[4]._id), name: products[4].name, hsn: products[4].hsn, qty: 1, unitPrice: products[4].price, gstRate: 18 },
-    ];
-    const q = await billing.createDoc(ctx, { type: 'quotation', customerId: String(c._id), items, validUntil: new Date(Date.now() + 15 * 864e5) });
-    if (i < 4) {
-      await billing.setDocStatus(ctx, q._id, { status: 'Approved' });
-      const inv = await billing.convertDoc(ctx, q._id, { to: 'invoice' });
-      inv.dueDate = new Date(Date.now() + (i - 2) * 7 * 864e5);
-      await inv.save();
-      if (i < 3) await billing.recordPayment(ctx, { docId: String(inv._id), amount: i === 0 ? inv.totals.grandTotal : Math.round(inv.totals.grandTotal / 2), mode: pick(['Bank transfer', 'UPI', 'Cheque'], i), reference: `TXN${1000 + i}` });
-    }
-  }
+async function populateDemo({ tenant, users, people, ctxFor, email, password }) {
+  const core = await populateCore({ tenant, users, people, ctxFor, R: rng(20261208) });
 
   // To-do items
+  const ctx = await ctxFor(people.admin);
+  const allLeads = core.leads;
   const todo = ['Call back Suresh about camera quote', 'Prepare AMC renewal list', 'Site visit at Green Leaf Hospital', 'Collect cheque from KS Engineering', 'Team review meeting'];
   for (const [i, title] of todo.entries()) {
-    await tasks.create(ctx, { title, date: addDays(i - 1), time: `${String(10 + i).padStart(2, '0')}:00`, type: pick(['Call', 'Task', 'Meeting', 'Follow-up'], i), priority: pick(['High', 'Normal', 'Low'], i), assigneeId: String(i % 2 ? manager._id : admin._id), related: i < 2 ? { kind: 'lead', id: String(allLeads[i]._id) } : undefined });
+    await tasks.create(ctx, { title, date: addDays(i - 1), time: `${String(10 + i).padStart(2, '0')}:00`, type: pick(['Call', 'Task', 'Meeting', 'Follow-up'], i), priority: pick(['High', 'Normal', 'Low'], i), assigneeId: String(i % 2 ? people.manager._id : people.admin._id), related: i < 2 ? { kind: 'lead', id: String(allLeads[i].id) } : undefined });
   }
 
-  logger.info({ email, password: process.env.DEMO_PASSWORD ? '(DEMO_PASSWORD)' : password, others: 'manager@ / leader@ / sales@ / tech@ / support@demo.local' }, 'Demo organization seeded');
-  return { email, password };
+  logger.info({ email, password: process.env.DEMO_PASSWORD ? '(DEMO_PASSWORD)' : password, others: 'manager@ / leader@ / sales@ / tech@ / support@demo.local and 13 more (see Team)' }, 'Demo organization seeded');
+  return { email, password, problems: core.problems };
 }
