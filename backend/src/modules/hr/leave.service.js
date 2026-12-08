@@ -5,14 +5,28 @@ import { assertTenantUser } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
-import { LeaveRequest, CompanyLeave } from './models.js';
-import { attSettings, daysBetween, monthsBetween, monthBounds, assertOpen, visibleIds, inScope, toMin, workingDaysIn, todayYmd } from './calendar.js';
+import { Attendance, LeaveRequest, CompanyLeave } from './models.js';
+import {
+  attSettings, daysBetween, monthsBetween, monthBounds, monthOf, assertOpen, visibleIds, inScope, toMin, todayYmd, istHM,
+  rulesFor, workingDaysFor, usualOffsInWeek, weekStart, addDays, permissionSlot, nearestOffice, isOutside, fmtDistance,
+} from './calendar.js';
+import { applySitePunch, removeSitePunch } from './attendance.service.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'attendance' });
 const same = (a, b) => String(a) === String(b);
 const fmt = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
-const when = (l) => (l.kind === 'permission' ? `${fmt(l.from)} ${l.fromTime}–${l.toTime}` : l.from === l.to ? `${fmt(l.from)}${l.half ? ` (${l.half} half)` : ''}` : `${fmt(l.from)} – ${fmt(l.to)}`);
-const what = (l) => (l.kind === 'permission' ? 'Permission' : l.leaveType || 'Leave');
+const fmtDay = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const when = (l) => {
+  if (l.kind === 'permission') return `${fmt(l.from)} ${l.fromTime}–${l.toTime}`;
+  if (l.kind === 'weekoff') return `off ${fmtDay(l.from)}, work ${fmtDay(l.workDate)}`;
+  if (l.kind === 'attendance') return `${fmt(l.from)} ${l.site?.type === 'out' ? 'out' : 'in'} ${istHM(l.site.at)} at ${l.site.place}`;
+  return l.from === l.to ? `${fmt(l.from)}${l.half ? ` (${l.half} half)` : ''}` : `${fmt(l.from)} – ${fmt(l.to)}`;
+};
+const what = (l) => ({
+  permission: `${l.slot === 'morning' ? 'Morning' : l.slot === 'evening' ? 'Evening' : ''} permission`.trim().replace(/^p/, 'P'),
+  weekoff: 'Week-off change',
+  attendance: `Attendance request (${l.site?.type === 'out' ? 'check-out' : 'check-in'})`,
+}[l.kind] || l.leaveType || 'Leave');
 
 /**
  * Who may decide a request: leave.approve plus visibility of the applicant (scope 'all', or the
@@ -31,13 +45,13 @@ async function approversFor(ctx, applicantId) {
   const wide = roles.filter((r) => r.scope === 'all' || r.permissions.includes('attendance.manage')).map((r) => r._id);
   const or = [{ roleId: { $in: wide } }];
   if (applicant?.managerId) or.push({ _id: applicant.managerId, roleId: { $in: roles.map((r) => r._id) } });
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $ne: applicantId }, $or: or }).limit(25).select('_id');
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $nin: [applicantId, ctx.userId] }, $or: or }).limit(25).select('_id');
   return users.map((u) => u._id);
 }
 
-async function tellApprovers(ctx, req, title) {
+async function tellApprovers(ctx, req, title, applicantName = ctx.userName) {
   for (const uid of await approversFor(ctx, req.userId)) {
-    await notify(ctx.tenantId, uid, { type: 'leave.request', title, body: `${ctx.userName} · ${what(req)} · ${when(req)} — ${req.reason}`, link: '/attendance?tab=requests' });
+    await notify(ctx.tenantId, uid, { type: 'leave.request', title, body: `${applicantName} · ${what(req)} · ${when(req)} — ${req.reason}`, link: '/attendance?tab=requests' });
   }
 }
 
@@ -45,11 +59,37 @@ function dto(ctx, l) {
   const o = l.toJSON();
   o.canDecide = (l.status === 'pending' || (l.status === 'approved' && !!l.cancelRequest?.at)) && canDecide(ctx, l);
   o.mine = same(l.userId?._id || l.userId, ctx.userId);
+  o.canDelete = can(ctx, 'attendance.manage');
+  if (l.site?.at) o.site = { ...o.site, time: istHM(l.site.at) };
   return o;
 }
 
-export async function apply(ctx, input) {
+/** Whose request: the caller, or (attendance.manage) someone in the organization. */
+async function applicant(ctx, userId) {
+  if (!userId || same(userId, ctx.userId)) {
+    if (!can(ctx, 'leave.apply')) throw ApiError.forbidden('Missing permission: leave.apply');
+    return { _id: ctx.userId, name: ctx.userName, self: true };
+  }
+  if (!can(ctx, 'attendance.manage')) throw ApiError.forbidden('Only attendance managers can apply on someone else’s behalf');
+  if (!inScope(ctx, userId)) throw ApiError.notFound('Person not found');
+  const u = await assertTenantUser(ctx, userId, 'Person');
+  return { _id: u._id, name: u.name, self: false };
+}
+
+/** Working days a leave would take for the person: their week-offs, holidays and company leave are skipped. */
+export async function workingDaysPreview(ctx, { from, to, userId }) {
+  const who = await applicant(ctx, userId);
+  const end = to && to >= from ? to : from;
+  if (daysBetween(from, end).length > 62) throw ApiError.badRequest('Pick at most two months');
+  const w = await workingDaysFor(ctx, who._id, from, end);
+  return { from, to: end, days: w.days, weekOffs: w.weekOffs, holidays: w.holidays, companyLeave: w.companyLeave, weeklyOff: w.rules.weeklyOff };
+}
+
+export async function apply(ctx, { userId, ...input }) {
+  const who = await applicant(ctx, userId);
   const settings = await attSettings(ctx);
+  const rules = await rulesFor(ctx, who._id, settings);
+  const yours = who.self ? 'You' : who.name;
   let data;
   if (input.kind === 'leave') {
     const type = (settings.leaveTypes || []).find((t) => t.name === input.leaveType);
@@ -58,25 +98,79 @@ export async function apply(ctx, input) {
     const to = input.half ? from : input.to || from;
     if (to < from) throw ApiError.badRequest('The end date is before the start date');
     if (daysBetween(from, to).length > 62) throw ApiError.badRequest('Apply for at most two months at a time');
-    const working = await workingDaysIn(ctx, settings, from, to);
+    const { days: working } = await workingDaysFor(ctx, who._id, from, to);
     if (!working) throw ApiError.badRequest('These dates are week-offs or holidays — no leave is needed');
-    const clash = await LeaveRequest.findOne({ tenantId: ctx.tenantId, userId: ctx.userId, kind: 'leave', status: { $in: ['pending', 'approved'] }, from: { $lte: to }, to: { $gte: from } });
+    const clash = await LeaveRequest.findOne({ tenantId: ctx.tenantId, userId: who._id, kind: 'leave', status: { $in: ['pending', 'approved'] }, from: { $lte: to }, to: { $gte: from } });
     if (clash && !(input.half && clash.half && clash.from === from && clash.half !== input.half)) {
-      throw ApiError.conflict(`You already have ${clash.status === 'pending' ? 'a pending' : 'an approved'} ${what(clash).toLowerCase()} for ${when(clash)}`, { clash: { id: String(clash._id), status: clash.status, from: clash.from, to: clash.to } });
+      throw ApiError.conflict(`${yours} already ${who.self ? 'have' : 'has'} ${clash.status === 'pending' ? 'a pending' : 'an approved'} ${what(clash).toLowerCase()} for ${when(clash)}`, { clash: { id: String(clash._id), status: clash.status, from: clash.from, to: clash.to } });
     }
     data = { kind: 'leave', leaveType: type.name, paid: type.paid !== false, from, to, half: input.half, days: input.half ? 0.5 : working, reason: input.reason };
-  } else {
+  } else if (input.kind === 'permission') {
     if (toMin(input.toTime) <= toMin(input.fromTime)) throw ApiError.badRequest('The end time must be after the start time');
     if (toMin(input.toTime) - toMin(input.fromTime) > 240) throw ApiError.badRequest('A permission can be at most 4 hours. Apply for a half-day leave instead.');
-    const sameDay = await LeaveRequest.find({ tenantId: ctx.tenantId, userId: ctx.userId, status: { $in: ['pending', 'approved'] }, from: { $lte: input.date }, to: { $gte: input.date } });
+    const sameDay = await LeaveRequest.find({ tenantId: ctx.tenantId, userId: who._id, kind: { $in: ['leave', 'permission'] }, status: { $in: ['pending', 'approved'] }, from: { $lte: input.date }, to: { $gte: input.date } });
     const clash = sameDay.find((l) => (l.kind === 'leave' && !l.half) || (l.kind === 'permission' && toMin(l.fromTime) < toMin(input.toTime) && toMin(input.fromTime) < toMin(l.toTime)));
-    if (clash) throw ApiError.conflict(`This overlaps your ${clash.status} ${what(clash).toLowerCase()} for ${when(clash)}`, { clash: { id: String(clash._id), status: clash.status, from: clash.from, to: clash.to } });
-    data = { kind: 'permission', from: input.date, to: input.date, fromTime: input.fromTime, toTime: input.toTime, days: 0, reason: input.reason };
+    if (clash) throw ApiError.conflict(`This overlaps ${who.self ? 'your' : `${who.name}'s`} ${clash.status} ${what(clash).toLowerCase()} for ${when(clash)}`, { clash: { id: String(clash._id), status: clash.status, from: clash.from, to: clash.to } });
+    data = { kind: 'permission', slot: input.slot || permissionSlot(rules, input.fromTime), from: input.date, to: input.date, fromTime: input.fromTime, toTime: input.toTime, days: 0, reason: input.reason };
+  } else {
+    // Week-off change: take `date` off and work the usual week-off of the same Monday–Sunday week.
+    const date = input.date;
+    const offs = usualOffsInWeek(rules, date);
+    if (!(rules.weeklyOff || []).length || !offs.length) throw ApiError.badRequest(`${yours} ${who.self ? 'have' : 'has'} no weekly off to move`);
+    if (offs.includes(date)) throw ApiError.badRequest(`${fmtDay(date)} is already a week-off`);
+    const workDate = input.workDate || offs[0];
+    if (!offs.includes(workDate)) throw ApiError.badRequest(`Pick a usual week-off of the same week (${offs.map(fmtDay).join(' or ')})`);
+    const { days: working, holidays, companyLeave } = await workingDaysFor(ctx, who._id, date, date);
+    if (!working) throw ApiError.badRequest(holidays.length ? `${fmtDay(date)} is already a holiday (${holidays[0].name})` : companyLeave ? `${fmtDay(date)} is already company leave` : `${fmtDay(date)} is not a working day`);
+    const mon = weekStart(date), sun = addDays(mon, 6);
+    const clash = await LeaveRequest.findOne({
+      tenantId: ctx.tenantId, userId: who._id, status: { $in: ['pending', 'approved'] },
+      $or: [{ kind: 'weekoff', from: { $gte: mon, $lte: sun } }, { kind: 'weekoff', workDate }, { kind: 'leave', half: null, from: { $lte: date }, to: { $gte: date } }],
+    });
+    if (clash) throw ApiError.conflict(clash.kind === 'weekoff' ? `${yours} already ${who.self ? 'have' : 'has'} a ${clash.status} week-off change for that week` : `${yours} already ${who.self ? 'have' : 'has'} ${clash.status} leave on ${fmtDay(date)}`, { clash: { id: String(clash._id), status: clash.status, from: clash.from, to: clash.to } });
+    data = { kind: 'weekoff', from: date, to: date, workDate, days: 0, reason: input.reason };
   }
-  await assertOpen(ctx, monthsBetween(data.from, data.to));
-  const req = await LeaveRequest.create({ ...data, tenantId: ctx.tenantId, userId: ctx.userId });
-  await audit(ctx, 'leave.apply', { entity: 'LeaveRequest', entityId: req._id, summary: `${what(req)} requested for ${when(req)}` });
-  await tellApprovers(ctx, req, `${what(req)} request from ${ctx.userName}`);
+  await assertOpen(ctx, [...monthsBetween(data.from, data.to), ...(data.workDate ? [monthOf(data.workDate)] : [])]);
+  const req = await LeaveRequest.create({ ...data, tenantId: ctx.tenantId, userId: who._id, ...(who.self ? {} : { appliedBy: ctx.userId, appliedByName: ctx.userName }) });
+  await audit(ctx, 'leave.apply', { entity: 'LeaveRequest', entityId: req._id, summary: `${what(req)} requested for ${when(req)}${who.self ? '' : ` on behalf of ${who.name}`}` });
+  await tellApprovers(ctx, req, `${what(req)} request from ${who.name}`, who.name);
+  if (!who.self) await notify(ctx.tenantId, who._id, { type: 'leave.request', title: `${ctx.userName} applied ${what(req).toLowerCase()} for you`, body: `${when(req)} — ${req.reason}`, link: '/attendance' });
+  changed(ctx);
+  return dto(ctx, req);
+}
+
+/**
+ * Attendance request: a check-in or check-out outside the office radius. It becomes the punch once
+ * an approver accepts it (see applySitePunch); until then the day shows as waiting for approval.
+ */
+export async function requestSite(ctx, input) {
+  const settings = await attSettings(ctx);
+  const offices = settings.offices || [];
+  if (!offices.length) throw ApiError.badRequest('Your organization has not set an office location. Check in normally.');
+  const verb = input.type === 'in' ? 'check in' : 'check out';
+  const near = nearestOffice(offices, input);
+  if (!isOutside(near, input.accuracy)) throw ApiError.badRequest(`You are within ${near.office.radius} m of ${near.office.name}. ${verb[0].toUpperCase()}${verb.slice(1)} normally.`);
+  const date = todayYmd();
+  const [rec, todays] = await Promise.all([
+    Attendance.findOne({ tenantId: ctx.tenantId, userId: ctx.userId, date }),
+    LeaveRequest.find({ tenantId: ctx.tenantId, userId: ctx.userId, kind: 'attendance', from: date, status: { $in: ['pending', 'approved'] } }),
+  ]);
+  const has = (t) => todays.some((r) => r.site?.type === t);
+  if (input.type === 'in') {
+    if (rec?.checkIn?.at) throw ApiError.conflict('You have already checked in today');
+    if (has('in')) throw ApiError.conflict('Your check-in request for today is already sent');
+  } else {
+    if (rec?.checkOut?.at) throw ApiError.conflict('You have already checked out today');
+    if (!rec?.checkIn?.at && !has('in')) throw ApiError.badRequest('Check in first');
+    if (has('out')) throw ApiError.conflict('Your check-out request for today is already sent');
+  }
+  await assertOpen(ctx, [monthOf(date)]);
+  const req = await LeaveRequest.create({
+    tenantId: ctx.tenantId, userId: ctx.userId, kind: 'attendance', from: date, to: date, days: 0, reason: input.reason,
+    site: { type: input.type, at: new Date(), place: input.place, phone: input.phone, lat: input.lat, lng: input.lng, accuracy: input.accuracy, distanceM: near.distanceM, officeName: near.office.name },
+  });
+  await audit(ctx, 'attendance.request', { entity: 'LeaveRequest', entityId: req._id, summary: `Asked to ${verb} at ${input.place}, ${fmtDistance(near.distanceM)} from ${near.office.name}` });
+  await tellApprovers(ctx, req, `Attendance request from ${ctx.userName}`);
   changed(ctx);
   return dto(ctx, req);
 }
@@ -98,7 +192,7 @@ export async function list(ctx, { scope = 'mine', status, month, userId } = {}) 
     const { from, to } = monthBounds(month);
     f.from = { $lte: to }; f.to = { $gte: from };
   }
-  const items = await LeaveRequest.find(f).sort({ createdAt: -1 }).limit(300).populate({ path: 'userId', select: 'name title' });
+  const items = await LeaveRequest.find(f).sort({ from: -1, createdAt: -1 }).limit(300).populate({ path: 'userId', select: 'name title photoFileId branchId' });
   return items.map((l) => dto(ctx, l));
 }
 
@@ -111,11 +205,16 @@ async function loadVisible(ctx, id) {
   return req;
 }
 
+const monthsOf = (req) => [...monthsBetween(req.from, req.to), ...(req.workDate ? [monthOf(req.workDate)] : [])];
+
 export async function decide(ctx, id, { status, note }) {
   const req = await loadVisible(ctx, id);
   if (!canDecide(ctx, req)) throw ApiError.forbidden(same(req.userId, ctx.userId) ? 'Someone else must approve your own request' : 'You cannot decide this request');
   if (req.status !== 'pending') throw ApiError.conflict(`This request is already ${req.status}`);
-  if (status === 'approved') await assertOpen(ctx, monthsBetween(req.from, req.to));
+  if (status === 'approved') {
+    await assertOpen(ctx, monthsOf(req));
+    if (req.kind === 'attendance') await applySitePunch(ctx, req);
+  }
   Object.assign(req, { status, decidedBy: ctx.userId, decidedByName: ctx.userName, decidedAt: new Date(), decisionNote: note });
   await req.save();
   await audit(ctx, status === 'approved' ? 'leave.approve' : 'leave.reject', { entity: 'LeaveRequest', entityId: req._id, summary: `${status === 'approved' ? 'Approved' : 'Rejected'} ${what(req).toLowerCase()} for ${when(req)}` });
@@ -137,6 +236,7 @@ export async function cancel(ctx, id, { reason } = {}) {
     await req.save();
     await audit(ctx, 'leave.cancel', { entity: 'LeaveRequest', entityId: req._id, summary: `Cancelled ${what(req).toLowerCase()} request for ${when(req)}` });
   } else if (req.status === 'approved') {
+    if (req.kind === 'attendance') throw ApiError.conflict('An approved attendance request is already a punch. Ask your admin to correct the day.');
     if (req.cancelRequest?.at) throw ApiError.conflict('A cancellation is already waiting for approval');
     if (!reason) throw ApiError.badRequest('Write why you want to cancel this approved request');
     req.cancelRequest = { reason, at: new Date() };
@@ -153,7 +253,7 @@ export async function cancelDecide(ctx, id, { approve, note }) {
   if (!canDecide(ctx, req)) throw ApiError.forbidden('You cannot decide this request');
   if (req.status !== 'approved' || !req.cancelRequest?.at) throw ApiError.conflict('There is no cancellation waiting for this request');
   if (approve) {
-    await assertOpen(ctx, monthsBetween(req.from, req.to));
+    await assertOpen(ctx, monthsOf(req));
     req.status = 'cancelled';
     req.cancelNote = `Cancellation approved by ${ctx.userName}${note ? ` — ${note}` : ''}`;
   } else {
@@ -167,17 +267,37 @@ export async function cancelDecide(ctx, id, { approve, note }) {
   return dto(ctx, req);
 }
 
+/**
+ * Attendance managers delete a request (entered by mistake). Approved leave stops counting;
+ * an approved attendance request takes its punch away. The person is told.
+ */
+export async function remove(ctx, id) {
+  const req = await loadVisible(ctx, id);
+  if (req.status === 'approved') {
+    await assertOpen(ctx, monthsOf(req));
+    if (req.kind === 'attendance') await removeSitePunch(ctx, req);
+  }
+  req.deletedAt = new Date();
+  req.deletedBy = ctx.userId;
+  await req.save();
+  await audit(ctx, 'leave.delete', { entity: 'LeaveRequest', entityId: req._id, summary: `Deleted ${req.status} ${what(req).toLowerCase()} for ${when(req)}` });
+  if (!same(req.userId, ctx.userId)) {
+    await notify(ctx.tenantId, req.userId, { type: 'leave.deleted', title: `${what(req)} removed`, body: `${when(req)} · by ${ctx.userName}`, link: '/attendance' });
+  }
+  changed(ctx);
+}
+
 // ---------- Company leave (festivals, special days) ----------
-const grantDto = (g, names) => ({
+const grantDto = (g, people) => ({
   id: String(g._id), kind: g.kind, from: g.from, to: g.to, fromTime: g.fromTime, toTime: g.toTime, reason: g.reason, everyone: g.everyone, status: g.status,
   createdByName: g.createdByName, createdAt: g.createdAt,
-  people: g.userIds.map((u) => ({ id: String(u), name: names.get(String(u)) || 'Former member' })),
+  people: g.userIds.map((u) => people.get(String(u)) || { id: String(u), name: 'Former member', photoUrl: null }),
   cancelled: g.cancelledUserIds.length,
 });
 
 export async function grantCompanyLeave(ctx, { kind, from, to, fromTime, toTime, reason, everyone, userIds = [] }) {
-  const end = kind === 'permission' ? from : to || from;
-  if (end < from) throw ApiError.badRequest('The end date is before the start date');
+  const end = to && to >= from ? to : from;
+  if (to && to < from) throw ApiError.badRequest('The end date is before the start date');
   if (daysBetween(from, end).length > 31) throw ApiError.badRequest('Give at most 31 days at a time');
   if (kind === 'permission') {
     if (!fromTime || !toTime) throw ApiError.badRequest('Set the permission start and end time');
@@ -195,9 +315,10 @@ export async function grantCompanyLeave(ctx, { kind, from, to, fromTime, toTime,
     tenantId: ctx.tenantId, kind, from, to: end, reason, everyone: Boolean(everyone), userIds: ids,
     ...(kind === 'permission' ? { fromTime, toTime } : {}), createdBy: ctx.userId, createdByName: ctx.userName,
   });
-  const label = kind === 'leave' ? (from === end ? fmt(from) : `${fmt(from)} – ${fmt(end)}`) : `${fmt(from)} ${fromTime}–${toTime}`;
+  const range = from === end ? fmt(from) : `${fmt(from)} – ${fmt(end)}`;
+  const label = kind === 'leave' ? range : `${range} ${fromTime}–${toTime}`;
   for (const uid of ids) {
-    await notify(ctx.tenantId, uid, { type: 'leave.company', title: `${kind === 'leave' ? 'Company leave' : 'Company permission'}: ${reason}`, body: `${label} · not counted in your leave`, link: '/attendance' });
+    await notify(ctx.tenantId, uid, { type: 'leave.company', title: `${kind === 'leave' ? 'Special leave' : 'Special permission'}: ${reason}`, body: `${label} · not counted in your leave or permissions`, link: '/attendance' });
   }
   await audit(ctx, 'leave.company_grant', { entity: 'CompanyLeave', entityId: g._id, summary: `Gave ${kind} "${reason}" (${label}) to ${everyone ? 'everyone' : `${ids.length} people`}` });
   changed(ctx);
@@ -211,9 +332,9 @@ export async function listCompanyLeave(ctx, { year } = {}) {
   const ids = visibleIds(ctx);
   if (ids && !can(ctx, 'attendance.manage')) f.userIds = { $in: ids };
   const grants = await CompanyLeave.find(f).sort({ from: -1 }).limit(200);
-  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: grants.flatMap((g) => g.userIds) } }).select('name').setOptions({ withDeleted: true });
-  const names = new Map(users.map((u) => [String(u._id), u.name]));
-  return { year: y, items: grants.map((g) => grantDto(g, names)) };
+  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: grants.flatMap((g) => g.userIds) } }).select('name photoFileId').setOptions({ withDeleted: true });
+  const people = new Map(users.map((u) => [String(u._id), { id: String(u._id), name: u.name, photoUrl: u.photoUrl || null }]));
+  return { year: y, items: grants.map((g) => grantDto(g, people)) };
 }
 
 /** Cancel a grant for everyone (no userIds) or for chosen people. */
@@ -229,9 +350,10 @@ export async function cancelCompanyLeave(ctx, id, { userIds } = {}) {
   if (!g.userIds.length) g.status = 'cancelled';
   await g.save();
   for (const uid of target) {
-    await notify(ctx.tenantId, uid, { type: 'leave.company_cancelled', title: `Company ${g.kind} cancelled: ${g.reason}`, body: `${fmt(g.from)}${g.to !== g.from ? ` – ${fmt(g.to)}` : ''} is a normal working day again`, link: '/attendance' });
+    await notify(ctx.tenantId, uid, { type: 'leave.company_cancelled', title: `Special ${g.kind} cancelled: ${g.reason}`, body: `${fmt(g.from)}${g.to !== g.from ? ` – ${fmt(g.to)}` : ''} is a normal working day again`, link: '/attendance' });
   }
   await audit(ctx, 'leave.company_cancel', { entity: 'CompanyLeave', entityId: g._id, summary: `Cancelled "${g.reason}" for ${g.status === 'cancelled' && !userIds?.length ? 'everyone' : `${target.length} people`}` });
   changed(ctx);
   return { cancelled: target.length, status: g.status };
 }
+

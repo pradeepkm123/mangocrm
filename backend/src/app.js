@@ -24,7 +24,7 @@ export function createApp() {
       directives: {
         defaultSrc: ["'self'"],
         scriptSrc: ["'self'", ...(rzp ? ['https://checkout.razorpay.com'] : [])],
-        // Keyless Google Maps embed on the service ticket's Location card.
+        // Keyless Google Maps embeds: the service ticket's Location card and the office location in Settings.
         frameSrc: ["'self'", 'https://maps.google.com', 'https://www.google.com', ...(rzp ? ['https://api.razorpay.com', 'https://checkout.razorpay.com'] : [])],
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],

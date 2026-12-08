@@ -19,6 +19,7 @@ import { BranchesPanel } from './Branches'
 import { ListsPanel } from './Lists'
 import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
 import { BankAccountsPanel, ServiceReportPanel, ServiceTypesPanel } from '../services/SettingsPanels'
+import { OfficeLocationPanel } from '../hr/office-location'
 
 const EMPTY: string[] = []
 
@@ -101,7 +102,7 @@ export default function SettingsPage() {
         {whatsapp && <WhatsAppNumbersPanel />}
         {canMail && <MyEmailPanel />}
         <BranchesPanel />
-        {/* Slot: Office location for attendance (attendance builder). */}
+        <OfficeLocationPanel />
         <div id="backup" className="scroll-mt-6">
           <BackupPanel />
         </div>

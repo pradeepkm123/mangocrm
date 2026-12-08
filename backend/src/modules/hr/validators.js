@@ -24,7 +24,7 @@ export const settings = z.object({
     lng: z.number().min(-180).max(180),
     radius: z.coerce.number().int().min(20).max(5000),
   })).max(20).optional(),
-  geofence: z.enum(['flag', 'block']).optional(),
+  geofence: z.enum(['flag', 'block', 'request']).optional(),
   selfie: z.enum(['off', 'optional', 'required']).optional(),
   shiftStart: hm.optional(),
   shiftEnd: hm.optional(),
@@ -44,9 +44,32 @@ export const correction = z.object({
 }).refine((v) => v.checkIn !== undefined || v.checkOut !== undefined || v.status !== undefined, { message: 'Change a time or the day status', path: ['status'] });
 
 export const monthQuery = z.object({ month: month.optional(), userId: id.optional() });
+export const teamExport = z.object({ month: month.optional(), sort: z.enum(['best', 'late', 'absent', 'hours']).optional() });
 export const dateQuery = z.object({ date: ymd.optional() });
 
+/** A check-in or check-out made outside the office radius, sent for approval. */
+export const siteRequest = z.object({
+  type: z.enum(['in', 'out']),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  accuracy: z.number().min(0).max(100000).optional(),
+  place: str(120).min(2, 'Write where you are, e.g. the customer’s name or area'),
+  phone: fields.optPhone,
+  reason: str(300).min(3, 'Write the reason'),
+});
+
+/** One person's own shift rules; null clears them (back to the organization's). */
+export const personRules = z.object({
+  rules: z.object({
+    shiftStart: hm.optional(),
+    shiftEnd: hm.optional(),
+    graceMinutes: z.coerce.number().int().min(0).max(240).optional(),
+    weeklyOff: z.array(z.number().int().min(0).max(6)).max(6).optional(),
+  }).nullable(),
+});
+
 // ---------- Leave & permission ----------
+const onBehalf = { userId: id.optional() }; // attendance.manage may apply for someone else
 export const apply = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('leave'),
@@ -55,15 +78,26 @@ export const apply = z.discriminatedUnion('kind', [
     to: ymd.optional(),
     half: z.enum(['first', 'second']).optional(),
     reason: str(500).min(3, 'Write the reason'),
+    ...onBehalf,
   }),
   z.object({
     kind: z.literal('permission'),
+    slot: z.enum(['morning', 'evening']).optional(),
     date: ymd,
     fromTime: hm,
     toTime: hm,
     reason: str(500).min(3, 'Write the reason'),
+    ...onBehalf,
+  }),
+  z.object({
+    kind: z.literal('weekoff'),
+    date: ymd, // the day to take off
+    workDate: ymd.optional(), // the usual week-off of that week to work instead (worked out if omitted)
+    reason: str(500).min(3, 'Write the reason'),
+    ...onBehalf,
   }),
 ]);
+export const workingDaysQuery = z.object({ from: ymd, to: ymd.optional(), userId: id.optional() });
 export const decide = z.object({ status: z.enum(['approved', 'rejected']), note: optStr(300) });
 export const cancel = z.object({ reason: optStr(300) });
 export const cancelDecide = z.object({ approve: bool, note: optStr(300) });

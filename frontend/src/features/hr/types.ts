@@ -11,10 +11,14 @@ export type Punch = {
   distanceM?: number
   officeName?: string
   outside?: boolean
-  by?: 'self' | 'admin'
+  by?: 'self' | 'admin' | 'request'
+  place?: string | null
+  requestId?: string | null
   selfieId?: string
   selfie?: FileRef | null
 }
+
+export type DayPermission = { from?: string; to?: string; company: boolean; reason?: string; slot?: 'morning' | 'evening' }
 
 export type Day = {
   date: string
@@ -33,9 +37,12 @@ export type Day = {
   minutes: number
   outside: boolean
   missingOut: boolean
+  distanceM?: number | null
+  site?: { place: string | null; in: boolean; out: boolean } | null
+  swap?: 'off' | 'work' | null
   leaveType: string | null
   holiday: string | null
-  permissions: { from?: string; to?: string; company: boolean; reason?: string }[]
+  permissions: DayPermission[]
   pending: string[]
   override: { status: string; reason?: string; byName?: string } | null
   checkIn?: Punch | null
@@ -59,7 +66,10 @@ export type Summary = {
   companyLeave: number
   extraDays: number
   late: number
+  lateMinutes: number
   permissions: number
+  morningPerms: number
+  eveningPerms: number
   hours: number
   avgIn: string | null
   avgHours: number
@@ -67,14 +77,22 @@ export type Summary = {
   lopDays: number
   missingOut: number
   outside: number
+  siteDays: number
+  pendingDays: number
 }
 
-export type PersonRef = { id: string; name: string; title?: string }
+export type PersonRef = { id: string; name: string; title?: string | null; role?: string | null; branchId?: string | null; photoUrl?: string | null }
+
+export type SiteInfo = { type: 'in' | 'out'; at: string; time?: string; place?: string; phone?: string; lat?: number; lng?: number; accuracy?: number; distanceM?: number; officeName?: string }
 
 export type LeaveReq = {
   id: string
   userId: PersonRef | string
-  kind: 'leave' | 'permission'
+  kind: 'leave' | 'permission' | 'weekoff' | 'attendance'
+  slot?: 'morning' | 'evening'
+  workDate?: string
+  site?: SiteInfo
+  appliedByName?: string
   leaveType?: string
   paid: boolean
   from: string
@@ -91,6 +109,7 @@ export type LeaveReq = {
   cancelRequest?: { reason: string; at: string }
   cancelNote?: string
   canDecide?: boolean
+  canDelete?: boolean
   mine?: boolean
   createdAt: string
 }
@@ -98,7 +117,7 @@ export type LeaveReq = {
 export type Office = { id?: string; name: string; lat: number; lng: number; radius: number }
 export type AttSettings = {
   offices: Office[]
-  geofence: 'flag' | 'block'
+  geofence: 'flag' | 'block' | 'request'
   selfie: 'off' | 'optional' | 'required'
   shiftStart: string
   shiftEnd: string
@@ -108,7 +127,24 @@ export type AttSettings = {
   leaveTypes: { name: string; paid: boolean }[]
 }
 
-export type TodayRes = { date: string; now: string; day: Day; checkIn: Punch | null; checkOut: Punch | null; selfies: FileRef[]; settings: AttSettings; pendingRequests: number }
+/** A person's effective shift (their own rules over the organization's). */
+export type Rules = { shiftStart: string; shiftEnd: string; graceMinutes: number; halfDayHours: number; weeklyOff: number[]; lateAfter: string }
+export type PersonalRules = Partial<Pick<Rules, 'shiftStart' | 'shiftEnd' | 'graceMinutes' | 'weeklyOff'>>
+
+export type SiteRequestBrief = { id: string; type: 'in' | 'out'; time: string; place: string; status: LeaveReq['status']; decidedByName: string | null }
+
+export type TodayRes = {
+  date: string
+  now: string
+  day: Day
+  checkIn: Punch | null
+  checkOut: Punch | null
+  selfies: FileRef[]
+  settings: AttSettings
+  rules: Rules
+  pendingRequests: number
+  siteRequests: SiteRequestBrief[]
+}
 
 export type RegisterRes = {
   month: string
@@ -117,19 +153,69 @@ export type RegisterRes = {
   days: Day[]
   summary: Summary
   requests: LeaveReq[]
-  rules: Pick<AttSettings, 'shiftStart' | 'shiftEnd' | 'graceMinutes' | 'halfDayHours' | 'weeklyOff'>
+  rules: Rules
+  orgRules: Rules
+  personal: PersonalRules | null
   locked: boolean
 }
 
-export type Rank = { user: PersonRef; value: number; late: number }
+export type Rank = { user: PersonRef; value: number; late: number; avgIn?: string | null }
 export type Rankings = { mostAbsent: Rank[]; mostLate: Rank[]; mostHours: Rank[]; bestAttendance: Rank[] }
 
+export type BoardGroup = 'in' | 'late' | 'notIn' | 'leave' | 'absent' | 'off'
+export type BoardPerson = {
+  user: PersonRef
+  group: BoardGroup
+  day: Day
+  site: { place: string | null; time: string; status: LeaveReq['status']; distanceM: number | null; requestId: string | null } | null
+  lateAfter: string
+}
 export type BoardRes = {
   date: string
   today: string
-  counts: { total: number; in: number; late: number; notIn: number; leave: number; absent: number; off: number; permission: number }
-  people: { user: PersonRef; group: 'in' | 'late' | 'notIn' | 'leave' | 'absent' | 'off'; day: Day }[]
+  counts: { total: number; in: number; late: number; notIn: number; leave: number; absent: number; off: number; permission: number; site: number; waiting: number }
+  people: BoardPerson[]
 }
+
+export type TeamRow = { user: PersonRef; summary: Summary; today: Day | null }
+export type TeamRes = { month: string; today: string; rows: TeamRow[]; rankings: Rankings }
+
+export type DailyBar = { date: string; staff: number; present: number; late: number; leave: number; absent: number; off: boolean; holiday: string | null; future: boolean }
+export type OverviewRes = {
+  month: string
+  label: string
+  today: string
+  from: string
+  to: string
+  staff: number
+  totals: {
+    present: number; absent: number; leave: number; late: number; hours: number; permissions: number; morningPerms: number; eveningPerms: number
+    elapsedWorking: number; halfDays: number; missingOut: number; outside: number; siteDays: number; pct: number | null; hoursPerPresentDay: number
+  }
+  daily: DailyBar[]
+  rows: { user: PersonRef; summary: Summary }[]
+  rankings: Rankings
+  upcoming: LeaveReq[]
+  pending: number
+}
+
+export type Grant = {
+  id: string
+  kind: 'leave' | 'permission'
+  from: string
+  to: string
+  fromTime?: string
+  toTime?: string
+  reason: string
+  everyone: boolean
+  status: 'active' | 'cancelled'
+  createdByName?: string
+  createdAt?: string
+  people: { id: string; name: string; photoUrl?: string | null }[]
+  cancelled: number
+}
+
+export type WorkingDays = { from: string; to: string; days: number; weekOffs: number; holidays: { date: string; name: string }[]; companyLeave: number; weeklyOff: number[] }
 
 // ---------- Payroll ----------
 export type SalaryMode = 'monthly' | 'structured'
@@ -335,4 +421,4 @@ export type Advance = {
   writtenOff: number
 }
 
-export type Holiday = { id: string; date: string; name: string; kind: 'government' | 'festival' | 'special'; isHoliday: boolean; greeting?: string }
+export type Holiday = { id: string; date: string; name: string; kind: 'government' | 'festival' | 'special'; isHoliday: boolean; greeting?: string; emoji?: string; branchId?: string | null }

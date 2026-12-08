@@ -23,6 +23,8 @@ export const attendance = {
   team: async (req, res) => ok(res, await A.team(req.ctx, q(req))),
   teamCsv: async (req, res) => csv(res, `attendance-${q(req).month || 'month'}`, await A.teamCsv(req.ctx, q(req))),
   overview: async (req, res) => ok(res, await A.overview(req.ctx, q(req))),
+  rules: async (req, res) => ok(res, await A.setPersonRules(req.ctx, req.params.userId, req.body)),
+  siteRequest: async (req, res) => ok(res, await L.requestSite(req.ctx, req.body), undefined, 201),
 };
 
 export const leave = {
@@ -31,6 +33,8 @@ export const leave = {
   decide: async (req, res) => ok(res, await L.decide(req.ctx, req.params.id, req.body)),
   cancel: async (req, res) => ok(res, await L.cancel(req.ctx, req.params.id, req.body)),
   cancelDecide: async (req, res) => ok(res, await L.cancelDecide(req.ctx, req.params.id, req.body)),
+  remove: async (req, res) => { await L.remove(req.ctx, req.params.id); res.status(204).end(); },
+  workingDays: async (req, res) => ok(res, await L.workingDaysPreview(req.ctx, q(req))),
   companyList: async (req, res) => ok(res, await L.listCompanyLeave(req.ctx, q(req))),
   companyGrant: async (req, res) => ok(res, await L.grantCompanyLeave(req.ctx, req.body), undefined, 201),
   companyCancel: async (req, res) => ok(res, await L.cancelCompanyLeave(req.ctx, req.params.id, req.body)),

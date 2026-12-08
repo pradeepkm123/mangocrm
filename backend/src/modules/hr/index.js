@@ -37,15 +37,19 @@ export default {
     r.post('/attendance/corrections', P('attendance.manage'), validate({ body: S.correction }), A.correct);
     r.get('/attendance/board', TEAM, validate({ query: S.dateQuery }), A.board);
     r.get('/attendance/team', TEAM, validate({ query: S.monthQuery }), A.team);
-    r.get('/attendance/team/export', TEAM, validate({ query: S.monthQuery }), A.teamCsv);
+    r.get('/attendance/team/export', TEAM, validate({ query: S.teamExport }), A.teamCsv);
     r.get('/attendance/overview', P('attendance.manage'), validate({ query: S.monthQuery }), A.overview);
+    r.put('/attendance/rules/:userId', P('attendance.manage'), validate({ body: S.personRules }), A.rules);
+    r.post('/attendance/requests', P('attendance.mark'), validate({ body: S.siteRequest }), A.siteRequest);
 
     // ---------- Leave & permission ----------
     r.get('/leave', anyOf('leave.apply', 'leave.approve', 'attendance.view_team', 'attendance.manage'), validate({ query: S.leaveList }), L.list);
-    r.post('/leave', P('leave.apply'), validate({ body: S.apply }), L.apply);
+    r.get('/leave/working-days', anyOf('leave.apply', 'attendance.manage'), validate({ query: S.workingDaysQuery }), L.workingDays);
+    r.post('/leave', anyOf('leave.apply', 'attendance.manage'), validate({ body: S.apply }), L.apply);
     r.post('/leave/:id/decide', P('leave.approve'), validate({ body: S.decide }), L.decide);
     r.post('/leave/:id/cancel', P('leave.apply'), validate({ body: S.cancel }), L.cancel);
     r.post('/leave/:id/cancel-decide', P('leave.approve'), validate({ body: S.cancelDecide }), L.cancelDecide);
+    r.delete('/leave/:id', P('attendance.manage'), L.remove);
 
     // ---------- Company leave ----------
     r.get('/company-leave', anyOf('attendance.mark', 'leave.approve', 'attendance.manage'), validate({ query: S.yearQuery }), L.companyList);
