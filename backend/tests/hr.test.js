@@ -37,11 +37,12 @@ describe('payroll calculation (pure)', () => {
     const by = Object.fromEntries(s.deductions.map((d) => [d.key, d.amount]));
     expect(by.pf).toBe(180000); // 12% of the ₹15,000 ceiling
     expect(by.esi).toBeUndefined(); // gross ₹40,000 is above the ₹21,000 ESI limit
-    expect(by.pt).toBe(20000);
+    // Default PT is the Tamil Nadu half-year slab: ₹36,000 × 6 is above ₹75,000 → ₹1,250 ÷ 6 = ₹208 a month.
+    expect(by.pt).toBe(20800);
     expect(by.tds).toBe(100000);
     expect(by.advance_recovery).toBe(250000);
     expect(s.additions).toBe(50000);
-    expect(s.net).toBe(3600000 + 50000 - 550000);
+    expect(s.net).toBe(3600000 + 50000 - 550800);
   });
 
   it('charges ESI (rounded up) under the limit and PF on uncapped basic', () => {

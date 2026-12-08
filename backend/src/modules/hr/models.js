@@ -19,6 +19,10 @@ const hrProfileSchema = new Schema({
   dob: { type: String, match: YMD },
   joinDate: { type: String, match: YMD },
   salary: {
+    // 'monthly' = one monthly salary with ÷30 / ÷60 cuts beyond free days; 'structured' = basic + HRA + allowances.
+    // Unset on older profiles: those with a basic are structured, the rest monthly (see payroll.service salaryMode).
+    mode: { type: String, enum: ['monthly', 'structured'] },
+    monthly: { type: Number, default: 0, min: 0 }, // paise per month (monthly mode)
     basic: { type: Number, default: 0, min: 0 }, // paise per month
     hra: { type: Number, default: 0, min: 0 },
     allowances: { type: Number, default: 0, min: 0 },
@@ -27,7 +31,14 @@ const hrProfileSchema = new Schema({
     pfCapped: { type: Boolean, default: true },
     esiEnabled: { type: Boolean, default: false },
     ptEnabled: { type: Boolean, default: false },
-    tds: { type: Number, default: 0, min: 0 }, // paise per month
+    tds: { type: Number, default: 0, min: 0 }, // paise per month when tdsMode is 'fixed'
+    tdsMode: { type: String, enum: ['none', 'new', 'old', 'fixed'] }, // unset: 'fixed' if tds > 0, else 'none'
+  },
+  // Per-person pay rules (monthly mode). Missing values fall back to RULE_DEFAULTS in pay-calc.js.
+  payRules: {
+    freeLeaveDays: { type: Number, min: 0, max: 31 }, // leave + absent days a month without a cut
+    freePermissions: { type: Number, min: 0, max: 31 }, // permissions a month without a cut
+    overtimePerHour: { type: Number, min: 0 }, // paise
   },
   bank: {
     accountName: { type: String, trim: true, maxlength: 120 },
@@ -157,6 +168,9 @@ const payrollRunSchema = new Schema({
     statutory: { type: Number, default: 0 },
     adjustmentsPlus: { type: Number, default: 0 },
     adjustmentsMinus: { type: Number, default: 0 },
+    cuts: { type: Number, default: 0 }, // leave / permission cuts (monthly model) and loss of pay
+    advances: { type: Number, default: 0 },
+    petrol: { type: Number, default: 0 },
     net: { type: Number, default: 0 },
   },
 }, { timestamps: true });
@@ -172,7 +186,8 @@ const payslipSchema = new Schema({
   month: { type: String, required: true, match: YM },
   status: { type: String, enum: ['draft', 'finalised'], default: 'draft' },
   userId: { type: ObjectId, ref: 'User', required: true },
-  employee: { name: String, title: String, email: String, employeeCode: String, joinDate: String },
+  mode: { type: String, enum: ['monthly', 'structured'], default: 'structured' },
+  employee: { name: String, title: String, email: String, employeeCode: String, joinDate: String, roleName: String, branchId: ObjectId, branchName: String },
   structure: { basic: Number, hra: Number, allowances: Number, gross: Number },
   attendance: {
     daysInMonth: Number, notJoined: Number, present: Number, halfDays: Number, absent: Number,
@@ -187,6 +202,15 @@ const payslipSchema = new Schema({
   totalDeductions: Number,
   net: Number,
   bank: { accountName: String, bankName: String, last4: String, ifsc: String, branch: String, upi: String },
+  // The figures behind the slip (pay-calc.js computeMonthly / computeSlip `calc`).
+  calc: {
+    salary: Number, perDay: Number, halfDay: Number, monthSalary: Number,
+    leave: Number, absent: Number, halfDays: Number, permissions: Number, present: Number, workingDays: Number, elapsedWorking: Number,
+    freeLeaveDays: Number, freePermissions: Number, extraDays: Number, extraPermissions: Number, cuts: Number,
+    overtimeMinutes: Number, overtimeRate: Number, overtime: Number, advance: Number, petrol: Number,
+    pf: Number, esi: Number, pt: Number, tds: Number, statutory: Number, employerPf: Number, employerEsi: Number,
+    otherPlus: Number, otherMinus: Number, weeklyOff: [Number],
+  },
 }, { timestamps: true });
 applyCommon(payslipSchema, { soft: false });
 payslipSchema.index({ tenantId: 1, month: 1, userId: 1 }, { unique: true });
@@ -194,11 +218,16 @@ payslipSchema.index({ tenantId: 1, userId: 1, month: -1 });
 export const Payslip = model('Payslip', payslipSchema);
 
 /**
- * Salary advance with a recovery plan. Each payroll run syncs one `advance_recovery`
- * PayAdjustment per advance and month (ref { kind: 'Advance', id }) until the advance is repaid.
+ * Salary or petrol advance. By default it is deducted in full from the salary of the month it is
+ * given (perMonth = amount, startMonth = that month); a recovery plan can spread it over months.
+ * Each payroll run syncs one `advance_recovery` PayAdjustment per advance and month
+ * (ref { kind: 'Advance', id }) until the advance is repaid. `ref` links the advance to what caused
+ * it, e.g. { kind: 'issue', id, label: 'Ticket #123 · item × 2 missing' } for missing material.
  */
 const advanceSchema = new Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
+  kind: { type: String, enum: ['advance', 'petrol'], default: 'advance' },
+  ref: { kind: String, id: ObjectId, label: String },
   amount: { type: Number, required: true, min: 1 }, // paise
   givenOn: { type: String, required: true, match: YMD },
   perMonth: { type: Number, required: true, min: 1 }, // paise recovered each month
