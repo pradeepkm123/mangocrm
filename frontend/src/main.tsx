@@ -7,11 +7,13 @@ import { ApiError } from '@/lib/api'
 import { applyTheme, useUi } from '@/store/ui'
 import { ConfirmProvider } from '@/components/ui/dialog'
 import { registerPwa } from '@/lib/pwa'
+import { initSound } from '@/lib/sound'
 import App from './App'
 import './index.css'
 
 applyTheme(useUi.getState().theme)
 registerPwa()
+initSound()
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(useUi.getState().theme))
 
 const qc = new QueryClient({
