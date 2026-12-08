@@ -53,13 +53,14 @@ export async function seedPeople({ tenant, users = {} }) {
   const admin = id(users.admin) && await User.findOne({ tenantId, _id: users.admin._id }).select('passwordHash');
   if (admin?.passwordHash && !(await User.exists({ email: 'marketing@demo.local' }).setOptions({ crossTenant: true }))) {
     await User.create({
-      tenantId, name: 'Nisha Fernandes', email: 'marketing@demo.local', phone: '9840000010', title: 'Marketing Executive', roleId: marketing._id,
+      tenantId, name: 'Nisha Fernandes', email: 'marketing@demo.local', phone: '9840000023', title: 'Marketing Executive', roleId: marketing._id,
       managerId: id(users.manager) || null, branchId: users.branches?.[0]?._id || null, passwordHash: admin.passwordHash, emailVerified: true, status: 'active',
     });
   }
-  // A sales executive who also runs bulk WhatsApp campaigns and exports leads; a technician kept out of Projects.
+  // A sales executive who also runs bulk WhatsApp campaigns and exports leads; a technician kept off field visits
+  // (Field visits is a sales tool here; technicians' site work is on their jobs).
   if (id(users.sales)) await User.updateOne({ tenantId, _id: users.sales._id }, { $set: { permGrants: ['leads.export', 'whatsapp.bulk'], permRevokes: [] } });
-  if (id(users.tech2)) await User.updateOne({ tenantId, _id: users.tech2._id }, { $set: { permGrants: [], permRevokes: ['projects.view'] } });
+  if (id(users.tech2)) await User.updateOne({ tenantId, _id: users.tech2._id }, { $set: { permGrants: [], permRevokes: ['field.use'] } });
 }
 
 export async function seed({ tenant, users = {} }) {

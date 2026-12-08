@@ -366,10 +366,18 @@ describe('demo notifications seed', () => {
       expect(mine.some((n) => !n.readAt), u.name).toBe(true);
     }
     expect(all.every((n) => n.link && n.title)).toBe(true);
-    expect(all.every((n) => now - new Date(n.createdAt).getTime() <= 15 * 864e5 && new Date(n.createdAt).getTime() <= now)).toBe(true);
+    // Nothing is dated in the future. (Notifications other demo seeds raise move back with their records,
+    // so some are older than two weeks; the bell's own mix sits within the last two weeks.)
+    expect(all.every((n) => new Date(n.createdAt).getTime() <= now)).toBe(true);
+    for (const u of users) {
+      const recent = all.filter((n) => String(n.userId) === String(u._id) && now - new Date(n.createdAt).getTime() <= 15 * 864e5);
+      expect(recent.length, u.name).toBeGreaterThanOrEqual(3);
+    }
     const types = new Set(all.map((n) => n.type));
     for (const t of ['service.started', 'service.done', 'lead.assigned', 'birthday.wish', 'leave.approved']) expect(types.has(t), t).toBe(true);
-    expect([...types].some((t) => t.startsWith('whatsapp.'))).toBe(false);
+    // No notice may claim WhatsApp traffic that never happened (messages, campaigns, template reviews).
+    // "Chat assigned to you" comes from a real inbox action in the demo, so it is allowed.
+    expect([...types].filter((t) => t.startsWith('whatsapp.') && t !== 'whatsapp.assigned')).toEqual([]);
     // Links to tickets and leads open records that exist in the same organization.
     for (const n of all.filter((x) => /^\/(services|leads)\/[a-f0-9]{24}$/.test(x.link))) {
       const [, kind, id] = n.link.split('/');

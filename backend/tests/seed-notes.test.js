@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import mongoose from 'mongoose';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
 import { seedDemo } from '../src/scripts/seed-lib.js';
-import { seed } from '../src/modules/notes/seed.js';
+import { seed, seedPeople } from '../src/modules/notes/seed.js';
 import { Role, User, Task } from '../src/models/index.js';
 import { Note } from '../src/modules/notes/model.js';
 import { effectivePermissions } from '../src/services/access.service.js';
@@ -58,12 +58,13 @@ describe('demo data for notes, to-dos and roles', () => {
     await addMember(org, 'staff');
     const tenantId = new mongoose.Types.ObjectId((await api.get('/api/v1/auth/me').set(org.auth)).body.data.tenant.id);
     const users = { admin: { _id: org.user.id }, sales: { _id: sales.id }, tech2: { _id: tech2.id } };
+    await runWithTenant(tenantId, () => seedPeople({ tenant: { _id: tenantId }, users }));
     const out = await runWithTenant(tenantId, () => seed({ tenant: { _id: tenantId }, users }));
     expect(out.tasks).toBeGreaterThan(20);
     expect(out.notes).toBeGreaterThan(2);
     const f = (await api.get(`/api/v1/users/${sales.id}/features`).set(org.auth)).body.data;
     expect(f.grants).toEqual(['leads.export', 'whatsapp.bulk']);
-    expect((await api.get(`/api/v1/users/${tech2.id}/features`).set(org.auth)).body.data.revokes).toEqual(['projects.view']);
+    expect((await api.get(`/api/v1/users/${tech2.id}/features`).set(org.auth)).body.data.revokes).toEqual(['field.use']);
     // The to-do list and notes render through the API.
     expect((await api.get('/api/v1/tasks').set(sales.auth)).body.data.items.length).toBeGreaterThan(0);
     expect((await api.get('/api/v1/notes?user=me').set(org.auth)).body.data.items.length).toBeGreaterThan(0);
