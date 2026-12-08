@@ -244,6 +244,9 @@ export async function list(ctx, { q } = {}) {
     const rx = new RegExp(escapeRegex(q), 'i');
     items = items.filter((c) => rx.test(c.name || ''));
   }
+  // Latest activity first; a chat nobody has written in yet counts from when it was created or changed.
+  const at = (c) => new Date(c.lastMessageAt || c.updatedAt).getTime();
+  items.sort((a, b) => at(b) - at(a));
   const total = items.reduce((a, c) => a + (c.muted ? 0 : c.unread), 0);
   return { data: items, meta: { unread: total } };
 }
