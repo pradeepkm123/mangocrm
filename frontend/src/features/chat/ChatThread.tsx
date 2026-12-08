@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useInfiniteQuery, useMutation, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowDown, ArrowLeft, CheckCheck, Copy, CornerUpLeft, FileText, Info, Loader2, MoreVertical, Paperclip, Pencil, SendHorizontal, Trash2, X } from 'lucide-react'
@@ -240,6 +240,7 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
   const [tagging, setTagging] = useState<{ start: number; query: string } | null>(null)
   const [tagRow, setTagRow] = useState(0)
   const [tags, setTags] = useState<Tag[]>([])
+  const tagList = useId()
   const input = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -491,7 +492,7 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
             </>
           )}
           <Field label={<span className="sr-only">Message</span>} className="relative min-w-0 flex-1 [&>label]:mb-0">
-            <MentionPicker items={tagOptions} active={Math.min(tagRow, Math.max(0, tagOptions.length - 1))} onPick={pickTag} onHover={setTagRow} />
+            <MentionPicker id={tagList} items={tagOptions} active={Math.min(tagRow, Math.max(0, tagOptions.length - 1))} onPick={pickTag} onHover={setTagRow} />
             <Textarea
               ref={input}
               rows={1}
@@ -536,8 +537,8 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
               placeholder={editing ? 'Edit message' : 'Message · @ to tag'}
               aria-autocomplete="list"
               aria-expanded={tagOptions.length > 0}
-              aria-controls={tagOptions.length ? 'mention-list' : undefined}
-              aria-activedescendant={tagOptions.length ? `mention-${tagOptions[Math.min(tagRow, tagOptions.length - 1)].id}` : undefined}
+              aria-controls={tagOptions.length ? tagList : undefined}
+              aria-activedescendant={tagOptions.length ? `${tagList}-${tagOptions[Math.min(tagRow, tagOptions.length - 1)].id}` : undefined}
               className="max-h-36 min-h-10 resize-none py-2"
             />
           </Field>

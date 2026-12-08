@@ -36,12 +36,16 @@ export type ProjectCard = {
   team: Person[]
   tasks: TaskCounts
   fromLead: boolean
+  /** The service ticket the project was made from. */
+  fromTicket: { id: Id; ticketNo: number } | null
   updatedAt: string
   createdAt: string
 }
 
 export type ProjectMember = { id: Id; name: string; title: string; role: string; active: boolean }
-export type ProjectFile = FileRef & { mine: boolean }
+export type ProjectFile = FileRef & { mine: boolean; by: string }
+/** A file or photo shared in the project's team chat. */
+export type ChatFile = FileRef & { messageId: Id; sharedBy: string; sharedAt: string }
 
 export type Project = Omit<ProjectCard, 'customer' | 'team'> & {
   mapUrl?: string
@@ -49,7 +53,7 @@ export type Project = Omit<ProjectCard, 'customer' | 'team'> & {
   completedAt?: string | null
   customer: { id: Id; name: string; company?: string; phone?: string; email?: string; address?: string } | null
   createdBy: Person | null
-  lead: { id: Id; leadNo: number; name: string; stage: string } | null
+  lead: { id: Id; leadNo: number; name: string; stage: string; source: string } | null
   members: ProjectMember[]
   files: ProjectFile[]
   linked: { services: number; docs: number }
@@ -112,6 +116,7 @@ export const projectKeys = {
   finance: (id: Id) => ['project', id, 'finance'] as const,
   linkable: (id: Id) => ['project', id, 'linkable'] as const,
   history: (id: Id) => ['project', id, 'history'] as const,
+  chatFiles: (id: Id) => ['project', id, 'chat-files'] as const,
   candidates: (id: Id) => ['project', id, 'candidates'] as const,
   forRecord: (kind: string, id: Id) => ['project', 'for', kind, id] as const,
 }

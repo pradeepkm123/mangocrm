@@ -16,7 +16,7 @@ import { RecordChat } from '../chat/RecordChat'
 import { mapsFor, PROJECT_COLOR, PROJECT_STATUSES, progressOf, projectKeys, useProject, waLink, type Project, type ProjectStatus } from './api'
 import { ProjectForm } from './ProjectForm'
 import { ProjectTasks } from './ProjectTasks'
-import { ProjectFiles, ProjectHistory, ProjectMoney, ProjectTeam, ProjectTickets } from './ProjectPanels'
+import { ProjectFiles, ProjectHistory, ProjectMoney, ProjectTeam, ProjectTickets, useChatFiles } from './ProjectPanels'
 
 const LG = '(min-width: 1024px)'
 const subscribe = (cb: () => void) => {
@@ -29,21 +29,37 @@ const useWide = () => useSyncExternalStore(subscribe, () => window.matchMedia(LG
 function Overview({ p, onTab }: { p: Project; onTab: (t: string) => void }) {
   const pct = progressOf(p.tasks)
   const map = mapsFor(p)
+  const phone = p.contact.phone || p.customer?.phone || ''
   return (
     <div className="space-y-4">
+      <section className="rounded-2xl border border-line p-3.5" aria-labelledby="project-customer">
+        <p id="project-customer" className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-faint">Customer</p>
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+          <KV k="Customer" v={p.customer ? <Link className="text-accent" to={`/customers/${p.customer.id}`}>{p.customer.name}</Link> : null} />
+          <KV k="Contact" v={p.contact.name} />
+          <KV k="Phone" v={p.contact.phone} />
+          <KV k="Email" v={p.contact.email} />
+          <KV k="Company" v={p.contact.company} />
+        </dl>
+        {(phone || map) && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {phone && <a href={`tel:${phone}`} className={buttonClass({ variant: 'secondary', size: 'sm' })}><Phone className="h-4 w-4" /> Call</a>}
+            {phone && <a href={waLink(phone)} target="_blank" rel="noreferrer" className={buttonClass({ variant: 'secondary', size: 'sm' })}><MessageCircle className="h-4 w-4" /> WhatsApp</a>}
+            {map && <a href={map} target="_blank" rel="noreferrer" className={buttonClass({ variant: 'secondary', size: 'sm' })}><MapPin className="h-4 w-4" /> Map</a>}
+          </div>
+        )}
+      </section>
       <dl className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3">
-        <KV k="Customer" v={p.customer ? <Link className="text-accent" to={`/customers/${p.customer.id}`}>{p.customer.name}</Link> : null} />
-        <KV k="Contact" v={p.contact.name} />
-        <KV k="Phone" v={p.contact.phone} />
-        <KV k="Email" v={p.contact.email} />
-        <KV k="Company" v={p.contact.company} />
         <KV k="Project value" v={p.value ? inr(p.value) : null} />
         <KV k="Start" v={p.startDate ? fmtYmd(p.startDate) : null} />
         <KV k="Target end" v={p.endDate ? fmtYmd(p.endDate) : null} />
         <KV k="Project manager" v={p.owner?.name} />
         {p.lead && <KV k="From lead" v={<Link className="text-accent" to={`/leads/${p.lead.id}`}>#{p.lead.leadNo} {p.lead.name}</Link>} />}
         {!p.lead && p.fromLead && <KV k="From lead" v="A lead you cannot open" />}
-        <KV k="Created" v={`${fmtDateTime(p.createdAt)}${p.createdBy ? ` · ${p.createdBy.name}` : ''}`} />
+        {p.lead && <KV k="Lead source" v={p.lead.source} />}
+        {p.fromTicket && <KV k="From service ticket" v={`#${p.fromTicket.ticketNo}`} />}
+        <KV k="Started by" v={p.createdBy?.name} />
+        <KV k="Created" v={fmtDateTime(p.createdAt)} />
         {p.completedAt && <KV k="Completed" v={fmtDateTime(p.completedAt)} />}
       </dl>
       <div>
@@ -83,6 +99,7 @@ export default function ProjectDetail() {
   const [sp, setSp] = useSearchParams()
   const [edit, setEdit] = useState(false)
   const { data: p, error, refetch } = useProject(id)
+  const chatFiles = useChatFiles({ id })
   const status = useMutation({
     mutationFn: (s: ProjectStatus) => patch<Project>(`/projects/${id}`, { status: s }),
     onSuccess: (r) => { qc.setQueryData(projectKeys.detail(id), r); qc.invalidateQueries({ queryKey: projectKeys.all }); toast.success(`Status: ${r.status}`) },
@@ -104,7 +121,7 @@ export default function ProjectDetail() {
     ['overview', 'Overview'],
     ['tasks', `Tasks${p.tasks.total ? ` · ${p.tasks.total}` : ''}`],
     ['team', `Team · ${p.members.length}`],
-    ['files', `Files${p.files.length ? ` · ${p.files.length}` : ''}`],
+    ['files', `Files${p.files.length + (chatFiles.data?.length || 0) ? ` · ${p.files.length + (chatFiles.data?.length || 0)}` : ''}`],
     ...(showTickets ? [['tickets', `Tickets${p.linked.services ? ` · ${p.linked.services}` : ''}`]] : []),
     ...(showMoney ? [['money', 'Money']] : []),
     ['history', 'History'],
@@ -173,7 +190,7 @@ export default function ProjectDetail() {
             {tab === 'files' && <ProjectFiles project={p} />}
             {tab === 'tickets' && <ProjectTickets project={p} />}
             {tab === 'money' && <ProjectMoney project={p} />}
-            {tab === 'history' && <ProjectHistory project={p} />}
+            {tab === 'history' && <ProjectHistory project={p} services={showTickets} docs={can('billing.view')} />}
             {tab === 'discussion' && <RecordChat kind="project" id={p.id} bare height="h-[60dvh]" className="-mx-5 -mb-5 overflow-hidden rounded-b-panel" />}
           </div>
         </Panel>

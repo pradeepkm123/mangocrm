@@ -23,16 +23,16 @@ export function matchMembers(members: Pick<ChatMember, 'id' | 'name' | 'title'>[
 export const keptMentions = (text: string, tags: Tag[]) => [...new Set(tags.filter((t) => text.includes(`@${t.name}`)).map((t) => t.id))]
 
 /** Pop-up list of members above the composer while typing "@…". Keyboard handling stays in the textarea. */
-export function MentionPicker({ items, active, onPick, onHover }: { items: Pick<ChatMember, 'id' | 'name' | 'title'>[]; active: number; onPick: (m: Tag) => void; onHover: (i: number) => void }) {
+export function MentionPicker({ id, items, active, onPick, onHover }: { id: string; items: Pick<ChatMember, 'id' | 'name' | 'title'>[]; active: number; onPick: (m: Tag) => void; onHover: (i: number) => void }) {
   const list = useRef<HTMLUListElement>(null)
   useEffect(() => {
     list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
   }, [active])
   if (!items.length) return null
   return (
-    <ul ref={list} id="mention-list" role="listbox" aria-label="Tag a member" className="scrollbar-thin absolute bottom-full left-0 right-0 z-20 mb-2 max-h-56 overflow-y-auto rounded-2xl border border-line bg-surface p-1.5 shadow-pop">
+    <ul ref={list} id={id} role="listbox" aria-label="Tag a member" className="scrollbar-thin absolute bottom-full left-0 right-0 z-20 mb-2 max-h-56 overflow-y-auto rounded-2xl border border-line bg-surface p-1.5 shadow-pop">
       {items.map((m, i) => (
-        <li key={m.id} id={`mention-${m.id}`} role="option" aria-selected={i === active}>
+        <li key={m.id} id={`${id}-${m.id}`} role="option" aria-selected={i === active}>
           <button
             type="button"
             tabIndex={-1}

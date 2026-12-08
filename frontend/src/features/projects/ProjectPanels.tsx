@@ -1,21 +1,21 @@
 import { useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Crown, FileText, Link2, MoreVertical, Paperclip, Trash2, Unlink, UserMinus, UserPlus } from 'lucide-react'
+import { Crown, Download, FileBarChart, FileText, Link2, MessageSquare, MoreVertical, Paperclip, Trash2, Unlink, UserMinus, UserPlus } from 'lucide-react'
 import { del, get, patch, post } from '@/lib/api'
 import { fmtBytes, uploadFile, uploadPhoto } from '@/lib/files'
 import { DOC_LABEL, SERVICE_COLOR, type DocType, type FileRef, type Payment, type Service } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime, inr } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Field, Select } from '@/components/ui/form'
 import { Avatar, Badge, Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu'
 import { errMsg } from '../shared'
 import { PeoplePicker } from '../chat/People'
-import { projectKeys, type Finance, type HistoryEntry, type Linkable, type Project } from './api'
+import { projectKeys, type ChatFile, type Finance, type HistoryEntry, type Linkable, type Project } from './api'
 
 export const FILE_PURPOSE = 'project.file'
 const ref = <T extends { id: string }>(v: T | string | null | undefined) => (v && typeof v === 'object' ? v : null)
@@ -68,9 +68,13 @@ function AddPeople({ project, open, onOpenChange }: { project: Project; open: bo
 export function ProjectTeam({ project }: { project: Project }) {
   const qc = useQueryClient()
   const confirm = useConfirm()
+  const navigate = useNavigate()
+  const can = useCan()
   const me = useAuth((s) => s.profile?.user.id)
   const [adding, setAdding] = useState(false)
   const editor = project.can.edit
+  // Opens the direct chat with a team member (created on first use).
+  const message = useMutation({ mutationFn: (userId: string) => post<{ id: string }>('/chats/dm', { userId }), onSuccess: (c) => navigate(`/chat?c=${c.id}`), onError: errMsg })
   const set = (p: Project) => {
     qc.setQueryData(projectKeys.detail(project.id), p)
     qc.invalidateQueries({ queryKey: projectKeys.all })
@@ -97,6 +101,11 @@ export function ProjectTeam({ project }: { project: Project }) {
                 </p>
                 <p className="truncate text-xs text-dim">{[m.title, m.role].filter(Boolean).join(' · ')}</p>
               </div>
+              {can('chat.use') && m.id !== me && m.active && (
+                <Button size="sm" variant="secondary" loading={message.isPending && message.variables === m.id} onClick={() => message.mutate(m.id)} aria-label={`Message ${m.name}`}>
+                  <MessageSquare className="h-4 w-4" /> <span className="hidden sm:inline">Message</span>
+                </Button>
+              )}
               {editor && !isOwner && (
                 <Menu>
                   <MenuTrigger asChild>
@@ -150,9 +159,12 @@ export function ProjectFiles({ project }: { project: Project }) {
   }
   const remove = useMutation({ mutationFn: (id: string) => del(`/projects/${project.id}/files/${id}`), onSuccess: () => { toast.success('File removed'); refresh() }, onError: errMsg })
   const askRemove = async (f: FileRef) => (await confirm({ title: `Remove ${f.name}?`, confirm: 'Remove', danger: true })).ok && remove.mutate(f.id)
-  const images = project.files.filter((f) => f.mime.startsWith('image/'))
-  const docs = project.files.filter((f) => !f.mime.startsWith('image/'))
-  const canRemove = (f: Project['files'][number]) => project.can.edit || f.mine
+  const chat = useChatFiles(project)
+  // Files uploaded to the project and files shared in its team chat, newest first.
+  const rows = [
+    ...project.files.map((f) => ({ key: `p-${f.id}`, file: f as FileRef, by: f.by, at: f.createdAt, chat: false, removable: project.can.edit || f.mine })),
+    ...(chat.data || []).map((f) => ({ key: `c-${f.messageId}-${f.id}`, file: f as FileRef, by: f.sharedBy, at: f.sharedAt, chat: true, removable: false })),
+  ].sort((a, b) => new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime())
 
   return (
     <div>
@@ -176,45 +188,47 @@ export function ProjectFiles({ project }: { project: Project }) {
           />
         </div>
       )}
-      {!project.files.length && <Empty title="No files yet">{project.can.addFiles ? 'Add site photos and documents for the team.' : 'Files the team adds appear here.'}</Empty>}
-      {images.length > 0 && (
-        <>
-          <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">Photos · {images.length}</p>
-          <div className="mb-5 grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-6">
-            {images.map((f) => (
-              <div key={f.id} className="group relative">
-                <a href={f.url} target="_blank" rel="noreferrer" title={f.name}>
-                  <img src={f.url} alt={f.name} loading="lazy" className="aspect-square w-full rounded-xl border border-line object-cover" />
+      {chat.error && <p className="mb-3 text-xs text-bad">Files from the team chat could not be loaded.</p>}
+      {!rows.length ? (
+        chat.isLoading ? (
+          <SkeletonRows rows={3} />
+        ) : (
+          <Empty title="No files yet">{project.can.addFiles ? 'Add site photos and documents for the team. Files shared in the team chat appear here too.' : 'Files the team adds or shares in the chat appear here.'}</Empty>
+        )
+      ) : (
+        <ul className="divide-y divide-line rounded-2xl border border-line">
+          {rows.map(({ key, file: f, by, at, chat: fromChat, removable }) => (
+            <li key={key} className="flex items-center gap-3 px-3 py-2.5 text-[13px]">
+              {f.mime.startsWith('image/') ? (
+                <a href={f.url} target="_blank" rel="noreferrer" className="shrink-0" title={f.name}>
+                  <img src={f.url} alt={f.name} loading="lazy" className="h-10 w-10 rounded-lg border border-line object-cover" />
                 </a>
-                {canRemove(f) && (
-                  <button type="button" onClick={() => askRemove(f)} className="absolute right-1 top-1 grid h-7 w-7 place-items-center rounded-full bg-black/55 text-white hover:bg-bad" aria-label={`Remove ${f.name}`}>
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
+              ) : (
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-s2"><FileText className="h-5 w-5 text-faint" /></span>
+              )}
+              <div className="min-w-0 flex-1">
+                <a href={f.url} target="_blank" rel="noreferrer" className="block truncate font-bold hover:text-accent">{f.name}</a>
+                <p className="truncate text-xs text-faint">{[fmtBytes(f.size), by, at ? fmtDateTime(at) : ''].filter(Boolean).join(' · ')}</p>
               </div>
-            ))}
-          </div>
-        </>
-      )}
-      {docs.length > 0 && (
-        <>
-          <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">Documents · {docs.length}</p>
-          <ul className="divide-y divide-line rounded-2xl border border-line">
-            {docs.map((f) => (
-              <li key={f.id} className="flex items-center gap-3 px-3 py-2.5 text-[13px]">
-                <FileText className="h-5 w-5 shrink-0 text-faint" />
-                <a href={f.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-bold hover:text-accent">{f.name}</a>
-                <span className="hidden shrink-0 text-xs text-faint sm:inline">{fmtBytes(f.size)}{f.createdAt ? ` · ${fmtDate(f.createdAt)}` : ''}</span>
-                {canRemove(f) && (
-                  <Button size="icon" variant="ghost" onClick={() => askRemove(f)} aria-label={`Remove ${f.name}`}><Trash2 className="h-4 w-4" /></Button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
+              {fromChat && <Badge tone="accent" className="hidden sm:inline-flex">From chat</Badge>}
+              <a href={f.url} download={f.name} target="_blank" rel="noreferrer" className={buttonClass({ variant: 'ghost', size: 'icon' })} aria-label={`Download ${f.name}`}>
+                <Download className="h-4 w-4" />
+              </a>
+              {removable && (
+                <Button size="icon" variant="ghost" onClick={() => askRemove(f)} aria-label={`Remove ${f.name}`}><Trash2 className="h-4 w-4" /></Button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   )
+}
+
+/** Files shared in the project's team chat (for people with chat access). */
+export function useChatFiles(project: Pick<Project, 'id'>) {
+  const can = useCan()
+  return useQuery({ queryKey: projectKeys.chatFiles(project.id), queryFn: () => get<ChatFile[]>(`/projects/${project.id}/chat-files`), enabled: can('chat.use') })
 }
 
 // ---------------------------------------------------------------- Linked tickets
@@ -240,10 +254,16 @@ function LinkPicker({ label, options, onLink, busy, needsCustomer, emptyText }: 
   )
 }
 
+/** Linked tickets (same query for the Tickets tab and the History summary). */
+const useProjectServices = (project: Project, enabled = true) =>
+  useQuery({ queryKey: projectKeys.services(project.id), queryFn: () => get<{ data: Service[]; hidden: number }>(`/projects/${project.id}/services`), enabled })
+/** Project money (same query for the Money tab and the History summary). */
+const useProjectFinance = (project: Project, enabled = true) => useQuery({ queryKey: projectKeys.finance(project.id), queryFn: () => get<Finance>(`/projects/${project.id}/finance`), enabled })
+
 export function ProjectTickets({ project }: { project: Project }) {
   const qc = useQueryClient()
   const confirm = useConfirm()
-  const q = useQuery({ queryKey: projectKeys.services(project.id), queryFn: () => get<{ data: Service[]; hidden: number }>(`/projects/${project.id}/services`) })
+  const q = useProjectServices(project)
   const linkable = useLinkable(project, true)
   const refresh = () => qc.invalidateQueries({ queryKey: projectKeys.detail(project.id) })
   const link = useMutation({ mutationFn: (serviceId: string) => post(`/projects/${project.id}/services`, { serviceId }), onSuccess: () => { toast.success('Ticket linked'); refresh() }, onError: errMsg })
@@ -309,7 +329,7 @@ export function ProjectMoney({ project }: { project: Project }) {
   const qc = useQueryClient()
   const can = useCan()
   const confirm = useConfirm()
-  const q = useQuery({ queryKey: projectKeys.finance(project.id), queryFn: () => get<Finance>(`/projects/${project.id}/finance`) })
+  const q = useProjectFinance(project)
   const linkDocs = project.can.edit && can('billing.view')
   const linkable = useLinkable(project, linkDocs)
   const refresh = () => qc.invalidateQueries({ queryKey: projectKeys.detail(project.id) })
@@ -394,20 +414,112 @@ export function ProjectMoney({ project }: { project: Project }) {
 
 // ---------------------------------------------------------------- History
 
-export function ProjectHistory({ project }: { project: Project }) {
-  const q = useQuery({ queryKey: projectKeys.history(project.id), queryFn: () => get<HistoryEntry[]>(`/projects/${project.id}/history`) })
-  if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
-  if (!q.data) return <SkeletonRows rows={4} />
-  if (!q.data.length) return <Empty title="No history yet" />
+const SALES_DOCS = ['quotation', 'proforma', 'invoice']
+
+/** Linked service visits at a glance, for the History tab. */
+function ServicesSummary({ project }: { project: Project }) {
+  const q = useProjectServices(project)
+  const rows = q.data?.data || []
   return (
-    <ol className="relative space-y-4 border-l-2 border-line pl-4">
-      {q.data.map((h) => (
-        <li key={h.id} className="text-[13px]">
-          <span className={cn('absolute -left-[7px] mt-1 h-3 w-3 rounded-full border-2 border-surface', h.action === 'project.status' ? 'bg-accent' : 'bg-line')} />
-          <b>{h.summary || h.action}</b>
-          <p className="text-xs text-faint">{h.userName || 'System'} · {fmtDateTime(h.createdAt)}</p>
-        </li>
-      ))}
-    </ol>
+    <section>
+      <h4 className="mb-2 text-[13px] font-extrabold">Services & reports · {q.data ? rows.length : '…'}</h4>
+      {q.error ? (
+        <ErrorState error={q.error} onRetry={q.refetch} />
+      ) : !q.data ? (
+        <SkeletonRows rows={2} />
+      ) : !rows.length ? (
+        <p className="text-[13px] text-faint">No service tickets linked yet.</p>
+      ) : (
+        <ul className="divide-y divide-line rounded-2xl border border-line">
+          {rows.map((s) => (
+            <li key={s.id}>
+              <Link to={`/services/${s.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 hover:bg-hover">
+                <span className="w-24 shrink-0 text-xs text-dim">{fmtDate(s.createdAt)}</span>
+                <span className="min-w-0 flex-1 basis-40">
+                  <b className="block truncate text-[13.5px]">{[s.issueType, s.kind].filter(Boolean).join(' · ')}</b>
+                  <span className="block truncate text-xs text-dim">#{s.ticketNo} · {s.technicianId?.name || 'Not assigned'}</span>
+                </span>
+                <Badge color={SERVICE_COLOR[s.status]}>{s.status}</Badge>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+/** Quotations and invoices of the project at a glance, for the History tab. */
+function DocsSummary({ project }: { project: Project }) {
+  const q = useProjectFinance(project)
+  const rows = (q.data?.docs || []).filter((d) => SALES_DOCS.includes(d.type))
+  if (q.data && !q.data.docs) return null
+  return (
+    <section>
+      <h4 className="mb-2 text-[13px] font-extrabold">Quotations & invoices · {q.data ? rows.length : '…'}</h4>
+      {q.error ? (
+        <ErrorState error={q.error} onRetry={q.refetch} />
+      ) : !q.data ? (
+        <SkeletonRows rows={2} />
+      ) : !rows.length ? (
+        <p className="text-[13px] text-faint">No quotations or invoices yet.</p>
+      ) : (
+        <ul className="divide-y divide-line rounded-2xl border border-line">
+          {rows.map((d) => (
+            <li key={d.id}>
+              <Link to={`/billing/${d.id}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 hover:bg-hover">
+                <span className="w-24 shrink-0 text-xs text-dim">{fmtDate(d.date)}</span>
+                <span className="min-w-0 flex-1 basis-40">
+                  <b className="block truncate text-[13.5px]">{d.number}</b>
+                  <span className="block truncate text-xs text-dim">{DOC_LABEL[d.type as DocType] || d.type}</span>
+                </span>
+                <Badge>{d.status}</Badge>
+                <span className="w-24 text-right text-[13px] font-bold tabular-nums">{inr(d.total)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+/**
+ * History: linked services and documents (from the same data as the Tickets and Money tabs, when
+ * the viewer may see them), then the audit timeline, with a link to the printable report.
+ */
+export function ProjectHistory({ project, services, docs }: { project: Project; services: boolean; docs: boolean }) {
+  const q = useQuery({ queryKey: projectKeys.history(project.id), queryFn: () => get<HistoryEntry[]>(`/projects/${project.id}/history`) })
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="flex-1 text-[13px] text-dim">Everything done on this project, newest first.</p>
+        <Link to={`/projects/${project.id}/report`} className={buttonClass({ variant: 'secondary', size: 'sm' })}>
+          <FileBarChart className="h-4 w-4" /> Full project report
+        </Link>
+      </div>
+      {services && <ServicesSummary project={project} />}
+      {docs && <DocsSummary project={project} />}
+      <section>
+        {(services || docs) && <h4 className="mb-3 text-[13px] font-extrabold">Timeline</h4>}
+        {q.error ? (
+          <ErrorState error={q.error} onRetry={q.refetch} />
+        ) : !q.data ? (
+          <SkeletonRows rows={4} />
+        ) : !q.data.length ? (
+          <Empty title="No history yet" />
+        ) : (
+          <ol className="relative space-y-4 border-l-2 border-line pl-4">
+            {q.data.map((h) => (
+              <li key={h.id} className="text-[13px]">
+                <span className={cn('absolute -left-[7px] mt-1 h-3 w-3 rounded-full border-2 border-surface', h.action === 'project.status' ? 'bg-accent' : 'bg-line')} />
+                <b>{h.summary || h.action}</b>
+                <p className="text-xs text-faint">{h.userName || 'System'} · {fmtDateTime(h.createdAt)}</p>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+    </div>
   )
 }
