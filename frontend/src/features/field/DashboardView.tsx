@@ -40,7 +40,7 @@ export function DashboardView({ date, onDate, onOpen }: { date: string; onDate: 
             <Stat label="New customers" value={b.totals.created} color="#e07b2e" hint="added on visits" />
           </div>
 
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel
               title={`Planned visits · ${fmtYmd(b.date)}`}
               actions={

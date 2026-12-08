@@ -35,11 +35,11 @@ export default function ReportsPage() {
           <option value="week">This week</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option>
         </Select>} />
       {rep.error ? <ErrorState error={rep.error} onRetry={rep.refetch} /> : !rep.data ? <SkeletonRows rows={8} /> : (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Panel title="Employee performance" className="lg:col-span-2" actions={<Button size="sm" variant="secondary" onClick={exportPerf}><Download className="h-4 w-4" /> CSV</Button>} pad={false}>
             <div className="overflow-x-auto px-5 pb-4">
-              <table className="w-full text-[13px]">
-                <thead><tr className="text-left text-[11px] font-bold uppercase tracking-wider text-faint"><th className="py-2">Member</th><th className="py-2 text-right">New leads</th><th className="py-2 text-right">Won</th><th className="py-2 text-right">Won value</th><th className="py-2 text-right">Win %</th><th className="py-2 text-right">Jobs resolved</th><th className="py-2 text-right">Tasks done</th></tr></thead>
+              <table className="w-full min-w-[560px] text-[13px]">
+                <thead><tr className="whitespace-nowrap text-left text-[11px] font-bold uppercase tracking-wider text-faint"><th className="py-2">Member</th><th className="py-2 text-right">New leads</th><th className="py-2 text-right">Won</th><th className="py-2 text-right">Won value</th><th className="py-2 text-right">Win %</th><th className="py-2 text-right">Jobs resolved</th><th className="py-2 text-right">Tasks done</th></tr></thead>
                 <tbody>{perf.data?.map((p) => <tr key={p.id} className="border-t border-line"><td className="py-2 font-semibold">{p.name}</td><td className="py-2 text-right tabular-nums">{p.newLeads}</td><td className="py-2 text-right tabular-nums">{p.won}</td><td className="py-2 text-right tabular-nums">{inr(p.wonValue)}</td><td className="py-2 text-right tabular-nums">{p.conversion}%</td><td className="py-2 text-right tabular-nums">{p.jobsResolved}</td><td className="py-2 text-right tabular-nums">{p.tasksDone}</td></tr>)}</tbody>
               </table>
             </div>
