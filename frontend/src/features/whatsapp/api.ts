@@ -152,7 +152,7 @@ export const TPL_TONE: Record<TplStatus, 'ok' | 'warn' | 'bad' | 'neutral' | 'in
 }
 export const TPL_LABEL: Record<TplStatus, string> = {
   APPROVED: 'Approved',
-  PENDING: 'In review',
+  PENDING: 'Pending',
   IN_APPEAL: 'In appeal',
   REJECTED: 'Rejected',
   PAUSED: 'Paused',
