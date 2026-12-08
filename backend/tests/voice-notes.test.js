@@ -79,6 +79,9 @@ describe('notes editor additions', () => {
     expect(await remindNotes({ tenantId })).toBe(1);
     expect(await remindNotes({ tenantId })).toBe(0);
     expect((await bell(org)).some((x) => x.type === 'note.reminder' && x.title === 'Call the auditor')).toBe(true);
+    // An autosave that sends the same day and time does not remind again.
+    await api.patch(`${V1}/notes/${n.body.data.id}`).set(org.auth).send({ title: 'Call the auditor', body: 'GST papers', day: today, time: '00:00' });
+    expect(await remindNotes({ tenantId })).toBe(0);
     // Moving the time arms it again.
     await api.patch(`${V1}/notes/${n.body.data.id}`).set(org.auth).send({ time: '00:01' });
     expect(await remindNotes({ tenantId })).toBe(1);

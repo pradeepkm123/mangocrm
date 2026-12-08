@@ -95,8 +95,10 @@ async function update(ctx, id, data) {
     await assertTenantUser(ctx, userId, 'Person');
     moved = assertId(userId);
   }
+  // Editors send the whole note on every autosave: re-arm the reminder only when its day or time really moved.
+  const when = (('day' in rest) && rest.day !== n.day) || (('time' in rest) && (rest.time || null) !== (n.time || null));
   Object.assign(n, rest);
-  if ('day' in rest || 'time' in rest) n.remindedAt = null;
+  if (when) n.remindedAt = null;
   if (moved) n.userId = moved;
   await n.save();
   if (moved && String(moved) !== String(ctx.userId)) await tellOwner(ctx, moved, n);
