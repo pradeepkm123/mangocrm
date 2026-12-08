@@ -1,12 +1,13 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, CalendarPlus, Check, Mail, MessageCircle, Pencil, Phone, Trash2, UserCheck } from 'lucide-react'
+import { ArrowLeft, CalendarPlus, Check, Mail, MapPinned, MessageCircle, Pencil, Phone, Trash2, UserCheck } from 'lucide-react'
 import { del, get, post } from '@/lib/api'
 import { LEAD_STAGES, STAGE_COLOR, type Lead, type LeadStage } from '@/lib/types'
 import { cn, fmtDateTime, fmtYmd, inr, ago } from '@/lib/utils'
-import { useCan } from '@/store/auth'
+import { useAuth, useCan } from '@/store/auth'
+import { allowed } from '@/components/layout/nav'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Textarea, Input, Field } from '@/components/ui/form'
 import { Badge, ErrorState, KV, Panel, SkeletonRows } from '@/components/ui/misc'
@@ -15,6 +16,8 @@ import { errMsg, useOrgSettings } from '../shared'
 import { LeadForm } from './LeadForm'
 import { TaskForm } from '../tasks/TaskForm'
 import { RecordCollab } from '../projects/RecordCollab'
+
+const PlanFromLead = lazy(() => import('../field/PlanFromLead'))
 
 export default function LeadDetail() {
   const { id = '' } = useParams()
@@ -25,6 +28,9 @@ export default function LeadDetail() {
   const [edit, setEdit] = useState(false)
   const [convert, setConvert] = useState(false)
   const [todo, setTodo] = useState(false)
+  const [visit, setVisit] = useState(false)
+  // Planning a field visit uses the field plan API: field.view_team and the plan's field feature.
+  const canPlanVisit = useAuth((s) => allowed(s.profile, { perm: 'field.view_team', feature: 'field' }))
   const [note, setNote] = useState('')
   const { data: lead, isLoading, error, refetch } = useQuery({ queryKey: ['lead', id], queryFn: () => get<Lead>(`/leads/${id}`) })
   const refresh = () => {
@@ -106,6 +112,11 @@ export default function LeadDetail() {
           {can('tasks.create') && (
             <Button variant="secondary" onClick={() => setTodo(true)}>
               <CalendarPlus className="h-4 w-4" /> Follow-up
+            </Button>
+          )}
+          {canPlanVisit && (
+            <Button variant="secondary" onClick={() => setVisit(true)}>
+              <MapPinned className="h-4 w-4" /> Plan a visit
             </Button>
           )}
           {can('leads.edit') && (
@@ -210,6 +221,15 @@ export default function LeadDetail() {
       <LeadForm open={edit} onOpenChange={setEdit} lead={lead} />
       <ConvertDialog open={convert} onOpenChange={setConvert} lead={lead} onDone={refresh} />
       <TaskForm open={todo} onOpenChange={setTodo} related={{ kind: 'lead', id: lead.id, label: `lead #${lead.leadNo} ${name}` }} date={lead.followUp || undefined} />
+      {canPlanVisit && visit && (
+        <Suspense fallback={null}>
+          <PlanFromLead
+            open={visit}
+            onOpenChange={setVisit}
+            target={{ kind: 'lead', id: lead.id, label: `#${lead.leadNo} ${name}${lead.company ? ` · ${lead.company}` : ''}`, phone: lead.phone || undefined, address: lead.location || undefined }}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

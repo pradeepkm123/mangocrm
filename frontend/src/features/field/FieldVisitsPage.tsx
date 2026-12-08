@@ -9,11 +9,14 @@ import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented } from '@/components/ui/form'
 import { ErrorState, PageHeader, SkeletonRows } from '@/components/ui/misc'
 import { DayPanel } from './DayPanel'
+import { DashboardView } from './DashboardView'
 import { MonthView, PersonSelect, PlansView, ReportView, TeamView } from './views'
 import { SettingsDialog } from './dialogs'
 import type { FieldMeta } from './types'
 
-type Tab = 'day' | 'team' | 'plans' | 'month' | 'report'
+type Tab = 'dashboard' | 'day' | 'team' | 'month' | 'plans' | 'report'
+/** Tabs that look at one date; the date is kept when switching between them. */
+const DATED: Tab[] = ['dashboard', 'day', 'team']
 
 export default function FieldVisitsPage() {
   const can = useCan()
@@ -21,9 +24,8 @@ export default function FieldVisitsPage() {
   const [sp, setSp] = useSearchParams()
   const [settingsOpen, setSettingsOpen] = useState(false)
   const team = can('field.view_team')
-  const self = can('field.use')
   const meta = useQuery({ queryKey: ['field', 'meta'], queryFn: () => get<FieldMeta>('/field/meta'), staleTime: 60_000 })
-  const tab = (sp.get('tab') as Tab) || (self ? 'day' : 'team')
+  const tab = (sp.get('tab') as Tab) || 'dashboard'
   const date = sp.get('date') || ymd()
   const user = sp.get('user') || ''
   const set = (p: Record<string, string | undefined>) => {
@@ -34,35 +36,42 @@ export default function FieldVisitsPage() {
   const openPerson = (userId: string, d?: string) => set({ tab: 'day', user: userId === me ? undefined : userId, date: d && d !== ymd() ? d : undefined })
 
   const tabs = [
-    { value: 'day' as const, label: user ? 'Person' : 'My day' },
-    ...(team ? [{ value: 'team' as const, label: 'Team' }] : []),
+    { value: 'dashboard' as const, label: 'Dashboard' },
+    { value: 'day' as const, label: 'Person' },
+    ...(team ? [{ value: 'team' as const, label: 'Team today' }] : []),
+    { value: 'month' as const, label: 'Month report' },
     { value: 'plans' as const, label: 'Plans' },
-    { value: 'month' as const, label: 'Month' },
     ...(team ? [{ value: 'report' as const, label: 'Report' }] : []),
   ]
+  const subtitle =
+    tab === 'dashboard'
+      ? team ? 'Your field team at a glance — who is out, visits, kilometres, travel claims and planned visits' : 'Your field day at a glance — visits, kilometres, travel claim and planned visits'
+      : tab === 'team'
+        ? 'Your field team today — status, location, visits, kilometres and travel claim'
+        : 'Start the day, check in at every customer, and the route and kilometres are recorded'
 
   return (
     <div className="page-in">
       <PageHeader
         kicker="Field sales"
         title="Field Visits"
-        subtitle={tab === 'team' ? 'Your field team today — status, location, visits, kilometres and allowance' : 'Start the day, check in at every customer, and the route and kilometres are recorded'}
+        subtitle={subtitle}
         actions={can('field.manage') && meta.data ? <Button variant="secondary" onClick={() => setSettingsOpen(true)}><Settings2 className="h-4 w-4" /> Km &amp; rate</Button> : undefined}
       />
       <div className="scrollbar-thin -mx-1 mb-4 overflow-x-auto px-1 pb-1">
-        <Segmented value={tab} onChange={(t) => set({ tab: t, ...(t === 'day' ? {} : { date: undefined }) })} options={tabs} />
+        <Segmented value={tab} onChange={(t) => set({ tab: t, ...(DATED.includes(t) ? {} : { date: undefined }) })} options={tabs} />
       </div>
       {meta.error ? <ErrorState error={meta.error} onRetry={meta.refetch} /> : !meta.data ? <SkeletonRows /> : (
         <>
+          {tab === 'dashboard' && <DashboardView date={date} onDate={(d) => set({ date: d === ymd() ? undefined : d })} onOpen={(u) => openPerson(u, date)} />}
           {tab === 'day' && (
             <div className="space-y-4">
-              {(team || date !== ymd()) && (
-                <div className="flex flex-wrap items-end gap-3">
-                  {team && meta.data.staff.length > 0 && <PersonSelect meta={meta.data} value={user} onChange={(u) => set({ user: u || undefined })} />}
-                  <Field label="Date"><Input type="date" value={date} max={ymd()} onChange={(e) => set({ date: e.target.value && e.target.value !== ymd() ? e.target.value : undefined })} className="w-auto" /></Field>
-                  {date !== ymd() && <Button variant="ghost" size="sm" onClick={() => set({ date: undefined })}>Back to today</Button>}
-                </div>
-              )}
+              {/* Everyone can look back at an earlier day of their own; team viewers also pick the person. */}
+              <div className="flex flex-wrap items-end gap-3">
+                {team && meta.data.staff.length > 0 && <PersonSelect meta={meta.data} value={user} onChange={(u) => set({ user: u || undefined })} />}
+                <Field label="Date"><Input type="date" value={date} max={ymd()} onChange={(e) => set({ date: e.target.value && e.target.value !== ymd() ? e.target.value : undefined })} className="w-auto" /></Field>
+                {date !== ymd() && <Button variant="ghost" size="sm" onClick={() => set({ date: undefined })}>Back to today</Button>}
+              </div>
               <DayPanel meta={meta.data} userId={user || undefined} date={date} />
             </div>
           )}

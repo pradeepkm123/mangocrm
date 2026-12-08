@@ -12,11 +12,13 @@ export const start = async (req, res) => ok(res, await S.startDay(req.ctx, req.b
 export const track = async (req, res) => ok(res, await S.track(req.ctx, req.body.points));
 export const end = async (req, res) => ok(res, await S.endDay(req.ctx, req.body));
 export const manualKm = async (req, res) => ok(res, await S.setManualKm(req.ctx, req.params.id, req.body));
+export const addKm = async (req, res) => ok(res, await S.addKm(req.ctx, req.body));
 
 export const targets = async (req, res) => ok(res, await S.targets(req.ctx, query(req)));
 export const checkIn = async (req, res) => ok(res, await S.checkIn(req.ctx, req.body), undefined, 201);
 export const checkOut = async (req, res) => ok(res, await S.checkOut(req.ctx, req.params.id, req.body));
 
+export const dashboard = async (req, res) => ok(res, await S.dashboard(req.ctx, query(req)));
 export const team = async (req, res) => ok(res, await S.team(req.ctx, query(req)));
 export const month = async (req, res) => ok(res, await S.month(req.ctx, query(req)));
 export const report = async (req, res) => ok(res, await S.report(req.ctx, query(req)));

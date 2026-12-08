@@ -12,7 +12,7 @@ import { PhotoPicker } from '@/components/media'
 import { errMsg } from '../shared'
 import { LocationStatus, TargetPicker, usePosition, type Picked } from './parts'
 import { startTracking, stopTracking, flushTrack } from './tracker'
-import type { DayView, FieldMeta, FieldSettings, Plan, Visit } from './types'
+import type { DayView, FieldMeta, FieldSettings, Plan, Target, Visit } from './types'
 import { fmtMin, fmtTime } from './types'
 
 type Open = { open: boolean; onOpenChange: (o: boolean) => void }
@@ -210,8 +210,9 @@ export function EndDayDialog({ open, onOpenChange, meta, view }: Open & { meta: 
     onError: errMsg,
   })
   const needReason = !!km && reason.trim().length < 3
+  const added = view.day?.addedKm ?? 0
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="End your field day" description={`GPS distance so far: ${view.day?.trackKm ?? 0} km`}
+    <Dialog open={open} onOpenChange={onOpenChange} title="End your field day" description={`GPS distance so far: ${view.day?.trackKm ?? 0} km${added ? ` · noted by hand: ${added} km` : ''}`}
       footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={needReason} onClick={() => m.mutate()}>End day</Button></>}>
       <div className="space-y-4">
         <LocationStatus {...loc} minAccuracy={meta.settings.minAccuracyM} />
@@ -224,7 +225,7 @@ export function EndDayDialog({ open, onOpenChange, meta, view }: Open & { meta: 
             <PhotoPicker value={photo} onChange={setPhoto} purpose="field.photo" max={1} label="Meter photo" />
           </Field>
         </div>
-        <Field label="Kilometres to claim instead of GPS (optional)" hint="Only if the GPS distance is wrong, e.g. the phone lost signal.">
+        <Field label="Kilometres to claim instead of GPS (optional)" hint={`Only if the GPS distance is wrong, e.g. the phone lost signal.${added ? ' This replaces the GPS distance and the km you added.' : ''}`}>
           <Input value={km} onChange={(e) => setKm(e.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" placeholder={`GPS: ${view.day?.trackKm ?? 0}`} />
         </Field>
         {km && (
@@ -249,7 +250,7 @@ export function ManualKmDialog({ open, onOpenChange, view }: Open & { view: DayV
     onError: errMsg,
   })
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={`Kilometres for ${view.user.name}`} description={`GPS track: ${d.trackKm} km. The allowance follows the kilometres that count.`}
+    <Dialog open={open} onOpenChange={onOpenChange} title={`Kilometres for ${view.user.name}`} description={`GPS track: ${d.trackKm} km${d.addedKm ? ` · added by hand during the day: ${d.addedKm} km` : ''}. The travel claim follows the kilometres that count.`}
       footer={<>{d.manualKm != null && <Button variant="ghost" onClick={() => m.mutate(true)}>Use GPS km</Button>}<Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!km || reason.trim().length < 3} onClick={() => m.mutate(false)}>Save</Button></>}>
       <div className="space-y-4">
         <Field label="Kilometres"><Input value={km} onChange={(e) => setKm(e.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" /></Field>
@@ -259,23 +260,53 @@ export function ManualKmDialog({ open, onOpenChange, view }: Open & { view: DayV
   )
 }
 
+/** Kilometres noted by hand while the day is running (e.g. the phone lost GPS); they add to the GPS distance. */
+export function AddKmDialog({ open, onOpenChange, view }: Open & { view: DayView }) {
+  const d = view.day!
+  const [km, setKm] = useState('')
+  const [note, setNote] = useState('')
+  const refresh = useRefresh()
+  useEffect(() => { if (open) { setKm(''); setNote('') } }, [open])
+  const n = Number(km)
+  const bad = !!km && !(n >= 0.1 && n <= 1000)
+  const m = useMutation({
+    mutationFn: () => post<DayView>('/field/day/km', { km: n, note: note.trim() || undefined }),
+    onSuccess: (v) => { toast.success(`Added ${n} km · ${v.day?.km ?? 0} km counted today`); refresh(); onOpenChange(false) },
+    onError: errMsg,
+  })
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange} title="Add km" description={`GPS so far: ${d.trackKm} km${d.addedKm ? ` · noted by hand: ${d.addedKm} km` : ''}. Added km count on top of the GPS distance.`}
+      footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!km || bad} onClick={() => m.mutate()}>Add km</Button></>}>
+      <div className="space-y-4">
+        <Field label="Kilometres" hint="From the bike or car meter, e.g. for a stretch when the phone lost GPS." error={bad ? 'Enter between 0.1 and 1000 km' : undefined}>
+          <Input value={km} onChange={(e) => setKm(e.target.value.replace(/[^\d.]/g, ''))} inputMode="decimal" autoFocus />
+        </Field>
+        <Field label="Note (optional)" hint="Shown with the day's kilometres.">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder="e.g. GPS off from Guindy to Velachery" />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
 export function SettingsDialog({ open, onOpenChange, settings }: Open & { settings: FieldSettings }) {
-  const [f, setF] = useState({ rate: '', acc: '', speed: '', interval: '', photo: false })
+  const [f, setF] = useState({ rate: '', petrol: '', acc: '', speed: '', interval: '', photo: false })
   const refresh = useRefresh()
   useEffect(() => {
-    if (open) setF({ rate: String(settings.ratePerKm / 100), acc: String(settings.minAccuracyM), speed: String(settings.maxSpeedKmh), interval: String(settings.trackingIntervalSec), photo: settings.requireCheckinPhoto })
+    if (open) setF({ rate: String(settings.ratePerKm / 100), petrol: String((settings.petrolPerKm || 0) / 100), acc: String(settings.minAccuracyM), speed: String(settings.maxSpeedKmh), interval: String(settings.trackingIntervalSec), photo: settings.requireCheckinPhoto })
   }, [open, settings])
   const m = useMutation({
-    mutationFn: () => put('/field/settings', { ratePerKm: Number(f.rate || 0), minAccuracyM: Number(f.acc), maxSpeedKmh: Number(f.speed), trackingIntervalSec: Number(f.interval), requireCheckinPhoto: f.photo }),
+    mutationFn: () => put('/field/settings', { ratePerKm: Number(f.rate || 0), petrolPerKm: Number(f.petrol || 0), minAccuracyM: Number(f.acc), maxSpeedKmh: Number(f.speed), trackingIntervalSec: Number(f.interval), requireCheckinPhoto: f.photo }),
     onSuccess: () => { toast.success('Field visit settings saved'); refresh(); onOpenChange(false) },
     onError: errMsg,
   })
   const num = (v: string) => v.replace(/[^\d.]/g, '')
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Field visit settings" description="Travel allowance and GPS rules for everyone."
+    <Dialog open={open} onOpenChange={onOpenChange} title="Field visit settings" description="Travel allowance, petrol and GPS rules for everyone."
       footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} onClick={() => m.mutate()}>Save</Button></>}>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Travel allowance per km (₹)" hint="Allowance = km × this rate. Ended days keep the rate they ended with."><Input value={f.rate} onChange={(e) => setF({ ...f, rate: num(e.target.value) })} inputMode="decimal" /></Field>
+        <Field label="Petrol per km (₹)" hint="Added to the travel claim: km × this amount. 0 = off."><Input value={f.petrol} onChange={(e) => setF({ ...f, petrol: num(e.target.value) })} inputMode="decimal" /></Field>
         <Field label="Worst GPS accuracy accepted (m)" hint="Fixes less accurate than this are left out of the route (10–5000)."><Input value={f.acc} onChange={(e) => setF({ ...f, acc: num(e.target.value) })} inputMode="numeric" /></Field>
         <Field label="Highest believable speed (km/h)" hint="A jump faster than this is treated as a GPS glitch (20–400)."><Input value={f.speed} onChange={(e) => setF({ ...f, speed: num(e.target.value) })} inputMode="numeric" /></Field>
         <Field label="Send route every (seconds)" hint="How often phones upload their route (15–900)."><Input value={f.interval} onChange={(e) => setF({ ...f, interval: num(e.target.value) })} inputMode="numeric" /></Field>
@@ -285,7 +316,8 @@ export function SettingsDialog({ open, onOpenChange, settings }: Open & { settin
   )
 }
 
-export function PlanDialog({ open, onOpenChange, meta, defaultUser }: Open & { meta: FieldMeta; defaultUser?: string }) {
+/** Plan a visit for a field person. With `target` the customer / lead is fixed (e.g. planned from the lead page). */
+export function PlanDialog({ open, onOpenChange, meta, defaultUser, target }: Open & { meta: FieldMeta; defaultUser?: string; target?: Target }) {
   const [userId, setUserId] = useState('')
   const [date, setDate] = useState(ymd())
   const [picked, setPicked] = useState<Picked>(null)
@@ -293,16 +325,16 @@ export function PlanDialog({ open, onOpenChange, meta, defaultUser }: Open & { m
   const refresh = useRefresh()
   useEffect(() => { if (open) { setUserId(defaultUser || ''); setDate(ymd()); setPicked(null); setNote('') } }, [open, defaultUser])
   const m = useMutation({
-    mutationFn: () => post<Plan>('/field/plans', { userId, date, note: note.trim() || undefined, target: picked?.mode === 'existing' ? { kind: picked.target.kind, id: picked.target.id } : undefined }),
+    mutationFn: () => post<Plan>('/field/plans', { userId, date, note: note.trim() || undefined, target: target ? { kind: target.kind, id: target.id } : picked?.mode === 'existing' ? { kind: picked.target.kind, id: picked.target.id } : undefined }),
     onSuccess: (p) => { toast.success(`Visit planned for ${p.user.name ?? 'them'} — they have been notified`); refresh(); onOpenChange(false) },
     onError: errMsg,
   })
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="Plan a visit" description="The person sees it in their day and checks in from it."
-      footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!userId || picked?.mode !== 'existing'} onClick={() => m.mutate()}>Plan visit</Button></>}>
+      footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!userId || (!target && picked?.mode !== 'existing')} onClick={() => m.mutate()}>Plan visit</Button></>}>
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Field person">
+          <Field label="Field person" hint={meta.staff.length ? undefined : 'Nobody in your team uses field visits yet.'}>
             <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
               <option value="">Choose…</option>
               {meta.staff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.title ? ` · ${s.title}` : ''}</option>)}
@@ -310,7 +342,14 @@ export function PlanDialog({ open, onOpenChange, meta, defaultUser }: Open & { m
           </Field>
           <Field label="Date"><Input type="date" value={date} min={ymd()} onChange={(e) => setDate(e.target.value)} /></Field>
         </div>
-        <Field label="Customer or lead"><TargetPicker value={picked} onChange={setPicked} /></Field>
+        {target ? (
+          <div className="rounded-xl border border-line bg-s2 px-3 py-2">
+            <b className="block text-[13.5px]">{target.kind === 'lead' ? 'Lead' : 'Customer'} · {target.label}</b>
+            <span className="block text-xs text-dim">{[target.phone, target.address].filter(Boolean).join(' · ') || 'No phone or address on record'}</span>
+          </div>
+        ) : (
+          <Field label="Customer or lead"><TargetPicker value={picked} onChange={setPicked} /></Field>
+        )}
         <Field label="Note for the visit (optional)"><Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="e.g. Collect the signed quotation" /></Field>
       </div>
     </Dialog>

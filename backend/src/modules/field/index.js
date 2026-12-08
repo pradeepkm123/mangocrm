@@ -14,9 +14,10 @@ const anyOf = (...perms) => {
 };
 
 /**
- * Field visits: a person's field day (start, live GPS track, check-ins at customers / leads,
- * check-outs with outcomes, end), distance and travel allowance, manager visit plans, a scope-aware
- * team view and reports. Plan feature `field`.
+ * Field visits: a person's field day (start, live GPS track, km noted by hand, check-ins at
+ * customers / leads, check-outs with outcomes, end), distance and travel claim (allowance + petrol),
+ * manager visit plans (also from a lead), a dashboard, a scope-aware team view and reports.
+ * Plan feature `field`.
  */
 export default {
   key: 'field',
@@ -36,11 +37,13 @@ export default {
     r.post('/field/day/end', USE, validate({ body: V.end }), C.end);
     r.post('/field/track', USE, validate({ body: V.track }), C.track);
     r.post('/field/days/:id/manual-km', USE, validate({ body: V.manualKm }), C.manualKm);
+    r.post('/field/day/km', USE, validate({ body: V.addKm }), C.addKm);
 
     r.get('/field/targets', USE, validate({ query: V.q.targets }), C.targets);
     r.post('/field/visits', USE, validate({ body: V.checkIn }), C.checkIn);
     r.post('/field/visits/:id/checkout', USE, validate({ body: V.checkOut }), C.checkOut);
 
+    r.get('/field/dashboard', SEE, validate({ query: V.q.dashboard }), C.dashboard);
     r.get('/field/month', SEE, validate({ query: V.q.month }), C.month);
     r.get('/field/team', TEAM, validate({ query: V.q.team }), C.team);
     r.get('/field/report', TEAM, validate({ query: V.q.report }), C.report);
