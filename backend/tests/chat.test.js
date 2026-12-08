@@ -248,3 +248,97 @@ describe('record discussion threads', () => {
     expect((await api.post('/api/v1/chats/record').set(tech2.auth).send({ kind: 'service', id: svc.id })).status).toBe(404);
   });
 });
+
+describe('record chats follow assignments', () => {
+  const messagesOf = async (auth, chatId) => (await api.get(`/api/v1/chats/${chatId}/messages`).set(auth)).body.data;
+
+  it('creates the lead chat when someone is assigned, lists it before any message, and adds people on reassignment', async () => {
+    const org = await newOrg('ChatAutoLead');
+    const s1 = await addMember(org, 'sales_executive');
+    const s2 = await addMember(org, 'sales_executive');
+    const lead = (await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Kavya', lastName: 'Iyer', phone: '9876500011', assigneeId: s1.id })).body.data;
+
+    // No one has written yet, but the assignee already has the thread, with no preview message.
+    const row = (await chats(s1.auth)).data.find((c) => c.ref?.id === lead.id);
+    expect(row).toMatchObject({ kind: 'record', name: expect.stringMatching(/Lead #\d+ · Kavya Iyer/), lastMessage: null, unread: 0 });
+    const detail = (await api.get(`/api/v1/chats/${row.id}`).set(s1.auth)).body.data;
+    expect(detail.members.map((m) => m.id).sort()).toEqual([org.user.id, s1.id].sort());
+    expect(await messagesOf(s1.auth, row.id)).toHaveLength(0);
+    // Opening the discussion from the lead page returns the same thread.
+    expect((await api.post('/api/v1/chats/record').set(s1.auth).send({ kind: 'lead', id: lead.id })).body.data.id).toBe(row.id);
+
+    // Reassigning adds the new person with a system message; the old assignee loses the lead and the thread.
+    expect((await api.patch(`/api/v1/leads/${lead.id}`).set(org.auth).send({ assigneeId: s2.id })).status).toBe(200);
+    const forS2 = (await chats(s2.auth)).data.find((c) => c.id === row.id);
+    expect(forS2.lastMessage).toMatchObject({ kind: 'system', text: `${org.user.name} added sales_executive ${s2.email.match(/^sales_executive(\d+)/)[1]}` });
+    expect((await messagesOf(s2.auth, row.id)).map((m) => [m.kind, m.text])).toEqual([['system', forS2.lastMessage.text]]);
+    expect((await chats(s1.auth)).data.find((c) => c.id === row.id)).toBeUndefined();
+    // System messages do not count as unread.
+    expect(forS2.unread).toBe(0);
+
+    // A lead that only one person works on gets no thread until someone else is involved.
+    const own = (await api.post('/api/v1/leads').set(s1.auth).send({ firstName: 'Solo', phone: '9876500012' })).body.data;
+    expect((await chats(s1.auth)).data.find((c) => c.ref?.id === own.id)).toBeUndefined();
+  });
+
+  it('creates the ticket chat when a technician is assigned', async () => {
+    const org = await newOrg('ChatAutoSvc');
+    const tech = await addMember(org, 'technician');
+    const svc = (await api.post('/api/v1/services').set(org.auth).send({ customer: { name: 'Lakshmi Stores', phone: '9876500013' }, issueType: 'CCTV not recording' })).body.data;
+    expect((await chats(org.auth)).data.find((c) => c.ref?.id === svc.id)).toBeUndefined();
+    expect((await api.post(`/api/v1/services/${svc.id}/assign`).set(org.auth).send({ technicianId: tech.id })).status).toBe(200);
+    const row = (await chats(tech.auth)).data.find((c) => c.ref?.id === svc.id);
+    expect(row).toMatchObject({ kind: 'record', name: expect.stringMatching(/Ticket #\d+ · Lakshmi Stores/) });
+    expect(row.lastMessage).toMatchObject({ kind: 'system', text: expect.stringContaining(`${org.user.name} added technician`) });
+    const members = (await api.get(`/api/v1/chats/${row.id}`).set(tech.auth)).body.data.members.map((m) => m.id);
+    expect(members.sort()).toEqual([org.user.id, tech.id].sort());
+  });
+});
+
+describe('mentions, roles and voice duration', () => {
+  it('stores @mentions of members and notifies each of them, in groups and record chats', async () => {
+    const org = await newOrg('ChatMention');
+    const a = await addMember(org, 'sales_executive');
+    const b = await addMember(org, 'technician');
+    const outsider = await addMember(org, 'staff');
+    const g = (await api.post('/api/v1/chats').set(org.auth).send({ name: 'Ops', memberIds: [a.id, b.id] })).body.data;
+    const m = await send(org.auth, g.id, { text: 'Please check this @sales', mentions: [a.id, outsider.id, org.user.id] });
+    expect(m.status).toBe(201);
+    // Only members other than the sender can be tagged.
+    expect(m.body.data.mentions).toEqual([{ id: a.id, name: expect.stringMatching(/^sales_executive/) }]);
+    // The sender's role is shown with their name.
+    expect(m.body.data.userRole).toBe('Tenant Admin');
+    const tagged = await notificationsOf(a, 'chat.mention');
+    expect(tagged).toHaveLength(1);
+    expect(tagged[0]).toMatchObject({ title: `${org.user.name} mentioned you in Ops`, link: `/chat?c=${g.id}` });
+    expect(await notificationsOf(b, 'chat.mention')).toHaveLength(0);
+    expect(await notificationsOf(outsider, 'chat.mention')).toHaveLength(0);
+    expect((await api.get(`/api/v1/chats/${g.id}/messages`).set(b.auth)).body.data[1].mentions.map((x) => x.id)).toEqual([a.id]);
+
+    // Record chats too: the lead's assignee is tagged in the lead discussion.
+    const lead = (await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Mention', phone: '9876500014', assigneeId: a.id })).body.data;
+    const thread = (await api.post('/api/v1/chats/record').set(org.auth).send({ kind: 'lead', id: lead.id })).body.data;
+    await send(org.auth, thread.id, { text: '@sales call them today', mentions: [a.id] });
+    const again = await notificationsOf(a, 'chat.mention');
+    expect(again).toHaveLength(2);
+    expect(again[0]).toMatchObject({ title: expect.stringContaining(`in ${thread.name}`), link: `/chat?c=${thread.id}` });
+  });
+
+  it('keeps the duration of voice messages for previews', async () => {
+    const org = await newOrg('ChatVoice');
+    const tech = await addMember(org, 'technician');
+    const chatId = (await api.post('/api/v1/chats/dm').set(org.auth).send({ userId: tech.id })).body.data.id;
+    const voice = (await upload(org.auth, 'chat.media', { name: 'voice.webm', type: 'audio/webm', body: Buffer.from('fake-opus-audio') })).body.data;
+    const m = await send(org.auth, chatId, { fileIds: [voice.id], duration: 14.4 });
+    expect(m.body.data).toMatchObject({ kind: 'voice', duration: 14 });
+    expect((await chats(tech.auth)).data.find((c) => c.id === chatId).lastMessage.text).toBe('🎤 Voice message (0:14)');
+    // Replies quote the voice message with its length too.
+    const r = await send(tech.auth, chatId, { text: 'Got it', replyTo: m.body.data.id });
+    expect(r.body.data.replyTo.text).toBe('🎤 Voice message (0:14)');
+    // A duration on anything that is not a voice message is ignored.
+    const t = await send(org.auth, chatId, { text: 'hello', duration: 30 });
+    expect(t.body.data.duration).toBeNull();
+    expect((await send(org.auth, chatId, { fileIds: [voice.id], duration: 99999 })).status).toBe(422);
+  });
+});
+

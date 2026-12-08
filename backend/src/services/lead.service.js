@@ -9,6 +9,7 @@ import { audit, diff } from './audit.service.js';
 import { notify } from './notification.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
+import { recordPeopleChanged } from '../modules/chat/service.js';
 
 const SCOPE = ['assigneeId', 'ownerId'];
 const POP = [{ path: 'assigneeId', select: 'name' }];
@@ -110,6 +111,7 @@ export async function create(ctx, input, { skipDuplicateCheck = false } = {}) {
   if (String(lead.assigneeId) !== String(ctx.userId)) {
     await notify(ctx.tenantId, lead.assigneeId, { type: 'lead.assigned', title: 'New lead assigned to you', body: `#${leadNo} ${leadName(lead)}`, link: `/leads/${lead._id}` });
   }
+  await recordPeopleChanged(ctx, 'lead', lead, { created: true });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'lead' });
   emitEvent('lead.created', ctx, { leadId: String(lead._id) });
   return lead;
@@ -135,6 +137,7 @@ export async function update(ctx, id, data) {
   if (changes?.assigneeId && lead.assigneeId && String(lead.assigneeId) !== String(ctx.userId)) {
     await notify(ctx.tenantId, lead.assigneeId, { type: 'lead.assigned', title: 'Lead assigned to you', body: `#${lead.leadNo} ${leadName(lead)}`, link: `/leads/${lead._id}` });
   }
+  if (changes?.assigneeId) await recordPeopleChanged(ctx, 'lead', lead);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'lead' });
   emitEvent('lead.updated', ctx, { leadId: String(lead._id), changes });
   return get(ctx, id);
@@ -181,6 +184,7 @@ export async function bulk(ctx, { ids, action, assigneeId, stage }) {
     if (!u) throw ApiError.badRequest('Choose a person to assign to');
     n = (await Lead.updateMany(filter, { $set: { assigneeId: u._id } })).modifiedCount;
     await notify(ctx.tenantId, u._id, { type: 'lead.assigned', title: `${n} lead(s) assigned to you`, link: '/leads' });
+    for (const l of await Lead.find({ tenantId: ctx.tenantId, _id: filter._id, assigneeId: u._id })) await recordPeopleChanged(ctx, 'lead', l);
   } else if (action === 'stage') {
     if (!stage) throw ApiError.badRequest('Choose a stage');
     if (stage === 'Closed Lost') throw ApiError.badRequest('Mark leads as lost one at a time, with a reason');

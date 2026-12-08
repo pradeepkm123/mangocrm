@@ -21,6 +21,8 @@ const projectSchema = new Schema({
   status: { type: String, enum: PROJECT_STATUSES, default: 'Planning' },
   customerId: { type: ObjectId, ref: 'Customer', default: null },
   leadId: { type: ObjectId, ref: 'Lead', default: null },
+  // The service ticket the project was made from (also in serviceIds), for "· #ticket" on cards.
+  fromServiceId: { type: ObjectId, ref: 'Service', default: null },
   contact: {
     name: { type: String, trim: true, maxlength: 140 },
     phone: { type: String, trim: true, maxlength: 20 },

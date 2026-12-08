@@ -266,4 +266,53 @@ describe('projects', () => {
       PLANS.starter.modules = before;
     }
   });
+
+  it('announces in the project chat where the project came from and who joined', async () => {
+    const org = await newOrg('ProjChatNotes');
+    const sales = await addMember(org, 'sales_executive');
+    const tech = await addMember(org, 'technician');
+    const lead = (await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Arun', company: 'Arun Textiles', phone: '9876566666', source: 'Website', assigneeId: sales.id })).body.data;
+    const fromLead = (await api.post(`${P()}/for/lead/${lead.id}`).set(org.auth).send({})).body.data.project;
+    const p = (await api.get(P(fromLead.id)).set(org.auth)).body.data;
+    // Lead source and who started the project, for the overview.
+    expect(p).toMatchObject({ lead: { id: lead.id, source: 'Website' }, createdBy: { id: org.user.id }, fromTicket: null });
+    const thread = (await api.post('/api/v1/chats/record').set(sales.auth).send({ kind: 'project', id: p.id })).body.data;
+    const msgs = async () => (await api.get(`/api/v1/chats/${thread.id}/messages`).set(sales.auth)).body.data.filter((m) => m.kind === 'system').map((m) => m.text);
+    expect(await msgs()).toEqual([`${org.user.name} made this project from lead #${lead.leadNo}`]);
+    await api.post(`${P(p.id)}/members`).set(org.auth).send({ add: [tech.id] });
+    expect((await msgs()).at(-1)).toMatch(new RegExp(`^${org.user.name} added technician \\d+$`));
+
+    // From a service ticket: the card shows the ticket number and the chat says where it came from.
+    const svc = (await api.post('/api/v1/services').set(org.auth).send({ customer: { name: 'Bharath Hospital', phone: '9876577777' }, issueType: 'Installation', technicianId: tech.id })).body.data;
+    const fromSvc = (await api.post(`${P()}/for/service/${svc.id}`).set(org.auth).send({})).body.data.project;
+    const card = (await api.get(P()).set(org.auth)).body.data.find((x) => x.id === fromSvc.id);
+    expect(card).toMatchObject({ fromTicket: { id: svc.id, ticketNo: svc.ticketNo }, contact: { phone: '9876577777' } });
+    const svcThread = (await api.post('/api/v1/chats/record').set(tech.auth).send({ kind: 'project', id: fromSvc.id })).body.data;
+    const svcMsgs = (await api.get(`/api/v1/chats/${svcThread.id}/messages`).set(tech.auth)).body.data;
+    expect(svcMsgs.map((m) => m.text)).toContain(`${org.user.name} made this project from service ticket #${svc.ticketNo}`);
+  });
+
+  it('lists the files shared in the project chat for the Files tab', async () => {
+    const org = await newOrg('ProjChatFiles');
+    const tech = await addMember(org, 'technician');
+    const outsider = await addMember(org, 'technician');
+    const p = (await createProject(org.auth, { memberIds: [tech.id] })).body.data;
+    expect((await api.get(`${P(p.id)}/chat-files`).set(org.auth)).body.data).toEqual([]);
+    const thread = (await api.post('/api/v1/chats/record').set(tech.auth).send({ kind: 'project', id: p.id })).body.data;
+    const photo = (await api.post('/api/v1/files').set(tech.auth).field('purpose', 'chat.media').attach('file', PNG, { filename: 'wiring.png', contentType: 'image/png' })).body.data;
+    await api.post(`/api/v1/chats/${thread.id}/messages`).set(tech.auth).send({ text: 'Wiring done', fileIds: [photo.id] });
+    // A file uploaded straight to the project records who added it.
+    const doc = (await api.post('/api/v1/files').set(org.auth).field('purpose', 'project.file').attach('file', PNG, { filename: 'plan.png', contentType: 'image/png' })).body.data;
+    await api.post(`${P(p.id)}/files`).set(org.auth).send({ fileIds: [doc.id] });
+    expect((await api.get(P(p.id)).set(tech.auth)).body.data.files).toEqual([expect.objectContaining({ id: doc.id, by: org.user.name, mine: false })]);
+
+    const shared = await api.get(`${P(p.id)}/chat-files`).set(org.auth);
+    expect(shared.status).toBe(200);
+    expect(shared.body.data).toEqual([expect.objectContaining({ id: photo.id, name: 'wiring.png', size: PNG.length, sharedBy: expect.stringMatching(/^technician/), sharedAt: expect.any(String), url: expect.any(String) })]);
+    // Reading the list does not make the reader a chat participant.
+    const members = (await api.get(`/api/v1/chats/${thread.id}`).set(tech.auth)).body.data.members.map((m) => m.id);
+    expect(members.sort()).toEqual([org.user.id, tech.id].sort());
+    // Not on the team: no access.
+    expect((await api.get(`${P(p.id)}/chat-files`).set(outsider.auth)).status).toBe(404);
+  });
 });

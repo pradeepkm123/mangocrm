@@ -7,7 +7,7 @@ import { audit, diff } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
-import { syncRecordChat } from '../chat/service.js';
+import { syncRecordChat, recordPeopleChanged, recordFiles } from '../chat/service.js';
 import { Project, ProjectTask, PROJECT_SCOPE, OPEN_PROJECT_STATUSES } from './model.js';
 
 export const FILE_PURPOSE = 'project.file';
@@ -66,6 +66,7 @@ function card(p, counts) {
     team: (p.members || []).filter((m) => m?._id).map((m) => ({ id: sid(m._id), name: m.name })),
     tasks: counts.get(sid(p._id)) || NO_TASKS,
     fromLead: !!p.leadId,
+    fromTicket: p.fromServiceId?._id ? { id: sid(p.fromServiceId._id), ticketNo: p.fromServiceId.ticketNo } : null,
     updatedAt: p.updatedAt,
     createdAt: p.createdAt,
   };
@@ -93,7 +94,7 @@ export async function list(ctx, q = {}) {
   const paging = parsePaging(q, { defaultLimit: 24, maxLimit: 100 });
   const [rows, total] = await Promise.all([
     Project.find(f).sort({ updatedAt: -1 }).skip(paging.skip).limit(paging.limit)
-      .populate([{ path: 'customerId', select: 'name company' }, { path: 'ownerId', select: 'name' }, { path: 'members', select: 'name' }]),
+      .populate([{ path: 'customerId', select: 'name company' }, { path: 'ownerId', select: 'name' }, { path: 'members', select: 'name' }, { path: 'fromServiceId', select: 'ticketNo' }]),
     Project.countDocuments(f),
   ]);
   const counts = await taskCounts(ctx, rows.map((r) => r._id));
@@ -112,15 +113,15 @@ export async function stats(ctx) {
 
 export async function get(ctx, id) {
   const p = await load(ctx, id);
-  await p.populate([{ path: 'customerId', select: 'name company phone email address' }, { path: 'ownerId', select: 'name' }, { path: 'createdBy', select: 'name' }]);
+  await p.populate([{ path: 'customerId', select: 'name company phone email address' }, { path: 'ownerId', select: 'name' }, { path: 'createdBy', select: 'name' }, { path: 'fromServiceId', select: 'ticketNo' }]);
   const [members, files, owners, counts, lead] = await Promise.all([
     User.find({ tenantId: ctx.tenantId, _id: { $in: p.members } }).sort({ name: 1 }).select('name title roleId status').populate({ path: 'roleId', select: 'name' }),
     loadFiles(ctx, p.fileIds),
-    FileObject.find({ tenantId: ctx.tenantId, _id: { $in: p.fileIds } }).select('ownerId'),
+    FileObject.find({ tenantId: ctx.tenantId, _id: { $in: p.fileIds } }).select('ownerId').populate({ path: 'ownerId', select: 'name' }),
     taskCounts(ctx, [p._id]),
-    p.leadId && can(ctx, 'leads.view') ? Lead.findOne({ tenantId: ctx.tenantId, _id: p.leadId, ...scopeFilter(ctx, LEAD_SCOPE) }).select('leadNo title firstName lastName stage') : null,
+    p.leadId && can(ctx, 'leads.view') ? Lead.findOne({ tenantId: ctx.tenantId, _id: p.leadId, ...scopeFilter(ctx, LEAD_SCOPE) }).select('leadNo title firstName lastName stage source') : null,
   ]);
-  const uploader = new Map(owners.map((f) => [sid(f._id), sid(f.ownerId)]));
+  const uploader = new Map(owners.map((f) => [sid(f._id), { id: sid(f.ownerId), name: f.ownerId?.name || '' }]));
   const member = isMember(p, ctx.userId);
   const c = p.customerId;
   return {
@@ -139,9 +140,10 @@ export async function get(ctx, id) {
     owner: p.ownerId?._id ? { id: sid(p.ownerId._id), name: p.ownerId.name } : null,
     createdBy: p.createdBy?._id ? { id: sid(p.createdBy._id), name: p.createdBy.name } : null,
     fromLead: !!p.leadId,
-    lead: lead ? { id: sid(lead._id), leadNo: lead.leadNo, name: leadName(lead), stage: lead.stage } : null,
+    fromTicket: p.fromServiceId?._id ? { id: sid(p.fromServiceId._id), ticketNo: p.fromServiceId.ticketNo } : null,
+    lead: lead ? { id: sid(lead._id), leadNo: lead.leadNo, name: leadName(lead), stage: lead.stage, source: lead.source || '' } : null,
     members: members.map((u) => ({ id: sid(u._id), name: u.name, title: u.title || '', role: u.roleId?.name || '', active: u.status === 'active' })),
-    files: files.map((f) => ({ ...f, mine: uploader.get(f.id) === sid(ctx.userId) })),
+    files: files.map((f) => ({ ...f, mine: uploader.get(f.id)?.id === sid(ctx.userId), by: uploader.get(f.id)?.name || '' })),
     tasks: counts.get(sid(p._id)) || NO_TASKS,
     linked: { services: p.serviceIds.length, docs: p.docIds.length },
     can: { edit: can(ctx, 'projects.edit'), delete: can(ctx, 'projects.delete'), member, addFiles: can(ctx, 'projects.edit') || member },
@@ -160,9 +162,10 @@ function cleanContact(contact = {}) {
 
 /**
  * Create a project. `autoMembers` (e.g. the lead's salesperson) join only when their role can open
- * projects; explicit `memberIds` must all be able to.
+ * projects; explicit `memberIds` must all be able to. `chatNote` is posted in the project's team
+ * chat (e.g. "<X> made this project from lead #12").
  */
-export async function create(ctx, input, { extra = {}, autoMembers = [] } = {}) {
+export async function create(ctx, input, { extra = {}, autoMembers = [], chatNote } = {}) {
   const { memberIds = [], contact, ...rest } = input;
   const data = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, blank(v)]));
   if (data.customerId) await assertTenantRef(Customer, ctx, data.customerId, 'Customer');
@@ -181,6 +184,7 @@ export async function create(ctx, input, { extra = {}, autoMembers = [] } = {}) 
   for (const m of members) {
     if (sid(m) !== sid(ctx.userId)) await notify(ctx.tenantId, m, { type: 'project.member', title: 'You were added to a project', body: `#${projectNo} ${p.name}`, link: `/projects/${p._id}` });
   }
+  await recordPeopleChanged(ctx, 'project', p, { created: true, note: chatNote });
   changed(ctx);
   return p;
 }
@@ -190,9 +194,11 @@ export async function update(ctx, id, input) {
   const before = p.toObject();
   const { contact, ...rest } = input;
   if (rest.customerId) await assertTenantRef(Customer, ctx, rest.customerId, 'Customer');
+  let newOwner = false;
   if (rest.ownerId && sid(rest.ownerId) !== sid(p.ownerId)) {
     const [owner] = await teamUsers(ctx, [rest.ownerId]);
     if (!isMember(p, owner._id)) p.members.push(owner._id);
+    newOwner = true;
   }
   for (const [k, v] of Object.entries(rest)) {
     if (k === 'ownerId' && !v) continue; // a project always has a manager
@@ -211,6 +217,7 @@ export async function update(ctx, id, input) {
       summary: statusOnly ? `Status: ${changes.status.from} → ${changes.status.to}` : `Updated ${[...Object.keys(changes || {}), ...(contactChanged ? ['contact'] : [])].join(', ')}`,
     });
   }
+  if (newOwner) await recordPeopleChanged(ctx, 'project', p);
   if (changes?.status?.to === 'Completed') {
     for (const m of p.members) if (sid(m) !== sid(ctx.userId)) await notify(ctx.tenantId, m, { type: 'project.completed', title: 'Project completed', body: `#${p.projectNo} ${p.name}`, link: `/projects/${p._id}` });
   }
@@ -257,7 +264,7 @@ export async function createFromRecord(ctx, kind, id, overrides = {}) {
   const existing = await forRecord(ctx, kind, id);
   if (existing.project) return { project: existing.project, existed: true };
   if (existing.hidden) throw ApiError.conflict(`A project already exists for this ${kind === 'lead' ? 'lead' : 'ticket'}. Ask its project manager to add you to the team.`);
-  let input, extra, autoMembers;
+  let input, extra, autoMembers, chatNote;
   if (kind === 'lead') {
     const base = rec.company || leadName(rec);
     input = {
@@ -270,6 +277,7 @@ export async function createFromRecord(ctx, kind, id, overrides = {}) {
     };
     extra = { leadId: rec._id };
     autoMembers = [rec.assigneeId];
+    chatNote = `${ctx.userName} made this project from lead #${rec.leadNo}`;
   } else {
     const c = await Customer.findOne({ tenantId: ctx.tenantId, _id: rec.customerId });
     input = {
@@ -279,10 +287,11 @@ export async function createFromRecord(ctx, kind, id, overrides = {}) {
       siteAddress: rec.address || c?.address,
       scopeNotes: rec.description,
     };
-    extra = { serviceIds: [rec._id] };
+    extra = { serviceIds: [rec._id], fromServiceId: rec._id };
     autoMembers = [rec.technicianId, rec.helperId];
+    chatNote = `${ctx.userName} made this project from ${rec.kind === 'Job' ? 'job' : 'service ticket'} #${rec.ticketNo}`;
   }
-  const p = await create(ctx, { ...input, ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined)) }, { extra, autoMembers });
+  const p = await create(ctx, { ...input, ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined)) }, { extra, autoMembers, chatNote });
   return { project: brief(p), existed: false };
 }
 
@@ -314,7 +323,8 @@ export async function setMembers(ctx, id, { add = [], remove = [] }) {
   for (const u of added) {
     if (sid(u._id) !== sid(ctx.userId)) await notify(ctx.tenantId, u._id, { type: 'project.member', title: 'You were added to a project', body: `#${p.projectNo} ${p.name}`, link: `/projects/${p._id}` });
   }
-  await syncRecordChat(ctx, { kind: 'project', id: p._id }, { add: added.map((u) => u._id), remove: removeIds });
+  if (added.length) await recordPeopleChanged(ctx, 'project', p);
+  if (removeIds.length) await syncRecordChat(ctx, { kind: 'project', id: p._id }, { remove: removeIds });
   changed(ctx);
   return get(ctx, id);
 }
@@ -407,6 +417,16 @@ export async function addFiles(ctx, id, { fileIds }) {
     changed(ctx);
   }
   return (await get(ctx, id)).files;
+}
+
+/**
+ * Files and photos shared in the project's team chat (newest first), for the Files tab next to the
+ * files uploaded straight to the project. Needs chat access; empty until someone shares a file.
+ */
+export async function chatFiles(ctx, id) {
+  const p = await load(ctx, id);
+  if (!can(ctx, 'chat.use')) return [];
+  return recordFiles(ctx, { kind: 'project', id: p._id });
 }
 
 export async function removeFile(ctx, id, fileId) {

@@ -17,6 +17,7 @@ const mailLogSchema = new Schema({
   subject: { type: String, maxlength: 300 },
   preview: { type: String, maxlength: 300 },
   fileIds: [{ type: ObjectId, ref: 'FileObject' }],
+  attachmentNames: [String], // every attachment that went out, including generated ones (e.g. INV-0001.pdf)
   related: { kind: { type: String, enum: ['lead', 'customer', 'service', 'billing'] }, id: ObjectId },
   status: { type: String, enum: ['sent', 'failed'], required: true },
   messageId: String,

@@ -7,6 +7,7 @@ import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.
 import { notify } from '../../services/notification.service.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToUser } from '../../realtime/socket.js';
+import { logger } from '../../utils/logger.js';
 import { Project, PROJECT_SCOPE } from '../projects/model.js';
 import { Chat, ChatMessage } from './model.js';
 
@@ -27,6 +28,7 @@ const RECORDS = {
     perm: 'leads.view', feature: 'leads', model: Lead, scope: ['assigneeId', 'ownerId'],
     label: async (l) => `Lead #${l.leadNo} · ${[l.firstName, l.lastName].filter(Boolean).join(' ')}`,
     people: (l) => [l.assigneeId, l.ownerId],
+    fields: 'assigneeId ownerId',
     link: (id) => `/leads/${id}`,
   },
   service: {
@@ -36,12 +38,14 @@ const RECORDS = {
       return `${s.kind === 'Job' ? 'Job' : 'Ticket'} #${s.ticketNo}${c ? ` · ${c.name}` : ''}`;
     },
     people: (s) => [s.technicianId, s.helperId, s.createdBy],
+    fields: 'technicianId helperId createdBy',
     link: (id) => `/services/${id}`,
   },
   project: {
     perm: 'projects.view', feature: 'leads', model: Project, scope: PROJECT_SCOPE,
     label: async (p) => `Project #${p.projectNo} · ${p.name}`,
     people: (p) => [p.ownerId, ...(p.members || [])],
+    fields: 'ownerId members',
     link: (id) => `/projects/${id}`,
   },
 };
@@ -57,19 +61,22 @@ async function loadRecord(ctx, ref) {
   return findScoped(def.model, ctx, sid(ref.id), def.scope);
 }
 
-/** `kind:id` keys of the record threads the caller can still see (one query per record type). */
-async function visibleRecordKeys(ctx, refs) {
-  const keys = new Set();
+/** The records behind threads that the caller can still see, by `kind:id` (one query per record type, with the people fields). */
+async function visibleRecords(ctx, refs) {
+  const found = new Map();
   const byKind = {};
   for (const r of refs) if (r?.kind) (byKind[r.kind] ||= []).push(r.id);
   await Promise.all(Object.entries(byKind).map(async ([kind, ids]) => {
     if (!canKind(ctx, kind)) return;
     const def = RECORDS[kind];
-    const rows = await def.model.find({ tenantId: ctx.tenantId, _id: { $in: ids }, ...scopeFilter(ctx, def.scope) }).select('_id');
-    rows.forEach((r) => keys.add(`${kind}:${r._id}`));
+    const rows = await def.model.find({ tenantId: ctx.tenantId, _id: { $in: ids }, ...scopeFilter(ctx, def.scope) }).select(def.fields);
+    rows.forEach((r) => found.set(`${kind}:${r._id}`, r));
   }));
-  return keys;
+  return found;
 }
+
+/** Whether the user is one of the people working on the record (assignee, technician, project team…). */
+const worksOn = (kind, rec, userId) => RECORDS[kind].people(rec).some((u) => u && sid(u) === sid(userId));
 
 async function usersById(ctx, ids) {
   const unique = [...new Set(ids.filter(Boolean).map(sid))];
@@ -127,7 +134,14 @@ async function joinChat(ctx, chat) {
   return Chat.findOne({ tenantId: ctx.tenantId, _id: chat._id });
 }
 
-const previewText = (m) => (m.deletedAt ? 'Message deleted' : m.text || (m.kind === 'voice' ? 'Voice message' : m.kind === 'attachment' ? `${m.fileIds.length > 1 ? `${m.fileIds.length} attachments` : 'Attachment'}` : ''));
+/** 14 → "0:14", 75 → "1:15". */
+const clock = (sec) => {
+  const t = Math.round(sec);
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+};
+const voiceLabel = (m) => `🎤 Voice message${m.duration != null ? ` (${clock(m.duration)})` : ''}`;
+const previewText = (m) => (m.deletedAt ? 'Message deleted' : m.text || (m.kind === 'voice' ? voiceLabel(m) : m.kind === 'attachment' ? `${m.fileIds.length > 1 ? `${m.fileIds.length} attachments` : 'Attachment'}` : ''));
+const names = (users) => users.map((u) => u?.name).filter(Boolean).join(', ');
 
 async function setLast(ctx, chat, msg, byName) {
   await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id }, {
@@ -185,18 +199,22 @@ async function serialize(ctx, msgs) {
   const replies = replyIds.length
     ? new Map((await ChatMessage.find({ tenantId: ctx.tenantId, _id: { $in: replyIds } }).setOptions({ withDeleted: true })).map((r) => [sid(r._id), r]))
     : new Map();
-  const users = await usersById(ctx, [...msgs.map((m) => m.userId), ...[...replies.values()].map((r) => r.userId)]);
+  const users = await usersById(ctx, [...msgs.map((m) => m.userId), ...[...replies.values()].map((r) => r.userId), ...msgs.flatMap((m) => m.mentions || [])]);
   return msgs.map((m) => {
     const r = m.replyTo ? replies.get(sid(m.replyTo)) : null;
     const deleted = !!m.deletedAt;
+    const u = users.get(sid(m.userId));
     return {
       id: sid(m._id),
       chatId: sid(m.chatId),
       kind: m.kind,
       userId: m.userId ? sid(m.userId) : null,
-      userName: users.get(sid(m.userId))?.name || '',
+      userName: u?.name || '',
+      userRole: u?.roleId?.name || u?.title || '',
       text: deleted ? '' : m.text,
       files: deleted ? [] : m.fileIds.map((i) => files.get(sid(i))).filter(Boolean),
+      duration: m.kind === 'voice' && !deleted ? m.duration ?? null : null,
+      mentions: deleted ? [] : (m.mentions || []).map((id) => ({ id: sid(id), name: users.get(sid(id))?.name || '' })).filter((x) => x.name),
       replyTo: r ? { id: sid(r._id), userName: users.get(sid(r.userId))?.name || '', text: previewText(r).slice(0, 140), deleted: !!r.deletedAt } : null,
       editedAt: m.editedAt,
       deleted,
@@ -209,10 +227,14 @@ async function serialize(ctx, msgs) {
 
 export async function list(ctx, { q } = {}) {
   const chats = await Chat.find({ tenantId: ctx.tenantId, 'members.userId': ctx.userId }).sort({ lastMessageAt: -1, updatedAt: -1 }).limit(300);
-  // Record threads appear once they have messages, and only while the caller can still see the record.
-  const records = chats.filter((c) => c.kind === 'record' && c.lastMessageAt);
-  const visible = await visibleRecordKeys(ctx, records.map((c) => c.ref));
-  const mine = chats.filter((c) => (c.kind === 'record' ? c.lastMessageAt && visible.has(`${c.ref.kind}:${c.ref.id}`) : true));
+  // Record threads show only while the caller can still see the record: for the people working on
+  // it from the start (so they can "say hi"), for everyone else who joined once it has messages.
+  const visible = await visibleRecords(ctx, chats.filter((c) => c.kind === 'record').map((c) => c.ref));
+  const mine = chats.filter((c) => {
+    if (c.kind !== 'record') return true;
+    const rec = visible.get(`${c.ref.kind}:${c.ref.id}`);
+    return !!rec && (!!c.lastMessageAt || worksOn(c.ref.kind, rec, ctx.userId));
+  });
   const others = mine.filter((c) => c.kind === 'dm').map((c) => c.members.find((m) => sid(m.userId) !== sid(ctx.userId))?.userId);
   const [users, unread] = await Promise.all([usersById(ctx, others), unreadCounts(ctx, mine)]);
   let items = mine.map((c) => summary(ctx, c, users, unread.get(sid(c._id)) || 0));
@@ -401,7 +423,15 @@ async function notifyDm(ctx, chat, msg) {
   await notify(ctx.tenantId, other.userId, { type: 'chat.message', title: `New message from ${ctx.userName}`, body: previewText(msg).slice(0, 140), link: `/chat?c=${chat._id}` });
 }
 
-export async function send(ctx, id, { text = '', fileIds = [], replyTo } = {}) {
+/** Bell notification for each member tagged with @ (any kind of chat), linking to the conversation. */
+async function notifyMentions(ctx, chat, msg) {
+  const where = chat.kind === 'dm' ? '' : ` in ${chat.name}`;
+  for (const userId of msg.mentions) {
+    await notify(ctx.tenantId, userId, { type: 'chat.mention', title: `${ctx.userName} mentioned you${where}`, body: previewText(msg).slice(0, 140), link: `/chat?c=${chat._id}` });
+  }
+}
+
+export async function send(ctx, id, { text = '', fileIds = [], replyTo, mentions = [], duration } = {}) {
   const chat = await access(ctx, id, { join: true });
   const body = String(text || '').trim();
   if (!body && !fileIds.length) throw ApiError.badRequest('Type a message or attach a file');
@@ -411,13 +441,20 @@ export async function send(ctx, id, { text = '', fileIds = [], replyTo } = {}) {
     const r = await ChatMessage.findOne({ tenantId: ctx.tenantId, chatId: chat._id, _id: assertId(replyTo) }).setOptions({ withDeleted: true }).select('_id');
     if (!r) throw ApiError.badRequest('The message you are replying to is not in this chat');
   }
+  // Only members of this chat can be tagged (yourself excluded); anyone else is ignored.
+  const tagged = [...new Set(mentions.map(String))].filter((u) => u !== sid(ctx.userId) && memberOf(chat, u)).map(assertId);
   const kind = files.length === 1 && !body && files[0].mime.startsWith('audio/') ? 'voice' : files.length ? 'attachment' : 'text';
-  const msg = await ChatMessage.create({ tenantId: ctx.tenantId, chatId: chat._id, userId: ctx.userId, kind, text: body, fileIds: files.map((f) => f._id), replyTo: replyTo || null });
+  const msg = await ChatMessage.create({
+    tenantId: ctx.tenantId, chatId: chat._id, userId: ctx.userId, kind, text: body, fileIds: files.map((f) => f._id), replyTo: replyTo || null,
+    mentions: tagged, duration: kind === 'voice' && duration != null ? Math.round(duration) : null,
+  });
   if (files.length) await linkFiles(ctx, files, { kind: 'chat', id: chat._id });
   await setLast(ctx, chat, msg, ctx.userName);
   await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id, members: { $elemMatch: { userId: ctx.userId } } }, { $max: { 'members.$.lastReadAt': msg.createdAt } });
   emitChat(chat, 'message');
-  if (chat.kind === 'dm') await notifyDm(ctx, chat, msg);
+  if (tagged.length) await notifyMentions(ctx, chat, msg);
+  // In a DM the mention already notified the other person.
+  if (chat.kind === 'dm' && !tagged.length) await notifyDm(ctx, chat, msg);
   return (await serialize(ctx, [msg]))[0];
 }
 
@@ -457,7 +494,20 @@ export async function removeMessage(ctx, id) {
 
 /** Every file shared in the chat, newest first. */
 export async function files(ctx, id) {
-  const chat = await access(ctx, id, { join: true });
+  return sharedFiles(ctx, await access(ctx, id, { join: true }));
+}
+
+/**
+ * Files shared in a record's discussion (e.g. a project's Files tab). The caller must be able to see
+ * the record; reading does not make them a participant. Empty when nobody has started the thread.
+ */
+export async function recordFiles(ctx, { kind, id }) {
+  await loadRecord(ctx, { kind, id });
+  const chat = await Chat.findOne({ tenantId: ctx.tenantId, 'ref.kind': kind, 'ref.id': assertId(sid(id)) });
+  return chat ? sharedFiles(ctx, chat) : [];
+}
+
+async function sharedFiles(ctx, chat) {
   const msgs = await ChatMessage.find({ tenantId: ctx.tenantId, chatId: chat._id, 'fileIds.0': { $exists: true } }).sort({ _id: -1 }).limit(300).select('fileIds userId createdAt');
   const [loaded, users] = await Promise.all([loadFiles(ctx, msgs.flatMap((m) => m.fileIds)), usersById(ctx, msgs.map((m) => m.userId))]);
   const byId = new Map(loaded.map((f) => [f.id, f]));
@@ -489,8 +539,58 @@ export async function recordChat(ctx, { kind, id }) {
 }
 
 /**
- * Keep a record thread's participants in step with its record (used by projects when the team
- * changes). Does nothing until someone has opened the thread.
+ * Keep a record's discussion in step with the people working on it. The lead, service-ticket and
+ * project services call this after they assign people (one line each):
+ * - the thread is created once two or more people work on the record (or when there is a `note`
+ *   to post), with those people as members, and shows in their chat lists before anyone writes;
+ * - people assigned later join it, announced as "<X> added A, B" (`created` marks a brand-new
+ *   record, whose first members are not announced);
+ * - `note` is posted as a system message, e.g. "<X> made this project from lead #12".
+ * Nobody is removed here: the chat list already hides threads whose record a person can no longer
+ * see. Chat is a side effect, so a failure is logged and never breaks the caller's update.
+ */
+export async function recordPeopleChanged(ctx, kind, rec, { created = false, note } = {}) {
+  try {
+    const def = RECORDS[kind];
+    const people = await activeIds(ctx, def.people(rec));
+    const find = () => Chat.findOne({ tenantId: ctx.tenantId, 'ref.kind': kind, 'ref.id': rec._id });
+    let chat = await find();
+    let added = [];
+    let fresh = false;
+    if (!chat) {
+      if (people.length < 2 && !note) return null;
+      try {
+        chat = await Chat.create({ tenantId: ctx.tenantId, kind: 'record', name: await def.label(rec, ctx), ref: { kind, id: rec._id }, createdBy: ctx.userId, members: people.map((userId) => ({ userId })) });
+        fresh = true;
+        if (!created) added = people.filter((u) => sid(u) !== sid(ctx.userId));
+      } catch (e) {
+        if (e?.code !== 11000) throw e;
+        chat = await find();
+      }
+    }
+    if (!fresh) {
+      added = people.filter((u) => !memberOf(chat, u));
+      if (added.length) {
+        await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id }, { $push: { members: { $each: added.map((userId) => ({ userId, joinedAt: new Date() })) } } });
+        chat = await find();
+      }
+    }
+    if (added.length) {
+      const users = await usersById(ctx, added);
+      await systemMessage(ctx, chat, `${ctx.userName} added ${names(added.map((u) => users.get(sid(u))))}`);
+    }
+    if (note) await systemMessage(ctx, chat, note);
+    if (fresh && !added.length && !note) emitChat(chat, 'members');
+    return chat;
+  } catch (err) {
+    logger.warn({ err, kind, id: sid(rec?._id) }, 'record chat: could not sync the participants');
+    return null;
+  }
+}
+
+/**
+ * Keep a record thread's participants in step with its record (used by projects when people leave
+ * the team). Does nothing until the thread exists.
  */
 export async function syncRecordChat(ctx, ref, { add = [], remove = [] } = {}) {
   const chat = await Chat.findOne({ tenantId: ctx.tenantId, 'ref.kind': ref.kind, 'ref.id': ref.id });

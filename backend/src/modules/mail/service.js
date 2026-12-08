@@ -1,14 +1,16 @@
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { simpleParser } from 'mailparser';
-import { User, Lead, Customer } from '../../models/index.js';
+import { User, Lead, Customer, Service, BillingDoc, Tenant } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
-import { can } from '../../middleware/auth.js';
+import { can, hasFeature } from '../../middleware/auth.js';
+import { findScoped } from '../../services/helpers.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { getSetting, setSetting, getSecret, setSecret } from '../../services/settings.service.js';
 import { assertFiles, readFileBuffer } from '../../services/files.service.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { Setting } from '../../models/index.js';
+import { renderPdf } from '../billing-plus/pdf.js';
 import { MailLog } from './model.js';
 import { factories, smtpOptions, imapOptions } from './transport.js';
 
@@ -144,6 +146,69 @@ export async function removeRelay(ctx) {
   return getRelay(ctx);
 }
 
+// ---------- Records an email can be about ----------
+/** Visibility follows each module's own rule: permission + plan feature + role scope. */
+const RELATED = {
+  lead: { perm: 'leads.view', feature: 'leads', model: Lead, scope: ['assigneeId', 'ownerId'] },
+  customer: { perm: 'customers.view', model: Customer, scope: [] },
+  service: { perm: 'services.view', feature: 'service', model: Service, scope: ['technicianId', 'helperId', 'createdBy'] },
+  billing: { perm: 'billing.view', feature: 'billing', model: BillingDoc, scope: [] },
+};
+
+/** The lead, customer, ticket or billing document an email is about, or 404 when the caller may not see it. */
+async function relatedRecord(ctx, { kind, id }) {
+  const r = RELATED[kind];
+  if (!r || !can(ctx, r.perm) || (r.feature && !hasFeature(ctx, r.feature))) throw ApiError.notFound('Record not found');
+  return findScoped(r.model, ctx, id, r.scope);
+}
+
+const DOC_NAME = { quotation: 'Quotation', proforma: 'Proforma invoice', invoice: 'Invoice', challan: 'Delivery challan', credit_note: 'Credit note' };
+const rupees = (paise) => `₹${((paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const day = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' }) : '');
+const pdfName = (d) => `${String(d.number).replace(/[^A-Za-z0-9_-]+/g, '-')}.pdf`;
+
+/**
+ * A prefilled email for a quotation or invoice: the customer's address, "Invoice INV-0001 from
+ * <company>", a short summary (number, date, total, amount due) and the PDF the server will attach.
+ */
+export async function docDraft(ctx, id) {
+  const d = await relatedRecord(ctx, { kind: 'billing', id });
+  const [tenant, customer] = await Promise.all([
+    Tenant.findById(ctx.tenantId).select('name settings'),
+    Customer.findOne({ tenantId: ctx.tenantId, _id: d.customerId }).select('name email'),
+  ]);
+  const company = tenant?.settings?.legalName || tenant?.name || ctx.tenantName || '';
+  const label = DOC_NAME[d.type] || 'Document';
+  const to = customer?.email || d.customerSnapshot?.email || '';
+  const total = d.totals?.grandTotal || 0;
+  const due = Math.max(0, total - (d.amountPaid || 0) - (d.amountCredited || 0));
+  const text = [
+    `Dear ${d.customerSnapshot?.name || customer?.name || 'Sir/Madam'},`,
+    '',
+    `Please find attached ${label.toLowerCase()} ${d.number} dated ${day(d.date)}.`,
+    '',
+    `Total: ${rupees(total)}`,
+    ...(['invoice', 'proforma'].includes(d.type) ? [`Amount due: ${rupees(due)}${due > 0 && d.dueDate ? ` (due by ${day(d.dueDate)})` : ''}`] : []),
+    ...(d.type === 'quotation' && d.validUntil ? [`Valid until: ${day(d.validUntil)}`] : []),
+    '',
+    'Thank you for your business.',
+  ].join('\n');
+  return {
+    to: to ? [to] : [],
+    subject: `${label} ${d.number}${company ? ` from ${company}` : ''}`,
+    text,
+    attachment: { filename: pdfName(d), contentType: 'application/pdf' },
+    related: { kind: 'billing', id: String(d._id) },
+  };
+}
+
+/** Emails sent from the CRM about a record the caller can see, newest first (e.g. "Emailed 8 Dec to …" on an invoice). */
+export async function relatedLog(ctx, kind, id) {
+  const rec = await relatedRecord(ctx, { kind, id });
+  const rows = await MailLog.find({ tenantId: ctx.tenantId, 'related.kind': kind, 'related.id': rec._id, status: 'sent' }).sort({ createdAt: -1 }).limit(20);
+  return rows.map((l) => ({ id: String(l._id), to: l.to, subject: l.subject, userName: l.userName, via: l.via, attachmentNames: l.attachmentNames || [], sentAt: l.createdAt }));
+}
+
 // ---------- Sending ----------
 const quote = (name) => String(name || '').replace(/["\\\r\n]/g, '');
 
@@ -151,12 +216,17 @@ const quote = (name) => String(name || '').replace(/["\\\r\n]/g, '');
  * Send an email as the current user: through their own mailbox, else the organisation relay
  * (from the relay address, reply-to the user). The result is logged with the server's response.
  * Other modules can call this with `attachments: [{ filename, content, contentType }]`.
+ * `related` records what the email is about (the caller must be able to see it); with `attachPdf`
+ * the related billing document's PDF is rendered and attached.
  */
-export async function send(ctx, { to, cc = [], bcc = [], subject, text, html, fileIds = [], attachments = [], related }) {
+export async function send(ctx, { to, cc = [], bcc = [], subject, text, html, fileIds = [], attachments = [], related, attachPdf = false }) {
   const [acc, relay, user] = await Promise.all([loadAccount(ctx), loadRelay(ctx), User.findOne({ tenantId: ctx.tenantId, _id: ctx.userId }).select('name email')]);
   if (!acc && !relay) throw notConfigured();
   const files = await assertFiles(ctx, fileIds, { ownOnly: true });
+  if (attachPdf && related?.kind !== 'billing') throw ApiError.badRequest('Only a quotation or invoice can be attached as a PDF');
+  const about = related ? await relatedRecord(ctx, related) : null;
   const att = [...attachments];
+  if (attachPdf) att.push({ filename: pdfName(about), content: await renderPdf(ctx, about._id), contentType: 'application/pdf' });
   for (const f of files) {
     const { buffer } = await readFileBuffer(ctx, f._id);
     att.push({ filename: f.name, content: buffer, contentType: f.mime });
@@ -173,7 +243,8 @@ export async function send(ctx, { to, cc = [], bcc = [], subject, text, html, fi
 
   const log = new MailLog({
     tenantId: ctx.tenantId, userId: ctx.userId, userName: ctx.userName, via, from, replyTo, to, cc, bcc, subject,
-    preview: String(text).slice(0, 300), fileIds: files.map((f) => f._id), related, status: 'failed',
+    preview: String(text).slice(0, 300), fileIds: files.map((f) => f._id), attachmentNames: att.map((a) => a.filename).filter(Boolean),
+    related: about ? { kind: related.kind, id: about._id } : undefined, status: 'failed',
   });
   try {
     const t = await factories.smtp(smtpOptions(server, auth));
@@ -186,6 +257,8 @@ export async function send(ctx, { to, cc = [], bcc = [], subject, text, html, fi
   if (log.status === 'sent' && acc?.saveToSent && acc.imap?.host) log.sentCopy = await saveSentCopy(acc, mail, log.messageId);
   await log.save();
   await audit(ctx, log.status === 'sent' ? 'mail.send' : 'mail.send_failed', { entity: 'MailLog', entityId: log._id, summary: `${log.status === 'sent' ? 'Sent' : 'Could not send'} email "${subject}" to ${to.join(', ')}` });
+  // Also on the document's own trail (customer timeline), only when the server accepted it.
+  if (log.status === 'sent' && related?.kind === 'billing') await audit(ctx, 'billing.email', { entity: 'BillingDoc', entityId: about._id, summary: `Emailed ${about.number} to ${to.join(', ')}${attachPdf ? ' (PDF attached)' : ''}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'mail' });
   if (log.status !== 'sent') throw new ApiError(502, 'MAIL_SEND_FAILED', `The mail server did not accept the email: ${log.error}`, { log: log.toJSON() });
   return log;
