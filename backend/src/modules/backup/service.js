@@ -1,7 +1,8 @@
 import { once } from 'node:events';
 import mongoose from 'mongoose';
 import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
-import { Tenant, FileObject, Role, User } from '../../models/index.js';
+import { Tenant, FileObject, User } from '../../models/index.js';
+import { permissionFilter } from '../../services/access.service.js';
 import { audit } from '../../services/audit.service.js';
 import { localDate } from '../../services/helpers.js';
 import { notify } from '../../services/notification.service.js';
@@ -201,8 +202,7 @@ export async function remindMonthly(tenantId, now = new Date()) {
   if (!due) return { sent: 0 };
   const done = await getSetting(ctx, REMINDER_KEY, {});
   if (done.month === month) return { sent: 0 };
-  const roles = await Role.find({ tenantId, permissions: 'settings.manage' }).select('_id').lean();
-  const admins = await User.find({ tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) }, platformRole: { $ne: 'superadmin' } }).select('_id').lean();
+  const admins = await User.find({ tenantId, status: 'active', platformRole: { $ne: 'superadmin' }, ...(await permissionFilter(tenantId, 'settings.manage')) }).select('_id').lean();
   if (!admins.length) return { sent: 0 };
   await setSetting(ctx, REMINDER_KEY, { month, at: now });
   for (const u of admins) {
