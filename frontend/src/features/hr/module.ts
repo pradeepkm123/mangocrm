@@ -23,6 +23,7 @@ export default {
   routes: [
     { path: '/attendance', perm: 'attendance.mark', feature: 'attendance', element: lazy(() => import('./AttendancePage')) },
     { path: '/payroll', perm: PAYROLL_PERMS, feature: 'attendance', element: lazy(() => import('./PayrollPage')) },
+    { path: '/payroll/print/:month', perm: ['payroll.self', 'payroll.manage'], feature: 'attendance', element: lazy(() => import('./PayrollPrint')) },
     { path: '/holidays', perm: 'holidays.view', element: lazy(() => import('./HolidaysPage')) },
   ],
 } satisfies ModuleDef

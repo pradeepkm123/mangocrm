@@ -1,124 +1,156 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { Printer } from 'lucide-react'
+import { CalendarDays, Plus, Printer } from 'lucide-react'
 import { get } from '@/lib/api'
-import { rupeesInWords } from '@/lib/money'
-import { fmtYmd, inr } from '@/lib/utils'
-import { Button } from '@/components/ui/button'
-import { Badge, ErrorState, KV, SkeletonRows } from '@/components/ui/misc'
+import { Button, buttonClass } from '@/components/ui/button'
+import { Avatar, Badge, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
-import type { Slip } from './types'
+import { cn, inr } from '@/lib/utils'
+import { useCan } from '@/store/auth'
+import type { Line, SlipView } from './types'
+import { WEEKDAYS, dayLabel } from './ui'
+import { GiveAdvanceDialog } from './payroll-advance'
 
-const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
-const money = (p: number) => inr(p, { decimals: true })
-const days = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1))
+export const num = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1))
+export const joinedLabel = (d?: string | null) => (d ? dayLabel(d, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) : '')
+/** "Role · branch" under a person's name. */
+export const roleLine = (e: { title?: string | null; roleName?: string | null; branchName?: string | null }) => [e.title || e.roleName, e.branchName].filter(Boolean).join(' · ')
+export const weekOffLabel = (days: number[] = []) => (days.length ? days.map((d) => WEEKDAYS[d]).join(', ') : 'none')
 
-/** Printable slip in a hidden frame, so only the slip is printed. All values are escaped. */
-function printSlip(s: Slip) {
-  const rows = (lines: { label: string; amount: number }[]) => lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="r">${esc(money(l.amount))}</td></tr>`).join('')
+const BASE_EARNINGS = ['salary', 'basic', 'hra', 'allowances']
+
+/** The explanation under "Salary for the month". */
+function explain(s: SlipView) {
+  const c = s.calc
+  if (s.mode === 'monthly') {
+    return [
+      `Leave ${num(c.leave)} + absent ${num(c.absent)} (${c.freeLeaveDays ?? 0} free)`,
+      `Permissions ${c.permissions} (${c.freePermissions ?? 0} free)`,
+      `Half days ${c.halfDays}`,
+      c.elapsedWorking ? `Present ${num(c.present)} of ${c.elapsedWorking} days` : `Present ${num(c.present)} days`,
+      `Week off ${weekOffLabel(c.weeklyOff)}`,
+      c.overtimeMinutes ? `Overtime ${num(Math.round(c.overtimeMinutes / 6) / 10)} h` : '',
+    ].filter(Boolean).join(' · ')
+  }
   const a = s.attendance
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(`Salary slip ${s.label} - ${s.employee.name}`)}</title>
-<style>
-body{font:13px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111;margin:28px}
-h1{font-size:18px;margin:0}h2{font-size:14px;margin:18px 0 6px}.muted{color:#555}
-table{width:100%;border-collapse:collapse}td,th{padding:5px 8px;border-bottom:1px solid #ddd;text-align:left}.r{text-align:right}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}.cols{display:grid;grid-template-columns:1fr 1fr;gap:24px}
-.net{margin-top:16px;padding:10px 12px;border:2px solid #111;display:flex;justify-content:space-between;font-size:15px;font-weight:700}
-.foot{margin-top:28px;font-size:11px;color:#666}
-</style></head><body>
-<h1>${esc(s.company?.name)}</h1>${s.company?.address ? `<div class="muted">${esc(s.company.address)}</div>` : ''}
-<h2>Salary slip — ${esc(s.label)}${s.status === 'draft' ? ' (draft)' : ''}</h2>
-<div class="grid">
-<div>Employee: <b>${esc(s.employee.name)}</b></div><div>Employee code: ${esc(s.employee.employeeCode || '—')}</div>
-<div>Designation: ${esc(s.employee.title || '—')}</div><div>Joined: ${esc(s.employee.joinDate ? fmtYmd(s.employee.joinDate) + ' ' + s.employee.joinDate.slice(0, 4) : '—')}</div>
-<div>Days in month: ${esc(a.daysInMonth)}</div><div>Paid days: <b>${esc(days(a.paidDays))}</b></div>
-<div>Loss of pay days: ${esc(days(a.lopDays))}</div><div>Present: ${esc(days(a.present))} · Leave (paid): ${esc(days(a.paidLeave))}</div>
-<div>Bank: ${esc([s.bank?.bankName, s.bank?.accountMasked].filter(Boolean).join(' · ') || '—')}</div><div>IFSC: ${esc(s.bank?.ifsc || '—')}</div>
-</div>
-<div class="cols">
-<div><h2>Earnings</h2><table>${rows(s.earnings)}<tr><th>Total earnings</th><th class="r">${esc(money(s.earned + s.additions))}</th></tr></table></div>
-<div><h2>Deductions</h2><table>${rows(s.deductions) || '<tr><td class="muted">None</td><td></td></tr>'}<tr><th>Total deductions</th><th class="r">${esc(money(s.totalDeductions))}</th></tr></table></div>
-</div>
-<div class="net"><span>Net pay</span><span>${esc(money(s.net))}</span></div>
-<div class="muted" style="margin-top:6px">${esc(rupeesInWords(s.net))}</div>
-<div class="foot">Monthly structure: gross ${esc(money(s.structure.gross))} (basic ${esc(money(s.structure.basic))}, HRA ${esc(money(s.structure.hra))}, allowances ${esc(money(s.structure.allowances))}). This is a computer-generated slip.</div>
-</body></html>`
-  const frame = document.createElement('iframe')
-  frame.setAttribute('aria-hidden', 'true')
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
-  document.body.appendChild(frame)
-  const doc = frame.contentDocument!
-  doc.open()
-  doc.write(html)
-  doc.close()
-  setTimeout(() => {
-    frame.contentWindow?.focus()
-    frame.contentWindow?.print()
-    setTimeout(() => frame.remove(), 1000)
-  }, 150)
+  return [`Present ${num(a.present)}`, `Leave ${num(c.leave)}`, `Absent ${num(c.absent)}`, `Half days ${c.halfDays}`, `Paid days ${num(a.paidDays)} of ${a.daysInMonth}`].join(' · ')
 }
 
-function Lines({ title, lines, total }: { title: string; lines: { key: string; label: string; amount: number }[]; total: number }) {
+function Row({ label, value, tone, strong, muted }: { label: React.ReactNode; value: React.ReactNode; tone?: 'bad' | 'ok'; strong?: boolean; muted?: boolean }) {
   return (
-    <div className="min-w-0">
-      <b className="mb-1 block text-xs font-bold uppercase tracking-wider text-faint">{title}</b>
-      <ul className="divide-y divide-line text-[13px]">
-        {lines.length ? lines.map((l, i) => (
-          <li key={`${l.key}${i}`} className="flex gap-2 py-1.5">
-            <span className="min-w-0 flex-1 break-words">{l.label}</span>
-            <span className="font-semibold tabular-nums">{money(l.amount)}</span>
-          </li>
-        )) : <li className="py-1.5 text-faint">None</li>}
-        <li className="flex gap-2 py-1.5 font-extrabold">
-          <span className="flex-1">Total</span>
-          <span className="tabular-nums">{money(total)}</span>
-        </li>
-      </ul>
+    <div className={cn('flex items-baseline gap-3 border-t border-line py-2.5 first:border-t-0', muted && 'text-[12.5px] text-dim', strong && 'font-extrabold')}>
+      <span className="min-w-0 flex-1 break-words">{label}</span>
+      <span className={cn('shrink-0 tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok')}>{value}</span>
     </div>
   )
 }
 
-export function SlipDialog({ id, onClose }: { id: string | null; onClose: () => void }) {
-  const q = useQuery({ queryKey: ['payroll', 'slip', id], queryFn: () => get<Slip>(`/payroll/slips/${id}`), enabled: !!id })
-  if (!id) return null
-  const s = q.data
+/** The slip itself (dialog and print page). All figures come from the API. */
+export function SlipBody({ s, className }: { s: SlipView; className?: string }) {
+  const c = s.calc
+  const plus: Line[] = s.earnings.filter((l) => !BASE_EARNINGS.includes(l.key))
+  const minus: Line[] = s.deductions.filter((l) => l.key !== 'cuts')
+  const prorated = c.monthSalary !== c.salary && s.attendance.notJoined > 0
   return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title={s ? `Salary slip · ${s.label}` : 'Salary slip'}
-      description={s ? `${s.employee.name}${s.employee.title ? ` · ${s.employee.title}` : ''}` : undefined}
-      className="max-w-2xl"
-      footer={s && <Button variant="secondary" onClick={() => printSlip(s)}><Printer className="h-4 w-4" /> Print or save as PDF</Button>}
-    >
-      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !s ? <SkeletonRows rows={6} /> : (
-        <div className="space-y-5">
-          {s.status === 'draft' && <Badge tone="warn">Draft — figures can change until payroll is finalised</Badge>}
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <KV k="Days in month" v={s.attendance.daysInMonth} />
-            <KV k="Paid days" v={days(s.attendance.paidDays)} />
-            <KV k="Loss of pay" v={`${days(s.attendance.lopDays)} days`} />
-            <KV k="Late marks" v={s.attendance.late} />
-            <KV k="Present" v={days(s.attendance.present)} />
-            <KV k="Paid leave" v={days(s.attendance.paidLeave)} />
-            <KV k="Holidays" v={s.attendance.holidays} />
-            <KV k="Employee code" v={s.employee.employeeCode} />
-          </dl>
-          <div className="grid gap-5 sm:grid-cols-2">
-            <Lines title="Earnings" lines={s.earnings} total={s.earned + s.additions} />
-            <Lines title="Deductions" lines={s.deductions} total={s.totalDeductions} />
-          </div>
-          <div className="flex items-center justify-between rounded-2xl bg-tint px-4 py-3">
-            <span className="font-bold text-accent">Net pay</span>
-            <b className="text-[22px] font-extrabold tabular-nums">{money(s.net)}</b>
-          </div>
-          <p className="text-xs text-dim">{rupeesInWords(s.net)}</p>
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <KV k="Bank" v={s.bank?.bankName} />
-            <KV k="Account" v={s.bank?.accountMasked} />
-            <KV k="IFSC" v={s.bank?.ifsc} />
-          </dl>
+    <div className={cn('rounded-2xl bg-s2 p-4 sm:p-5 print:rounded-none print:border print:border-line print:bg-white', className)}>
+      <div className="mb-3 flex flex-wrap items-start gap-3">
+        <Avatar name={s.employee.name} src={s.employee.photoUrl} size="lg" className="print:hidden" />
+        <div className="min-w-0 flex-1">
+          <b className="block text-[16px] font-extrabold">{s.employee.name}</b>
+          <span className="block text-[12.5px] text-dim">
+            {[roleLine(s.employee), s.employee.joinDate && `joined ${joinedLabel(s.employee.joinDate)}`, s.employee.employeeCode].filter(Boolean).join(' · ')}
+          </span>
         </div>
+        <div className="text-right">
+          <span className="block text-[11px] font-bold uppercase tracking-wider text-faint">{s.status === 'live' ? (s.inProgress ? 'So far in' : 'Not finalised') : s.status === 'finalised' ? 'Finalised' : 'Draft'}</span>
+          <b className="block text-[15px] font-extrabold">{s.label}</b>
+        </div>
+      </div>
+      <div className="text-[13.5px]">
+        <Row label="Monthly salary" value={inr(c.salary)} strong />
+        {s.mode === 'monthly' ? (
+          <Row muted label="Per day (÷30) · half day (÷60)" value={`${inr(c.perDay)} · ${inr(c.halfDay)}`} />
+        ) : (
+          <Row muted label="Basic · HRA · allowances" value={`${inr(s.structure.basic)} · ${inr(s.structure.hra)} · ${inr(s.structure.allowances)}`} />
+        )}
+        <Row
+          strong
+          label={<>Salary for the month{prorated && <span className="font-semibold text-dim"> ({s.attendance.daysInMonth - s.attendance.notJoined} of {s.attendance.daysInMonth} days after joining)</span>}</>}
+          value={inr(c.monthSalary)}
+        />
+        <p className="border-t border-line py-2.5 text-[12.5px] text-dim">{explain(s)}</p>
+        <Row label={s.mode === 'monthly' ? 'Leave / permission deductions' : `Loss of pay (${num(s.attendance.lopDays)} days)`} value={c.cuts ? `− ${inr(c.cuts)}` : inr(0)} tone={c.cuts ? 'bad' : undefined} />
+        {plus.map((l, i) => <Row key={`p${i}`} label={l.label} value={`+ ${inr(l.amount)}`} tone="ok" />)}
+        {minus.map((l, i) => <Row key={`m${i}`} label={l.label} value={`− ${inr(l.amount)}`} tone="bad" />)}
+        {(c.employerPf > 0 || c.employerEsi > 0) && (
+          <Row muted label="Company also pays (not deducted)" value={[c.employerPf ? `PF ${inr(c.employerPf)}` : '', c.employerEsi ? `ESI ${inr(c.employerEsi)}` : ''].filter(Boolean).join(' · ')} />
+        )}
+        <div className="mt-1 flex items-baseline gap-3 border-t-2 border-fg pt-3">
+          <span className="flex-1 text-[17px] font-extrabold text-ok">Salary to pay</span>
+          <b className="text-[22px] font-extrabold tabular-nums text-ok">{inr(s.net)}</b>
+        </div>
+      </div>
+      {s.bank.accountMasked || s.bank.upi ? <p className="mt-2 text-xs text-faint">Paid to {[s.bank.bankName, s.bank.accountMasked, s.bank.ifsc].filter(Boolean).join(' · ') || s.bank.upi}</p> : null}
+      {s.status === 'live' && s.inProgress && <p className="mt-3 text-[12.5px] text-dim">Month in progress — this updates as leave, permissions and advances are added.</p>}
+      {s.status === 'live' && !s.inProgress && <p className="mt-3 text-[12.5px] text-dim">This month is not finalised yet; the figures follow the latest attendance and advances.</p>}
+    </div>
+  )
+}
+
+/** Print route for one slip (also used by staff for their own). */
+export const printPath = (month: string, userId?: string) => `/payroll/print/${month}${userId ? `?user=${userId}` : ''}`
+
+/**
+ * Salary slip dialog: a person's month (`month` + `userId`, live while open) or a stored slip by id
+ * (links in older notifications).
+ */
+export function SlipDialog({ month, userId, slipId, onClose }: { month?: string | null; userId?: string | null; slipId?: string | null; onClose: () => void }) {
+  const can = useCan()
+  const [advance, setAdvance] = useState(false)
+  const byPerson = !!(month && userId)
+  const q = useQuery({
+    queryKey: byPerson ? ['payroll', 'person', month, userId] : ['payroll', 'slip', slipId],
+    queryFn: () => get<SlipView>(byPerson ? `/payroll/months/${month}/people/${userId}` : `/payroll/slips/${slipId}`),
+    enabled: byPerson || !!slipId,
+  })
+  if (!byPerson && !slipId) return null
+  const s = q.data
+  const open = s && s.status !== 'finalised'
+  return (
+    <>
+      <Dialog
+        open
+        onOpenChange={(o) => !o && onClose()}
+        title={s ? s.employee.name : 'Salary slip'}
+        description="Salary slip"
+        className="max-w-xl"
+        footer={
+          s && (
+            <>
+              <Link to={printPath(s.month, s.userId)} className={buttonClass({ variant: 'secondary' })}><Printer className="h-4 w-4" /> Print / PDF</Link>
+              {open && can('advances.manage') && <Button variant="secondary" onClick={() => setAdvance(true)}><Plus className="h-4 w-4" /> Give advance</Button>}
+              {can('attendance.mark') && (
+                <Link to={`/attendance?user=${s.userId}&month=${s.month}`} className={buttonClass({ variant: 'secondary' })}><CalendarDays className="h-4 w-4" /> Attendance</Link>
+              )}
+            </>
+          )
+        }
+      >
+        {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !s ? <SkeletonRows rows={6} /> : (
+          <>
+            {s.status === 'draft' && <Badge tone="warn" className="mb-3">Draft — figures can change until payroll is finalised</Badge>}
+            <SlipBody s={s} />
+          </>
+        )}
+      </Dialog>
+      {advance && s && (
+        <GiveAdvanceDialog
+          people={[{ id: s.userId, label: [s.employee.name, roleLine(s.employee)].filter(Boolean).join(' · ') }]}
+          defaultUserId={s.userId}
+          onClose={() => setAdvance(false)}
+        />
       )}
-    </Dialog>
+    </>
   )
 }
