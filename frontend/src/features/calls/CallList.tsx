@@ -2,33 +2,51 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Ban, Check, PhoneIncoming, PhoneMissed, PhoneOutgoing, Search, Trash2, Undo2, UserPlus, X } from 'lucide-react'
+import { Ban, Check, Phone, PhoneCall, PhoneIncoming, PhoneMissed, PhoneOff, PhoneOutgoing, Plus, Search, Trash2, Undo2, X } from 'lucide-react'
 import { api, del, post, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
 import { cn, fmtDateTime } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/dialog'
 import { Field, Input, Select } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
+import { Tip } from '@/components/ui/tooltip'
 import { errMsg } from '@/features/shared'
 import { AcceptDialog, IgnoreDialog } from './dialogs'
-import { STATUS_TABS, fmtDur, type Call, type CallStatus, type Direction } from './types'
+import { DIR_LABEL, STATUS_TABS, fmtDur, isMissed, leadName, simText, type Call, type CallStatus, type Direction } from './types'
 
-const DIR_ICON = { incoming: PhoneIncoming, outgoing: PhoneOutgoing, missed: PhoneMissed }
-const DIR_COLOR = { incoming: 'text-ok', outgoing: 'text-info', missed: 'text-bad' }
+const DIR_ICON = { incoming: PhoneIncoming, outgoing: PhoneOutgoing, missed: PhoneMissed, rejected: PhoneOff }
+const DIR_COLOR = { incoming: 'text-ok', outgoing: 'text-info', missed: 'text-bad', rejected: 'text-bad' }
 const STATUS_BADGE: Record<CallStatus, { label: string; tone: 'warn' | 'ok' | 'info' | 'bad' | 'neutral' }> = {
   pending: { label: 'Waiting review', tone: 'warn' },
+  missed: { label: 'Missed — call back', tone: 'bad' },
+  called_back: { label: 'Called back', tone: 'ok' },
   accepted: { label: 'Added to leads', tone: 'ok' },
   existing: { label: 'Already a lead', tone: 'info' },
   ignore_requested: { label: 'Ignore requested', tone: 'bad' },
   ignored: { label: 'Ignored', tone: 'neutral' },
 }
 
+const EMPTY: Partial<Record<CallStatus | 'all', [string, string]>> = {
+  pending: ['No calls waiting for review', 'Calls with unknown numbers appear here once the app on a registered phone uploads them, or when you log a call by hand.'],
+  missed: ['No missed calls to call back', 'Missed and rejected calls appear here when “Missed calls” is on in Settings, and leave once someone calls the number back.'],
+}
+
 function useDebounced<T>(v: T, ms = 300) {
   const [d, setD] = useState(v)
   useEffect(() => { const t = setTimeout(() => setD(v), ms); return () => clearTimeout(t) }, [v, ms])
   return d
+}
+
+/** Separate call-back control: a tel: link, so it works on phones and with desktop dialers. */
+function CallBack({ number, label }: { number: string; label?: string }) {
+  const link = (
+    <a href={`tel:${number}`} aria-label={`Call ${number}`} className={cn(buttonClass({ variant: label ? 'primary' : 'secondary', size: label ? 'sm' : 'icon' }), !label && 'h-8 w-8')}>
+      <Phone className={label ? 'h-3.5 w-3.5' : 'h-4 w-4'} />{label}
+    </a>
+  )
+  return label ? link : <Tip label={`Call ${number}`} side="top">{link}</Tip>
 }
 
 export function CallList({ status, userId, people, onUser }: { status: CallStatus | 'all'; userId: string; people?: { id: string; name: string }[]; onUser: (u: string) => void }) {
@@ -57,6 +75,7 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
   })
   const undo = useMutation({ mutationFn: (id: string) => post<Call>(`/calls/${id}/undo`), onSuccess: done('The call is back in Waiting'), onError: errMsg })
   const remove = useMutation({ mutationFn: (id: string) => del(`/calls/${id}`), onSuccess: done('Call deleted'), onError: errMsg })
+  const calledBack = useMutation({ mutationFn: (id: string) => post<Call>(`/calls/${id}/called-back`), onSuccess: done('Marked as called back'), onError: errMsg })
 
   const approve = async (c: Call, ok: boolean) => {
     const r = await confirm(ok
@@ -70,6 +89,7 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
   }
 
   const label = STATUS_TABS.find((t) => t.key === status)?.label
+  const empty = EMPTY[status] ?? [`No calls in “${label}”`, 'Try another tab, person or search.']
   return (
     <>
       <div className="mb-3 flex flex-wrap items-end gap-2">
@@ -82,9 +102,7 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
         <Field label="Direction">
           <Select value={direction} onChange={(e) => setDirection(e.target.value as Direction | '')} className="w-auto">
             <option value="">All</option>
-            <option value="incoming">Incoming</option>
-            <option value="outgoing">Outgoing</option>
-            <option value="missed">Missed</option>
+            {(Object.keys(DIR_LABEL) as Direction[]).map((d) => <option key={d} value={d}>{DIR_LABEL[d]}</option>)}
           </Select>
         </Field>
         {people && (
@@ -98,38 +116,41 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
       </div>
       <Panel pad={false}>
         {list.error ? <div className="p-4"><ErrorState error={list.error} onRetry={list.refetch} /></div> : !list.data ? <div className="p-4"><SkeletonRows /></div> : !list.data.data.length ? (
-          <Empty title={status === 'pending' ? 'No calls waiting for review' : `No calls in “${label}”`}>
-            {status === 'pending'
-              ? 'Incoming calls from unknown numbers appear here once the companion app on a registered phone uploads them, or when you log a call by hand.'
-              : 'Try another tab, person or search.'}
-          </Empty>
+          <Empty title={empty[0]}>{empty[1]}</Empty>
         ) : (
           <ul className="divide-y divide-line">
             {list.data.data.map((c) => {
               const Icon = DIR_ICON[c.direction]
               const mine = c.userId?.id === me
-              const title = c.contactName || (c.match.kind ? c.match.label : null)
+              const number = c.rawNumber || c.phone
+              const lead = leadName(c)
+              const known = c.match.kind === 'customer' || c.match.kind === 'staff' ? c.match.label : null
+              const headline = lead || c.contactName || known || number
+              const meta = [number, isMissed(c.direction) ? null : fmtDur(c.durationSec), DIR_LABEL[c.direction], simText(c), fmtDateTime(c.startedAt), c.userId?.name ? `by ${c.userId.name}` : null]
               const badge = c.status && c.status !== status ? STATUS_BADGE[c.status] : null // the tab already says it
+              const ignoredBy = c.status === 'ignored' ? c.decidedBy?.name : c.status === 'ignore_requested' ? c.requestedBy?.name : null
+              const canAdd = can('leads.create') && (c.status === 'pending' || (c.status === 'called_back' && !c.match.kind))
               return (
                 <li key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-                  <div className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-s2', DIR_COLOR[c.direction])} title={c.direction}>
-                    <Icon className="h-4 w-4" aria-label={c.direction} />
+                  <div className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-s2', DIR_COLOR[c.direction])} title={DIR_LABEL[c.direction]}>
+                    <Icon className="h-4 w-4" aria-label={DIR_LABEL[c.direction]} />
                   </div>
                   <div className="min-w-0 flex-1 basis-52">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <a href={`tel:${c.rawNumber || c.phone}`} className="font-bold tabular-nums hover:text-accent">{c.rawNumber || c.phone}</a>
-                      {title && <span className="truncate text-[13px] text-dim">{title}</span>}
+                      <span className="truncate font-bold">{headline}</span>
                       {c.match.kind === 'customer' && <Badge tone="accent">Customer</Badge>}
                       {c.match.kind === 'staff' && <Badge>Staff</Badge>}
                       {c.source === 'manual' && <Badge>Logged by hand</Badge>}
                     </div>
-                    <div className="mt-0.5 text-xs text-faint">
-                      {fmtDateTime(c.startedAt)} · {c.direction === 'missed' ? 'missed' : fmtDur(c.durationSec)}
-                      {!mine && c.userId?.name ? ` · ${c.userId.name}` : ''}
-                    </div>
-                    {(c.ignoreReason || c.decisionNote || c.note) && (
+                    <div className="mt-0.5 text-xs text-faint">{meta.filter(Boolean).join(' · ')}</div>
+                    {(c.ignoreNote || c.decisionNote || c.note || c.calledBackAt) && (
                       <div className="mt-1 space-y-0.5 text-xs text-dim">
-                        {c.ignoreReason && <p>Reason: {c.ignoreReason}{c.ignoreNote ? ` — ${c.ignoreNote}` : ''}{c.requestedBy?.name && c.status === 'ignore_requested' ? ` (asked by ${c.requestedBy.name})` : ''}</p>}
+                        {c.calledBackAt && (
+                          <p className="font-semibold text-ok">
+                            Called back{c.calledBackBy?.name ? ` by ${c.calledBackBy.name}` : ''} · {fmtDateTime(c.calledBackAt)}{c.calledBackCallId ? '' : ' (marked by hand)'}
+                          </p>
+                        )}
+                        {c.ignoreNote && <p>Note: {c.ignoreNote}</p>}
                         {c.decisionNote && <p>{c.status === 'pending' ? 'Sent back' : 'Manager'}: {c.decisionNote}</p>}
                         {c.note && <p>Note: {c.note}</p>}
                       </div>
@@ -137,13 +158,20 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
                     {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
-                    {c.leadId && <Link to={`/leads/${c.leadId.id}`} className="text-xs font-bold text-accent hover:underline">Lead #{c.leadId.leadNo}</Link>}
-                    {c.status === 'pending' && (
+                    {c.leadId && lead && <Link to={`/leads/${c.leadId.id}`} className="text-xs font-bold text-accent hover:underline">lead {lead}</Link>}
+                    {c.ignoreReason && (c.status === 'ignored' || c.status === 'ignore_requested') && (
+                      <span className="text-xs font-semibold text-bad">{ignoredBy || 'Ignored'}: ‘{c.ignoreReason}’</span>
+                    )}
+                    {c.status === 'missed' && (
                       <>
-                        {can('leads.create') && <Button size="sm" onClick={() => setAccepting(c)}><UserPlus className="h-3.5 w-3.5" /> Add to leads</Button>}
-                        <Button size="sm" variant="secondary" onClick={() => setIgnoring(c)}><Ban className="h-3.5 w-3.5" /> Ignore</Button>
+                        <CallBack number={number} label="Call back" />
+                        <Button size="sm" variant="secondary" loading={calledBack.isPending && calledBack.variables === c.id} onClick={() => calledBack.mutate(c.id)}>
+                          <PhoneCall className="h-3.5 w-3.5" /> Mark called back
+                        </Button>
                       </>
                     )}
+                    {canAdd && <Button size="sm" onClick={() => setAccepting(c)}><Plus className="h-3.5 w-3.5" /> Add to leads</Button>}
+                    {c.status === 'pending' && <Button size="sm" variant="secondary" onClick={() => setIgnoring(c)}><Ban className="h-3.5 w-3.5" /> Ignore…</Button>}
                     {c.status === 'ignore_requested' && can('calls.manage') && (
                       <>
                         <Button size="sm" onClick={() => approve(c, true)} loading={decide.isPending && decide.variables?.id === c.id && decide.variables.approve}><Check className="h-3.5 w-3.5" /> Approve</Button>
@@ -156,8 +184,9 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
                     {c.status === 'ignored' && can('calls.manage') && (
                       <Button size="sm" variant="ghost" loading={undo.isPending && undo.variables === c.id} onClick={() => undo.mutate(c.id)}><Undo2 className="h-3.5 w-3.5" /> Undo</Button>
                     )}
+                    {c.status !== 'missed' && <CallBack number={number} />}
                     {c.source === 'manual' && (mine || can('calls.manage')) && (
-                      <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Delete logged call with ${c.rawNumber || c.phone}`} onClick={() => askRemove(c)}><Trash2 className="h-4 w-4" /></Button>
+                      <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Delete logged call with ${number}`} onClick={() => askRemove(c)}><Trash2 className="h-4 w-4" /></Button>
                     )}
                   </div>
                 </li>

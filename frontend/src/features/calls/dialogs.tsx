@@ -2,15 +2,15 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, Copy, Plus, ShieldCheck, Smartphone, Trash2 } from 'lucide-react'
+import { Check, Copy, Download, Info, Plus, ShieldCheck, Smartphone, Trash2 } from 'lucide-react'
 import { get, post, put } from '@/lib/api'
 import { fmtDateTime } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
-import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
+import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { errMsg, usePeople } from '@/features/shared'
-import { fmtDur, ingestUrl, type Call, type CallSettings, type Device, type Direction } from './types'
+import { fmtDur, ingestUrl, isMissed, type Call, type CallSettings, type Device, type Direction } from './types'
 
 export const useCallSettings = () => useQuery({ queryKey: ['calls', 'settings'], queryFn: () => get<CallSettings>('/calls/settings'), staleTime: 60_000 })
 
@@ -22,18 +22,20 @@ const DIR_OPTIONS: { value: Direction; label: string }[] = [
 
 const callTitle = (c: Call) => c.contactName || c.match.label || c.rawNumber || c.phone
 
-/** "Add to leads": creates the lead (or links the lead that already has this number). */
+/** "Add to leads": creates the lead with source "Call" (or links the lead that already has this number). */
 export function AcceptDialog({ call, onClose }: { call: Call | null; onClose: () => void }) {
   const qc = useQueryClient()
   const nav = useNavigate()
-  const [f, setF] = useState({ firstName: '', lastName: '', company: '', interest: '', location: '', note: '' })
+  const [f, setF] = useState({ name: '', company: '', interest: '', location: '', note: '' })
   useEffect(() => {
-    if (!call) return
-    const [first = '', ...rest] = (call.contactName || '').trim().split(/\s+/)
-    setF({ firstName: first, lastName: rest.join(' '), company: '', interest: '', location: '', note: '' })
+    if (call) setF({ name: (call.contactName || '').trim(), company: '', interest: '', location: '', note: '' })
   }, [call])
   const m = useMutation({
-    mutationFn: () => post<{ status: 'accepted' | 'existing'; lead: { id: string; leadNo: number; name: string } }>(`/calls/${call!.id}/accept`, f),
+    mutationFn: () => {
+      const [firstName, ...rest] = f.name.trim().split(/\s+/)
+      const { company, interest, location, note } = f
+      return post<{ status: 'accepted' | 'existing'; lead: { id: string; leadNo: number; name: string } }>(`/calls/${call!.id}/accept`, { firstName, lastName: rest.join(' ') || undefined, company, interest, location, note })
+    },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['calls'] })
       qc.invalidateQueries({ queryKey: ['leads'] })
@@ -45,26 +47,26 @@ export function AcceptDialog({ call, onClose }: { call: Call | null; onClose: ()
     onError: errMsg,
   })
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((p) => ({ ...p, [k]: e.target.value }))
+  const ready = !!f.name.trim()
   return (
     <Dialog
       open={!!call}
       onOpenChange={(o) => !o && onClose()}
-      title="Add to leads"
-      description={call ? `${call.rawNumber || call.phone} · ${fmtDateTime(call.startedAt)} · ${fmtDur(call.durationSec)}` : undefined}
+      title="Add call to leads"
+      description={call ? [call.rawNumber || call.phone, isMissed(call.direction) ? null : fmtDur(call.durationSec), fmtDateTime(call.startedAt)].filter(Boolean).join(' · ') : undefined}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button loading={m.isPending} disabled={!f.firstName.trim()} onClick={() => m.mutate()}>Create lead</Button>
+          <Button loading={m.isPending} disabled={!ready} onClick={() => m.mutate()}>Add to leads · source ‘Call’</Button>
         </>
       }
     >
-      <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (f.firstName.trim()) m.mutate() }}>
-        <Field label="First name *"><Input autoFocus value={f.firstName} onChange={set('firstName')} maxLength={80} /></Field>
-        <Field label="Last name"><Input value={f.lastName} onChange={set('lastName')} maxLength={80} /></Field>
+      <form className="grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (ready) m.mutate() }}>
+        <Field label="Name *" className="sm:col-span-2"><Input autoFocus value={f.name} onChange={set('name')} maxLength={160} /></Field>
         <Field label="Company"><Input value={f.company} onChange={set('company')} maxLength={140} /></Field>
-        <Field label="Interested in"><Input value={f.interest} onChange={set('interest')} maxLength={140} /></Field>
+        <Field label="Interested in"><Input value={f.interest} onChange={set('interest')} maxLength={140} placeholder="Product or service" /></Field>
         <Field label="Location" className="sm:col-span-2"><Input value={f.location} onChange={set('location')} maxLength={200} /></Field>
-        <Field label="Note" className="sm:col-span-2" hint="The call time and length are added to the lead's notes automatically."><Textarea value={f.note} onChange={set('note')} maxLength={2000} /></Field>
+        <Field label="Notes" className="sm:col-span-2" hint="The call time and length are added to the lead's notes automatically."><Textarea value={f.note} onChange={set('note')} maxLength={2000} /></Field>
         <button type="submit" hidden />
       </form>
       <p className="mt-3 text-xs text-faint">If a lead with this phone number already exists, no duplicate is created — the call is linked to that lead instead.</p>
@@ -161,7 +163,7 @@ export function LogCallDialog({ open, onOpenChange }: { open: boolean; onOpenCha
         <Field label="Direction" className="sm:col-span-2"><Segmented value={f.direction} onChange={(d) => setF((p) => ({ ...p, direction: d }))} options={DIR_OPTIONS} /></Field>
         <Field label="When *"><Input type="datetime-local" value={f.at} max={localInput(new Date())} onChange={set('at')} /></Field>
         {f.direction !== 'missed' && (
-          <Field label="Length" hint={minMin != null ? `Incoming calls of ${minMin} min or more from unknown numbers become call leads.` : undefined}>
+          <Field label="Length" hint={minMin != null ? `Calls of ${minMin} min or more with unknown numbers become call leads.` : undefined}>
             <div className="flex items-center gap-2">
               <Input type="number" min={0} max={1440} value={f.min} onChange={set('min')} aria-label="Minutes" className="w-20" />
               <span className="text-xs text-dim">min</span>
@@ -177,18 +179,29 @@ export function LogCallDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   )
 }
 
-/** Minimum call length and the managed list of ignore reasons (calls.manage). */
+type Capture = Pick<CallSettings, 'incomingCalls' | 'outgoingCalls' | 'missedCalls'>
+const CAPTURE: { key: keyof Capture; label: string; hint: string }[] = [
+  { key: 'incomingCalls', label: 'Incoming calls', hint: 'Calls you receive from unknown numbers, at least the minimum length, become call leads.' },
+  { key: 'outgoingCalls', label: 'Outgoing calls', hint: 'Calls you make to unknown numbers, at least the minimum length, become call leads.' },
+  { key: 'missedCalls', label: 'Missed calls', hint: 'Listed under “Missed” until someone calls back.' },
+]
+
+/** Minimum call length, which calls to capture, and the managed list of ignore reasons (calls.manage). */
 export function CallSettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
   const settings = useCallSettings()
   const [min, setMin] = useState('1')
+  const [capture, setCapture] = useState<Capture>({ incomingCalls: true, outgoingCalls: false, missedCalls: true })
   const [reasons, setReasons] = useState<string[]>([])
   const [add, setAdd] = useState('')
   useEffect(() => {
-    if (open && settings.data) { setMin(String(settings.data.minCallMinutes)); setReasons(settings.data.reasons); setAdd('') }
+    if (!open || !settings.data) return
+    const d = settings.data
+    setMin(String(d.minCallMinutes)); setReasons(d.reasons); setAdd('')
+    setCapture({ incomingCalls: d.incomingCalls, outgoingCalls: d.outgoingCalls, missedCalls: d.missedCalls })
   }, [open, settings.data])
   const m = useMutation({
-    mutationFn: () => put<CallSettings>('/calls/settings', { minCallMinutes: Number(min), reasons }),
+    mutationFn: () => put<CallSettings>('/calls/settings', { minCallMinutes: Number(min), reasons, ...capture }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['calls'] }); toast.success('Call lead settings saved'); onOpenChange(false) },
     onError: errMsg,
   })
@@ -211,9 +224,20 @@ export function CallSettingsDialog({ open, onOpenChange }: { open: boolean; onOp
       }
     >
       <div className="space-y-4">
-        <Field label="Minimum call length (minutes)" hint="Incoming calls from unknown numbers at least this long become call leads. Shorter calls are only logged. Applies to calls received from now on." error={minOk ? undefined : 'Enter 0 to 60 minutes'}>
+        <Field label="Minimum call length (minutes)" hint="Calls with unknown numbers at least this long become call leads. Shorter calls are only logged; missed calls are listed whatever their length. Applies to calls received from now on." error={minOk ? undefined : 'Enter 0 to 60 minutes'}>
           <Input type="number" min={0} max={60} step={0.5} value={min} onChange={(e) => setMin(e.target.value)} className="w-32" />
         </Field>
+        <fieldset>
+          <legend className="mb-1.5 text-xs font-bold text-dim">Calls to capture</legend>
+          <ul className="space-y-1.5">
+            {CAPTURE.map((t) => (
+              <li key={t.key} className="rounded-xl border border-line px-3 py-2">
+                <Checkbox checked={capture[t.key]} onChange={(v) => setCapture((p) => ({ ...p, [t.key]: v }))} label={<span className="font-semibold">{t.label}</span>} />
+                <p className="ml-6 text-xs text-faint">{t.hint}</p>
+              </li>
+            ))}
+          </ul>
+        </fieldset>
         <div>
           <p className="mb-1.5 text-xs font-bold text-dim">Reasons for ignoring a call</p>
           <ul className="space-y-1.5">
@@ -312,34 +336,60 @@ export function RegisterDeviceDialog({ open, onOpenChange }: { open: boolean; on
               <CopyButton text={url} label="Copy upload address" />
             </div>
           </Field>
-          <SetupSteps />
+          <DeveloperDetails open />
         </div>
       )}
     </Dialog>
   )
 }
 
-/** How the companion app talks to the server — the real contract, not a demo. */
+/** The five plain steps staff follow on their Android phone, plus the download link when one is configured. */
 export function SetupSteps() {
+  const settings = useCallSettings()
+  const min = settings.data?.minCallMinutes
+  const app = settings.data?.appDownloadUrl
+  const minText = min ? `Calls of ${min}+ minutes on that SIM are` : 'Calls on that SIM are'
   return (
-    <div className="space-y-2 text-[13px] text-dim">
-      <p className="font-bold text-fg">In the companion app</p>
-      <ol className="list-decimal space-y-1 pl-5">
-        <li>Paste the upload address and the device token, and allow it to read the call log.</li>
-        <li>The app checks the link with <code className="rounded bg-s2 px-1">GET</code> on the upload address and shows whose phone it is.</li>
-        <li>It then sends new calls every few minutes with <code className="rounded bg-s2 px-1">POST</code>, header <code className="rounded bg-s2 px-1">Authorization: Device &lt;token&gt;</code>.</li>
+    <div className="space-y-3 text-[13px] text-dim">
+      {app ? (
+        <a href={app} target="_blank" rel="noopener noreferrer" className={buttonClass({ size: 'sm' })}><Download className="h-3.5 w-3.5" /> Download app</a>
+      ) : settings.data ? (
+        <p className="rounded-xl bg-s2 px-3 py-2 font-semibold text-fg">Ask your admin for the app link.</p>
+      ) : null}
+      <ol className="list-decimal space-y-2 pl-5 marker:font-bold marker:text-fg">
+        <li>Install the app and log in with your CRM username and password, then open <b className="text-fg">Call leads → This phone → Set up</b>.</li>
+        <li>Choose the SIM to track (a manager sets it under Staff phones) and allow <b className="text-fg">“Call logs”</b>. {minText} sent automatically.</li>
+        <li>Android 13 or later: if “Call logs” is greyed out, open the app’s settings → <b className="text-fg">⋮</b> → <b className="text-fg">Allow restricted settings</b>, then allow it again.</li>
+        <li>Battery: set the app to <b className="text-fg">“No restrictions”</b> so it keeps syncing.</li>
       </ol>
-      <details className="rounded-xl border border-line px-3 py-2">
-        <summary className="cursor-pointer text-xs font-bold text-fg">Upload format (for developers)</summary>
-        <pre className="scrollbar-thin mt-2 overflow-x-auto rounded-lg bg-s2 p-2 text-[11.5px] leading-relaxed text-fg">{`{
+      <p className="flex gap-2 rounded-xl bg-info-d px-3 py-2 text-info"><Info className="mt-0.5 h-4 w-4 shrink-0" /> iPhone does not allow apps to read calls, so this works on Android only.</p>
+    </div>
+  )
+}
+
+/** How the companion app talks to the server — the real contract, not a demo. */
+export function DeveloperDetails({ open }: { open?: boolean }) {
+  const url = ingestUrl()
+  return (
+    <details className="rounded-xl border border-line px-3 py-2 text-[13px] text-dim" open={open}>
+      <summary className="cursor-pointer text-xs font-bold text-fg">For developers</summary>
+      <div className="mt-2 space-y-2">
+        <ol className="list-decimal space-y-1 pl-5">
+          <li>“Set up” signs in with <code className="rounded bg-s2 px-1">POST /api/v1/auth/login</code> and registers the phone with <code className="rounded bg-s2 px-1">POST /api/v1/calls/devices</code> <code className="rounded bg-s2 px-1">{'{ name, deviceModel }'}</code>, which returns the device token once. A phone can also be registered on this page and the token pasted into the app.</li>
+          <li><code className="rounded bg-s2 px-1">GET</code> on the upload address with <code className="rounded bg-s2 px-1">Authorization: Device &lt;token&gt;</code> shows whose phone it is, the minimum length, which calls are captured and the tracked SIM (<code className="rounded bg-s2 px-1">track</code>: all, sim1, sim2; <code className="rounded bg-s2 px-1">trackSimSlot</code>: 1, 2 or null).</li>
+          <li>New calls are sent every few minutes with <code className="rounded bg-s2 px-1">POST</code> to the same address and header.</li>
+        </ol>
+        <p className="break-all">Upload address: <code className="rounded bg-s2 px-1">{url}</code></p>
+        <pre className="scrollbar-thin overflow-x-auto rounded-lg bg-s2 p-2 text-[11.5px] leading-relaxed text-fg">{`{
+  "deviceModel": "Redmi Note 12",
   "calls": [
     { "number": "+91 98400 12345", "direction": "incoming",
       "startedAt": "2026-12-07T10:15:00+05:30", "durationSec": 184,
-      "name": "Contact name if saved" }
+      "name": "Contact name if saved", "simSlot": 1, "simLabel": "Jio" }
   ]
 }`}</pre>
-        <p className="mt-2 text-xs">Up to 500 calls per request and 30 requests a minute per phone. Sending the same call again is safe — it is recognised by phone, number and start time. Direction is incoming, outgoing or missed.</p>
-      </details>
-    </div>
+        <p className="text-xs">Up to 500 calls per request and 30 requests a minute per phone. Sending the same call again is safe — it is recognised by phone, number and start time. Direction is incoming, outgoing, missed or rejected. <code className="rounded bg-s2 px-1">simSlot</code> is 1 for the first SIM slot; both SIM fields and <code className="rounded bg-s2 px-1">deviceModel</code> are optional.</p>
+      </div>
+    </details>
   )
 }

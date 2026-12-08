@@ -23,8 +23,9 @@ const ingestLimiter = rateLimit({
 
 /**
  * Call leads: phone call logs from staff phones (companion app, device tokens) or logged by hand,
- * reviewed into leads or ignored with a reason (manager approval for staff), per-staff reports,
- * and calling lists of leads. Plan feature `leads`.
+ * reviewed into leads or ignored with a reason (manager approval for staff), missed calls listed
+ * until someone calls back, per-staff SIM tracking, per-staff reports, and calling lists of
+ * leads. Plan feature `leads`.
  */
 export default {
   key: 'calls',
@@ -43,6 +44,7 @@ export default {
     r.get('/calls/devices', VIEW, C.devices);
     r.post('/calls/devices', VIEW, validate({ body: V.device }), C.registerDevice);
     r.delete('/calls/devices/:id', VIEW, C.revokeDevice);
+    r.put('/calls/track/:userId', MANAGE, validate({ body: V.track }), C.setTrack);
 
     r.get('/calls', VIEW, validate({ query: V.q.list }), C.list);
     r.get('/calls/counts', VIEW, validate({ query: V.q.counts }), C.counts);
@@ -54,6 +56,7 @@ export default {
     r.post('/calls/:id/ignore', VIEW, validate({ body: V.ignore }), C.ignore);
     r.post('/calls/:id/decide', MANAGE, validate({ body: V.decide }), C.decide);
     r.post('/calls/:id/undo', VIEW, C.undo);
+    r.post('/calls/:id/called-back', VIEW, C.calledBack);
 
     const LISTS = P('lead_lists.manage');
     r.get('/lead-lists', P('leads.view'), C.lists.list);

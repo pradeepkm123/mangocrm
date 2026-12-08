@@ -19,27 +19,30 @@ export async function seed({ tenant, users, ctxFor }) {
   const [admin, rahul, sneha, manager] = await Promise.all([ctxFor(users.admin), ctxFor(users.sales), ctxFor(users.sales2), ctxFor(users.manager)]);
   await S.updateSettings(admin, { minCallMinutes: 1, reasons: S.DEFAULT_REASONS });
 
-  const registered = await S.registerDevice(rahul, { name: 'Rahul · Redmi Note' });
+  const registered = await S.registerDevice(rahul, { name: 'Rahul · Redmi Note', deviceModel: 'Redmi Note 12' });
   const device = await CallDevice.findOne({ tenantId, _id: registered.device.id });
   const knownLead = await Lead.findOne({ tenantId, phone: { $exists: true } }).sort({ leadNo: 1 });
   const knownCustomer = await Customer.findOne({ tenantId, phone: { $exists: true } }).sort({ createdAt: 1 });
   const now = Date.now();
+  const sim1 = { simSlot: 1, simLabel: 'Jio' }, sim2 = { simSlot: 2, simLabel: 'Airtel' };
   const calls = [
-    { number: '+91 98765 43210', direction: 'incoming', startedAt: at(0, 10, 12), durationSec: 260 },
-    { number: '9123400011', direction: 'incoming', startedAt: at(0, 11, 40), durationSec: 145, name: 'Shop enquiry' },
-    { number: '08041234567', direction: 'incoming', startedAt: at(1, 15, 5), durationSec: 410 },
-    { number: '9000012345', direction: 'incoming', startedAt: at(1, 12, 30), durationSec: 95 },
-    { number: '9555512345', direction: 'incoming', startedAt: at(2, 16, 45), durationSec: 180 },
-    { number: '9444411111', direction: 'incoming', startedAt: at(2, 10, 20), durationSec: 75 },
-    { number: '9333322222', direction: 'incoming', startedAt: at(3, 17, 10), durationSec: 320 },
-    { number: knownLead.phone, direction: 'incoming', startedAt: at(1, 9, 55), durationSec: 230 },
-    { number: knownCustomer.phone, direction: 'incoming', startedAt: at(0, 9, 35), durationSec: 120 },
-    { number: knownCustomer.phone, direction: 'outgoing', startedAt: at(2, 11, 0), durationSec: 300 },
-    { number: '9876501234', direction: 'outgoing', startedAt: at(0, 12, 15), durationSec: 185 },
-    { number: '9845012345', direction: 'missed', startedAt: at(0, 13, 2), durationSec: 0 },
-    { number: '9845012399', direction: 'incoming', startedAt: at(1, 18, 20), durationSec: 25 }, // too short to be a call lead
+    { number: '+91 98765 43210', direction: 'incoming', startedAt: at(0, 10, 12), durationSec: 260, ...sim1 },
+    { number: '9123400011', direction: 'incoming', startedAt: at(0, 11, 40), durationSec: 145, name: 'Shop enquiry', ...sim1 },
+    { number: '08041234567', direction: 'incoming', startedAt: at(1, 15, 5), durationSec: 410, ...sim1 },
+    { number: '9000012345', direction: 'incoming', startedAt: at(1, 12, 30), durationSec: 95, ...sim2 },
+    { number: '9555512345', direction: 'incoming', startedAt: at(2, 16, 45), durationSec: 180, ...sim1 },
+    { number: '9444411111', direction: 'incoming', startedAt: at(2, 10, 20), durationSec: 75, ...sim1 },
+    { number: '9333322222', direction: 'incoming', startedAt: at(3, 17, 10), durationSec: 320, ...sim1 },
+    { number: knownLead.phone, direction: 'incoming', startedAt: at(1, 9, 55), durationSec: 230, ...sim1 },
+    { number: knownCustomer.phone, direction: 'incoming', startedAt: at(0, 9, 35), durationSec: 120, ...sim1 },
+    { number: knownCustomer.phone, direction: 'outgoing', startedAt: at(2, 11, 0), durationSec: 300, ...sim1 },
+    { number: '9876501234', direction: 'outgoing', startedAt: at(0, 12, 15), durationSec: 185, ...sim1 },
+    { number: '9845012345', direction: 'missed', startedAt: at(0, 13, 2), durationSec: 0, ...sim1 }, // waits under "Missed — call back"
+    { number: '9790055501', direction: 'rejected', startedAt: at(1, 10, 5), durationSec: 0, ...sim2 },
+    { number: '9790055501', direction: 'outgoing', startedAt: at(1, 10, 40), durationSec: 70, ...sim2 }, // the call-back clears the rejected call
+    { number: '9845012399', direction: 'incoming', startedAt: at(1, 18, 20), durationSec: 25, ...sim1 }, // too short to be a call lead
   ].filter((c) => c.startedAt.getTime() < now);
-  await S.ingest({ tenantId, userId: users.sales._id, userName: users.sales.name }, device, calls);
+  await S.ingest({ tenantId, userId: users.sales._id, userName: users.sales.name }, device, calls, { deviceModel: 'Redmi Note 12' });
 
   const byNumber = async (n) => CallLog.findOne({ tenantId, rawNumber: n });
   // Rahul adds one to leads, asks to ignore another; the admin ignores a spam call directly.
