@@ -201,4 +201,50 @@ describe('mail', () => {
     expect((await api.get('/api/v1/mail/log?all=1').set(b.auth)).body.data).toHaveLength(0);
     expect((await api.post('/api/v1/mail/send').set(b.auth).send({ to: ['x@y.co'], subject: 's', text: 't' })).status).toBe(409);
   });
+
+  it('emails a quotation or invoice with its PDF, records it on the document, and refuses clearly without a mailbox', async () => {
+    const org = await newOrg('MailDoc');
+    const other = await newOrg('MailDocOther');
+    const cust = (await api.post('/api/v1/customers').set(org.auth).send({ name: 'Ravi Kumar', email: 'ravi@customer.in', phone: '9876588888' })).body.data;
+    const inv = (await api.post('/api/v1/billing/docs').set(org.auth).send({ type: 'invoice', customerId: cust.id, items: [{ name: 'Dome camera', qty: 2, unitPrice: 1000, gstRate: 18 }] })).body.data;
+
+    const pdf = `${inv.number.replace(/[^A-Za-z0-9_-]+/g, '-')}.pdf`;
+    const draft = (await api.get(`/api/v1/mail/drafts/billing/${inv.id}`).set(org.auth)).body.data;
+    expect(draft).toMatchObject({ to: ['ravi@customer.in'], subject: expect.stringMatching(new RegExp(`^Invoice ${inv.number} from MailDoc [0-9]+$`)), attachment: { filename: pdf, contentType: 'application/pdf' }, related: { kind: 'billing', id: inv.id } });
+    expect(draft.text).toContain(`invoice ${inv.number} dated`);
+    expect(draft.text).toContain('Total: ₹2,360.00');
+    expect(draft.text).toContain('Amount due: ₹2,360.00');
+
+    // Nothing connected: refused with a clear reason, nothing logged or sent.
+    const body = { to: draft.to, subject: draft.subject, text: draft.text, related: draft.related, attachPdf: true };
+    const refused = await api.post('/api/v1/mail/send').set(org.auth).send(body);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toMatchObject({ code: 'MAIL_NOT_CONFIGURED', message: expect.stringContaining('No mailbox is connected') });
+    expect(sent).toHaveLength(0);
+    expect((await api.get(`/api/v1/mail/related/billing/${inv.id}`).set(org.auth)).body.data).toEqual([]);
+
+    await api.put('/api/v1/mail/me').set(org.auth).send(mailbox(org.email));
+    const ok = await api.post('/api/v1/mail/send').set(org.auth).send(body);
+    expect(ok.status).toBe(201);
+    expect(ok.body.data).toMatchObject({ status: 'sent', related: { kind: 'billing', id: inv.id }, attachmentNames: [pdf] });
+    expect(sent[0].attachments).toHaveLength(1);
+    expect(sent[0].attachments[0]).toMatchObject({ filename: pdf, contentType: 'application/pdf' });
+    expect(Buffer.from(sent[0].attachments[0].content, 'base64').subarray(0, 5).toString()).toBe('%PDF-');
+    const history = (await api.get(`/api/v1/mail/related/billing/${inv.id}`).set(org.auth)).body.data;
+    expect(history).toEqual([expect.objectContaining({ to: ['ravi@customer.in'], userName: org.user.name, sentAt: expect.any(String) })]);
+    // The document's trail shows it too.
+    const { AuditLog } = await import('../src/models/index.js');
+    expect(await AuditLog.countDocuments({ tenantId: org.user.tenantId, entityId: inv.id, action: 'billing.email' })).toBe(1);
+
+    // A PDF only comes from a billing document; records of another organisation are not found.
+    const lead = (await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Ravi', email: 'ravi@customer.in' })).body.data;
+    expect((await api.post('/api/v1/mail/send').set(org.auth).send({ ...body, related: { kind: 'lead', id: lead.id } })).status).toBe(400);
+    const lead2 = await api.post('/api/v1/mail/send').set(org.auth).send({ to: ['ravi@customer.in'], subject: 'Hello', text: 'Hi', related: { kind: 'lead', id: lead.id } });
+    expect(lead2.body.data.related).toEqual({ kind: 'lead', id: lead.id });
+    await api.put('/api/v1/mail/me').set(other.auth).send(mailbox(other.email));
+    expect((await api.post('/api/v1/mail/send').set(other.auth).send(body)).status).toBe(404);
+    expect((await api.get(`/api/v1/mail/drafts/billing/${inv.id}`).set(other.auth)).status).toBe(404);
+    expect((await api.get(`/api/v1/mail/related/billing/${inv.id}`).set(other.auth)).status).toBe(404);
+    expect(sent).toHaveLength(2);
+  });
 });

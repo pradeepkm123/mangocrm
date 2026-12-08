@@ -2,35 +2,26 @@ import { useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { CheckCircle2, FileText, Loader2, Mail, Paperclip, PenSquare, RefreshCw, Reply, X, XCircle } from 'lucide-react'
+import { CheckCircle2, ChevronDown, FileText, Loader2, Mail, Paperclip, PenSquare, RefreshCw, Reply, XCircle } from 'lucide-react'
 import { api, del, download, get, post, put, qs } from '@/lib/api'
-import { uploadFile, fmtBytes } from '@/lib/files'
-import type { FileRef, Page } from '@/lib/types'
+import { fmtBytes } from '@/lib/files'
+import type { Page } from '@/lib/types'
 import { ago, cn, fmtDateTime } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
-import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
+import { Sheet, useConfirm } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
+import { Compose, useMailStatus, type Check, type Draft, type LogRow, type MailStatus, type Security, type Server, type TestResult } from './Compose'
 
-type Security = 'ssl' | 'starttls' | 'none'
-type Server = { host: string; port: number; security: Security }
-type Check = { ok: boolean; error?: string }
-type TestResult = { smtp: Check; imap?: Check | null; at?: string }
-type Account = { email: string; fromName?: string; username?: string; smtp: Server; imap: Server | null; signature?: string; saveToSent: boolean; connectedAt?: string; lastTest: TestResult | null }
-type MailStatus = { connected: boolean; account: Account | null; hasPassword: boolean; relay: { available: boolean; fromEmail: string | null }; canSend: boolean; via: 'own' | 'relay' | null; canReadInbox: boolean }
 type Addr = { name: string; address: string }
 type Item = { uid: number; subject: string; date: string | null; from: Addr; to: Addr[]; seen: boolean; size: number; hasAttachments: boolean }
 type Inbox = { data: Item[]; meta: { total: number; page: number; limit: number; pages: number; folder: string } }
 type Message = { uid: number; folder: string; subject: string; date: string | null; from: Addr; to: Addr[]; cc: Addr[]; replyTo: Addr | null; messageId?: string; text: string; html: string | null; attachments: { index: number; filename: string; contentType: string; size: number }[]; lead?: { id: string; leadNo?: number; name: string } | null; customer?: { id: string; name: string } | null }
-type LogRow = { id: string; userName?: string; via: 'own' | 'relay'; from: string; to: string[]; cc?: string[]; subject: string; preview?: string; status: 'sent' | 'failed'; response?: string; error?: string; sentCopy?: string; createdAt: string }
 type Relay = { relay: { enabled: boolean; host: string; port: number; security: Security; username?: string; fromEmail: string; fromName?: string; lastTest: TestResult | null } | null; hasPassword: boolean }
-type Draft = { to?: string; subject?: string; text?: string }
 
-const useMailStatus = () => useQuery({ queryKey: ['mail', 'me'], queryFn: () => get<MailStatus>('/mail/me') })
 const who = (a?: Addr | null) => (a ? a.name || a.address : '')
-const emails = (s: string) => s.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean)
 
 export default function MailPage() {
   const status = useMailStatus()
@@ -301,6 +292,7 @@ function SendLog() {
                 To {l.to.join(', ')}
                 {all && l.userName ? ` · by ${l.userName}` : ''} · {fmtDateTime(l.createdAt)}
               </p>
+              {!!l.attachmentNames?.length && <p className="truncate text-[11px] text-faint">Attached: {l.attachmentNames.join(', ')}</p>}
               {l.status === 'sent' && l.response && <p className="truncate text-[11px] text-faint">Server: {l.response}</p>}
               {l.error && <p className="text-xs text-bad">{l.error}</p>}
               {l.sentCopy?.startsWith('failed') && <p className="text-[11px] text-warn">Copy to Sent folder {l.sentCopy}</p>}
@@ -356,18 +348,26 @@ function TestLine({ name, c }: { name: string; c?: Check | null }) {
   )
 }
 
+const sameServer = (x?: Server | null, y?: Server | null) => !!x && !!y && x.host === y.host && Number(x.port) === Number(y.port) && x.security === y.security
+/** The preset the saved servers match, or "custom" when they differ from every preset. */
+const presetOf = (a: { smtp: Server; imap: Server | null }) => Object.keys(PRESETS).find((k) => sameServer(PRESETS[k].smtp, a.smtp) && (!a.imap || sameServer(PRESETS[k].imap, a.imap))) || 'custom'
+
 function MailboxSettings({ s }: { s: MailStatus }) {
   const qc = useQueryClient()
   const confirm = useConfirm()
   const a = s.account
+  const initialPreset = a ? presetOf(a) : 'gmail'
+  const [presetKey, setPresetKey] = useState(initialPreset)
+  // Server settings sit in a closed "advanced" section unless the provider is custom.
+  const [advanced, setAdvanced] = useState(initialPreset === 'custom')
   const [f, setF] = useState({
     email: a?.email || '',
     fromName: a?.fromName || '',
     username: a?.username || '',
     password: '',
-    smtp: a?.smtp || ({ host: '', port: 465, security: 'ssl' } as Server),
+    smtp: a?.smtp || PRESETS.gmail.smtp,
     readInbox: a ? !!a.imap : true,
-    imap: a?.imap || ({ host: '', port: 993, security: 'ssl' } as Server),
+    imap: a?.imap || PRESETS.gmail.imap,
     signature: a?.signature || '',
     saveToSent: a?.saveToSent || false,
   })
@@ -406,52 +406,61 @@ function MailboxSettings({ s }: { s: MailStatus }) {
     onError: errMsg,
   })
   const preset = (k: string) => {
+    setPresetKey(k)
     const p = PRESETS[k]
     if (p) setF((x) => ({ ...x, smtp: p.smtp, imap: p.imap }))
+    else setAdvanced(true)
   }
   const valid = /.+@.+\..+/.test(f.email) && f.smtp.host && f.smtp.port && (f.password || s.hasPassword || a) && (!f.readInbox || (f.imap.host && f.imap.port))
   return (
     <Panel title="Your mailbox" actions={<Badge tone={s.connected ? 'ok' : 'neutral'}>{s.connected ? 'Connected' : 'Not connected'}</Badge>}>
       <p className="mb-3 text-[13px] text-dim">Emails you send from the CRM go out from your own address. The password is stored encrypted. For Gmail, Outlook and Zoho with two-step sign-in, create an app password.</p>
       <div className="space-y-3">
-        <Field label="Email provider" hint="Fills in the server settings; you can change them.">
-          <Select defaultValue="" onChange={(e) => preset(e.target.value)}>
-            <option value="">Other / custom</option>
+        <Field label="Email provider" hint="Fills in the server settings for you.">
+          <Select value={presetKey} onChange={(e) => preset(e.target.value)}>
             {Object.entries(PRESETS).map(([k, p]) => (
               <option key={k} value={k}>
                 {p.label}
               </option>
             ))}
+            <option value="custom">Other email provider</option>
           </Select>
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Email address">
-            <Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value.trim() })} />
+            <Input type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value.trim() })} autoComplete="email" />
           </Field>
-          <Field label="Your name (shown to recipients)">
-            <Input value={f.fromName} onChange={(e) => setF({ ...f, fromName: e.target.value })} maxLength={80} />
-          </Field>
-          <Field label="Username" hint="Leave empty if it is the email address">
-            <Input value={f.username} onChange={(e) => setF({ ...f, username: e.target.value.trim() })} maxLength={160} autoComplete="off" />
-          </Field>
-          <Field label="Password or app password" hint={s.hasPassword ? 'Saved. Leave empty to keep it.' : undefined}>
+          <Field label="Email password" hint={s.hasPassword ? 'Saved. Leave empty to keep it.' : 'With two-step sign-in, use an app password.'}>
             <Input type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} autoComplete="new-password" placeholder={s.hasPassword ? '•••••••• saved' : ''} />
           </Field>
+          <Field label="Name shown to customers">
+            <Input value={f.fromName} onChange={(e) => setF({ ...f, fromName: e.target.value })} maxLength={80} />
+          </Field>
         </div>
-        <ServerFields label="SMTP" value={f.smtp} onChange={(smtp) => setF({ ...f, smtp })} />
-        <Checkbox checked={f.readInbox} onChange={(v) => setF({ ...f, readInbox: v })} label="Read my inbox here (IMAP)" />
-        {f.readInbox && (
-          <>
-            <ServerFields label="IMAP" value={f.imap} onChange={(imap) => setF({ ...f, imap })} />
-            <Checkbox checked={f.saveToSent} onChange={(v) => setF({ ...f, saveToSent: v })} label="Put a copy of emails sent from the CRM in my Sent folder" />
-          </>
-        )}
-        <Field label="Signature">
+        <Field label="Signature (added under every email)">
           <Textarea value={f.signature} onChange={(e) => setF({ ...f, signature: e.target.value })} maxLength={2000} />
         </Field>
+        <Checkbox checked={f.readInbox} onChange={(v) => setF({ ...f, readInbox: v })} label="Read my inbox here (IMAP)" />
+        {f.readInbox && <Checkbox checked={f.saveToSent} onChange={(v) => setF({ ...f, saveToSent: v })} label="Put a copy of emails sent from the CRM in my Sent folder" />}
+        <div className="rounded-2xl border border-line">
+          <button type="button" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced} aria-controls="mail-advanced" className="flex w-full items-center gap-2 rounded-2xl px-4 py-3 text-left text-[13px] font-bold hover:bg-hover">
+            <ChevronDown className={cn('h-4 w-4 shrink-0 text-faint transition-transform', advanced && 'rotate-180')} />
+            Other email provider (advanced)
+            {!advanced && f.smtp.host && <span className="ml-auto truncate text-xs font-semibold text-faint">{f.smtp.host}:{f.smtp.port}</span>}
+          </button>
+          {advanced && (
+            <div id="mail-advanced" className="space-y-3 border-t border-line px-4 py-3">
+              <Field label="Username" hint="Leave empty if it is the email address">
+                <Input value={f.username} onChange={(e) => setF({ ...f, username: e.target.value.trim() })} maxLength={160} autoComplete="off" />
+              </Field>
+              <ServerFields label="SMTP" value={f.smtp} onChange={(smtp) => setF({ ...f, smtp })} />
+              {f.readInbox && <ServerFields label="IMAP" value={f.imap} onChange={(imap) => setF({ ...f, imap })} />}
+            </div>
+          )}
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button disabled={!valid} loading={save.isPending} onClick={() => save.mutate()}>
-            Save and test
+            Connect & test
           </Button>
           {s.connected && (
             <Button variant="secondary" loading={test.isPending} onClick={() => test.mutate()}>
@@ -552,103 +561,5 @@ function RelayForm({ r, onSaved, confirm }: { r: Relay; onSaved: () => void; con
         </div>
       )}
     </div>
-  )
-}
-
-function Compose({ draft, status, onClose }: { draft: Draft; status: MailStatus; onClose: () => void }) {
-  const qc = useQueryClient()
-  const [f, setF] = useState({ to: draft.to || '', cc: '', bcc: '', subject: draft.subject || '', text: draft.text || '' })
-  const [showCc, setShowCc] = useState(false)
-  const [files, setFiles] = useState<FileRef[]>([])
-  const [uploading, setUploading] = useState(false)
-  const send = useMutation({
-    mutationFn: () => post<LogRow>('/mail/send', { to: emails(f.to), cc: emails(f.cc), bcc: emails(f.bcc), subject: f.subject, text: f.text, fileIds: files.map((x) => x.id) }),
-    onSuccess: () => {
-      toast.success('The mail server accepted your email')
-      qc.invalidateQueries({ queryKey: ['mail'] })
-      qc.invalidateQueries({ queryKey: ['mailbox', 'sent'] })
-      onClose()
-    },
-    onError: (e) => {
-      errMsg(e)
-      qc.invalidateQueries({ queryKey: ['mail', 'log'] })
-    },
-  })
-  const attach = async (list: FileList | null) => {
-    if (!list?.length) return
-    setUploading(true)
-    try {
-      for (const file of Array.from(list).slice(0, 10 - files.length)) {
-        const up = await uploadFile(file, 'mail.attachment')
-        setFiles((x) => [...x, up])
-      }
-    } catch (e) {
-      errMsg(e)
-    } finally {
-      setUploading(false)
-    }
-  }
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title="New email"
-      description={status.via === 'own' ? `From ${status.account?.email}` : `From ${status.relay.fromEmail} (organisation relay) — replies come to you`}
-      className="max-w-2xl"
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button disabled={!emails(f.to).length || !f.subject.trim() || !f.text.trim() || uploading} loading={send.isPending} onClick={() => send.mutate()}>
-            Send
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-3">
-        <Field label="To" hint="Separate several addresses with commas">
-          <div className="flex gap-2">
-            <Input type="email" multiple value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} autoFocus={!draft.to} />
-            {!showCc && (
-              <Button variant="ghost" size="sm" className="h-10" onClick={() => setShowCc(true)}>
-                Cc/Bcc
-              </Button>
-            )}
-          </div>
-        </Field>
-        {showCc && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Cc">
-              <Input type="email" multiple value={f.cc} onChange={(e) => setF({ ...f, cc: e.target.value })} />
-            </Field>
-            <Field label="Bcc">
-              <Input type="email" multiple value={f.bcc} onChange={(e) => setF({ ...f, bcc: e.target.value })} />
-            </Field>
-          </div>
-        )}
-        <Field label="Subject">
-          <Input value={f.subject} onChange={(e) => setF({ ...f, subject: e.target.value })} maxLength={300} />
-        </Field>
-        <Field label="Message" hint={status.via === 'own' && status.account?.signature ? 'Your signature is added at the end.' : undefined}>
-          <Textarea value={f.text} onChange={(e) => setF({ ...f, text: e.target.value })} className="min-h-48" autoFocus={!!draft.to} />
-        </Field>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className={cn('inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-line bg-surface px-3 text-xs font-bold hover:bg-hover', (uploading || files.length >= 10) && 'pointer-events-none opacity-60')}>
-            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />} Attach files
-            <input type="file" multiple className="sr-only" accept="image/*,application/pdf,.docx,.xlsx,.csv,.txt" onChange={(e) => (attach(e.target.files), (e.target.value = ''))} />
-          </label>
-          {files.map((x) => (
-            <span key={x.id} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2 py-1 text-xs font-bold">
-              <span className="max-w-[10rem] truncate">{x.name}</span>
-              <span className="text-faint">{fmtBytes(x.size)}</span>
-              <button type="button" onClick={() => setFiles((all) => all.filter((y) => y.id !== x.id))} className="text-faint hover:text-bad" aria-label={`Remove ${x.name}`}>
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </span>
-          ))}
-        </div>
-      </div>
-    </Dialog>
   )
 }

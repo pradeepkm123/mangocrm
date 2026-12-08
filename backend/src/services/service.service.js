@@ -9,6 +9,7 @@ import { notify } from './notification.service.js';
 import * as customers from './customer.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
+import { recordPeopleChanged } from '../modules/chat/service.js';
 
 // Technicians (scope "own") see tickets where they are technician or helper.
 export const SCOPE = ['technicianId', 'helperId', 'createdBy'];
@@ -121,6 +122,7 @@ export async function create(ctx, input) {
   });
   await audit(ctx, 'service.create', { entity: 'Service', entityId: s._id, summary: `Created ${s.kind.toLowerCase()} #${ticketNo}` });
   if (tech) await notify(ctx.tenantId, tech._id, { type: 'service.assigned', title: `New job #${ticketNo} assigned to you`, body: s.issueType, link: `/services/${s._id}` });
+  await recordPeopleChanged(ctx, 'service', s, { created: true });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
   emitEvent('service.created', ctx, { serviceId: String(s._id) });
   return s;
@@ -153,6 +155,7 @@ export async function assign(ctx, id, { technicianId, helperId }) {
   await assertTenantUser(ctx, helperId, 'Helper');
   if (helperId && String(helperId) === String(technicianId)) throw ApiError.badRequest('Helper must be a different person');
   const prev = s.technicianId;
+  const prevHelper = s.helperId;
   const custody = (s.materials || []).some((m) => m.status === 'issued' && !m.bought && m.issued - m.used - m.returned > 0);
   if (custody && String(prev || '') !== String(tech?._id || '')) throw ApiError.conflict('Material issued for this job is still with the technician. Record its return before changing the technician.');
   s.technicianId = tech?._id || null;
@@ -162,6 +165,7 @@ export async function assign(ctx, id, { technicianId, helperId }) {
   await s.save();
   await audit(ctx, 'service.assign', { entity: 'Service', entityId: s._id, summary: `#${s.ticketNo} assigned to ${tech?.name || 'nobody'}` });
   if (tech && String(prev) !== String(tech._id)) await notify(ctx.tenantId, tech._id, { type: 'service.assigned', title: `Job #${s.ticketNo} assigned to you`, body: s.issueType, link: `/services/${s._id}` });
+  if (String(prev || '') !== String(s.technicianId || '') || String(prevHelper || '') !== String(s.helperId || '')) await recordPeopleChanged(ctx, 'service', s);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
   return get(ctx, id);
 }

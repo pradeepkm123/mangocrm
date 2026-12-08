@@ -18,9 +18,28 @@ import type { Profile } from '@/lib/types'
 import { MODULES } from '@/modules'
 
 /**
+ * A live count on a menu entry (unread chats, waiting conversations…). The shell fetches it with
+ * React Query under `queryKey` and shows "99+" style pills on the violet rail, the phone tab bar
+ * and the phone "More" sheet (the More button adds up the entries it hides). Zero hides the pill.
+ *
+ * Refreshing: start the key with the entity name the server sends in `changed { entity }` socket
+ * events (src/lib/socket.ts invalidates every query whose key starts with it), e.g. in a module.ts:
+ *   badge: { queryKey: ['chat', 'unread'], fetch: async () => (await get<{ unread: number }>('/chats/unread')).unread }
+ * `refetchInterval` (default 2 minutes) is the fallback while the socket is down.
+ */
+export type NavBadge = {
+  queryKey: readonly unknown[]
+  fetch: () => Promise<number>
+  refetchInterval?: number
+  /** Screen-reader wording, e.g. (n) => `${n} unread`. Default "n new". */
+  label?: (n: number) => string
+}
+
+/**
  * A sidebar entry. `perm` may list several permissions: any one of them shows the item.
  * `feature` hides the item when the organization's plan does not include it.
  * `order` places it in the reference application's menu order (steps of 10).
+ * `badge` shows a live count (see NavBadge).
  */
 export type NavItem = {
   to: string
@@ -36,7 +55,11 @@ export type NavItem = {
   labelFor?: (p: Profile) => string
   /** Extra visibility rule for the menu only, e.g. "My Jobs" is shown to technicians (p.role.key === 'technician'). */
   when?: (p: Profile) => boolean
+  badge?: NavBadge
 }
+
+/** "99+" style text for a badge count. */
+export const badgeText = (n: number) => (n > 99 ? '99+' : String(n))
 
 export type Access = { perm?: string | string[]; feature?: string; superadmin?: boolean }
 

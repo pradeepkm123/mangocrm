@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { CalendarRange, FolderKanban, MapPin, Plus, Search, Target } from 'lucide-react'
+import { CalendarRange, FolderKanban, MapPin, Phone, Plus, Search, Target, Wrench } from 'lucide-react'
 import { api, get, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
 import { cn, fmtYmd, inrShort } from '@/lib/utils'
@@ -31,6 +31,12 @@ function Card({ p }: { p: ProjectCard }) {
       <div className="mt-3 space-y-1 text-xs text-dim">
         {p.siteAddress && (
           <p className="flex items-center gap-1.5 truncate"><MapPin className="h-3.5 w-3.5 shrink-0 text-faint" /> <span className="truncate">{p.siteAddress}</span></p>
+        )}
+        {(p.contact.phone || p.fromTicket) && (
+          <p className="flex items-center gap-1.5 truncate">
+            {p.contact.phone ? <Phone className="h-3.5 w-3.5 shrink-0 text-faint" /> : <Wrench className="h-3.5 w-3.5 shrink-0 text-faint" />}
+            <span className="truncate">{[p.contact.phone, p.fromTicket && `#${p.fromTicket.ticketNo}`].filter(Boolean).join(' · ')}</span>
+          </p>
         )}
         {(p.startDate || p.endDate) && (
           <p className="flex items-center gap-1.5"><CalendarRange className="h-3.5 w-3.5 shrink-0 text-faint" /> {p.startDate ? fmtYmd(p.startDate) : '…'} – {p.endDate ? fmtYmd(p.endDate) : '…'}</p>
@@ -121,11 +127,11 @@ export default function ProjectsPage() {
         </div>
       ) : !rows?.length ? (
         <Empty
-          title={f.q || f.status || f.tab !== 'active' ? 'No projects match' : 'No projects yet'}
+          title={f.q ? 'No projects match' : f.status === 'Completed' ? 'No projects completed yet' : 'No projects yet'}
           icon={<FolderKanban className="h-6 w-6" />}
           action={can('projects.create') && !f.q ? <Button onClick={() => setCreate(true)}><Plus className="h-4 w-4" /> New project</Button> : undefined}
         >
-          {f.q ? 'Try another search.' : 'Start one from scratch, or open a won lead and choose “Create project”.'}
+          {f.q ? 'Try another search.' : 'Open a lead and tap Convert to project, or start one with New project.'}
         </Empty>
       ) : (
         <>

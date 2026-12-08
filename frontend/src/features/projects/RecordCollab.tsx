@@ -55,7 +55,7 @@ function ProjectLink({ kind, id }: { kind: Kind; id: string }) {
               loading={create.isPending}
               onClick={async () => (await confirm({ title: `Create a project from this ${what}?`, body: `The customer, contact and site details are copied, and the ${what} is linked to it. You can edit everything afterwards.`, confirm: 'Create project' })).ok && create.mutate()}
             >
-              <FolderPlus className="h-4 w-4" /> Create project
+              <FolderPlus className="h-4 w-4" /> {kind === 'lead' ? 'Convert to project' : 'Create project'}
             </Button>
           ) : (
             <p className="text-xs text-faint">No project yet.</p>

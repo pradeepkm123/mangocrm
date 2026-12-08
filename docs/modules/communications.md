@@ -51,7 +51,10 @@ Plan feature `whatsapp` gates all of it (API answers 402 `PLAN_UPGRADE_REQUIRED`
 - **Save and test** runs a real SMTP `verify` (EHLO + AUTH) and an IMAP login, and shows the server's answer.
 - The organisation relay (`mail.manage`) is the fallback for users without a mailbox. Mail goes out from the relay address, with Reply-To set to the user.
 - With neither, the API answers 409 `MAIL_NOT_CONFIGURED`.
-- `POST /mail/send` sends to, cc and bcc, with attachments the user uploaded (`purpose: mail.attachment`). Every attempt is logged with the server response (`MailLog`). A refusal returns 502 `MAIL_SEND_FAILED` and is logged as failed.
+- `POST /mail/send` sends to, cc and bcc, with attachments the user uploaded (`purpose: mail.attachment`). Every attempt is logged with the server response (`MailLog`). A refusal returns 502 `MAIL_SEND_FAILED` and is logged as failed. Without a mailbox or relay it returns 409 `MAIL_NOT_CONFIGURED` and nothing is logged.
+- `related: { kind: lead|customer|service|billing, id }` records what the email is about; the caller must be able to see that record. With `attachPdf: true` and a billing document, the server renders the document's PDF and attaches it.
+- **Send by email** on a quotation or invoice opens the compose window prefilled from `GET /mail/drafts/billing/:id` (customer email, "Invoice INV-… from <company>", number, date, total, amount due). The document then shows "Emailed <date> to <address>" from `GET /mail/related/billing/:id`.
+- On lead and customer pages, **Email** opens the same compose window. A `mailto:` link is used only when the person cannot send from the CRM.
 - Optionally, a copy of each sent email is appended to the IMAP Sent folder.
 - The Inbox and Sent tabs read over IMAP, newest first, 25 per page. Opening a message:
   - parses it and marks it seen;
@@ -76,7 +79,7 @@ Plan feature `whatsapp` gates all of it (API answers 402 `PLAN_UPGRADE_REQUIRED`
 - **Mail:**
   - own mailbox: `GET|PUT|DELETE /mail/me`, `POST /mail/me/test`
   - relay: `GET|PUT|DELETE /mail/relay`, `POST /mail/relay/test`
-  - sending and log: `POST /mail/send`, `GET /mail/log`
+  - sending and log: `POST /mail/send`, `GET /mail/log`, `GET /mail/drafts/billing/:id`, `GET /mail/related/:kind/:id`
   - reading: `GET /mail/inbox?folder=inbox|sent`, `GET /mail/messages/:uid`, `POST /mail/messages/:uid/seen`, `GET /mail/messages/:uid/attachments/:index`
 
 ## Known limits

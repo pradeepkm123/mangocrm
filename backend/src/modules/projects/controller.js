@@ -19,6 +19,7 @@ export const createTask = async (req, res) => ok(res, await S.createTask(req.ctx
 export const updateTask = async (req, res) => ok(res, await S.updateTask(req.ctx, req.params.id, req.body));
 export const removeTask = async (req, res) => { await S.removeTask(req.ctx, req.params.id); res.status(204).end(); };
 export const addFiles = async (req, res) => ok(res, await S.addFiles(req.ctx, req.params.id, req.body), undefined, 201);
+export const chatFiles = async (req, res) => ok(res, await S.chatFiles(req.ctx, req.params.id));
 export const removeFile = async (req, res) => { await S.removeFile(req.ctx, req.params.id, req.params.fileId); res.status(204).end(); };
 export const services = async (req, res) => ok(res, await S.services(req.ctx, req.params.id));
 export const linkService = async (req, res) => ok(res, await S.linkService(req.ctx, req.params.id, req.body.serviceId));

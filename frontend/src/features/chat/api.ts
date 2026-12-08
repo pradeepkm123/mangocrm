@@ -35,8 +35,14 @@ export type ChatMessage = {
   kind: 'text' | 'attachment' | 'voice' | 'system'
   userId: Id | null
   userName: string
+  /** The sender's role (or job title), shown next to their name. */
+  userRole: string
   text: string
   files: FileRef[]
+  /** Voice messages: length in seconds. */
+  duration: number | null
+  /** Members tagged with @ in this message. */
+  mentions: { id: Id; name: string }[]
   replyTo: { id: Id; userName: string; text: string; deleted: boolean } | null
   editedAt: string | null
   deleted: boolean
@@ -100,5 +106,21 @@ export const kindLabel = (c: Pick<ChatSummary, 'kind' | 'ref' | 'memberCount'>) 
           ? 'Ticket discussion'
           : 'Lead discussion'
 
-export const previewOf = (m: Pick<ChatMessage, 'text' | 'kind' | 'files'>) =>
-  m.text || (m.kind === 'voice' ? 'Voice message' : m.files.length > 1 ? `${m.files.length} attachments` : m.files[0]?.mime.startsWith('image/') ? 'Photo' : 'Attachment')
+/** 14 → "0:14", 75 → "1:15". */
+export const clock = (sec: number) => {
+  const t = Math.round(sec)
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`
+}
+
+export const voiceLabel = (duration?: number | null) => `🎤 Voice message${duration != null ? ` (${clock(duration)})` : ''}`
+
+export const previewOf = (m: Pick<ChatMessage, 'text' | 'kind' | 'files'> & { duration?: number | null }) =>
+  m.text || (m.kind === 'voice' ? voiceLabel(m.duration) : m.files.length > 1 ? `${m.files.length} attachments` : m.files[0]?.mime.startsWith('image/') ? 'Photo' : 'Attachment')
+
+/** First names of a chat's members for the thread header: "You, Ravi, Anu +2". */
+export function memberNames(members: Pick<ChatMember, 'id' | 'name'>[], me?: Id, max = 4) {
+  const first = (n: string) => n.trim().split(/\s+/)[0] || n
+  const others = members.filter((m) => m.id !== me).map((m) => first(m.name))
+  const all = [...(members.some((m) => m.id === me) ? ['You'] : []), ...others]
+  return all.length > max ? `${all.slice(0, max).join(', ')} +${all.length - max}` : all.join(', ')
+}

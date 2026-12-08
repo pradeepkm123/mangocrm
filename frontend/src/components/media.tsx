@@ -140,14 +140,16 @@ export function FileList({ files, onRemove, className }: { files: FileRef[]; onR
 
 /**
  * Voice note recorder (MediaRecorder). Records up to `maxSeconds`, uploads the clip, and calls
- * onRecorded with the stored file. Needs microphone permission and HTTPS (or localhost).
+ * onRecorded with the stored file and the recorded length in seconds. Needs microphone permission
+ * and HTTPS (or localhost).
  */
-export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = 'Voice note' }: { purpose: string; onRecorded: (f: FileRef) => void; maxSeconds?: number; label?: string }) {
+export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = 'Voice note' }: { purpose: string; onRecorded: (f: FileRef, meta: { seconds: number }) => void; maxSeconds?: number; label?: string }) {
   const [state, setState] = useState<'idle' | 'recording' | 'uploading'>('idle')
   const [secs, setSecs] = useState(0)
   const rec = useRef<MediaRecorder | null>(null)
   const chunks = useRef<Blob[]>([])
   const timer = useRef<number | undefined>(undefined)
+  const startedAt = useRef(0)
   useEffect(() => () => { window.clearInterval(timer.current); rec.current?.stream.getTracks().forEach((t) => t.stop()) }, [])
 
   const start = async () => {
@@ -161,12 +163,13 @@ export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = '
       r.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop())
         window.clearInterval(timer.current)
+        const seconds = Math.min(maxSeconds, Math.max(0, Math.round((Date.now() - startedAt.current) / 1000)))
         const mime = (r.mimeType || 'audio/webm').split(';')[0]
         const blob = new Blob(chunks.current, { type: mime })
         if (!blob.size) return setState('idle')
         setState('uploading')
         try {
-          onRecorded(await uploadFile(blob, purpose, `voice-${Date.now()}.${mime.includes('mp4') ? 'm4a' : mime.split('/')[1]}`))
+          onRecorded(await uploadFile(blob, purpose, `voice-${Date.now()}.${mime.includes('mp4') ? 'm4a' : mime.split('/')[1]}`), { seconds })
         } catch (e) {
           errMsg(e)
         } finally {
@@ -175,6 +178,7 @@ export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = '
       }
       rec.current = r
       r.start()
+      startedAt.current = Date.now()
       setSecs(0)
       setState('recording')
       timer.current = window.setInterval(() => setSecs((s) => {

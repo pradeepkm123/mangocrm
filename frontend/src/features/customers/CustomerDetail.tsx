@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, CalendarPlus, FilePlus2, GitMerge, Mail, MessageCircle, Pencil, Phone, Trash2, Wrench } from 'lucide-react'
+import { ArrowLeft, CalendarPlus, FilePlus2, GitMerge, MessageCircle, Pencil, Phone, Trash2, Wrench } from 'lucide-react'
 import { del, get, post } from '@/lib/api'
 import { DOC_LABEL, SERVICE_COLOR, STAGE_COLOR, type AuditEntry, type BillingDoc, type Customer, type Lead, type Payment, type Service, type Task } from '@/lib/types'
 import { ago, cn, fmtDate, fmtDateTime, fmtYmd, inr } from '@/lib/utils'
@@ -15,6 +15,7 @@ import { CustomerPicker, errMsg } from '../shared'
 import { CustomerForm } from './CustomerForm'
 import { ServiceForm } from '../services/ServiceForm'
 import { TaskForm } from '../tasks/TaskForm'
+import { EmailButton } from '../mail/Compose'
 
 type Full = {
   customer: Customer
@@ -79,7 +80,7 @@ export default function CustomerDetail() {
         <div className="flex flex-wrap gap-2">
           {c.phone && <a href={`tel:${c.phone}`} className={buttonClass({ variant: 'secondary' })}><Phone className="h-4 w-4" /> Call</a>}
           {wa && <a href={`https://wa.me/${wa.length === 10 ? '91' + wa : wa}`} target="_blank" rel="noreferrer" className={buttonClass({ variant: 'secondary' })}><MessageCircle className="h-4 w-4" /> WhatsApp</a>}
-          {c.email && <a href={`mailto:${c.email}`} className={buttonClass({ variant: 'secondary' })}><Mail className="h-4 w-4" /> Email</a>}
+          {c.email && <EmailButton email={c.email} related={{ kind: 'customer', id: c.id }} />}
           {can('services.create') && <Button variant="secondary" onClick={() => setSvc(true)}><Wrench className="h-4 w-4" /> New service</Button>}
           {can('billing.create') && <Button variant="secondary" onClick={() => navigate(`/billing/new?type=quotation&customer=${c.id}`)}><FilePlus2 className="h-4 w-4" /> Quotation</Button>}
           {can('tasks.create') && <Button variant="secondary" onClick={() => setTodo(true)}><CalendarPlus className="h-4 w-4" /> To-do</Button>}

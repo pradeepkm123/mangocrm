@@ -21,6 +21,8 @@ export default {
     r.post('/mail/relay/test', manage, C.testRelay);
     r.delete('/mail/relay', manage, C.removeRelay);
     r.post('/mail/send', use, validate({ body: V.send }), C.send);
+    r.get('/mail/drafts/billing/:id', use, validate({ params: V.docParams }), C.docDraft);
+    r.get('/mail/related/:kind/:id', use, validate({ params: V.relatedParams }), C.related);
     r.get('/mail/log', use, validate({ query: V.log }), C.log);
     r.get('/mail/inbox', use, validate({ query: V.inbox }), C.inbox);
     r.get('/mail/messages/:uid', use, validate({ params: V.uidParams, query: V.msgQuery }), C.message);

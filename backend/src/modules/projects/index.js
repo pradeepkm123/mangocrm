@@ -31,6 +31,7 @@ export default {
     r.delete('/project-tasks/:id', P('projects.edit'), C.removeTask);
     r.post('/projects/:id/files', P('projects.view'), validate({ body: V.files }), C.addFiles);
     r.delete('/projects/:id/files/:fileId', P('projects.view'), C.removeFile);
+    r.get('/projects/:id/chat-files', P('projects.view'), C.chatFiles);
     r.get('/projects/:id/services', P('projects.view', 'services.view'), C.services);
     r.post('/projects/:id/services', P('projects.edit', 'services.view'), validate({ body: V.linkService }), C.linkService);
     r.delete('/projects/:id/services/:serviceId', P('projects.edit'), C.unlinkService);

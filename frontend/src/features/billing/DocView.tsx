@@ -19,6 +19,7 @@ import { PaymentDialog } from './PaymentDialog'
 import { DeliveryDialog } from './DeliveryDialog'
 import { PrintDoc } from './PrintDoc'
 import { money, openPdf, refName, refreshBilling } from './kit'
+import { EmailedNote, SendDocEmail } from '../mail/Compose'
 import type { BDoc, PrintData, Template } from './types'
 
 const CONVERT: Partial<Record<DocType, DocType[]>> = { quotation: ['invoice', 'proforma', 'challan'], proforma: ['invoice', 'challan'], challan: ['invoice'] }
@@ -181,6 +182,8 @@ export default function DocView() {
           <Button variant="secondary" onClick={() => openPdf(`/billing/docs/${id}/pdf?template=${tpl}`)}>
             <FileDown className="h-4 w-4" /> PDF
           </Button>
+          <SendDocEmail docId={d.id} />
+          <EmailedNote kind="billing" id={d.id} />
           {(d.againstDoc || d.sourceDoc) && (
             <span className="text-[13px] text-dim">
               {d.againstDoc && (

@@ -46,6 +46,8 @@ export const Chat = model('Chat', chatSchema);
 /**
  * One message. Deleting is soft (deletedAt): the bubble stays as "Message deleted" for everyone
  * and the text and attachments are no longer returned.
+ * - mentions: members tagged with @ (each gets a bell notification).
+ * - duration: length of a voice message in seconds, as measured by the recorder.
  */
 const messageSchema = new Schema({
   chatId: { type: ObjectId, ref: 'Chat', required: true },
@@ -53,6 +55,8 @@ const messageSchema = new Schema({
   kind: { type: String, enum: ['text', 'attachment', 'voice', 'system'], default: 'text' },
   text: { type: String, maxlength: 4000, default: '' },
   fileIds: [{ type: ObjectId, ref: 'FileObject' }],
+  mentions: [{ type: ObjectId, ref: 'User' }],
+  duration: { type: Number, min: 0, max: 3600, default: null },
   replyTo: { type: ObjectId, ref: 'ChatMessage', default: null },
   editedAt: { type: Date, default: null },
 }, { timestamps: true });
