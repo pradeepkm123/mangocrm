@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Note } from './model.js';
 import { parseReminder } from './reminder-parser.js';
-import { seed } from './seed.js';
+import { seed, seedPeople } from './seed.js';
 import { can, assertId } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { assertTenantUser, localDate } from '../../services/helpers.js';
@@ -141,5 +141,6 @@ export default {
     });
   },
   jobs: [{ name: 'note-reminders', everyMs: 60_000, run: remindNotes }],
+  seedPeople,
   seed,
 };

@@ -113,6 +113,16 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
       failures.push({ module: 'core', error: err?.message || String(err) });
       logger.error({ err }, 'demo seed: core records failed');
     }
+    // People that modules add (e.g. a custom role's member) come first, so every module seed sees them.
+    for (const m of modules) {
+      if (!m.seedPeople) continue;
+      try {
+        await m.seedPeople({ tenant, users, ctxFor });
+      } catch (err) {
+        failures.push({ module: m.key, error: err?.message || String(err) });
+        logger.error({ err, module: m.key }, 'module demo people seed failed');
+      }
+    }
     // Feature modules add their own demo data.
     for (const m of modules) {
       if (!m.seed) continue;

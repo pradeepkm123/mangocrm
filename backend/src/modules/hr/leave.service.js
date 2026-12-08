@@ -5,6 +5,7 @@ import { assertTenantUser } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
+import { effectivePermissions, OVERRIDE_FIELDS, permissionFilter } from '../../services/access.service.js';
 import { Attendance, LeaveRequest, CompanyLeave } from './models.js';
 import {
   attSettings, daysBetween, monthsBetween, monthBounds, monthOf, assertOpen, visibleIds, inScope, toMin, todayYmd, istHM,
@@ -40,13 +41,17 @@ export function canDecide(ctx, req) {
 
 /** Active people who should hear about a new request: the applicant's manager and organization-wide approvers. */
 async function approversFor(ctx, applicantId) {
+  // Everyone who can approve leave (role or personal grant, minus personal removals); of them, the
+  // applicant's manager plus people who approve organization-wide (scope "all" or attendance.manage).
   const applicant = await User.findOne({ tenantId: ctx.tenantId, _id: applicantId }).select('managerId');
-  const roles = await Role.find({ tenantId: ctx.tenantId, permissions: 'leave.approve' }).select('_id scope permissions');
-  const wide = roles.filter((r) => r.scope === 'all' || r.permissions.includes('attendance.manage')).map((r) => r._id);
-  const or = [{ roleId: { $in: wide } }];
-  if (applicant?.managerId) or.push({ _id: applicant.managerId, roleId: { $in: roles.map((r) => r._id) } });
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $nin: [applicantId, ctx.userId] }, $or: or }).limit(25).select('_id');
-  return users.map((u) => u._id);
+  const candidates = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $nin: [applicantId, ctx.userId] }, ...(await permissionFilter(ctx.tenantId, 'leave.approve')) })
+    .select(OVERRIDE_FIELDS).limit(200);
+  const roles = new Map((await Role.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set(candidates.map((u) => String(u.roleId)))] } }).select('key scope permissions')).map((r) => [String(r._id), r]));
+  const manager = applicant?.managerId ? String(applicant.managerId) : null;
+  return candidates.filter((u) => {
+    const role = roles.get(String(u.roleId));
+    return String(u._id) === manager || role?.scope === 'all' || effectivePermissions(role, u).has('attendance.manage');
+  }).slice(0, 25).map((u) => u._id);
 }
 
 async function tellApprovers(ctx, req, title, applicantName = ctx.userName) {

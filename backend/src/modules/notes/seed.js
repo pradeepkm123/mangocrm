@@ -34,10 +34,12 @@ const TODOS = {
 const TECH_TODOS = ['Carry the ladder and crimping tool for the Reddy Apartments job', 'Return unused cable to the store', 'Check the faulty camera at SN Motors again', 'Upload photos of yesterday’s installation'];
 const TYPES = ['Call', 'Task', 'Follow-up', 'Meeting'];
 
-export async function seed({ tenant, users = {} }) {
+/**
+ * People first: the custom role, its member and two one-person overrides. Runs before every module's
+ * `seed` (see scripts/seed-lib.js), so attendance, payroll and the rest see this person like any other.
+ */
+export async function seedPeople({ tenant, users = {} }) {
   const tenantId = tenant._id;
-  const today = localDate();
-  const now = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
   const id = (u) => u?._id;
 
   // ---- Roles & features: a custom role with a person, and two one-person overrides ----
@@ -52,12 +54,19 @@ export async function seed({ tenant, users = {} }) {
   if (admin?.passwordHash && !(await User.exists({ email: 'marketing@demo.local' }).setOptions({ crossTenant: true }))) {
     await User.create({
       tenantId, name: 'Nisha Fernandes', email: 'marketing@demo.local', phone: '9840000010', title: 'Marketing Executive', roleId: marketing._id,
-      managerId: id(users.manager) || null, passwordHash: admin.passwordHash, emailVerified: true, status: 'active',
+      managerId: id(users.manager) || null, branchId: users.branches?.[0]?._id || null, passwordHash: admin.passwordHash, emailVerified: true, status: 'active',
     });
   }
   // A sales executive who also runs bulk WhatsApp campaigns and exports leads; a technician kept out of Projects.
   if (id(users.sales)) await User.updateOne({ tenantId, _id: users.sales._id }, { $set: { permGrants: ['leads.export', 'whatsapp.bulk'], permRevokes: [] } });
   if (id(users.tech2)) await User.updateOne({ tenantId, _id: users.tech2._id }, { $set: { permGrants: [], permRevokes: ['projects.view'] } });
+}
+
+export async function seed({ tenant, users = {} }) {
+  const tenantId = tenant._id;
+  const today = localDate();
+  const now = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
+  const id = (u) => u?._id;
 
   const people = await User.find({ tenantId, status: 'active', platformRole: null }).select('name roleId permGrants permRevokes').sort({ createdAt: 1 });
   const roleById = new Map((await Role.find({ tenantId })).map((r) => [String(r._id), r]));

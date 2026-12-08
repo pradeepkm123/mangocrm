@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  *   routes(router) {},                       // authenticated routes, mounted on the main /api/v1 router
  *   jobs: [{ name, everyMs, run({ tenantId, now }) }], // optional periodic jobs, run once per active tenant
  *   seed: async ({ tenant, users, ctxFor }) => {},       // optional demo data (dev / SEED_DEMO only)
+ *   seedPeople: async ({ tenant, users, ctxFor }) => {}, // optional: demo people/roles, run before every module's seed
  *   wipe: [{ key, label, models: ['Attendance'], fileKinds: [] }], // optional "Delete old data" categories (modules/data)
  * }
  *
