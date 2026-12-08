@@ -9,8 +9,8 @@ test.describe('to-do extras', () => {
     const dialog = page.getByRole('dialog')
     const title = `E2E note ${Date.now()}`
     await dialog.getByLabel('Title').fill(title)
-    await dialog.getByRole('button', { name: 'Checkbox' }).click()
-    await dialog.getByLabel('Note').pressSequentially('Buy cables')
+    await dialog.getByRole('button', { name: 'Checklist' }).click()
+    await dialog.getByRole('textbox', { name: 'Note', exact: true }).pressSequentially('Buy cables')
     await expect(dialog.getByText('Saved')).toBeVisible({ timeout: 5000 })
     await dialog.getByRole('button', { name: 'Done' }).click()
     const card = page.locator('li', { hasText: title })
