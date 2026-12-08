@@ -13,6 +13,7 @@ import { Link } from 'react-router-dom'
 import { BackupPanel } from '../backup/Backup'
 import { DangerZone } from '../data/DataControls'
 import { BranchesPanel } from './Branches'
+import { OfficeLocationPanel } from '../hr/office-location'
 
 type Org = { id: string; name: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
 
@@ -78,6 +79,7 @@ export default function SettingsPage() {
           <ListEditor label="Issue & job types" values={v.issueTypes || []} onChange={(x) => setV({ ...v, issueTypes: x })} placeholder="e.g. Biometric Issue" />
         </Panel>
         <BranchesPanel />
+        <OfficeLocationPanel />
         <BackupPanel />
         <DangerZone />
       </div>

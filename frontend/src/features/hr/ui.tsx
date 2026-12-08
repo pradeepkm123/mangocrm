@@ -1,17 +1,19 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Camera, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react'
-import { ApiError, post } from '@/lib/api'
+import { Camera, ChevronLeft, ChevronRight, Loader2, MapPin, Phone, Trash2, X } from 'lucide-react'
+import { ApiError, del, post } from '@/lib/api'
+import { mapsLink } from '@/lib/geo'
 import { uploadPhoto } from '@/lib/files'
 import type { FileRef } from '@/lib/types'
 import { cn, fmtDateTime, ymd } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Badge, type Tone } from '@/components/ui/misc'
+import { Avatar, Badge, type Tone } from '@/components/ui/misc'
 import { Field } from '@/components/ui/form'
 import { useConfirm } from '@/components/ui/dialog'
+import { BranchChip } from '../settings/Branches'
 import { errMsg } from '../shared'
-import type { DayCode, LeaveReq, PersonRef } from './types'
+import type { DayCode, LeaveReq, PersonRef, Rules } from './types'
 
 export const currentMonth = () => ymd().slice(0, 7)
 export const addMonths = (m: string, n: number) => {
@@ -27,11 +29,33 @@ export const t12 = (hm?: string | null) => {
   return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`
 }
 export const hm = (minutes: number) => `${Math.floor(minutes / 60)}h ${String(Math.round(minutes % 60)).padStart(2, '0')}m`
+export const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m }
+export const fromMin = (n: number) => { const c = Math.max(0, Math.min(Math.round(n), 1439)); return `${String(Math.floor(c / 60)).padStart(2, '0')}:${String(c % 60).padStart(2, '0')}` }
 export const distText = (m?: number | null) => (m == null ? '' : m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`)
+export const num = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1))
+export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`
 export const personOf = (u: PersonRef | string | undefined | null): PersonRef => (u && typeof u === 'object' ? u : { id: String(u || ''), name: 'Former member' })
 export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+export const daysUntil = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 864e5)
+export const inDaysText = (n: number) => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : n > 0 ? `in ${n} days` : `${-n} days ago`)
 
-/** Day status colours and labels (register calendar, legend, badges). */
+/** "10:00 am – 8:00 pm · late after 10:10 am · Week off: Sunday" */
+export const rulesLine = (r: Pick<Rules, 'shiftStart' | 'shiftEnd' | 'lateAfter' | 'weeklyOff'>) =>
+  `${t12(r.shiftStart)} – ${t12(r.shiftEnd)} · late after ${t12(r.lateAfter)} · ${r.weeklyOff.length ? `Week off: ${r.weeklyOff.map((d) => WEEKDAYS[d]).join(', ')}` : 'No week off'}`
+
+/** Current time, ticking. */
+export function useClock(everyMs = 15_000) {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), everyMs)
+    return () => clearInterval(t)
+  }, [everyMs])
+  return now
+}
+/** Time in India (the attendance clock). */
+export const istTime = (d: Date, seconds = false) => d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', ...(seconds ? { second: '2-digit' } : {}), hour12: true })
+
+/** Day status colours and labels (calendar, legend, badges). */
 export const CODE: Record<DayCode, { label: string; short: string; color: string }> = {
   present: { label: 'Present', short: '', color: '#1f9255' },
   half: { label: 'Half day', short: 'Half', color: '#b07d0e' },
@@ -39,13 +63,18 @@ export const CODE: Record<DayCode, { label: string; short: string; color: string
   leave: { label: 'Leave', short: 'Leave', color: '#7c4dff' },
   leave_half: { label: 'Half-day leave', short: '½ Leave', color: '#7c4dff' },
   holiday: { label: 'Holiday', short: 'Holiday', color: '#7a7891' },
-  weekoff: { label: 'Week-off', short: 'Off', color: '#7a7891' },
-  company_leave: { label: 'Company leave', short: 'Co. leave', color: '#0e8a8a' },
+  weekoff: { label: 'Week off', short: 'Off', color: '#7a7891' },
+  company_leave: { label: 'Special leave', short: 'Special', color: '#0e8a8a' },
   today: { label: 'Not in yet', short: 'Today', color: '#c27a06' },
   future: { label: 'Upcoming', short: '', color: '' },
   na: { label: 'Not joined', short: '—', color: '' },
 }
-export const LEGEND: DayCode[] = ['present', 'half', 'absent', 'leave', 'leave_half', 'company_leave', 'holiday', 'weekoff']
+export const LATE = '#d6322c'
+export const WAITING = '#c27a06'
+export const SLOT = {
+  morning: { label: 'Morning permission', short: 'M', color: '#2f6fe4', hint: 'come in late' },
+  evening: { label: 'Evening permission', short: 'E', color: '#0e8a8a', hint: 'leave early' },
+} as const
 
 export function MonthNav({ month, onChange, max }: { month: string; onChange: (m: string) => void; max?: string }) {
   return (
@@ -93,34 +122,64 @@ export function Stat({ label, value, color, sub }: { label: string; value: React
   )
 }
 
-const STATUS_TONE: Record<LeaveReq['status'], Tone> = { pending: 'warn', approved: 'ok', rejected: 'bad', cancelled: 'neutral' }
-export const reqTitle = (r: LeaveReq) => (r.kind === 'permission' ? 'Permission' : `${r.leaveType || 'Leave'}${r.half ? ` · ${r.half} half` : ''}`)
-export const reqWhen = (r: LeaveReq) =>
-  r.kind === 'permission' ? `${dayLabel(r.from)} · ${t12(r.fromTime)} – ${t12(r.toTime)}` : r.from === r.to ? dayLabel(r.from) : `${dayLabel(r.from)} – ${dayLabel(r.to)}`
+/** Avatar, name and the role / branch chips of a person. */
+export function PersonLine({ p, sub, size = 'md', right }: { p: PersonRef; sub?: ReactNode; size?: 'sm' | 'md'; right?: ReactNode }) {
+  return (
+    <span className="flex min-w-0 items-center gap-2.5">
+      <Avatar name={p.name} src={p.photoUrl} size={size} />
+      <span className="min-w-0 flex-1">
+        <b className="block truncate text-[13.5px]">{p.name}</b>
+        <span className="flex min-w-0 flex-wrap items-center gap-1 text-xs text-dim">
+          {sub ?? <>{p.role && <Badge className="px-1.5 py-0 text-[10.5px]">{p.role}</Badge>}<BranchChip id={p.branchId} className="px-1.5 py-0 text-[10.5px]" /></>}
+        </span>
+      </span>
+      {right}
+    </span>
+  )
+}
 
-/** A leave / permission request with the actions the caller may take. */
+const STATUS_TONE: Record<LeaveReq['status'], Tone> = { pending: 'warn', approved: 'ok', rejected: 'bad', cancelled: 'neutral' }
+const STATUS_LABEL: Record<LeaveReq['status'], string> = { pending: 'Waiting', approved: 'Approved', rejected: 'Rejected', cancelled: 'Cancelled' }
+export const reqColor = (r: LeaveReq) =>
+  r.kind === 'permission' ? SLOT[r.slot || 'morning'].color : r.kind === 'weekoff' ? CODE.weekoff.color : r.kind === 'attendance' ? '#c2410c' : CODE.leave.color
+export const reqTitle = (r: LeaveReq) =>
+  r.kind === 'permission'
+    ? r.slot ? SLOT[r.slot].label : 'Permission'
+    : r.kind === 'weekoff'
+      ? 'Week-off change'
+      : r.kind === 'attendance'
+        ? `Attendance request · ${r.site?.type === 'out' ? 'check-out' : 'check-in'}`
+        : `${r.leaveType || 'Leave'}${r.half ? ` · ${r.half} half` : ''}`
+export const reqWhen = (r: LeaveReq) => {
+  if (r.kind === 'permission') return `${dayLabel(r.from)} · ${t12(r.fromTime)} – ${t12(r.toTime)}`
+  if (r.kind === 'weekoff') return `Off ${dayLabel(r.from)} · work ${r.workDate ? dayLabel(r.workDate) : '—'} instead`
+  if (r.kind === 'attendance') return `${dayLabel(r.from)} · ${t12(r.site?.time)}`
+  return r.from === r.to ? dayLabel(r.from) : `${dayLabel(r.from)} – ${dayLabel(r.to)}`
+}
+
+/** A leave / permission / week-off / attendance request with the actions the caller may take. */
 export function RequestCard({ r, showPerson }: { r: LeaveReq; showPerson?: boolean }) {
   const qc = useQueryClient()
   const confirm = useConfirm()
-  const done = (msg: string) => {
-    toast.success(msg)
-    qc.invalidateQueries({ queryKey: ['attendance'] })
-  }
   const act = useMutation({
-    mutationFn: ({ path, body }: { path: string; body: unknown; msg: string }) => post(`/leave/${r.id}/${path}`, body),
-    onSuccess: (_d, v) => done(v.msg),
+    mutationFn: ({ path, body }: { path: string; body: unknown; msg: string }) => (path === 'delete' ? del(`/leave/${r.id}`) : post(`/leave/${r.id}/${path}`, body)),
+    onSuccess: (_d, v) => {
+      toast.success(v.msg)
+      qc.invalidateQueries({ queryKey: ['attendance'] })
+    },
     onError: errMsg,
   })
   const person = personOf(r.userId)
+  const what = reqTitle(r).toLowerCase()
   const waitingCancel = r.status === 'approved' && !!r.cancelRequest?.at
   const decide = async (status: 'approved' | 'rejected') => {
     if (status === 'rejected') {
-      const c = await confirm({ title: `Reject this ${r.kind}?`, body: `${person.name} · ${reqWhen(r)}`, confirm: 'Reject', danger: true, reason: { label: 'Reason (sent to the applicant)' } })
+      const c = await confirm({ title: `Reject this ${what}?`, body: `${person.name} · ${reqWhen(r)}`, confirm: 'Reject', danger: true, reason: { label: 'Reason (sent to the person)' } })
       if (c.ok) act.mutate({ path: 'decide', body: { status, note: c.reason }, msg: 'Rejected' })
-    } else act.mutate({ path: 'decide', body: { status }, msg: 'Approved' })
+    } else act.mutate({ path: 'decide', body: { status }, msg: r.kind === 'attendance' ? 'Approved — the punch is on their day' : 'Approved' })
   }
   const cancelDecide = async (approve: boolean) => {
-    const c = await confirm({ title: approve ? 'Approve the cancellation?' : 'Keep this approved?', body: approve ? 'The days count as normal working days again.' : 'The leave stays approved.', confirm: approve ? 'Approve cancellation' : 'Keep it', reason: { label: 'Note (optional)' } })
+    const c = await confirm({ title: approve ? 'Approve the cancellation?' : 'Keep this approved?', body: approve ? 'The days count as normal working days again.' : 'The request stays approved.', confirm: approve ? 'Approve cancellation' : 'Keep it', reason: { label: 'Note (optional)' } })
     if (c.ok) act.mutate({ path: 'cancel-decide', body: { approve, note: c.reason }, msg: approve ? 'Cancellation approved' : 'Kept as approved' })
   }
   const cancel = async () => {
@@ -132,26 +191,53 @@ export function RequestCard({ r, showPerson }: { r: LeaveReq; showPerson?: boole
       if (c.ok) act.mutate({ path: 'cancel', body: { reason: c.reason }, msg: 'Cancellation sent for approval' })
     }
   }
-  const color = r.kind === 'permission' ? '#2f6fe4' : '#7c4dff'
+  const remove = async () => {
+    const c = await confirm({
+      title: `Delete this ${what}?`,
+      body: r.status === 'approved' ? (r.kind === 'attendance' ? 'The punch it created is removed from the day. The person is told.' : 'It stops counting on their calendar. The person is told.') : 'The person is told.',
+      confirm: 'Delete',
+      danger: true,
+    })
+    if (c.ok) act.mutate({ path: 'delete', body: null, msg: 'Request deleted' })
+  }
+  const s = r.site
   return (
     <div className="rounded-2xl border border-line p-3">
       <div className="flex flex-wrap items-start gap-2">
-        <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} />
+        {showPerson ? <Avatar name={person.name} src={person.photoUrl} size="sm" /> : <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: reqColor(r) }} />}
         <div className="min-w-0 flex-1">
-          <b className="block text-[13.5px]">{showPerson ? `${person.name} · ` : ''}{reqTitle(r)}</b>
-          <span className="block text-xs text-dim">{reqWhen(r)}{r.kind === 'leave' ? ` · ${r.days} day${r.days === 1 ? '' : 's'}${r.paid ? '' : ' unpaid'}` : ''}</span>
+          <b className="block text-[13.5px]">{showPerson ? `${person.name} · ` : ''}<span style={showPerson ? { color: reqColor(r) } : undefined}>{reqTitle(r)}</span></b>
+          <span className="block text-xs text-dim">
+            {reqWhen(r)}
+            {r.kind === 'leave' ? ` · ${r.half ? '½ day' : plural(r.days, 'working day')}${r.paid ? '' : ' unpaid'}` : ''}
+          </span>
         </div>
-        <Badge tone={STATUS_TONE[r.status]} className="capitalize">{r.status}</Badge>
+        <Badge tone={STATUS_TONE[r.status]}>{STATUS_LABEL[r.status]}</Badge>
         {waitingCancel && <Badge tone="warn">Cancel requested</Badge>}
       </div>
+      {s && (
+        <div className="mt-2 space-y-0.5 rounded-xl bg-s2 px-3 py-2 text-[12.5px]">
+          <span className="flex items-center gap-1.5 font-semibold"><MapPin className="h-3.5 w-3.5 shrink-0 text-accent" /><span className="min-w-0 break-words">{s.place}</span></span>
+          {s.distanceM != null && <span className="block text-dim">{distText(s.distanceM)} from {s.officeName || 'the office'}</span>}
+          {s.phone && <a href={`tel:${s.phone}`} className="flex items-center gap-1.5 text-dim hover:text-accent"><Phone className="h-3 w-3" />{s.phone}</a>}
+          {s.lat != null && s.lng != null && (
+            <a href={mapsLink({ lat: s.lat, lng: s.lng })} target="_blank" rel="noreferrer" className="block font-bold text-accent hover:underline">
+              View location pin on map{s.accuracy != null ? ` (±${Math.round(s.accuracy)} m)` : ''}
+            </a>
+          )}
+        </div>
+      )}
       <p className="mt-1.5 break-words text-[13px]">{r.reason}</p>
       {waitingCancel && <p className="mt-1 text-xs text-warn">Cancel reason: {r.cancelRequest!.reason}</p>}
-      {(r.decidedByName || r.cancelNote) && (
-        <p className="mt-1 text-xs text-faint">
-          {r.decidedByName && `${r.status === 'rejected' ? 'Rejected' : 'Decided'} by ${r.decidedByName}${r.decidedAt ? ` · ${fmtDateTime(r.decidedAt)}` : ''}${r.decisionNote ? ` — ${r.decisionNote}` : ''}`}
-          {r.cancelNote && <span className="block">{r.cancelNote}</span>}
-        </p>
-      )}
+      <p className="mt-1 text-xs text-faint">
+        Sent {fmtDateTime(r.createdAt)}{r.appliedByName ? ` · applied by ${r.appliedByName}` : ''}
+        {r.decidedByName && (
+          <span className="block">
+            {r.status === 'rejected' ? 'Rejected' : 'Approved'} by {r.decidedByName}{r.decidedAt ? ` · ${fmtDateTime(r.decidedAt)}` : ''}{r.decisionNote ? ` — ${r.decisionNote}` : ''}
+          </span>
+        )}
+        {r.cancelNote && <span className="block">{r.cancelNote}</span>}
+      </p>
       <div className="mt-2 flex flex-wrap gap-2">
         {r.canDecide && r.status === 'pending' && (
           <>
@@ -162,11 +248,14 @@ export function RequestCard({ r, showPerson }: { r: LeaveReq; showPerson?: boole
         {r.canDecide && waitingCancel && (
           <>
             <Button size="sm" loading={act.isPending} onClick={() => cancelDecide(true)}>Approve cancellation</Button>
-            <Button size="sm" variant="secondary" disabled={act.isPending} onClick={() => cancelDecide(false)}>Keep leave</Button>
+            <Button size="sm" variant="secondary" disabled={act.isPending} onClick={() => cancelDecide(false)}>Keep it</Button>
           </>
         )}
-        {r.mine && (r.status === 'pending' || (r.status === 'approved' && !waitingCancel)) && (
+        {r.mine && (r.status === 'pending' || (r.status === 'approved' && !waitingCancel && r.kind !== 'attendance')) && (
           <Button size="sm" variant="ghost" disabled={act.isPending} onClick={cancel}>{r.status === 'pending' ? 'Cancel request' : 'Ask to cancel'}</Button>
+        )}
+        {r.canDelete && (
+          <Button size="sm" variant="ghost" className="ml-auto text-bad" disabled={act.isPending} onClick={remove}><Trash2 className="h-3.5 w-3.5" /> Delete</Button>
         )}
       </div>
     </div>

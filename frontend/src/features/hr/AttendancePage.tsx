@@ -1,89 +1,115 @@
-import { useEffect, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { CalendarPlus, LogIn, LogOut, MapPin } from 'lucide-react'
-import { get, post, qs } from '@/lib/api'
-import { getPosition } from '@/lib/geo'
+import { CalendarHeart, CalendarPlus, LogIn, LogOut, MapPin } from 'lucide-react'
+import { ApiError, get, post, qs } from '@/lib/api'
+import { getPosition, type GeoPoint } from '@/lib/geo'
 import type { FileRef } from '@/lib/types'
-import { ymd } from '@/lib/utils'
-import { useCan } from '@/store/auth'
+import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
-import { Dialog } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
-import type { AttSettings, LeaveReq, Punch, TodayRes } from './types'
-import { CODE, RequestCard, SelfieCapture, Tabs, currentMonth, dayLabel, distText, hm, t12, useServerErrors } from './ui'
+import type { LeaveReq, Punch, TodayRes } from './types'
+import { CODE, LATE, RequestCard, SLOT, SelfieCapture, Tabs, WAITING, currentMonth, dayLabel, distText, hm, istTime, rulesLine, t12, useClock } from './ui'
 import { RegisterView } from './register'
-import { Board, Overview, TeamRegister } from './attendance-team'
-import { CompanyLeave, Requests, SettingsForm } from './attendance-admin'
+import { MdOverview, PersonCalendar, TeamReport } from './attendance-team'
+import { Requests, SettingsForm, SpecialLeaveDialog } from './attendance-admin'
+import { ApplyDialog, SiteRequestDialog, type OutsideInfo } from './apply'
 
-type Tab = 'me' | 'today' | 'team' | 'requests' | 'overview' | 'company' | 'settings'
+type Tab = 'overview' | 'team' | 'requests' | 'me' | 'settings'
 
+/**
+ * Attendance. Managers land on the MD overview, team leaders on the team report, everyone else on
+ * their own calendar. `?user=<id>&month=YYYY-MM` opens one person's calendar (when the viewer may
+ * see them); `?tab=` picks a tab.
+ */
 export default function AttendancePage() {
   const can = useCan()
+  const myId = useAuth((s) => s.profile?.user.id)
   const [sp, setSp] = useSearchParams()
+  const [special, setSpecial] = useState(false)
+  const [apply, setApply] = useState(false)
   const seesTeam = can('attendance.view_team') || can('attendance.manage')
   const tabs: { value: Tab; label: string; show: boolean }[] = [
-    { value: 'me', label: 'My attendance', show: true },
-    { value: 'today', label: 'Team today', show: seesTeam },
-    { value: 'team', label: 'Team register', show: seesTeam },
+    { value: 'overview', label: 'MD overview', show: can('attendance.manage') },
+    { value: 'team', label: 'Team report', show: seesTeam },
     { value: 'requests', label: 'Requests', show: can('leave.approve') },
-    { value: 'overview', label: 'Overview', show: can('attendance.manage') },
-    { value: 'company', label: 'Company leave', show: can('attendance.manage') },
+    { value: 'me', label: 'My attendance', show: true },
     { value: 'settings', label: 'Settings', show: can('attendance.manage') },
   ]
   const visible = tabs.filter((t) => t.show)
+  const user = sp.get('user')
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(sp.get('month') || '') ? sp.get('month')! : currentMonth()
   const asked = sp.get('tab') as Tab | null
-  const tab = visible.find((t) => t.value === asked)?.value || 'me'
-  const setTab = (t: Tab) => setSp(t === 'me' ? {} : { tab: t }, { replace: true })
+  const own = !!user && user === myId
+  const tab = own ? 'me' : visible.find((t) => t.value === asked)?.value || visible[0].value
+  const person = user && !own && seesTeam ? user : null
+
+  const params = (next: Record<string, string | null>) => {
+    const o: Record<string, string> = {}
+    for (const [k, v] of Object.entries({ tab: asked, user, month: sp.get('month'), ...next })) if (v) o[k] = v
+    if (o.tab === visible[0].value) delete o.tab
+    if (o.month === currentMonth()) delete o.month
+    setSp(o, { replace: true })
+  }
+  const setTab = (t: Tab) => params({ tab: t, user: null, month: null })
+  const openPerson = (id: string, m: string) => params({ user: id, month: m })
+
   return (
     <div className="page-in">
-      <PageHeader kicker="HR" title="Attendance" subtitle="Check in and out, leave and permission, and the monthly register" />
-      {visible.length > 1 && <Tabs value={tab} onChange={setTab} items={visible} />}
-      {tab === 'me' && <Mine />}
-      {tab === 'today' && <Board />}
-      {tab === 'team' && <TeamRegister />}
-      {tab === 'requests' && <Requests />}
-      {tab === 'overview' && <Overview />}
-      {tab === 'company' && <CompanyLeave />}
-      {tab === 'settings' && <SettingsForm />}
-    </div>
-  )
-}
-
-function Mine() {
-  const can = useCan()
-  const [sp, setSp] = useSearchParams()
-  const month = sp.get('month') || currentMonth()
-  const setMonth = (m: string) => setSp(m === currentMonth() ? {} : { month: m }, { replace: true })
-  const [apply, setApply] = useState(false)
-  return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
-      <div className="min-w-0 space-y-4">
-        <TodayCard />
-        <Panel title="My register">
-          <RegisterView month={month} onMonth={setMonth} />
-        </Panel>
-      </div>
-      <div className="min-w-0 space-y-4">
-        <Panel title="Leave & permission" actions={can('leave.apply') && <Button size="sm" onClick={() => setApply(true)}><CalendarPlus className="h-4 w-4" /> Apply</Button>}>
-          <MyRequests />
-        </Panel>
-      </div>
+      <PageHeader
+        kicker="HR"
+        title="Attendance"
+        subtitle="Check in and out, leave and permission, and everyone's month"
+        actions={
+          <>
+            {can('attendance.manage') && <Button variant="secondary" onClick={() => setSpecial(true)}><CalendarHeart className="h-4 w-4" /> Special leave given</Button>}
+            {can('leave.apply') && <Button onClick={() => setApply(true)}><CalendarPlus className="h-4 w-4" /> Apply</Button>}
+          </>
+        }
+      />
+      {person ? (
+        <PersonCalendar
+          userId={person}
+          month={month}
+          onMonth={(m) => params({ month: m })}
+          onBack={() => params({ user: null, month: null })}
+          backLabel={asked === 'overview' || (!asked && visible[0].value === 'overview') ? 'Overview' : 'Team'}
+        />
+      ) : (
+        <>
+          {visible.length > 1 && <Tabs value={tab} onChange={setTab} items={visible} />}
+          {tab === 'overview' && <MdOverview onPerson={openPerson} />}
+          {tab === 'team' && <TeamReport onPerson={openPerson} />}
+          {tab === 'requests' && <Requests onMine={() => setTab('me')} />}
+          {tab === 'me' && <Mine month={month} onMonth={(m) => params({ month: m, user: null, tab: 'me' })} onApply={() => setApply(true)} />}
+          {tab === 'settings' && <SettingsForm />}
+        </>
+      )}
+      {special && <SpecialLeaveDialog onClose={() => setSpecial(false)} />}
       {apply && <ApplyDialog onClose={() => setApply(false)} />}
     </div>
   )
 }
 
-function useClock() {
-  const [now, setNow] = useState(() => new Date())
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 15_000)
-    return () => clearInterval(t)
-  }, [])
-  return now
+function Mine({ month, onMonth, onApply }: { month: string; onMonth: (m: string) => void; onApply: () => void }) {
+  const can = useCan()
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="min-w-0 space-y-4">
+        <TodayCard />
+        <Panel title="My calendar">
+          <RegisterView month={month} onMonth={onMonth} />
+        </Panel>
+      </div>
+      <div className="min-w-0 space-y-4">
+        <Panel title="My requests" actions={can('leave.apply') && <Button size="sm" onClick={onApply}><CalendarPlus className="h-4 w-4" /> Apply</Button>}>
+          <MyRequests onApply={can('leave.apply') ? onApply : undefined} />
+        </Panel>
+      </div>
+    </div>
+  )
 }
 
 function PunchLine({ label, p }: { label: string; p: Punch }) {
@@ -93,7 +119,8 @@ function PunchLine({ label, p }: { label: string; p: Punch }) {
       <div className="min-w-0">
         <small className="block text-[11px] font-bold uppercase tracking-wider text-faint">{label}</small>
         <b className="block text-[15px]">{t12(p.time)}</b>
-        {p.officeName && (
+        {p.place && <span className="flex items-center gap-1 text-xs font-semibold"><MapPin className="h-3 w-3 shrink-0 text-accent" /><span className="truncate">{p.place} · approved request</span></span>}
+        {p.officeName && !p.place && (
           <span className={`flex items-center gap-1 text-xs ${p.outside ? 'text-warn' : 'text-dim'}`}>
             <MapPin className="h-3 w-3 shrink-0" />
             <span className="truncate">{distText(p.distanceM)} from {p.officeName}{p.outside ? ' — outside the office radius' : ''}</span>
@@ -104,19 +131,25 @@ function PunchLine({ label, p }: { label: string; p: Punch }) {
   )
 }
 
+type Outside = { type: 'in' | 'out'; point: GeoPoint; info: OutsideInfo }
+
 function TodayCard() {
   const qc = useQueryClient()
   const now = useClock()
   const [selfie, setSelfie] = useState<FileRef | null>(null)
   const [locating, setLocating] = useState(false)
+  const [outside, setOutside] = useState<Outside | null>(null)
+  const last = useRef<GeoPoint | null>(null)
   const q = useQuery({ queryKey: ['attendance', 'today'], queryFn: () => get<TodayRes>('/attendance/today'), refetchInterval: 5 * 60_000 })
   const punch = useMutation({
     mutationFn: async (kind: 'check-in' | 'check-out') => {
       const s = q.data!.settings
       let loc: { lat?: number; lng?: number; accuracy?: number } = {}
+      last.current = null
       setLocating(true)
       try {
         const p = await getPosition()
+        last.current = p
         loc = { lat: p.lat, lng: p.lng, accuracy: p.accuracy }
       } catch (e) {
         // Location is required when the organization has set up offices.
@@ -131,31 +164,40 @@ function TodayCard() {
       setSelfie(null)
       qc.invalidateQueries({ queryKey: ['attendance'] })
     },
-    onError: errMsg,
+    onError: (e, kind) => {
+      const d = e instanceof ApiError ? e.details : undefined
+      if (e instanceof ApiError && e.code === 'OUTSIDE_OFFICE' && d?.request && last.current) {
+        setOutside({ type: kind === 'check-in' ? 'in' : 'out', point: last.current, info: { distanceM: Number(d.distanceM), radius: Number(d.radius), office: String(d.office) } })
+        return
+      }
+      errMsg(e)
+    },
   })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <Panel><SkeletonRows rows={3} /></Panel>
-  const { day, checkIn, checkOut, settings } = q.data
+  const { day, checkIn, checkOut, settings, rules, siteRequests } = q.data
   const selfies = Object.fromEntries(q.data.selfies.map((f) => [f.id, f]))
   const withSelfie = (p: Punch | null) => (p ? { ...p, selfie: p.selfieId ? selfies[p.selfieId] || null : null } : null)
   const inP = withSelfie(checkIn)
   const outP = withSelfie(checkOut)
-  const time = now.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true })
   const worked = inP && !outP ? Math.max(0, (now.getTime() - new Date(inP.at).getTime()) / 60000) : day.minutes
-  const next = !inP ? 'check-in' : !outP ? 'check-out' : null
+  const waitingIn = siteRequests.find((r) => r.type === 'in' && r.status === 'pending')
+  const waitingOut = siteRequests.find((r) => r.type === 'out' && r.status === 'pending')
+  const next = !inP ? (waitingIn ? null : 'check-in') : !outP ? (waitingOut ? null : 'check-out') : null
   const needSelfie = settings.selfie === 'required' && !selfie
   const c = CODE[day.code]
+  const where = settings.offices.map((o) => o.name).join(', ')
   return (
     <Panel>
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
           <small className="block text-xs font-bold text-dim">{dayLabel(q.data.date, { weekday: 'long', day: 'numeric', month: 'long' })}</small>
-          <b className="block text-[30px] font-extrabold leading-tight tracking-tight">{time}</b>
-          <span className="text-xs text-faint">Shift {t12(settings.shiftStart)} – {t12(settings.shiftEnd)} · {settings.graceMinutes} min grace</span>
+          <b className="block text-[30px] font-extrabold leading-tight tracking-tight">{istTime(now)}</b>
+          <span className="text-xs text-faint">{rulesLine(rules)}</span>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {day.code !== 'today' && day.code !== 'future' && <Badge color={c.color || undefined}>{c.label}</Badge>}
-          {day.late && <Badge tone="warn">Late by {day.lateMinutes} min</Badge>}
+          {day.late && <Badge color={LATE}>Late by {day.lateMinutes} min</Badge>}
           {day.holiday && <Badge>{day.holiday}</Badge>}
           {day.extra && <Badge tone="ok">Working on a day off</Badge>}
         </div>
@@ -166,7 +208,9 @@ function TodayCard() {
         </p>
       )}
       {day.permissions.length > 0 && (
-        <p className="mt-3 text-[13px] text-dim">Permission today: {day.permissions.map((p) => `${t12(p.from)} – ${t12(p.to)}`).join(', ')}</p>
+        <p className="mt-3 text-[13px] text-dim">
+          Permission today: {day.permissions.map((p) => `${p.slot ? `${SLOT[p.slot].label.split(' ')[0]} ` : ''}${t12(p.from)} – ${t12(p.to)}`).join(', ')}
+        </p>
       )}
       {(inP || outP) && (
         <div className="mt-4 grid gap-2 sm:grid-cols-2">
@@ -175,6 +219,20 @@ function TodayCard() {
         </div>
       )}
       {inP && <p className="mt-2 text-[13px] text-dim">{outP ? 'Worked' : 'Working for'} <b className="text-fg">{hm(worked)}</b></p>}
+      {siteRequests.length > 0 && (
+        <ul className="mt-3 space-y-1.5">
+          {siteRequests.map((r) => (
+            <li key={r.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-s2 px-3 py-2 text-[13px]">
+              <MapPin className="h-3.5 w-3.5 text-accent" />
+              <span className="min-w-0 flex-1 truncate">{r.type === 'in' ? 'Check-in' : 'Check-out'} request · {t12(r.time)} · {r.place}</span>
+              <Badge tone={r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'bad' : 'warn'}>{r.status === 'pending' ? 'Waiting for approval' : r.status === 'approved' ? `Approved${r.decidedByName ? ` by ${r.decidedByName}` : ''}` : 'Rejected'}</Badge>
+            </li>
+          ))}
+        </ul>
+      )}
+      {(waitingIn && !inP) || (waitingOut && !outP) ? (
+        <p className="mt-3 text-[13px] font-semibold" style={{ color: WAITING }}>Your attendance request is waiting for approval. The punch shows here once it is approved.</p>
+      ) : null}
       {next && (
         <div className="mt-4 flex flex-wrap items-end gap-4">
           {settings.selfie !== 'off' && <SelfieCapture value={selfie} onChange={setSelfie} required={settings.selfie === 'required'} />}
@@ -185,110 +243,35 @@ function TodayCard() {
             </Button>
             <p className="max-w-xs text-xs text-faint">
               {settings.offices.length
-                ? `Your location is checked against ${settings.offices.map((o) => o.name).join(', ')}${settings.geofence === 'block' ? '; punches outside the office are not allowed' : '; punches outside are flagged'}.`
+                ? `Your location is checked against ${where}${settings.geofence === 'block' ? '; punches outside the office are not allowed' : settings.geofence === 'request' ? '; outside the office you can send an attendance request with the place' : '; punches outside are flagged'}.`
                 : 'Your location is recorded with the punch when the browser allows it.'}
             </p>
           </div>
         </div>
       )}
-      {!next && <p className="mt-3 text-[13px] font-semibold text-ok">Day complete. See you tomorrow.</p>}
+      {inP && outP && <p className="mt-3 text-[13px] font-semibold text-ok">Day complete. See you tomorrow.</p>}
+      {outside && <SiteRequestDialog type={outside.type} point={outside.point} info={outside.info} onClose={() => setOutside(null)} />}
     </Panel>
   )
 }
 
-function MyRequests() {
+function MyRequests({ onApply }: { onApply?: () => void }) {
   const [all, setAll] = useState(false)
   const q = useQuery({ queryKey: ['attendance', 'leave', 'mine'], queryFn: () => get<LeaveReq[]>(`/leave${qs({ scope: 'mine' })}`) })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows rows={3} />
-  if (!q.data.length) return <Empty title="No requests yet">Apply for leave or a short permission; your approver is notified.</Empty>
+  if (!q.data.length) {
+    return (
+      <Empty title="No requests yet" action={onApply && <Button size="sm" onClick={onApply}><CalendarPlus className="h-4 w-4" /> Apply leave</Button>}>
+        Apply for leave, a permission or a week-off change; your approver is notified.
+      </Empty>
+    )
+  }
   const shown = all ? q.data : q.data.slice(0, 6)
   return (
     <div className="space-y-2">
       {shown.map((r) => <RequestCard key={r.id} r={r} />)}
       {q.data.length > 6 && <Button size="sm" variant="ghost" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${q.data.length}`}</Button>}
     </div>
-  )
-}
-
-function ApplyDialog({ onClose }: { onClose: () => void }) {
-  const qc = useQueryClient()
-  const settings = useQuery({ queryKey: ['attendance', 'settings'], queryFn: () => get<AttSettings>('/attendance/settings') })
-  const today = ymd()
-  const [kind, setKind] = useState<'leave' | 'permission'>('leave')
-  const [f, setF] = useState({ leaveType: '', from: today, to: today, half: '', date: today, fromTime: '10:00', toTime: '11:00', reason: '' })
-  const { errors, onError } = useServerErrors()
-  const types = settings.data?.leaveTypes || []
-  const leaveType = f.leaveType || types[0]?.name || ''
-  const save = useMutation({
-    mutationFn: () =>
-      post('/leave', kind === 'leave'
-        ? { kind, leaveType, from: f.from, ...(f.half ? { half: f.half } : { to: f.to }), reason: f.reason }
-        : { kind, date: f.date, fromTime: f.fromTime, toTime: f.toTime, reason: f.reason }),
-    onSuccess: () => {
-      toast.success('Request sent for approval')
-      qc.invalidateQueries({ queryKey: ['attendance'] })
-      onClose()
-    },
-    onError,
-  })
-  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value })
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title="Apply for leave or permission"
-      description="Your approver is notified. Approved leave shows on your register."
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button form="apply-form" type="submit" loading={save.isPending}>Send request</Button></>}
-    >
-      <form id="apply-form" className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
-        <Field label="Type of request">
-          <Segmented value={kind} onChange={setKind} options={[{ value: 'leave', label: 'Leave' }, { value: 'permission', label: 'Permission (a few hours)' }]} />
-        </Field>
-        {kind === 'leave' ? (
-          <>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="Leave type" error={errors.leaveType}>
-                <Select value={leaveType} onChange={set('leaveType')}>
-                  {types.map((t) => <option key={t.name} value={t.name}>{t.name}{t.paid ? '' : ' (unpaid)'}</option>)}
-                </Select>
-              </Field>
-              <Field label="Duration" error={errors.half}>
-                <Select value={f.half} onChange={set('half')}>
-                  <option value="">Full day(s)</option>
-                  <option value="first">First half of a day</option>
-                  <option value="second">Second half of a day</option>
-                </Select>
-              </Field>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label={f.half ? 'Date' : 'From'} error={errors.from}>
-                <Input type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value, to: f.to < e.target.value ? e.target.value : f.to })} />
-              </Field>
-              {!f.half && (
-                <Field label="To" error={errors.to}>
-                  <Input type="date" value={f.to} min={f.from} onChange={set('to')} />
-                </Field>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <Field label="Date" error={errors.date} className="col-span-2 sm:col-span-1">
-              <Input type="date" value={f.date} onChange={set('date')} />
-            </Field>
-            <Field label="From" error={errors.fromTime}>
-              <Input type="time" value={f.fromTime} onChange={set('fromTime')} />
-            </Field>
-            <Field label="To" error={errors.toTime} hint="Up to 4 hours">
-              <Input type="time" value={f.toTime} onChange={set('toTime')} />
-            </Field>
-          </div>
-        )}
-        <Field label="Reason" error={errors.reason}>
-          <Textarea value={f.reason} onChange={set('reason')} maxLength={500} rows={3} />
-        </Field>
-      </form>
-    </Dialog>
   )
 }

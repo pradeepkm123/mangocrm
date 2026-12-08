@@ -9,6 +9,7 @@ import { Panel, Skeleton, ErrorState } from '@/components/ui/misc'
 import { Input } from '@/components/ui/form'
 import { ColumnChart, HBarChart } from '@/components/charts'
 import type { AuditEntry } from '@/lib/types'
+import { AttendanceToday } from './attendance-today'
 import { AddCard, AssignmentsPanel, Hero, NextMeeting, NotificationsPanel, PromoCard, RingCard, Shortcuts, TodayTasks, WeekCalendar } from './widgets'
 
 type Dash = {
@@ -76,6 +77,8 @@ export default function DashboardPage() {
         <AddCard />
         <Shortcuts />
       </section>
+
+      <AttendanceToday />
 
       <section className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
         <NotificationsPanel />
