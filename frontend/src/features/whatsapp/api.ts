@@ -14,6 +14,8 @@ export type WaNumberFull = WaNumber & {
   wabaId?: string
   access: 'everyone' | 'selected'
   memberIds: string[]
+  autoLead: boolean
+  defaultAssigneeId: string | null
   auto?: AutoReplies
   verifiedName?: string
   qualityRating?: string
@@ -34,6 +36,8 @@ export type WaSettings = {
   graphVersion: string
   defaultCountryCode: string
   chatVisibility: Visibility
+  bulkMonthlyLimit: number
+  templateMonthlyLimit: number
   verifyToken: string
   webhookPath: string
   lastEventAt: string | null
@@ -88,7 +92,10 @@ export type WaMsg = {
   sample?: boolean
 }
 export type ThreadPage = { thread: Thread; messages: WaMsg[]; more: boolean }
-export type ThreadList = { data: Thread[]; meta: { total: number; page: number; pages: number; limit: number; tabs: Record<string, number>; unread: Record<string, number> } }
+export type ThreadList = {
+  data: Thread[]
+  meta: { total: number; page: number; pages: number; limit: number; tabs: Record<string, number>; unread: Record<string, number>; unreadMessages: Record<string, number> }
+}
 export type Label = { id: string; name: string; color?: string }
 export type QuickReply = { id: string; title: string; body: string }
 export type TplStatus = 'APPROVED' | 'PENDING' | 'IN_APPEAL' | 'REJECTED' | 'PAUSED' | 'DISABLED' | 'DRAFT'
@@ -112,9 +119,17 @@ export type Template = {
   submittedAt?: string
   syncedAt?: string
   sample?: boolean
+  readyMade?: boolean
+  /** Messages Meta accepted with this template (all time). */
+  sent?: number
 }
 export type TemplateList = { items: Template[]; counts: Partial<Record<TplStatus, number>>; syncErrors: { wabaId?: string; error: string }[] }
 export type Person = { id: string; name: string; role?: string }
+
+/** This month's CRM limits for paid messages (from WhatsApp settings) and what is used, counted by the server. */
+export type LimitPart = { limit: number; sent: number; reserved: number; left: number }
+export type Limits = { month: string; resetsOn: string; bulk: LimitPart; template: LimitPart; canEdit: boolean }
+export const useLimits = () => useQuery({ queryKey: ['whatsapp', 'limits'], queryFn: () => get<Limits>('/whatsapp/limits'), staleTime: 30_000 })
 
 export const useWaStatus = () => useQuery({ queryKey: ['whatsapp', 'status'], queryFn: () => get<WaStatus>('/whatsapp/status'), staleTime: 30_000 })
 export const useLabels = () => useQuery({ queryKey: ['whatsapp', 'labels'], queryFn: () => get<Label[]>('/whatsapp/labels'), staleTime: 60_000 })
@@ -147,3 +162,41 @@ export const TPL_LABEL: Record<TplStatus, string> = {
 
 /** Browsers on Windows often report .csv files as Excel; the API stores text/csv only. */
 export const asCsv = (f: File) => (f.type === 'text/csv' ? f : new File([f], f.name, { type: 'text/csv' }))
+
+// ---------- Dates (IST, like the rest of the app) ----------
+const TZ = 'Asia/Kolkata'
+const dayKey = (d: string | Date) => new Date(d).toLocaleDateString('en-CA', { timeZone: TZ })
+const isToday = (d: string | Date) => dayKey(d) === dayKey(new Date())
+const isYesterday = (d: string | Date) => dayKey(d) === dayKey(new Date(Date.now() - 864e5))
+/** "11:24 am" */
+export const timeOnly = (d?: string | Date | null) => (d ? new Date(d).toLocaleTimeString('en-IN', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true }).toLowerCase() : '')
+/** Chat list: "11:24 am" today, "Yesterday", otherwise "3 Dec" (with the year when it is not this year). */
+export const chatTime = (d?: string | Date | null) => {
+  if (!d) return ''
+  if (isToday(d)) return timeOnly(d)
+  if (isYesterday(d)) return 'Yesterday'
+  const sameYear = dayKey(d).slice(0, 4) === dayKey(new Date()).slice(0, 4)
+  return new Date(d).toLocaleDateString('en-IN', { timeZone: TZ, day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })
+}
+/** Message date separators: "Today", "Yesterday", "Thu, 3 Dec". */
+export const dayLabel = (d: string | Date) => {
+  if (isToday(d)) return 'Today'
+  if (isYesterday(d)) return 'Yesterday'
+  const sameYear = dayKey(d).slice(0, 4) === dayKey(new Date()).slice(0, 4)
+  return new Date(d).toLocaleDateString('en-GB', { timeZone: TZ, weekday: 'short', day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })
+}
+export { dayKey }
+/** "1 Jan" for a YYYY-MM-DD day. */
+export const shortDay = (ymd: string) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+
+// ---------- Names ----------
+/** First name for greetings: drops a title such as "Mr." (same rule as the server). */
+export const firstNameOf = (name?: string | null) => String(name || '').trim().replace(/^(mr|ms|mrs|miss|dr|m\/s)\.?\s+/i, '').split(/\s+/)[0] || ''
+/** The best name the CRM has for a chat: linked lead, customer, then the WhatsApp profile name. */
+export const contactName = (t: Pick<Thread, 'lead' | 'customer' | 'name'>) => t.lead?.name || t.customer?.name || t.name || ''
+/** Replace {name} with the first name; without a name the placeholder is dropped cleanly. */
+export const withName = (text: string, name?: string | null) => {
+  const first = firstNameOf(name)
+  const out = text.replace(/\{name\}/gi, first)
+  return first ? out : out.replace(/[ \t]+([,.!?])/g, '$1').replace(/[ \t]{2,}/g, ' ')
+}

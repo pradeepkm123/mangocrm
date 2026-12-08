@@ -1,21 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, Filter, MessageCircle, Plus, Search, Settings2 } from 'lucide-react'
+import { BarChart3, ChevronRight, Filter, LayoutTemplate, MessageCircle, Plus, Search, Settings2 } from 'lucide-react'
 import { api, post, qs } from '@/lib/api'
-import { ago, cn } from '@/lib/utils'
-import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Input, Select } from '@/components/ui/form'
 import { Avatar, Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
 import { Menu, MenuCheck, MenuContent, MenuLabel, MenuSep, MenuTrigger } from '@/components/ui/menu'
 import { errMsg, usePeople } from '../shared'
-import { fmtPhone, numberName, useLabels, useWaStatus, type Thread, type ThreadList, type WaStatus } from './api'
+import { chatTime, fmtPhone, numberName, useLabels, useWaStatus, type Thread, type ThreadList, type WaStatus } from './api'
 import { Conversation } from './Conversation'
 import { SetupSheet } from './Setup'
-import { UsageDialog } from './Usage'
+import { UsageDialog, useUsage } from './Usage'
 
 const TABS = [
+  { key: 'new', label: 'New' },
   { key: 'open', label: 'Open' },
   { key: 'mine', label: 'Mine' },
   { key: 'unassigned', label: 'Unassigned' },
@@ -54,12 +55,15 @@ export default function InboxPage() {
                 </Button>
                 {s.can.manage && (
                   <Button variant="secondary" size="sm" onClick={() => setSetup(true)}>
-                    <Settings2 className="h-4 w-4" /> Settings
+                    <Settings2 className="h-4 w-4" /> Setup
                   </Button>
                 )}
+                <Link to="/whatsapp/templates" className={buttonClass({ variant: 'secondary', size: 'sm' })}>
+                  <LayoutTemplate className="h-4 w-4" /> Templates
+                </Link>
                 {s.can.send && s.numbers.some((n) => n.ready) && (
                   <Button size="sm" onClick={() => setStartOpen(true)}>
-                    <Plus className="h-4 w-4" /> New chat
+                    <Plus className="h-4 w-4" /> Chat
                   </Button>
                 )}
               </>
@@ -86,7 +90,7 @@ export default function InboxPage() {
             </div>
           )}
           {s.configured && !s.canReceive && s.can.manage && (
-            <div className={cn('mb-3 rounded-panel border border-warn/30 bg-warn-d px-4 py-3 text-[13px] text-warn', t && 'hidden md:block')}>Add the app secret in Settings — incoming messages are refused until webhooks can be verified.</div>
+            <div className={cn('mb-3 rounded-panel border border-warn/30 bg-warn-d px-4 py-3 text-[13px] text-warn', t && 'hidden md:block')}>Add the app secret in Setup — incoming messages are refused until webhooks can be verified.</div>
           )}
           <div
             className={cn(
@@ -95,7 +99,7 @@ export default function InboxPage() {
             )}
           >
             <aside className={cn('min-h-0 flex-col border-line md:flex md:border-r', t ? 'hidden' : 'flex')}>
-              <ThreadListPane status={s} active={t} sp={sp} set={set} />
+              <ThreadListPane status={s} active={t} sp={sp} set={set} onUsage={() => setUsage(true)} />
             </aside>
             <section className={cn('min-h-0 flex-col md:flex', t ? 'flex' : 'hidden')}>
               {t ? (
@@ -118,7 +122,15 @@ export default function InboxPage() {
   )
 }
 
-function ThreadListPane({ status, active, sp, set }: { status: WaStatus; active: string; sp: URLSearchParams; set: (p: Record<string, string | undefined>) => void }) {
+/** Unread-message count pill (same look as the chat rows). */
+const UnreadPill = ({ n }: { n?: number }) =>
+  n ? (
+    <span className="shrink-0 rounded-full bg-accent px-1.5 text-[10.5px] font-extrabold text-accent-fg" aria-label={`${n} unread messages`}>
+      {n}
+    </span>
+  ) : null
+
+function ThreadListPane({ status, active, sp, set, onUsage }: { status: WaStatus; active: string; sp: URLSearchParams; set: (p: Record<string, string | undefined>) => void; onUsage: () => void }) {
   const labels = useLabels()
   const people = usePeople()
   const f = { numberId: sp.get('n') || '', tab: sp.get('tab') || 'open', labelId: sp.get('label') || '', assigneeId: sp.get('who') || '', unread: sp.get('unread') || '', q: sp.get('q') || '', page: Number(sp.get('page') || 1) }
@@ -130,22 +142,34 @@ function ThreadListPane({ status, active, sp, set }: { status: WaStatus; active:
   const meta = list.data?.meta
   const filters = [f.labelId, f.assigneeId, f.unread].filter(Boolean).length
   const labelById = new Map((labels.data || []).map((l) => [l.id, l]))
+  const unreadOf = (id: string) => meta?.unreadMessages?.[id] || 0
+  const unreadAll = status.numbers.reduce((a, n) => a + unreadOf(n.id), 0)
+  const numTab = (on: boolean) => cn('flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-bold text-dim hover:bg-hover', on && 'bg-tint text-accent')
 
   return (
     <>
       <div className="space-y-2 border-b border-line p-3">
-        {status.numbers.length > 1 && (
-          <Field label="Number">
-            <Select value={f.numberId} onChange={(e) => set({ n: e.target.value || undefined })}>
-              <option value="">All numbers</option>
-              {status.numbers.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {numberName(n)}
-                  {meta?.unread[n.id] ? ` (${meta.unread[n.id]} unread)` : ''}
-                </option>
-              ))}
-            </Select>
-          </Field>
+        {status.numbers.length > 0 && (
+          <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5" role="tablist" aria-label="Business numbers">
+            <button type="button" role="tab" aria-selected={!f.numberId} onClick={() => set({ n: undefined })} className={numTab(!f.numberId)}>
+              <span>
+                All chats
+                <span className="block text-[10.5px] font-semibold text-faint">
+                  {status.numbers.length} number{status.numbers.length === 1 ? '' : 's'}
+                </span>
+              </span>
+              <UnreadPill n={unreadAll} />
+            </button>
+            {status.numbers.map((n) => (
+              <button key={n.id} type="button" role="tab" aria-selected={f.numberId === n.id} onClick={() => set({ n: n.id })} className={numTab(f.numberId === n.id)}>
+                <span className="max-w-[10rem]">
+                  <span className="block truncate">{n.label}</span>
+                  {n.displayNumber && <span className="block truncate text-[10.5px] font-semibold text-faint">{n.displayNumber}</span>}
+                </span>
+                <UnreadPill n={unreadOf(n.id)} />
+              </button>
+            ))}
+          </div>
         )}
         <div className="flex items-end gap-2">
           <Field label="Search chats" className="flex-1">
@@ -241,7 +265,35 @@ function ThreadListPane({ status, active, sp, set }: { status: WaStatus; active:
           </div>
         )}
       </div>
+      {status.numbers.length > 0 && <UsageFooter status={status} numberId={f.numberId} onUsage={onUsage} />}
     </>
+  )
+}
+
+/**
+ * "This month: free replies N (number) · N paid templates · N bulk · Usage ›", counted by the
+ * server from stored messages, for the selected number tab or all numbers together.
+ */
+function UsageFooter({ status, numberId, onUsage }: { status: WaStatus; numberId: string; onUsage: () => void }) {
+  const usage = useUsage('')
+  const rows = (usage.data?.numbers || []).filter((r) => !numberId || r.number.id === numberId)
+  const sum = (k: 'free' | 'chatTemplates' | 'bulk') => rows.reduce((a, r) => a + (r[k] || 0), 0)
+  const n = status.numbers.find((x) => x.id === numberId)
+  return (
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 border-t border-line px-3 py-2 text-[11.5px] text-dim">
+      {usage.error ? (
+        <span className="text-bad">Usage could not be loaded</span>
+      ) : !usage.data ? (
+        <span className="text-faint">Counting this month’s messages…</span>
+      ) : (
+        <span className="min-w-0">
+          This month: free replies <b className="text-fg">{sum('free')}</b> ({n ? n.label : 'all numbers'}) · <b className="text-fg">{sum('chatTemplates')}</b> paid templates · <b className="text-fg">{sum('bulk')}</b> bulk
+        </span>
+      )}
+      <button type="button" onClick={onUsage} className="ml-auto inline-flex items-center font-bold text-accent hover:underline">
+        Usage <ChevronRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
   )
 }
 
@@ -252,7 +304,10 @@ function ThreadRow({ th, active, showNumber, labels, onOpen }: { th: Thread; act
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <b className={cn('truncate text-[13.5px]', th.unread > 0 && 'text-fg')}>{th.title}</b>
-          <span className="ml-auto shrink-0 text-[11px] text-faint">{ago(th.lastMessageAt)}</span>
+          {th.lead ? <Badge tone="accent">Lead</Badge> : th.customer ? <Badge tone="info">Customer</Badge> : null}
+          <time dateTime={th.lastMessageAt} className="ml-auto shrink-0 text-[11px] text-faint">
+            {chatTime(th.lastMessageAt)}
+          </time>
         </div>
         <div className="flex items-center gap-2">
           <span className={cn('min-w-0 flex-1 truncate text-xs', th.unread > 0 ? 'font-bold text-fg' : 'text-dim')}>
