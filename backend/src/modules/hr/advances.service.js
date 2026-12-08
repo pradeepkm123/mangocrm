@@ -89,7 +89,8 @@ export async function create(ctx, input) {
   const plan = whole ? `Deducted from your ${monthLabel(startMonth)} salary.` : `${rs(perMonth)} is deducted each month from ${monthLabel(startMonth)}.`;
   await notify(ctx.tenantId, user._id, {
     type: 'advance.given',
-    title: `${title} of ${rs(a.amount)} given${a.ref?.label ? ` · ${a.ref.label}` : ''}`,
+    // A missing-material salary cut is worded as such; the Issues module sends no second notice for it.
+    title: a.ref?.kind === 'issue' ? `Salary cut of ${rs(a.amount)} · ${a.ref.label}` : `${title} of ${rs(a.amount)} given${a.ref?.label ? ` · ${a.ref.label}` : ''}`,
     body: `${plan}${left !== null ? ` Salary to pay so far for ${monthLabel(startMonth)}: ${rs(left)}.` : ''}`,
     link: `/payroll?tab=mine&month=${startMonth}`,
   });

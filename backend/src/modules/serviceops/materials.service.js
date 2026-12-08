@@ -380,10 +380,11 @@ export async function decide(ctx, id, { action, deductions = [], note }) {
   await audit(ctx, 'materials.decide', { entity: 'MaterialIssue', entityId: issue._id, summary: `${action === 'deduct' ? 'Salary cut for' : 'Approved without a salary cut:'} ${issue.name} × ${missing} (ticket #${issue.ticketNo})` });
   for (const u of crew) {
     const d = action === 'deduct' ? deductions.find((x) => String(x.userId) === u) : null;
+    if (d) continue; // hr/advances already told this person about the cut, with their salary left
     await notify(ctx.tenantId, u, {
       type: 'materials.decided',
-      title: d ? `Salary cut of ${rupeesText(d.amount)} for material from #${issue.ticketNo}` : `Material issue on #${issue.ticketNo} closed`,
-      body: `${issue.name} × ${missing} missing${d ? ' — recovered in this month’s payroll' : ' — approved without a salary cut'}${note ? ` · ${note}` : ''}`,
+      title: `Material issue on #${issue.ticketNo} closed`,
+      body: `${issue.name} × ${missing} missing${action === 'deduct' ? ' — closed with a salary cut for someone else on the job' : ' — approved without a salary cut'}${note ? ` · ${note}` : ''}`,
       link: '/issues',
     });
   }

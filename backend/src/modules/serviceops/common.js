@@ -1,4 +1,5 @@
-import { Service, Role, User } from '../../models/index.js';
+import { Service, User } from '../../models/index.js';
+import { permissionFilter } from '../../services/access.service.js';
 import { SCOPE } from '../../services/service.service.js';
 import { findScoped, localDate } from '../../services/helpers.js';
 import { can } from '../../middleware/auth.js';
@@ -34,12 +35,10 @@ export function assertOpen(s, msg = 'This ticket is closed') {
 
 export const history = (ctx, s, note) => s.history.push({ from: s.status, to: s.status, by: ctx.userId, byName: ctx.userName, note });
 
-/** Active users whose role includes `perm` (for "needs your decision" notifications). */
+/** Active users whose effective permissions include `perm` (for "needs your decision" notifications). */
 export async function usersWithPerm(ctx, perm, { exclude = [] } = {}) {
-  const roles = await Role.find({ tenantId: ctx.tenantId, permissions: perm }).select('_id');
-  if (!roles.length) return [];
   const skip = new Set(exclude.filter(Boolean).map(String));
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', roleId: { $in: roles.map((r) => r._id) } }).select('_id name').limit(50);
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, perm)) }).select('_id name').limit(50);
   return users.filter((u) => !skip.has(String(u._id)));
 }
 
