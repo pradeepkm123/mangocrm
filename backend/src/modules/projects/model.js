@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { applyCommon } from '../../models/plugins.js';
+import { applyCommon, branchPlugin } from '../../models/plugins.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -44,6 +44,7 @@ const projectSchema = new Schema({
   completedAt: { type: Date, default: null },
 }, { timestamps: true });
 applyCommon(projectSchema);
+projectSchema.plugin(branchPlugin);
 projectSchema.index({ tenantId: 1, projectNo: 1 }, { unique: true });
 projectSchema.index({ tenantId: 1, status: 1, updatedAt: -1 });
 projectSchema.index({ tenantId: 1, leadId: 1 });

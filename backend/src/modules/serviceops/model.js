@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { applyCommon, toJsonPlugin } from '../../models/plugins.js';
+import { applyCommon, toJsonPlugin, branchPlugin } from '../../models/plugins.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -155,6 +155,7 @@ const warrantyCaseSchema = new Schema({
   history: [logSchema],
 }, { timestamps: true });
 applyCommon(warrantyCaseSchema);
+warrantyCaseSchema.plugin(branchPlugin);
 warrantyCaseSchema.index({ tenantId: 1, caseNo: 1 }, { unique: true });
 warrantyCaseSchema.index({ tenantId: 1, status: 1, updatedAt: -1 });
 warrantyCaseSchema.index({ tenantId: 1, partnerId: 1 });

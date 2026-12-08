@@ -67,6 +67,18 @@ describe('branches', () => {
     expect(u.branchId.name).toBe('G Media');
   });
 
+  it('narrows projects and their status counts to the viewed branch', async () => {
+    const org = await newOrg('Proj');
+    const h = (await api.post('/api/v1/branches').set(org.auth).send({ name: 'Heaven' })).body.data.id;
+    const g = (await api.post('/api/v1/branches').set(org.auth).send({ name: 'G Media' })).body.data.id;
+    expect((await api.post('/api/v1/projects').set(org.auth).set('X-Branch', h).send({ name: 'Heaven site' })).status).toBe(201);
+    expect((await api.post('/api/v1/projects').set(org.auth).set('X-Branch', g).send({ name: 'G site' })).status).toBe(201);
+    const inG = await api.get('/api/v1/projects?tab=all').set(org.auth).set('X-Branch', g);
+    expect(inG.body.data.map((p) => p.name)).toEqual(['G site']);
+    expect((await api.get('/api/v1/projects/stats').set(org.auth).set('X-Branch', g)).body.data.total).toBe(1);
+    expect((await api.get('/api/v1/projects/stats').set(org.auth)).body.data.total).toBe(2);
+  });
+
   it('refuses to delete a branch that is still in use, but allows switching it off', async () => {
     const org = await newOrg('Del');
     const b = (await api.post('/api/v1/branches').set(org.auth).send({ name: 'Old' })).body.data.id;

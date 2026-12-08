@@ -1,4 +1,5 @@
 import { Customer, Service, Payment, nextSeq } from '../../models/index.js';
+import { branchMatch } from '../../models/plugins.js';
 import * as desk from '../../services/service.service.js';
 import * as billing from '../../services/billing.service.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
@@ -119,7 +120,7 @@ export async function list(ctx, q) {
   const [rows, total, byStatus, overdue] = await Promise.all([
     WarrantyCase.find(f).sort(SORTS[q.sort] || SORTS.updated).skip(paging.skip).limit(paging.limit).populate(POP).select('-history -transport'),
     WarrantyCase.countDocuments(f),
-    WarrantyCase.aggregate([{ $match: { ...base, deletedAt: null } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
+    WarrantyCase.aggregate([{ $match: { ...base, deletedAt: null, ...branchMatch() } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
     WarrantyCase.countDocuments({ ...base, ...overdueFilter() }),
   ]);
   const [received, thumbs] = await Promise.all([receivedFor(ctx, rows), loadFiles(ctx, rows.map((c) => c.photoIds?.[0]).filter(Boolean))]);

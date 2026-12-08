@@ -1,4 +1,5 @@
 import { User, Role, Lead, Service, Customer, BillingDoc, Payment, AuditLog, Tenant, FileObject, nextSeq } from '../../models/index.js';
+import { branchMatch } from '../../models/plugins.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { can, hasFeature, scopeFilter, assertId } from '../../middleware/auth.js';
@@ -103,7 +104,7 @@ export async function list(ctx, q = {}) {
 
 export async function stats(ctx) {
   const rows = await Project.aggregate([
-    { $match: { tenantId: ctx.tenantId, deletedAt: null, ...scopeFilter(ctx, PROJECT_SCOPE) } },
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, ...scopeFilter(ctx, PROJECT_SCOPE), ...branchMatch() } },
     { $group: { _id: '$status', n: { $sum: 1 } } },
   ]);
   const byStatus = Object.fromEntries(rows.map((r) => [r._id, r.n]));
