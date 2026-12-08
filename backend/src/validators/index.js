@@ -30,8 +30,8 @@ export const auth = {
 };
 
 export const user = {
-  create: z.object({ name: str(100).min(2), email, phone: optPhone, roleId: id, managerId: optId, title: optStr(80), password: password.optional() }),
-  update: z.object({ name: str(100).min(2).optional(), phone: optPhone, roleId: id.optional(), managerId: optId, title: optStr(80), status: z.enum(['active', 'disabled']).optional() }),
+  create: z.object({ name: str(100).min(2), email, phone: optPhone, roleId: id, managerId: optId, branchId: optId, title: optStr(80), password: password.optional() }),
+  update: z.object({ name: str(100).min(2).optional(), phone: optPhone, roleId: id.optional(), managerId: optId, branchId: optId, title: optStr(80), status: z.enum(['active', 'disabled']).optional() }),
   me: z.object({ name: str(100).min(2).optional(), phone: optPhone, title: optStr(80), prefs: z.object({ theme: z.enum(['light', 'dark', 'system']).optional(), language: z.enum(['en', 'ta', 'hi']).optional() }).optional() }),
 };
 

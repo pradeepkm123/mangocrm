@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { currentTenantId } from '../utils/tenantContext.js';
+import { currentTenantId, currentBranchId, creationBranchId } from '../utils/tenantContext.js';
 
 const GUARDED_OPS = [
   'find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace',
@@ -37,6 +37,37 @@ export function tenantPlugin(schema) {
     const first = this.pipeline()[0];
     if (!first?.$match?.tenantId) throw new Error(`Tenant guard: ${this._model?.modelName} aggregate without leading tenantId $match`);
   });
+}
+
+/**
+ * Branch (brand / office) tagging for multi-branch companies.
+ * - Adds an optional branchId; a new record without one takes the request's branch (the branch
+ *   being viewed, else the creator's own branch).
+ * - While a user views one branch (topbar switcher), list reads (find / countDocuments) show that
+ *   branch's records plus untagged ones. Reads by _id are never narrowed, so links across branches
+ *   keep working; `.setOptions({ allBranches: true })` opts out. Aggregates add `branchMatch()`.
+ */
+export function branchPlugin(schema) {
+  schema.add({ branchId: { type: mongoose.Schema.Types.ObjectId, ref: 'Branch', default: null, index: true } });
+  schema.pre(['find', 'countDocuments'], function narrowToBranch() {
+    const b = currentBranchId();
+    if (!b || this.getOptions().allBranches) return;
+    const f = this.getFilter();
+    if ('branchId' in f || '_id' in f) return;
+    this.where({ branchId: { $in: [b, null] } });
+  });
+  schema.pre('validate', function tagBranch() {
+    if (this.isNew && !this.branchId) {
+      const b = creationBranchId();
+      if (b) this.branchId = b;
+    }
+  });
+}
+
+/** $match fragment for aggregates on branch-tagged models: {} when viewing all branches. */
+export function branchMatch() {
+  const b = currentBranchId();
+  return b ? { branchId: { $in: [new mongoose.Types.ObjectId(String(b)), null] } } : {};
 }
 
 /** Soft delete: records are flagged rather than removed; default queries hide them. */

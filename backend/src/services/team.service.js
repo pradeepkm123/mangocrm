@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import mongoose from 'mongoose';
 import { User, Role, Tenant, Lead, Service, Task, Session } from '../models/index.js';
 import { PLANS, ALL_PERMISSIONS, MODULES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
@@ -12,12 +13,19 @@ const X = { crossTenant: true };
 
 export async function listUsers(ctx) {
   return User.find({ tenantId: ctx.tenantId }).sort({ status: 1, name: 1 })
-    .populate([{ path: 'roleId', select: 'name key scope' }, { path: 'managerId', select: 'name' }]);
+    .populate([{ path: 'roleId', select: 'name key scope' }, { path: 'managerId', select: 'name' }, { path: 'branchId', select: 'name' }]);
+}
+
+/** A user's home branch must be an active branch of the same tenant. */
+async function assertBranch(ctx, branchId) {
+  if (!branchId) return;
+  const Branch = mongoose.models.Branch;
+  if (!Branch || !(await Branch.exists({ tenantId: ctx.tenantId, _id: assertId(branchId), active: true }))) throw ApiError.badRequest('Branch not found');
 }
 
 /** Lightweight active-member list for pickers (any authenticated member may read names). */
 export async function people(ctx) {
-  return User.find({ tenantId: ctx.tenantId, status: 'active' }).sort({ name: 1 }).select('name title photoFileId');
+  return User.find({ tenantId: ctx.tenantId, status: 'active' }).sort({ name: 1 }).select('name title photoFileId branchId');
 }
 
 export async function createUser(ctx, input) {
@@ -30,6 +38,7 @@ export async function createUser(ctx, input) {
   if (!role) throw ApiError.badRequest('Role not found');
   if (role.key === 'tenant_admin' && ctx.roleKey !== 'tenant_admin') throw ApiError.forbidden('Only a Tenant Admin can create another admin');
   if (input.managerId) await assertTenantUser(ctx, input.managerId, 'Manager');
+  await assertBranch(ctx, input.branchId);
   const { password, ...rest } = input;
   const user = await User.create({
     ...rest, tenantId: ctx.tenantId, roleId: role._id,
@@ -55,6 +64,7 @@ export async function updateUser(ctx, id, data) {
     if (String(data.managerId) === String(user._id)) throw ApiError.badRequest('A user cannot report to themselves');
     await assertTenantUser(ctx, data.managerId, 'Manager');
   }
+  await assertBranch(ctx, data.branchId);
   if (await isLastAdmin(ctx, user) && (data.status === 'disabled' || data.roleId)) throw ApiError.badRequest('The organization needs at least one active Tenant Admin');
   Object.assign(user, data);
   await user.save();

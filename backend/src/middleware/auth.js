@@ -50,7 +50,21 @@ export async function buildContext(token) {
     permissions: new Set(role?.permissions || []),
     platformRole: user.platformRole,
     teamIds,
+    homeBranchId: user.branchId || null,
   };
+}
+
+/**
+ * The branch picked in the topbar switcher arrives as the X-Branch header. It is honoured only if it
+ * is an active branch of the caller's own tenant; anything else means "all branches".
+ */
+async function viewedBranch(req, tenantId) {
+  const id = req.get('x-branch');
+  if (!id || !mongoose.isValidObjectId(id)) return null;
+  const Branch = mongoose.models.Branch;
+  if (!Branch) return null;
+  const b = await Branch.findOne({ _id: id, tenantId, active: true }).select('_id').lean();
+  return b?._id || null;
 }
 
 export async function requireAuth(req, _res, next) {
@@ -60,7 +74,9 @@ export async function requireAuth(req, _res, next) {
     if (!token) throw ApiError.unauthorized();
     req.ctx = await buildContext(token);
     req.ctx.ip = req.ip;
-    tenantStore.run({ tenantId: req.ctx.tenantId }, () => next());
+    req.ctx.branchId = await viewedBranch(req, req.ctx.tenantId);
+    const store = { tenantId: req.ctx.tenantId, branchId: req.ctx.branchId, createBranchId: req.ctx.branchId || req.ctx.homeBranchId };
+    tenantStore.run(store, () => next());
   } catch (e) { next(e); }
 }
 

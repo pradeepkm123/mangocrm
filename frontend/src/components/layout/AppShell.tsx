@@ -18,6 +18,7 @@ import { QuickCreate } from './QuickCreate'
 import { PlanBanner } from '@/features/plan/PlanBanner'
 import { BackupReminder } from '@/features/backup/Backup'
 import { PageBoundary } from '@/components/PageBoundary'
+import { BranchSwitcher } from '@/features/settings/Branches'
 
 /** Brand mark. `light` is the white tile used on the violet rail. */
 export function Logo({ size = 36, light = false }: { size?: number; light?: boolean }) {
@@ -238,6 +239,7 @@ function Topbar() {
       <button onClick={() => setPalette(true)} className={cn(iconBtn, 'md:hidden')} aria-label="Search">
         <Search className="h-5 w-5" />
       </button>
+      <BranchSwitcher className="hidden sm:flex" />
       <ThemeSwitch />
       <Bell_ />
       <NavLink to={settingsTo} className={cn(iconBtn, 'hidden sm:grid')} aria-label="Settings">

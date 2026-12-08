@@ -11,6 +11,7 @@ import { Field, Input, Select, Checkbox, Segmented } from '@/components/ui/form'
 import { Avatar, Badge, Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { applyServerErrors, errMsg } from '../shared'
+import { useBranches } from '../settings/Branches'
 
 type RolesRes = { roles: Role[]; catalogue: Record<string, string[]> }
 type LoginEvent = { id: string; email: string; success: boolean; reason?: string; ip?: string; userAgent?: string; createdAt: string }
@@ -65,7 +66,7 @@ function Members() {
               <Avatar name={u.name} src={u.photoUrl} />
               <button className="min-w-0 flex-1 text-left" onClick={() => can('team.edit') && setEdit(u)} disabled={!can('team.edit')}>
                 <b className="block truncate">{u.name} {u.id === me?.user.id && <span className="text-xs font-semibold text-faint">(you)</span>}</b>
-                <span className="block truncate text-xs text-dim">{[u.email, u.phone, u.managerId && `reports to ${u.managerId.name}`].filter(Boolean).join(' · ')}</span>
+                <span className="block truncate text-xs text-dim">{[u.email, u.phone, u.branchId?.name, u.managerId && `reports to ${u.managerId.name}`].filter(Boolean).join(' · ')}</span>
               </button>
               <Badge tone="accent">{u.roleId?.name}</Badge>
               {u.status === 'invited' && <Badge tone="warn">Invited</Badge>}
@@ -87,16 +88,17 @@ function Members() {
 
 function MemberForm({ open, onOpenChange, member, roles, members }: { open: boolean; onOpenChange: (o: boolean) => void; member: Member | null; roles: Role[]; members: Member[] }) {
   const qc = useQueryClient()
-  const [v, setV] = useState({ name: '', email: '', phone: '', title: '', roleId: '', managerId: '', status: 'active', setPassword: false, password: '' })
+  const branches = (useBranches().data || []).filter((b) => b.active)
+  const [v, setV] = useState({ name: '', email: '', phone: '', title: '', roleId: '', managerId: '', branchId: '', status: 'active', setPassword: false, password: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   useEffect(() => {
     if (!open) return
     setErrors({})
-    setV(member ? { name: member.name, email: member.email, phone: member.phone || '', title: member.title || '', roleId: member.roleId?.id || '', managerId: member.managerId?.id || '', status: member.status === 'disabled' ? 'disabled' : 'active', setPassword: false, password: '' } : { name: '', email: '', phone: '', title: '', roleId: roles.find((r) => r.key === 'sales_executive')?.id || '', managerId: '', status: 'active', setPassword: false, password: '' })
+    setV(member ? { name: member.name, email: member.email, phone: member.phone || '', title: member.title || '', roleId: member.roleId?.id || '', managerId: member.managerId?.id || '', branchId: member.branchId?.id || '', status: member.status === 'disabled' ? 'disabled' : 'active', setPassword: false, password: '' } : { name: '', email: '', phone: '', title: '', roleId: roles.find((r) => r.key === 'sales_executive')?.id || '', managerId: '', branchId: '', status: 'active', setPassword: false, password: '' })
   }, [open, member, roles])
   const m = useMutation({
     mutationFn: () => {
-      const base = { name: v.name, phone: v.phone, title: v.title, roleId: v.roleId, managerId: v.managerId || null }
+      const base = { name: v.name, phone: v.phone, title: v.title, roleId: v.roleId, managerId: v.managerId || null, ...(branches.length || v.branchId ? { branchId: v.branchId || null } : {}) }
       return member ? patch(`/users/${member.id}`, { ...base, status: v.status }) : post<{ emailDelivered?: boolean; devInviteLink?: string }>('/users', { ...base, email: v.email, phone: v.phone || undefined, title: v.title || undefined, password: v.setPassword ? v.password : undefined })
     },
     onSuccess: (r) => {
@@ -118,6 +120,9 @@ function MemberForm({ open, onOpenChange, member, roles, members }: { open: bool
         <Field label="Email" error={errors.email}><Input type="email" value={v.email} onChange={s('email')} disabled={!!member} /></Field>
         <Field label="Phone" error={errors.phone}><Input value={v.phone} onChange={s('phone')} inputMode="tel" /></Field>
         <Field label="Role" error={errors.roleId}><Select value={v.roleId} onChange={s('roleId')}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select></Field>
+        {branches.length > 0 && (
+          <Field label="Branch" hint="Their new records are tagged with this branch"><Select value={v.branchId} onChange={s('branchId')}><option value="">—</option>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</Select></Field>
+        )}
         <Field label="Reports to" hint="Team leaders see their reports’ records"><Select value={v.managerId} onChange={s('managerId')}><option value="">—</option>{members.filter((x) => x.id !== member?.id && x.status === 'active').map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</Select></Field>
         <Field label="Job title"><Input value={v.title} onChange={s('title')} /></Field>
         {member ? (

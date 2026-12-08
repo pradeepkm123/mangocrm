@@ -1,4 +1,5 @@
 import { useAuth } from '@/store/auth'
+import { useBranch } from '@/store/branch'
 
 const BASE = (import.meta.env.VITE_API_URL || '') + '/api/v1'
 
@@ -41,6 +42,8 @@ export async function api<T = unknown>(path: string, opts: Opts = {}, retry = tr
   const token = useAuth.getState().token
   const headers: Record<string, string> = { 'X-Requested-With': 'crm' }
   if (token) headers.Authorization = `Bearer ${token}`
+  const branch = useBranch.getState().branchId
+  if (branch) headers['X-Branch'] = branch
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
   let res: Response
   try {

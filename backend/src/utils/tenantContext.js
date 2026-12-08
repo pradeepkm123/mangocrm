@@ -7,4 +7,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  */
 export const tenantStore = new AsyncLocalStorage();
 export const currentTenantId = () => tenantStore.getStore()?.tenantId;
+/** Branch the user is viewing (topbar switcher); null = all branches. */
+export const currentBranchId = () => tenantStore.getStore()?.branchId || null;
+/** Branch given to records created in this request: the viewed branch, else the user's own branch. */
+export const creationBranchId = () => tenantStore.getStore()?.createBranchId || null;
 export const runWithTenant = (tenantId, fn) => tenantStore.run({ tenantId }, fn);

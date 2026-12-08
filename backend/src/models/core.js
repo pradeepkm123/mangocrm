@@ -69,6 +69,7 @@ const userSchema = new Schema({
   passwordHash: { type: String },
   roleId: { type: ObjectId, ref: 'Role', required: true },
   managerId: { type: ObjectId, ref: 'User', default: null },
+  branchId: { type: ObjectId, ref: 'Branch', default: null }, // home branch (multi-branch companies)
   platformRole: { type: String, enum: [null, 'superadmin'], default: null },
   status: { type: String, enum: ['invited', 'active', 'disabled'], default: 'active' },
   emailVerified: { type: Boolean, default: false },

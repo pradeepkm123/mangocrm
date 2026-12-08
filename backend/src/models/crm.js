@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { applyCommon, toJsonPlugin } from './plugins.js';
+import { applyCommon, toJsonPlugin, branchPlugin } from './plugins.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES } from '../config/permissions.js';
 
 const { Schema, model } = mongoose;
@@ -40,6 +40,7 @@ const customerSchema = new Schema({
   notes: [noteSchema],
 }, { timestamps: true });
 applyCommon(customerSchema);
+customerSchema.plugin(branchPlugin);
 customerSchema.index({ tenantId: 1, phone: 1 });
 customerSchema.index({ tenantId: 1, email: 1 });
 customerSchema.index({ tenantId: 1, name: 1 });
@@ -76,6 +77,7 @@ const leadSchema = new Schema({
   stageChangedAt: { type: Date, default: Date.now },
 }, { timestamps: true });
 applyCommon(leadSchema);
+leadSchema.plugin(branchPlugin);
 leadSchema.index({ tenantId: 1, leadNo: 1 }, { unique: true });
 leadSchema.index({ tenantId: 1, stage: 1, updatedAt: -1 });
 leadSchema.index({ tenantId: 1, phone: 1 });
@@ -168,6 +170,7 @@ const serviceSchema = new Schema({
   billDocId: { type: ObjectId, ref: 'BillingDoc' },
 }, { timestamps: true });
 applyCommon(serviceSchema);
+serviceSchema.plugin(branchPlugin);
 serviceSchema.index({ tenantId: 1, ticketNo: 1 }, { unique: true });
 serviceSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
 serviceSchema.index({ tenantId: 1, technicianId: 1, status: 1 });
@@ -264,6 +267,7 @@ const billingDocSchema = new Schema({
   approvedAt: Date,
 }, { timestamps: true });
 applyCommon(billingDocSchema);
+billingDocSchema.plugin(branchPlugin);
 billingDocSchema.index({ tenantId: 1, type: 1, number: 1 }, { unique: true });
 billingDocSchema.index({ tenantId: 1, type: 1, date: -1 });
 billingDocSchema.index({ tenantId: 1, customerId: 1 });

@@ -235,6 +235,7 @@ export type Member = {
   status: 'invited' | 'active' | 'disabled'
   roleId: { id: Id; name: string; key: string; scope: string }
   managerId?: { id: Id; name: string } | null
+  branchId?: { id: Id; name: string } | null
   lastLoginAt?: string
 }
 
