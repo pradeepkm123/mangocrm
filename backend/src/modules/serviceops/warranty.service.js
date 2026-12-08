@@ -182,7 +182,8 @@ export async function create(ctx, body) {
   const partner = await validateRefs(ctx, data);
   const [photos, voices] = await Promise.all([assertFiles(ctx, data.photoIds || [], { purpose: 'warranty.photo' }), assertFiles(ctx, data.voiceIds || [], { purpose: 'warranty.voice' })]);
   const handling = giveNow ? 'offsite' : data.handling || (data.partnerId ? 'offsite' : data.engineerId ? 'onsite' : 'undecided');
-  const receivedOn = data.receivedOn || today();
+  // Given to the vendor on an earlier day: it was with us by then at the latest.
+  const receivedOn = data.receivedOn || (giveNow && sentOn && sentOn < today() ? sentOn : today());
   const history = [{ to: 'Received', text: data.serviceId ? 'Case opened from a service ticket' : 'Case opened', by: ctx.userId, byName: ctx.userName }];
   const handover = {};
   if (giveNow) {

@@ -535,6 +535,9 @@ describe('warranty & service: statuses, vendors, media and engineers in the fiel
     // Give to the vendor straight away from the new case dialog.
     const given = await newCase(tech, { partnerId: vendor.id, giveNow: true });
     expect(given).toMatchObject({ status: 'With partner', handling: 'offsite', sentOn: ymdOffset(0), expectedBackOn: ymdOffset(5) });
+    expect(given.history.map((h) => h.to)).toEqual(['Received', 'With partner']);
+    const earlier = await newCase(org, { partnerId: vendor.id, giveNow: true, sentOn: ymdOffset(-2) });
+    expect(earlier).toMatchObject({ receivedOn: ymdOffset(-2), sentOn: ymdOffset(-2), expectedBackOn: ymdOffset(3) });
     expect((await api.post(`${V}/warranty/cases`).set(tech.auth).send({ customerId: cust.id, item: 'X', giveNow: true })).status).toBe(422);
   });
 
