@@ -5,6 +5,7 @@ import * as send from './send.service.js';
 import * as tpl from './template.service.js';
 import * as bulk from './bulk.service.js';
 import * as setup from './setup.service.js';
+import * as limits from './limits.service.js';
 
 const q = (req) => req.valid?.query || {};
 const created = (res, data) => ok(res, data, undefined, 201);
@@ -32,6 +33,7 @@ export const updateNumber = async (req, res) => ok(res, await setup.updateNumber
 export const removeNumber = async (req, res) => { await setup.removeNumber(req.ctx, req.params.id); gone(res); };
 export const usage = async (req, res) => ok(res, await setup.usage(req.ctx, q(req)));
 export const people = async (req, res) => ok(res, await inbox.assignablePeople(req.ctx, q(req).numberId));
+export const monthlyLimits = async (req, res) => ok(res, await limits.limits(req.ctx));
 
 // ---------- Inbox ----------
 export const threads = async (req, res) => res.json(await inbox.listThreads(req.ctx, q(req)));
@@ -39,6 +41,7 @@ export const startThread = async (req, res) => created(res, await inbox.startThr
 export const thread = async (req, res) => ok(res, await inbox.getThread(req.ctx, req.params.id, q(req)));
 export const updateThread = async (req, res) => ok(res, await inbox.updateThread(req.ctx, req.params.id, req.body));
 export const readThread = async (req, res) => ok(res, await inbox.markRead(req.ctx, req.params.id));
+export const unreadThread = async (req, res) => ok(res, await inbox.markUnread(req.ctx, req.params.id));
 export const sendMessage = async (req, res) => created(res, await send.sendFromThread(req.ctx, req.params.id, req.body));
 export const addNote = async (req, res) => created(res, await inbox.addNote(req.ctx, req.params.id, req.body.text));
 export const createLead = async (req, res) => created(res, await inbox.createLead(req.ctx, req.params.id, req.body));
@@ -70,6 +73,7 @@ export const createCampaign = async (req, res) => created(res, await bulk.create
 export const campaign = async (req, res) => ok(res, await bulk.get(req.ctx, req.params.id, q(req)));
 export const stopCampaign = async (req, res) => ok(res, await bulk.stop(req.ctx, req.params.id));
 export const resumeCampaign = async (req, res) => ok(res, await bulk.resume(req.ctx, req.params.id));
+export const cancelCampaign = async (req, res) => ok(res, await bulk.cancel(req.ctx, req.params.id));
 export const exportCampaign = async (req, res) => {
   const body = await bulk.exportCsv(req.ctx, req.params.id);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');

@@ -138,12 +138,34 @@ export function FileList({ files, onRemove, className }: { files: FileRef[]; onR
   )
 }
 
+const RECORD_TYPES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg', 'audio/mp4']
+
 /**
  * Voice note recorder (MediaRecorder). Records up to `maxSeconds`, uploads the clip, and calls
  * onRecorded with the stored file and the recorded length in seconds. Needs microphone permission
- * and HTTPS (or localhost).
+ * and HTTPS (or localhost). `mimeTypes` limits recording to those formats, in order of preference
+ * (a browser that supports none of them is told `unsupportedText`); `compact` shows an icon-only
+ * microphone button.
  */
-export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = 'Voice note' }: { purpose: string; onRecorded: (f: FileRef, meta: { seconds: number }) => void; maxSeconds?: number; label?: string }) {
+export function VoiceRecorder({
+  purpose,
+  onRecorded,
+  maxSeconds = 180,
+  label = 'Voice note',
+  mimeTypes,
+  unsupportedText,
+  compact = false,
+  disabled = false,
+}: {
+  purpose: string
+  onRecorded: (f: FileRef, meta: { seconds: number }) => void
+  maxSeconds?: number
+  label?: string
+  mimeTypes?: string[]
+  unsupportedText?: string
+  compact?: boolean
+  disabled?: boolean
+}) {
   const [state, setState] = useState<'idle' | 'recording' | 'uploading'>('idle')
   const [secs, setSecs] = useState(0)
   const rec = useRef<MediaRecorder | null>(null)
@@ -154,9 +176,10 @@ export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = '
 
   const start = async () => {
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') return toast.error('This browser cannot record audio.')
+    const type = (mimeTypes || RECORD_TYPES).find((t) => MediaRecorder.isTypeSupported(t)) || ''
+    if (mimeTypes && !type) return toast.error(unsupportedText || 'This browser cannot record audio in a supported format.')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t)) || ''
       const r = new MediaRecorder(stream, type ? { mimeType: type } : undefined)
       chunks.current = []
       r.ondataavailable = (e) => e.data.size && chunks.current.push(e.data)
@@ -195,8 +218,14 @@ export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = '
         <Square className="h-3.5 w-3.5" /> Stop · {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, '0')}
       </Button>
     )
+  if (compact)
+    return (
+      <Button variant="ghost" size="icon" onClick={start} loading={state === 'uploading'} disabled={disabled} aria-label="Record a voice note">
+        {state !== 'uploading' && <Mic className="h-4 w-4" />}
+      </Button>
+    )
   return (
-    <Button variant="secondary" size="sm" onClick={start} loading={state === 'uploading'}>
+    <Button variant="secondary" size="sm" onClick={start} loading={state === 'uploading'} disabled={disabled}>
       <Mic className="h-4 w-4" /> {label}
     </Button>
   )

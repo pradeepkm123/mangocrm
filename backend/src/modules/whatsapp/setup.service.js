@@ -18,6 +18,7 @@ const numberJson = (n, { full = false } = {}) => ({
   ready: Boolean(!n.sample && n.enabled && n.phoneNumberId),
   ...(full ? {
     phoneNumberId: n.phoneNumberId, wabaId: n.wabaId, access: n.access, memberIds: (n.memberIds || []).map(String),
+    autoLead: n.autoLead !== false, defaultAssigneeId: n.defaultAssigneeId ? String(n.defaultAssigneeId) : null,
     auto: n.auto, verifiedName: n.verifiedName, qualityRating: n.qualityRating, lastTest: n.lastTest,
   } : {}),
 });
@@ -45,6 +46,8 @@ export async function getSettings(ctx) {
     graphVersion: s.graphVersion,
     defaultCountryCode: s.defaultCountryCode,
     chatVisibility: s.chatVisibility,
+    bulkMonthlyLimit: s.bulkMonthlyLimit,
+    templateMonthlyLimit: s.templateMonthlyLimit,
     verifyToken: s.verifyToken,
     webhookPath: webhookPath(s.hookKey),
     lastEventAt: s.lastEventAt || null,
@@ -119,6 +122,7 @@ export async function testConnection(ctx) {
 
 async function cleanNumber(ctx, data) {
   const d = { ...data };
+  if (d.defaultAssigneeId) await assertTenantUser(ctx, d.defaultAssigneeId, 'Default person');
   if (d.memberIds) {
     for (const uid of d.memberIds) await assertTenantUser(ctx, uid, 'Member');
     d.memberIds = [...new Set(d.memberIds)];
@@ -179,6 +183,10 @@ export async function usage(ctx, { month } = {}) {
           failed: { $sum: { $cond: [{ $eq: ['$status', 'failed'] }, 1, 0] } },
           templates: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'template'] }, sentOk] }, 1, 0] } },
           bulk: { $sum: { $cond: [{ $and: [{ $ne: [{ $ifNull: ['$campaignId', null] }, null] }, sentOk] }, 1, 0] } },
+          // Free replies: anything but a template, sent inside the 24-hour window (auto-replies included).
+          free: { $sum: { $cond: [{ $and: [{ $eq: ['$direction', 'out'] }, { $ne: ['$type', 'template'] }, sentOk] }, 1, 0] } },
+          // Paid templates sent from chats and tests (bulk campaign messages are counted under bulk).
+          chatTemplates: { $sum: { $cond: [{ $and: [{ $eq: ['$type', 'template'] }, { $eq: [{ $ifNull: ['$campaignId', null] }, null] }, sentOk] }, 1, 0] } },
           chats: { $addToSet: '$threadId' },
         },
       },
@@ -199,6 +207,7 @@ export async function usage(ctx, { month } = {}) {
     return {
       number: numberJson(n),
       received: r.received || 0, sent: r.sent || 0, failed: r.failed || 0, templates: r.templates || 0, bulk: r.bulk || 0, chats: r.chats?.length || 0,
+      free: r.free || 0, chatTemplates: r.chatTemplates || 0,
       conversations: c.reduce((a, x) => a + x.conversations, 0),
       billable: c.reduce((a, x) => a + x.billable, 0),
       byCategory: Object.fromEntries(c.map((x) => [x._id.category || 'unknown', x.conversations])),

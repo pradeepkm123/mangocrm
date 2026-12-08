@@ -5,6 +5,7 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { WaMessage, WaThread, WaTemplate } from './model.js';
 import { loadConfig, loadSettings, requireReady, fillParams } from './config.js';
 import { loadThread, windowOpen, previewOf } from './common.js';
+import { assertTemplateAllowance } from './limits.service.js';
 import * as graph from './graph.js';
 
 /** WhatsApp Cloud API media types for a stored file's mime type (null = WhatsApp does not accept it). */
@@ -80,6 +81,8 @@ export async function dispatch(ctx, { cfg, number, thread, message, payload, upl
   }
   await m.save();
   await WaThread.updateOne({ tenantId: ctx.tenantId, _id: thread._id }, { $set: { lastMessageAt: new Date(), lastPreview: previewOf(m), lastDirection: 'out' } });
+  // The first real answer from the business takes the chat out of the New list (auto-replies do not).
+  if (m.status === 'sent' && !m.auto) await WaThread.updateOne({ tenantId: ctx.tenantId, _id: thread._id, repliedAt: null }, { $set: { repliedAt: m.sentAt } });
   return m;
 }
 
@@ -130,6 +133,7 @@ export async function sendFromThread(ctx, threadId, input) {
     const { templateId, params = [], headerParams = [] } = input.template;
     const tpl = await WaTemplate.findOne({ tenantId: ctx.tenantId, _id: assertId(templateId), wabaId: number.wabaId || '__none__', status: 'APPROVED' });
     checkTemplateParams(tpl, params, headerParams);
+    await assertTemplateAllowance(ctx, 1);
     m = new WaMessage({ ...base, type: 'template', body: renderTemplate(tpl, params, headerParams), template: { name: tpl.name, language: tpl.language, category: tpl.category, params: [...headerParams, ...params] } });
   } else {
     if (!windowOpen(thread)) {
@@ -166,6 +170,7 @@ export async function retry(ctx, messageId) {
   assertSendable(number);
   const cfg = await requireReady(ctx);
   if (m.type !== 'template' && !windowOpen(thread)) throw new ApiError(409, 'TEMPLATE_REQUIRED', 'The 24-hour window has closed. Send an approved template instead.');
+  if (m.type === 'template') await assertTemplateAllowance(ctx, 1);
   const prep = await prepare(ctx, number, m);
   m.sentBy = ctx.userId;
   m.sentByName = ctx.userName;

@@ -14,6 +14,8 @@ export const settings = z.object({
   graphVersion: z.string().trim().regex(/^v\d{1,2}\.\d$/, 'Use a version like v21.0').optional(),
   defaultCountryCode: z.string().trim().regex(/^[1-9]\d{0,3}$/, 'Country code digits, e.g. 91').optional(),
   chatVisibility: z.enum(VISIBILITY).optional(),
+  bulkMonthlyLimit: z.coerce.number().int().min(0, 'Use 0 or more').max(1_000_000).optional(),
+  templateMonthlyLimit: z.coerce.number().int().min(0, 'Use 0 or more').max(1_000_000).optional(),
 });
 
 const auto = z.object({
@@ -30,12 +32,14 @@ const numberBase = {
   enabled: z.boolean().optional(),
   access: z.enum(['everyone', 'selected']).optional(),
   memberIds: z.array(id).max(500).optional(),
+  autoLead: z.boolean().optional(),
+  defaultAssigneeId: optId,
   auto: auto.optional(),
 };
 export const number = { create: z.object(numberBase), update: z.object(numberBase).partial() };
 
 export const threadList = z.object({
-  numberId: id.optional(), tab: z.enum(['open', 'mine', 'unassigned', 'closed', 'all']).optional(), q: optStr(80),
+  numberId: id.optional(), tab: z.enum(['new', 'open', 'mine', 'unassigned', 'closed', 'all']).optional(), q: optStr(80),
   labelId: id.optional(), assigneeId: z.union([id, z.literal('none')]).optional(), unread: z.enum(['1', 'true']).optional(),
   page: z.coerce.number().optional(), limit: z.coerce.number().optional(),
 });
@@ -101,29 +105,49 @@ export const template = {
   create: z.object({ ...templateBase, numberId: optId, submit: z.boolean().default(true) }).refine((v) => !v.submit || v.numberId, { message: 'Choose the number (its WhatsApp account) to submit to', path: ['numberId'] }),
   update: z.object(templateBase),
   submit: z.object({ numberId: id }),
-  list: z.object({ numberId: id.optional(), status: z.enum(['approved', 'pending', 'rejected', 'draft', 'all']).optional(), fresh: z.enum(['1', 'true']).optional() }),
+  list: z.object({ numberId: id.optional(), status: z.enum(['approved', 'pending', 'rejected', 'draft', 'all']).optional(), fresh: z.enum(['1', 'true']).optional(), library: z.enum(['1', 'true']).optional() }),
   sync: z.object({ wabaId: optMetaId }),
 };
 
 const mapping = z.array(z.object({ kind: z.enum(['field', 'text']), field: optStr(60), text: optStr(1000), fallback: optStr(200) })).max(20);
 const audience = z.object({
-  source: z.enum(['leads', 'customers', 'csv', 'campaign']),
+  source: z.enum(['leads', 'customers', 'csv', 'paste', 'campaign']),
   stages: z.array(z.enum(LEAD_STAGES)).max(10).optional(),
   priorities: z.array(z.enum(LEAD_PRIORITIES)).max(3).optional(),
   sources: z.array(str(60)).max(30).optional(),
   assigneeId: optId,
   tag: optStr(40),
+  city: optStr(80),
+  pasted: z.string().max(200_000, 'Paste at most 5,000 lines').optional(),
   csvFileId: optId,
   csvName: optStr(200),
   campaignId: optId,
   who: z.enum(['no_reply', 'read_no_reply', 'failed', 'all']).optional(),
 });
-const campaignBase = { numberId: id, templateId: id, mapping, audience };
+// kind 'template' (default) sends an approved template; 'text' sends free text, only inside 24-hour windows.
+const campaignBase = {
+  numberId: id,
+  kind: z.enum(['template', 'text']).default('template'),
+  templateId: id.optional(),
+  text: z.string().trim().max(4096).optional(),
+  mapping: mapping.default([]),
+  audience,
+};
+const messageChosen = (v) => (v.kind === 'text' ? Boolean(v.text) : Boolean(v.templateId));
 export const campaign = {
   preview: z.object(campaignBase),
-  create: z.object({ ...campaignBase, name: optStr(120), ratePerMinute: z.coerce.number().int().min(1).max(120).optional() }),
-  test: z.object({ numberId: id, templateId: id, phone: z.string().trim().min(6).max(24), params: z.array(str(1000).min(1)).max(20).default([]) }),
-  list: z.object({ status: z.enum(['sending', 'sent', 'stopped']).optional() }),
+  create: z.object({
+    ...campaignBase,
+    name: optStr(120),
+    ratePerMinute: z.coerce.number().int().min(1).max(120).optional(),
+    when: z.enum(['now', 'later']).default('now'),
+    scheduledAt: z.coerce.date().optional(),
+  })
+    .refine(messageChosen, { message: 'Choose an approved template or write the message', path: ['templateId'] })
+    .refine((v) => v.when !== 'later' || v.scheduledAt, { message: 'Pick the date and time to send', path: ['scheduledAt'] }),
+  test: z.object({ numberId: id, templateId: id.optional(), text: z.string().trim().max(4096).optional(), phone: z.string().trim().min(6).max(24), params: z.array(str(1000).min(1)).max(20).default([]) })
+    .refine((v) => v.templateId || v.text, { message: 'Choose a template or write the message', path: ['templateId'] }),
+  list: z.object({ status: z.enum(['scheduled', 'sending', 'sent', 'stopped', 'cancelled']).optional() }),
   get: z.object({ result: z.enum(['all', 'replied', 'read', 'delivered', 'noreply', 'readnoreply', 'failed', 'skipped', 'queued', 'added']).optional(), q: optStr(60), page: z.coerce.number().optional(), limit: z.coerce.number().optional() }),
 };
 

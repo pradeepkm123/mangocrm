@@ -7,15 +7,19 @@ import { Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { ColumnChart } from '@/components/charts'
 import { numberName, type WaNumber } from './api'
 
-type UsageRow = { number: WaNumber; received: number; sent: number; failed: number; templates: number; bulk: number; chats: number; conversations: number; billable: number; byCategory: Record<string, number> }
+/** `free`: non-template messages sent (24-hour replies); `chatTemplates`: templates sent outside bulk campaigns. */
+type UsageRow = { number: WaNumber; received: number; sent: number; failed: number; templates: number; bulk: number; free: number; chatTemplates: number; chats: number; conversations: number; billable: number; byCategory: Record<string, number> }
 type Usage = { month: string; months: string[]; numbers: UsageRow[]; series: { month: string; received: number; sent: number }[] }
 
 const monthName = (k: string) => new Date(`${k}-15T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' })
 
+/** Usage for a month ('' = this month). */
+export const useUsage = (month: string) => useQuery({ queryKey: ['whatsapp', 'usage', month], queryFn: () => get<Usage>(`/whatsapp/usage${qs({ month })}`) })
+
 /** Monthly usage per number, counted from stored messages and Meta's status webhooks. */
 export function UsageDialog({ onClose }: { onClose: () => void }) {
   const [month, setMonth] = useState('')
-  const q = useQuery({ queryKey: ['whatsapp', 'usage', month], queryFn: () => get<Usage>(`/whatsapp/usage${qs({ month })}`) })
+  const q = useUsage(month)
   const d = q.data
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="WhatsApp usage" description="Counted from messages stored in the CRM. Meta’s invoice is the final word on charges." className="max-w-3xl">
@@ -44,6 +48,7 @@ export function UsageDialog({ onClose }: { onClose: () => void }) {
                     <th className="px-3 py-2">Number</th>
                     <th className="px-3 py-2 text-right">Received</th>
                     <th className="px-3 py-2 text-right">Sent</th>
+                    <th className="px-3 py-2 text-right">Free replies</th>
                     <th className="px-3 py-2 text-right">Templates</th>
                     <th className="px-3 py-2 text-right">Bulk</th>
                     <th className="px-3 py-2 text-right">Failed</th>
@@ -57,6 +62,7 @@ export function UsageDialog({ onClose }: { onClose: () => void }) {
                       <td className="px-3 py-2 font-bold">{numberName(r.number)}</td>
                       <td className="px-3 py-2 text-right">{r.received}</td>
                       <td className="px-3 py-2 text-right">{r.sent}</td>
+                      <td className="px-3 py-2 text-right">{r.free}</td>
                       <td className="px-3 py-2 text-right">{r.templates}</td>
                       <td className="px-3 py-2 text-right">{r.bulk}</td>
                       <td className="px-3 py-2 text-right">{r.failed}</td>

@@ -1,13 +1,15 @@
 import { ApiError } from '../../utils/errors.js';
-import { assertId } from '../../middleware/auth.js';
+import { assertId, can } from '../../middleware/auth.js';
 import { findScoped } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
+import { setSetting } from '../../services/settings.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { logger } from '../../utils/logger.js';
-import { WaNumber, WaTemplate } from './model.js';
-import { loadConfig, requireReady, paramCount } from './config.js';
+import { WaNumber, WaTemplate, WaMessage } from './model.js';
+import { KEY, loadConfig, loadSettings, requireReady, paramCount } from './config.js';
 import { visibleNumbers } from './common.js';
+import { LIBRARY } from './library.js';
 import * as graph from './graph.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'whatsapp' });
@@ -117,28 +119,87 @@ export async function sync(ctx, { wabaId } = {}, cfg) {
   return { synced: result.synced, errors: result.errors };
 }
 
-/** Templates for a number's account (plus local drafts). `fresh` syncs from Meta first. */
-export async function list(ctx, { numberId, status, fresh } = {}) {
+/**
+ * Ready-made drafts (library.js) for a number's WhatsApp account, created once per account: the
+ * first time the templates page opens for one of its numbers. Numbers without an account ID yet
+ * share one set (wabaId ''). Deleted or submitted ready-made drafts are not created again.
+ */
+export async function ensureLibrary(ctx, number) {
+  const wabaId = number?.wabaId || '';
+  const marker = wabaId || 'none';
+  const settings = await loadSettings(ctx);
+  const done = Array.isArray(settings.libraryAccounts) ? settings.libraryAccounts : [];
+  if (done.includes(marker)) return 0;
+  let added = 0;
+  for (const d of LIBRARY) {
+    const built = buildComponents(d);
+    try {
+      await WaTemplate.create({ tenantId: ctx.tenantId, wabaId, status: 'DRAFT', ...localFields(d, built), readyMade: true, libraryKey: d.key });
+      added++;
+    } catch (e) {
+      if (e?.code !== 11000) throw e; // the account already has a template with this name
+    }
+  }
+  await setSetting(ctx, KEY, { libraryAccounts: [...new Set([...done, marker])] });
+  return added;
+}
+
+/** Messages Meta accepted per template (name + language + account), counted from stored messages. */
+async function sentCounts(ctx) {
+  const [rows, numbers] = await Promise.all([
+    WaMessage.aggregate([
+      { $match: { tenantId: ctx.tenantId, direction: 'out', type: 'template', status: { $in: ['sent', 'delivered', 'read'] } } },
+      { $group: { _id: { n: '$numberId', name: '$template.name', language: '$template.language' }, count: { $sum: 1 } } },
+    ]),
+    WaNumber.find({ tenantId: ctx.tenantId }).setOptions({ withDeleted: true }).select('wabaId'),
+  ]);
+  const waba = new Map(numbers.map((n) => [String(n._id), n.wabaId || '']));
+  const out = new Map();
+  for (const r of rows) {
+    const k = `${waba.get(String(r._id.n)) ?? ''}|${r._id.name}|${r._id.language}`;
+    out.set(k, (out.get(k) || 0) + r.count);
+  }
+  return out;
+}
+
+/**
+ * Templates for a number's account (plus local drafts). `fresh` syncs from Meta first; `library`
+ * (sent by the templates page) adds the ready-made drafts for that number's account once.
+ */
+export async function list(ctx, { numberId, status, fresh, library } = {}) {
   let syncErrors = [];
-  const f = { tenantId: ctx.tenantId };
+  let scope = {};
   if (numberId) {
     const numbers = await visibleNumbers(ctx);
     const n = numbers.find((x) => String(x._id) === numberId);
     if (!n) throw ApiError.notFound('WhatsApp number not found');
-    f.wabaId = { $in: [n.wabaId || '__none__', ''] };
+    if (library && !n.sample && can(ctx, 'whatsapp.templates')) await ensureLibrary(ctx, n);
+    // The account's templates and drafts, plus drafts not tied to an account — except the shared
+    // ready-made set when the account has its own.
+    scope = n.wabaId ? { $or: [{ wabaId: n.wabaId }, { wabaId: '', readyMade: { $ne: true } }] } : { wabaId: '' };
+  } else if (library && can(ctx, 'whatsapp.templates') && !(await WaNumber.exists({ tenantId: ctx.tenantId, sample: { $ne: true } }))) {
+    await ensureLibrary(ctx, null); // no real number yet: one shared ready-made set
   }
   if (fresh) {
     const cfg = await loadConfig(ctx);
     if (cfg.ready) syncErrors = (await sync(ctx, {}, cfg)).errors;
     else syncErrors = [{ error: 'WhatsApp is not connected, so templates cannot be refreshed from Meta.' }];
   }
+  const f = { tenantId: ctx.tenantId, ...scope };
   if (status === 'approved') f.status = 'APPROVED';
   else if (status === 'pending') f.status = { $in: ['PENDING', 'IN_APPEAL'] };
   else if (status === 'rejected') f.status = { $in: ['REJECTED', 'PAUSED', 'DISABLED'] };
   else if (status === 'draft') f.status = 'DRAFT';
-  const items = await WaTemplate.find(f).sort({ status: 1, name: 1 }).select('-components');
-  const counts = await WaTemplate.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...(f.wabaId ? { wabaId: f.wabaId } : {}) } }, { $group: { _id: '$status', n: { $sum: 1 } } }]);
-  return { items, counts: Object.fromEntries(counts.map((c) => [c._id, c.n])), syncErrors };
+  const [items, counts, sent] = await Promise.all([
+    WaTemplate.find(f).sort({ status: 1, name: 1 }).select('-components'),
+    WaTemplate.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...scope } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
+    sentCounts(ctx),
+  ]);
+  return {
+    items: items.map((t) => ({ ...t.toJSON(), sent: t.status === 'DRAFT' ? 0 : sent.get(`${t.wabaId}|${t.name}|${t.language}`) || 0 })),
+    counts: Object.fromEntries(counts.map((c) => [c._id, c.n])),
+    syncErrors,
+  };
 }
 
 async function submitToMeta(ctx, wabaId, d, built) {
@@ -185,7 +246,7 @@ export async function submitDraft(ctx, id, { numberId }) {
   const t = await findScoped(WaTemplate, ctx, id);
   if (t.status !== 'DRAFT') throw ApiError.badRequest('This template was already submitted');
   const wabaId = await wabaFor(ctx, numberId);
-  if (await WaTemplate.exists({ tenantId: ctx.tenantId, wabaId, name: t.name, language: t.language })) throw ApiError.conflict('A template with this name and language already exists on this account');
+  if (await WaTemplate.exists({ tenantId: ctx.tenantId, _id: { $ne: t._id }, wabaId, name: t.name, language: t.language })) throw ApiError.conflict('A template with this name and language already exists on this account');
   const d = { name: t.name, language: t.language, category: t.category, headerText: t.header?.text, headerExample: t.header?.example, body: t.body, examples: t.examples, footer: t.footer, buttons: t.buttons };
   const built = buildComponents(d);
   const r = await submitToMeta(ctx, wabaId, d, built);

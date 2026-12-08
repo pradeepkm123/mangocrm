@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import * as Pop from '@radix-ui/react-popover'
 import { toast } from 'sonner'
 import {
   AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Download, FileText, Loader2, Lock, MapPin, Paperclip, RefreshCw, Reply, Send, Tag, UserPlus, Users, X, Zap, LayoutTemplate, Ban,
+  MoreHorizontal, Smile, MailWarning, ExternalLink, CircleCheck, RotateCcw,
 } from 'lucide-react'
 import { ApiError, get, patch, post, qs } from '@/lib/api'
 import { uploadFile, uploadPhoto, fmtBytes } from '@/lib/files'
@@ -14,11 +16,33 @@ import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Avatar, Badge, Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
 import { Menu, MenuCheck, MenuContent, MenuItem, MenuLabel, MenuSep, MenuTrigger } from '@/components/ui/menu'
+import { Tip } from '@/components/ui/tooltip'
+import { VoiceRecorder } from '@/components/media'
 import { useAuth } from '@/store/auth'
 import { errMsg } from '../shared'
-import { fillTemplate, fmtPhone, numberName, useLabels, useQuickReplies, type Person, type Template, type TemplateList, type Thread, type ThreadPage, type WaMsg, type WaStatus } from './api'
+import {
+  contactName, dayKey, dayLabel, fillTemplate, fmtPhone, numberName, timeOnly, useLabels, useQuickReplies, withName,
+  type Person, type Template, type TemplateList, type Thread, type ThreadPage, type WaMsg, type WaStatus,
+} from './api'
 
 const MEDIA_ACCEPT = 'image/jpeg,image/png,video/mp4,audio/mpeg,audio/ogg,audio/aac,audio/mp4,application/pdf,.docx,.xlsx,.csv,.txt'
+/** Voice-note formats WhatsApp accepts (OGG must be Opus), in order of preference. WebM is not accepted. */
+const VOICE_TYPES = ['audio/ogg;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/aac']
+const EMOJI = [
+  '😀', '😂', '😊', '🙂', '😉', '😍', '🤩', '😎', '🤔', '😅', '😇', '😢', '😮', '🙏', '👍', '👎',
+  '👌', '👏', '🙌', '💪', '🤝', '👋', '✌️', '👉', '❤️', '💯', '🔥', '✨', '⭐', '🎉', '🎁', '✅',
+  '❌', '⚠️', '📞', '📍', '📅', '⏰', '🚚', '🛠️', '💰', '🧾', '📷', '📄', '🏠', '☕', '🌞', '🌙',
+]
+
+/** Re-renders every `ms` so time-based labels (the reply window) stay current. */
+function useNow(ms = 60_000) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), ms)
+    return () => window.clearInterval(t)
+  }, [ms])
+  return now
+}
 
 export function Conversation({ id, status, onBack, onSetup }: { id: string; status: WaStatus; onBack: () => void; onSetup?: () => void }) {
   const qc = useQueryClient()
@@ -92,18 +116,31 @@ export function Conversation({ id, status, onBack, onSetup }: { id: string; stat
           </div>
         )}
         {!messages.length && <Empty title="No messages yet">Start the conversation with an approved template.</Empty>}
-        {messages.map((m) => (
-          <Bubble
-            key={m.id}
-            m={m}
-            canSend={status.can.send && !thread.sample}
-            onReply={() => setReplyTo(m)}
-            onRetry={() => retry.mutate(m.id)}
-            retrying={retry.isPending && retry.variables === m.id}
-            onFetch={() => fetchMedia.mutate(m.id)}
-            fetching={fetchMedia.isPending && fetchMedia.variables === m.id}
-          />
-        ))}
+        {messages.map((m, i) => {
+          const at = m.at || m.createdAt
+          const prev = messages[i - 1]
+          const newDay = !prev || dayKey(prev.at || prev.createdAt) !== dayKey(at)
+          return (
+            <Fragment key={m.id}>
+              {newDay && (
+                <div role="separator" aria-label={dayLabel(at)} className="flex items-center gap-3 py-1 text-[11px] font-bold text-faint">
+                  <span className="h-px flex-1 bg-line" />
+                  {dayLabel(at)}
+                  <span className="h-px flex-1 bg-line" />
+                </div>
+              )}
+              <Bubble
+                m={m}
+                canSend={status.can.send && !thread.sample}
+                onReply={() => setReplyTo(m)}
+                onRetry={() => retry.mutate(m.id)}
+                retrying={retry.isPending && retry.variables === m.id}
+                onFetch={() => fetchMedia.mutate(m.id)}
+                fetching={fetchMedia.isPending && fetchMedia.variables === m.id}
+              />
+            </Fragment>
+          )
+        })}
       </div>
       {status.can.send ? (
         <Composer thread={thread} status={status} replyTo={replyTo} clearReply={() => setReplyTo(null)} onSent={refresh} />
@@ -130,8 +167,19 @@ function ThreadHeader({ thread, status, onBack, onChanged }: { thread: Thread; s
     onSuccess: onChanged,
     onError: errMsg,
   })
+  const navigate = useNavigate()
+  const markUnread = useMutation({
+    mutationFn: () => post(`/whatsapp/threads/${thread.id}/unread`),
+    onSuccess: () => {
+      toast.success('Marked as unread')
+      onBack() // leave the chat, otherwise opening it marks it read again
+      onChanged()
+    },
+    onError: errMsg,
+  })
   const mine = thread.assignee?.id === me
   const tLabels = (labels.data || []).filter((l) => thread.labelIds.includes(l.id))
+  const toggleStatus = () => update.mutate({ status: thread.status === 'open' ? 'closed' : 'open' })
 
   return (
     <div className="border-b border-line px-3 py-3 md:px-5">
@@ -146,11 +194,41 @@ function ThreadHeader({ thread, status, onBack, onChanged }: { thread: Thread; s
             {fmtPhone(thread.phone)} · {numberName(thread.number)}
           </span>
         </div>
+        <WindowPill thread={thread} />
         {status.can.send && (
-          <Button size="sm" variant={thread.status === 'open' ? 'secondary' : 'soft'} loading={update.isPending && 'status' in (update.variables || {})} onClick={() => update.mutate({ status: thread.status === 'open' ? 'closed' : 'open' })}>
+          <Button size="sm" variant={thread.status === 'open' ? 'secondary' : 'soft'} loading={update.isPending && 'status' in (update.variables || {})} onClick={toggleStatus}>
             {thread.status === 'open' ? 'Close chat' : 'Reopen'}
           </Button>
         )}
+        <Menu>
+          <MenuTrigger asChild>
+            <Button variant="ghost" size="icon" aria-label="More chat actions">
+              <MoreHorizontal className="h-5 w-5" />
+            </Button>
+          </MenuTrigger>
+          <MenuContent>
+            <MenuItem onSelect={() => markUnread.mutate()} disabled={markUnread.isPending}>
+              <MailWarning className="h-4 w-4 text-faint" /> Mark as unread
+            </MenuItem>
+            {status.can.send && (
+              <MenuItem onSelect={toggleStatus}>
+                {thread.status === 'open' ? <CircleCheck className="h-4 w-4 text-faint" /> : <RotateCcw className="h-4 w-4 text-faint" />}
+                {thread.status === 'open' ? 'Close chat' : 'Reopen chat'}
+              </MenuItem>
+            )}
+            {(thread.lead || thread.customer) && <MenuSep />}
+            {thread.lead && (
+              <MenuItem onSelect={() => navigate(`/leads/${thread.lead!.id}`)}>
+                <ExternalLink className="h-4 w-4 text-faint" /> Open lead{thread.lead.leadNo ? ` #${thread.lead.leadNo}` : ''}
+              </MenuItem>
+            )}
+            {thread.customer && (
+              <MenuItem onSelect={() => navigate(`/customers/${thread.customer!.id}`)}>
+                <ExternalLink className="h-4 w-4 text-faint" /> Open customer{thread.customer.name ? ` ${thread.customer.name}` : ''}
+              </MenuItem>
+            )}
+          </MenuContent>
+        </Menu>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {thread.status === 'closed' && <Badge>Closed</Badge>}
@@ -229,6 +307,33 @@ function ThreadHeader({ thread, status, onBack, onChanged }: { thread: Thread; s
       </div>
       {leadOpen && <LeadFromChat thread={thread} onClose={() => setLeadOpen(false)} onDone={onChanged} />}
     </div>
+  )
+}
+
+/** Hours left in the 24-hour customer-service window ("23h left"), or "Window closed". */
+function WindowPill({ thread }: { thread: Thread }) {
+  const now = useNow()
+  if (thread.sample) return null
+  const left = thread.windowEndsAt ? new Date(thread.windowEndsAt).getTime() - now : 0
+  if (!thread.windowOpen || left <= 0)
+    return (
+      <Tip side="bottom" label="Only approved templates can be sent until the customer writes again">
+        <span className="shrink-0" tabIndex={0}>
+          <Badge>
+            <Lock className="h-3 w-3" /> Window closed
+          </Badge>
+        </span>
+      </Tip>
+    )
+  const h = Math.floor(left / 3600e3)
+  return (
+    <Tip side="bottom" label={`Free replies until ${fmtDateTime(thread.windowEndsAt)}`}>
+      <span className="shrink-0" tabIndex={0}>
+        <Badge tone="ok">
+          <Clock className="h-3 w-3" /> {h >= 1 ? `${h}h left` : `${Math.max(1, Math.ceil(left / 60e3))}m left`}
+        </Badge>
+      </span>
+    </Tip>
   )
 }
 
@@ -317,7 +422,8 @@ function MediaBody({ m, onFetch, fetching }: { m: WaMsg; onFetch: () => void; fe
 }
 
 function Bubble({ m, canSend, onReply, onRetry, retrying, onFetch, fetching }: { m: WaMsg; canSend: boolean; onReply: () => void; onRetry: () => void; retrying: boolean; onFetch: () => void; fetching: boolean }) {
-  const when = fmtDateTime(m.at || m.createdAt)
+  // The day is shown by the separator above; the bubble shows the time (full date on hover).
+  const when = timeOnly(m.at || m.createdAt)
   if (m.type === 'system')
     return (
       <p className="mx-auto w-fit max-w-[90%] rounded-full bg-s2 px-3 py-1 text-center text-[11.5px] text-dim">
@@ -353,7 +459,7 @@ function Bubble({ m, canSend, onReply, onRetry, retrying, onFetch, fetching }: {
           {m.auto && <span className="font-bold">Auto-reply</span>}
           {m.campaignId && <span className="font-bold">Bulk</span>}
           {out && m.sentByName && <span>{m.sentByName}</span>}
-          <span>{when}</span>
+          <time dateTime={m.at || m.createdAt} title={fmtDateTime(m.at || m.createdAt)}>{when}</time>
           {out && <StatusTick m={m} />}
         </div>
         {m.status === 'failed' && (
@@ -383,7 +489,17 @@ function Composer({ thread, status, replyTo, clearReply, onSent }: { thread: Thr
   const [uploading, setUploading] = useState(false)
   const [tplOpen, setTplOpen] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
   const quick = useQuickReplies()
+  const name = contactName(thread)
+  /** Insert at the cursor (or replace the selection) and put the cursor after the inserted text. */
+  const insert = (s: string) => {
+    const el = box.current
+    const start = el?.selectionStart ?? text.length
+    const end = el?.selectionEnd ?? text.length
+    setText((t) => t.slice(0, start) + s + t.slice(end))
+    requestAnimationFrame(() => el?.setSelectionRange(start + s.length, start + s.length))
+  }
   const blockedReason = thread.sample
     ? 'The sample number cannot send messages.'
     : !status.configured
@@ -401,6 +517,16 @@ function Composer({ thread, status, replyTo, clearReply, onSent }: { thread: Thr
     onSuccess: () => {
       setText('')
       setFile(null)
+      clearReply()
+    },
+    onError: errMsg,
+    onSettled: onSent,
+  })
+  // A recorded voice note goes out at once as an audio message (uploaded to Meta, then sent).
+  const sendVoice = useMutation({
+    mutationFn: (fileId: string) => post(`/whatsapp/threads/${thread.id}/messages`, { fileId, replyToId: replyTo?.id }),
+    onSuccess: () => {
+      toast.success('Voice note sent')
       clearReply()
     },
     onError: errMsg,
@@ -455,6 +581,7 @@ function Composer({ thread, status, replyTo, clearReply, onSent }: { thread: Thr
       )}
       <Field label={mode === 'note' ? 'Note for your team (never sent to the customer)' : file ? 'Caption (optional)' : 'Message'}>
         <Textarea
+          ref={box}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -476,6 +603,15 @@ function Composer({ thread, status, replyTo, clearReply, onSent }: { thread: Thr
               {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
             </Button>
             <input ref={fileInput} type="file" hidden accept={MEDIA_ACCEPT} onChange={(e) => pick(e.target.files?.[0])} aria-label="Attach a file" />
+            <EmojiPicker disabled={replyBlocked} onPick={insert} onDone={() => box.current?.focus()} />
+            <VoiceRecorder
+              purpose="whatsapp.media"
+              compact
+              disabled={replyBlocked || sendVoice.isPending}
+              mimeTypes={VOICE_TYPES}
+              unsupportedText="This browser cannot record a voice note in a format WhatsApp accepts (OGG/Opus or MP4). Use another browser, or attach an audio file."
+              onRecorded={(f) => sendVoice.mutate(f.id)}
+            />
             <Menu>
               <MenuTrigger asChild>
                 <Button variant="ghost" size="icon" disabled={replyBlocked} aria-label="Insert a quick reply">
@@ -485,14 +621,17 @@ function Composer({ thread, status, replyTo, clearReply, onSent }: { thread: Thr
               <MenuContent align="start" className="max-h-72 w-72 overflow-y-auto">
                 <MenuLabel>Quick replies</MenuLabel>
                 {(quick.data || []).length === 0 && <p className="px-3 py-2 text-xs text-faint">None yet{status.can.manage ? ' — add them in WhatsApp settings.' : '.'}</p>}
-                {(quick.data || []).map((q) => (
-                  <MenuItem key={q.id} onSelect={() => setText((t) => (t ? `${t}\n${q.body}` : q.body))}>
-                    <span className="min-w-0">
-                      <b className="block">{q.title}</b>
-                      <span className="block truncate text-xs font-normal text-dim">{q.body}</span>
-                    </span>
-                  </MenuItem>
-                ))}
+                {(quick.data || []).map((q) => {
+                  const body = withName(q.body, name) // {name} → the contact's first name
+                  return (
+                    <MenuItem key={q.id} onSelect={() => setText((t) => (t ? `${t}\n${body}` : body))}>
+                      <span className="min-w-0">
+                        <b className="block">{q.title}</b>
+                        <span className="block truncate text-xs font-normal text-dim">{body}</span>
+                      </span>
+                    </MenuItem>
+                  )
+                })}
               </MenuContent>
             </Menu>
             <Button variant={thread.windowOpen ? 'ghost' : 'soft'} size="sm" onClick={() => setTplOpen(true)} disabled={thread.sample || !status.configured}>
@@ -507,6 +646,45 @@ function Composer({ thread, status, replyTo, clearReply, onSent }: { thread: Thr
       </div>
       {tplOpen && <TemplateSend thread={thread} onClose={() => setTplOpen(false)} onSent={onSent} />}
     </div>
+  )
+}
+
+/** A small built-in grid of common emoji (no extra library). Stays open for several picks. */
+function EmojiPicker({ disabled, onPick, onDone }: { disabled?: boolean; onPick: (e: string) => void; onDone: () => void }) {
+  return (
+    <Pop.Root>
+      <Pop.Trigger asChild>
+        <Button variant="ghost" size="icon" disabled={disabled} aria-label="Insert an emoji">
+          <Smile className="h-4 w-4" />
+        </Button>
+      </Pop.Trigger>
+      <Pop.Portal>
+        <Pop.Content
+          align="start"
+          sideOffset={6}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            onDone()
+          }}
+          className="z-50 rounded-2xl border border-line bg-surface p-1.5 shadow-pop"
+          aria-label="Emoji"
+        >
+          <div className="grid grid-cols-8 gap-0.5">
+            {EMOJI.map((e) => (
+              <button
+                key={e}
+                type="button"
+                onClick={() => onPick(e)}
+                className="grid h-8 w-8 place-items-center rounded-lg text-lg outline-none hover:bg-hover focus-visible:ring-4 focus-visible:ring-[var(--ring)]"
+                aria-label={`Insert ${e}`}
+              >
+                {e}
+              </button>
+            ))}
+          </div>
+        </Pop.Content>
+      </Pop.Portal>
+    </Pop.Root>
   )
 }
 
@@ -594,10 +772,10 @@ export function TemplateSend({ thread, onClose, onSent }: { thread: Thread; onCl
   )
 }
 
-export function TemplatePreview({ tpl, head = [], body = [] }: { tpl: Pick<Template, 'header' | 'body' | 'footer' | 'buttons'>; head?: string[]; body?: string[] }) {
+export function TemplatePreview({ tpl, head = [], body = [], label = 'Preview' }: { tpl: Pick<Template, 'header' | 'body' | 'footer' | 'buttons'>; head?: string[]; body?: string[]; label?: string }) {
   return (
     <div className="rounded-2xl bg-s2 p-3">
-      <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-faint">Preview</div>
+      <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-faint">{label}</div>
       <div className="max-w-sm rounded-2xl rounded-bl-md border border-line bg-surface px-3 py-2 text-[13.5px] shadow-panel">
         {tpl.header?.text && <b className="mb-1 block">{fillTemplate(tpl.header.text, head)}</b>}
         {tpl.header?.format && tpl.header.format !== 'TEXT' && <p className="mb-1 text-xs text-faint">[{tpl.header.format.toLowerCase()} header]</p>}

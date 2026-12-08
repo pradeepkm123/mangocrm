@@ -1,4 +1,5 @@
 import { Lead, User } from '../../models/index.js';
+import { LEAD_STAGES } from '../../config/permissions.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { can, assertId } from '../../middleware/auth.js';
@@ -7,15 +8,19 @@ import { loadFiles, saveFile } from '../../services/files.service.js';
 import * as leads from '../../services/lead.service.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
+import { setSetting } from '../../services/settings.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { WaThread, WaMessage, WaLabel, WaQuickReply, WaOptOut } from './model.js';
-import { loadSettings, loadConfig, normalizePhone, phoneRegex, crmPhone, notConfigured } from './config.js';
-import { visibleNumbers, threadScope, loadThread, threadJson, THREAD_POP, findOrCreateThread, userCanSeeNumber, previewOf } from './common.js';
+import { KEY, loadSettings, loadConfig, normalizePhone, phoneRegex, crmPhone, notConfigured } from './config.js';
+import { visibleNumbers, threadScope, loadThread, threadJson, THREAD_POP, findOrCreateThread, userCanSeeNumber, previewOf, matchRecords } from './common.js';
 import * as graph from './graph.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'whatsapp' });
 
 const TABS = {
+  // Open chats the customer wrote in that nobody has answered yet: the last message is theirs, or
+  // an auto-reply (which is not an answer). A person's reply or a campaign message takes it out.
+  new: { status: 'open', lastInboundAt: { $ne: null }, repliedAt: null },
   open: { status: 'open' },
   mine: (ctx) => ({ status: 'open', assigneeId: ctx.userId }),
   unassigned: { status: 'open', assigneeId: null },
@@ -23,9 +28,24 @@ const TABS = {
   all: {},
 };
 
-/** Chat list with tab counts and unread counts per number. */
+/**
+ * `repliedAt` is new: fill it once per organisation from the messages already stored, so chats
+ * answered before it existed do not show as New.
+ */
+async function backfillReplied(ctx, settings) {
+  if (settings.repliedBackfill) return;
+  const rows = await WaMessage.aggregate([
+    { $match: { tenantId: ctx.tenantId, direction: 'out', auto: { $ne: true }, status: { $in: ['sent', 'delivered', 'read'] } } },
+    { $group: { _id: '$threadId', at: { $min: '$createdAt' } } },
+  ]);
+  for (const r of rows) await WaThread.updateOne({ tenantId: ctx.tenantId, _id: r._id, repliedAt: null }, { $set: { repliedAt: r.at } });
+  await setSetting(ctx, KEY, { repliedBackfill: true });
+}
+
+/** Chat list with tab counts and unread counts per number (chats and messages). */
 export async function listThreads(ctx, q) {
   const settings = await loadSettings(ctx);
+  await backfillReplied(ctx, settings);
   const numbers = await visibleNumbers(ctx);
   const scope = threadScope(ctx, numbers, settings.chatVisibility);
   const base = { ...scope };
@@ -52,7 +72,12 @@ export async function listThreads(ctx, q) {
   ]);
   return {
     data: items.map((t) => threadJson(t, numbers)),
-    meta: { ...pageMeta(total, paging), tabs: Object.fromEntries(counts), unread: Object.fromEntries(unread.map((u) => [String(u._id), u.chats])) },
+    meta: {
+      ...pageMeta(total, paging),
+      tabs: Object.fromEntries(counts),
+      unread: Object.fromEntries(unread.map((u) => [String(u._id), u.chats])),
+      unreadMessages: Object.fromEntries(unread.map((u) => [String(u._id), u.n])),
+    },
   };
 }
 
@@ -96,6 +121,18 @@ export async function markRead(ctx, id) {
     changed(ctx);
   }
   return { unread: 0 };
+}
+
+/** Mark a chat unread again (at least one unread message), e.g. to come back to it later. */
+export async function markUnread(ctx, id) {
+  const settings = await loadSettings(ctx);
+  const { thread } = await loadThread(ctx, id, settings);
+  if (!thread.unread) {
+    thread.unread = 1;
+    await thread.save();
+    changed(ctx);
+  }
+  return { unread: thread.unread };
 }
 
 async function systemNote(ctx, thread, body) {
@@ -201,6 +238,56 @@ export async function createLead(ctx, id, input) {
   await audit(ctx, 'whatsapp.lead', { entity: 'Lead', entityId: lead._id, summary: `Created lead #${lead.leadNo} from a WhatsApp chat with +${thread.phone}` });
   changed(ctx);
   return lead;
+}
+
+/** Runs `fn` after any earlier call with the same key has finished (one auto-lead per phone at a time). */
+const queues = new Map();
+function serial(key, fn) {
+  const run = (queues.get(key) || Promise.resolve()).then(fn, fn);
+  const tail = run.catch(() => {});
+  queues.set(key, tail);
+  tail.then(() => queues.get(key) === tail && queues.delete(key));
+  return run;
+}
+
+/**
+ * Auto-lead for a chat from a number the CRM does not know (per-number setting, on by default):
+ * when the phone matches no lead or customer, create a lead in the first pipeline stage with
+ * source "WhatsApp", named after the WhatsApp profile (or the number), assigned to the number's
+ * default person if any, and link it to the chat. Deduplicated by normalised phone: a lead or
+ * customer that appears meanwhile is linked instead.
+ */
+export async function autoLead(ctx, number, thread, profileName) {
+  if (number.sample || number.autoLead === false || thread.leadId || thread.customerId) return null;
+  return serial(`${ctx.tenantId}:${thread.phone}`, async () => {
+    const fresh = await WaThread.findOne({ tenantId: ctx.tenantId, _id: thread._id });
+    if (!fresh || fresh.leadId || fresh.customerId) return null;
+    const { lead: found, customer } = await matchRecords(ctx, fresh.phone);
+    if (found || customer) {
+      await WaThread.updateOne({ tenantId: ctx.tenantId, _id: fresh._id }, { $set: { leadId: found?._id || null, customerId: customer?._id || null } });
+      Object.assign(thread, { leadId: found?._id || null, customerId: customer?._id || null });
+      return null;
+    }
+    const settings = await loadSettings(ctx);
+    const name = String(profileName || fresh.name || '').trim();
+    const [first, ...rest] = name ? name.split(/\s+/) : [`+${fresh.phone}`];
+    const phone = crmPhone(fresh.phone, settings.defaultCountryCode);
+    let assigneeId;
+    if (number.defaultAssigneeId && await User.exists({ tenantId: ctx.tenantId, _id: number.defaultAssigneeId, status: 'active' })) assigneeId = number.defaultAssigneeId;
+    // System context that may hand the lead to the number's default person.
+    const lctx = { ...ctx, permissions: new Set(['leads.assign']) };
+    const lead = await leads.create(lctx, {
+      firstName: first.slice(0, 80), lastName: rest.join(' ').slice(0, 80) || undefined,
+      phone, whatsapp: phone, source: 'WhatsApp', stage: LEAD_STAGES[0], ...(assigneeId ? { assigneeId } : {}),
+    }, { skipDuplicateCheck: true });
+    const set = { leadId: lead._id };
+    if (!fresh.assigneeId && lead.assigneeId && await userCanSeeNumber(ctx, number, lead.assigneeId)) set.assigneeId = lead.assigneeId;
+    await WaThread.updateOne({ tenantId: ctx.tenantId, _id: fresh._id }, { $set: set });
+    Object.assign(thread, set);
+    await WaMessage.create({ tenantId: ctx.tenantId, threadId: fresh._id, numberId: fresh.numberId, direction: 'note', type: 'system', status: 'note', body: `Lead #${lead.leadNo} was created automatically for this new number`, sentByName: 'WhatsApp' });
+    await audit(ctx, 'whatsapp.lead_auto', { entity: 'Lead', entityId: lead._id, summary: `Created lead #${lead.leadNo} automatically from a new WhatsApp chat with +${fresh.phone} (${number.label})` });
+    return lead;
+  });
 }
 
 /** Re-download inbound media that could not be fetched when the webhook arrived. */

@@ -6,7 +6,7 @@ import { get, post, put, del, qs } from '@/lib/api'
 import { fmtDateTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Textarea } from '@/components/ui/form'
-import { Badge, Empty, ErrorState, PageHeader, Panel, SkeletonRows, StatTabs } from '@/components/ui/misc'
+import { Badge, ErrorState, PageHeader, Panel, SkeletonRows, StatTabs } from '@/components/ui/misc'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
 import { TPL_LABEL, TPL_TONE, numberName, useWaStatus, type Template, type TemplateList, type TplButton, type WaNumber } from './api'
@@ -15,30 +15,43 @@ import { TemplatePreview } from './Conversation'
 const FILTERS = [
   { key: 'all', label: 'All' },
   { key: 'approved', label: 'Approved', statuses: ['APPROVED'] },
-  { key: 'pending', label: 'In review', statuses: ['PENDING', 'IN_APPEAL'] },
+  { key: 'pending', label: 'Pending', statuses: ['PENDING', 'IN_APPEAL'] },
   { key: 'rejected', label: 'Rejected', statuses: ['REJECTED', 'PAUSED', 'DISABLED'] },
   { key: 'draft', label: 'Drafts', statuses: ['DRAFT'] },
 ] as const
+
+type Category = Template['category']
+const SECTIONS: { category: Category; title: string; add: string }[] = [
+  { category: 'MARKETING', title: 'Marketing templates', add: 'New marketing template' },
+  { category: 'UTILITY', title: 'Utility templates', add: 'New utility template' },
+]
 
 export default function TemplatesPage() {
   const qc = useQueryClient()
   const confirm = useConfirm()
   const status = useWaStatus()
   const [filter, setFilter] = useState<string>('all')
-  const [numberId, setNumberId] = useState('')
-  const [edit, setEdit] = useState<Template | 'new' | null>(null)
-  const [submitFor, setSubmitFor] = useState<Template | null>(null)
-  const params = { status: filter, numberId }
-  const list = useQuery({ queryKey: ['whatsapp', 'templates', params], queryFn: () => get<TemplateList>(`/whatsapp/templates${qs(params)}`), placeholderData: keepPreviousData })
-  const can = status.data?.can
   const numbers = (status.data?.numbers || []).filter((n) => !n.sample)
+  // The first number is shown by default; '' = all accounts (only offered with several numbers).
+  const [picked, setPicked] = useState<string | null>(null)
+  const numberId = picked ?? numbers[0]?.id ?? ''
+  const [edit, setEdit] = useState<{ t: Template | null; category?: Category } | null>(null)
+  const can = status.data?.can
+  // `library` adds the ready-made drafts for this number's account the first time (server side, once).
+  const params = { status: filter, numberId, library: can?.templates ? '1' : undefined }
+  const list = useQuery({
+    queryKey: ['whatsapp', 'templates', params],
+    queryFn: () => get<TemplateList>(`/whatsapp/templates${qs(params)}`),
+    placeholderData: keepPreviousData,
+    enabled: !!status.data,
+  })
   const done = () => qc.invalidateQueries({ queryKey: ['whatsapp', 'templates'] })
 
   const sync = useMutation({
     mutationFn: () => post<{ synced: number; errors: { wabaId?: string; error: string }[] }>('/whatsapp/templates/sync', {}),
     onSuccess: (r) => {
       if (r.errors.length) toast.error(`Meta answered with an error: ${r.errors.map((e) => e.error).join('; ')}`)
-      else toast.success(`${r.synced} template(s) refreshed from Meta`)
+      else toast.success(`${r.synced} template(s) checked with Meta`)
       done()
     },
     onError: errMsg,
@@ -53,6 +66,23 @@ export default function TemplatesPage() {
   })
   const counts = list.data?.counts || {}
   const countOf = (statuses?: readonly string[]) => (statuses ? statuses.reduce((a, s) => a + (counts[s as keyof typeof counts] || 0), 0) : Object.values(counts).reduce((a, n) => a + (n || 0), 0))
+  const items = list.data?.items || []
+  const auth = items.filter((t) => t.category === 'AUTHENTICATION')
+  const askDelete = async (t: Template) =>
+    (await confirm({ title: `Delete ${t.name}?`, body: t.status === 'DRAFT' ? 'The draft is removed.' : 'It is deleted from your Meta account too, and the name cannot be reused for 30 days.', confirm: 'Delete', danger: true })).ok && remove.mutate(t.id)
+  const section = (title: string, rows: Template[], add?: { label: string; category: Category }) => (
+    <CategorySection
+      key={title}
+      title={title}
+      items={rows}
+      filtered={filter !== 'all'}
+      canEdit={!!can?.templates}
+      onAdd={add && (() => setEdit({ t: null, category: add.category }))}
+      addLabel={add?.label}
+      onEdit={(t) => setEdit({ t })}
+      onDelete={askDelete}
+    />
+  )
 
   return (
     <div className="page-in">
@@ -62,92 +92,127 @@ export default function TemplatesPage() {
         subtitle="Meta reviews every template before it can be sent. Approved templates can start chats and run bulk campaigns."
         actions={
           can?.templates && (
-            <>
-              <Button variant="secondary" size="sm" loading={sync.isPending} disabled={!status.data?.configured} onClick={() => sync.mutate()} title={status.data?.configured ? undefined : 'Connect WhatsApp first'}>
-                <RefreshCw className="h-4 w-4" /> Refresh from Meta
-              </Button>
-              <Button size="sm" onClick={() => setEdit('new')}>
-                <Plus className="h-4 w-4" /> New template
-              </Button>
-            </>
+            <Button variant="secondary" size="sm" loading={sync.isPending} disabled={!status.data?.configured} onClick={() => sync.mutate()} title={status.data?.configured ? undefined : 'Connect WhatsApp first'}>
+              <RefreshCw className="h-4 w-4" /> Check Meta
+            </Button>
           )
         }
       />
       {status.data && !status.data.configured && (
-        <p className="mb-3 rounded-panel border border-warn/30 bg-warn-d px-4 py-3 text-[13px] text-warn">WhatsApp is not connected. You can write drafts now and submit them to Meta once the connection is set up.</p>
+        <p className="mb-3 rounded-panel border border-warn/30 bg-warn-d px-4 py-3 text-[13px] text-warn">WhatsApp is not connected. You can write drafts now and send them to Meta for approval once the connection is set up.</p>
       )}
+      <p className="mb-4 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12.5px] text-dim">
+        <Badge tone={TPL_TONE.DRAFT}>Draft</Badge> = not sent to Meta yet ·
+        <Badge tone={TPL_TONE.PENDING}>Pending</Badge> = Meta is checking (minutes to a few hours, you get a notification) ·
+        <Badge tone={TPL_TONE.APPROVED}>Approved</Badge> templates can be sent. Every template message is paid by Meta; Marketing costs more than Utility.
+      </p>
       <StatTabs active={filter} onSelect={setFilter} items={FILTERS.map((f) => ({ key: f.key, label: f.label, value: countOf('statuses' in f ? f.statuses : undefined) }))} />
       {numbers.length > 1 && (
         <Field label="WhatsApp number" className="mb-3 max-w-xs">
-          <Select value={numberId} onChange={(e) => setNumberId(e.target.value)}>
-            <option value="">All accounts</option>
+          <Select value={numberId} onChange={(e) => setPicked(e.target.value)}>
             {numbers.map((n) => (
               <option key={n.id} value={n.id}>
                 {numberName(n)}
               </option>
             ))}
+            <option value="">All accounts</option>
           </Select>
         </Field>
       )}
-      {list.isLoading ? (
+      {list.isLoading || !status.data ? (
         <SkeletonRows rows={5} />
       ) : list.error ? (
         <ErrorState error={list.error} onRetry={() => list.refetch()} />
-      ) : !list.data?.items.length ? (
-        <Panel>
-          <Empty title="No templates here" action={can?.templates && <Button onClick={() => setEdit('new')}>New template</Button>}>
-            {status.data?.configured ? 'Create one, or refresh to load the templates already in your Meta account.' : 'Write a draft now; submit it after connecting WhatsApp.'}
-          </Empty>
-        </Panel>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {list.data.items.map((t) => (
-            <Panel key={t.id} className="flex flex-col">
-              <div className="mb-2 flex flex-wrap items-center gap-1.5">
-                <b className="min-w-0 flex-1 truncate font-mono text-[13px]">{t.name}</b>
-                <Badge tone={TPL_TONE[t.status]}>{TPL_LABEL[t.status] || t.status}</Badge>
-              </div>
-              <p className="mb-2 text-xs text-dim">
-                {t.language} · {t.category.toLowerCase()}
-                {t.sample && ' · starter draft'}
-                {t.submittedAt && ` · submitted ${fmtDateTime(t.submittedAt)}`}
-              </p>
-              {t.reason && <p className="mb-2 rounded-lg bg-bad-d px-2 py-1 text-xs text-bad">Meta: {t.reason}</p>}
-              <div className="flex-1">
-                <TemplatePreview tpl={t} body={t.examples} head={t.header?.example ? [t.header.example] : []} />
-              </div>
-              {can?.templates && (
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {t.status === 'DRAFT' && (
-                    <>
-                      <Button size="sm" variant="secondary" onClick={() => setEdit(t)}>
-                        <Pencil className="h-3.5 w-3.5" /> Edit
-                      </Button>
-                      <Button size="sm" variant="soft" disabled={!status.data?.configured || !numbers.length} onClick={() => setSubmitFor(t)}>
-                        <Send className="h-3.5 w-3.5" /> Submit to Meta
-                      </Button>
-                    </>
-                  )}
-                  <span className="flex-1" />
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="text-bad"
-                    aria-label={`Delete ${t.name}`}
-                    onClick={async () =>
-                      (await confirm({ title: `Delete ${t.name}?`, body: t.status === 'DRAFT' ? 'The draft is removed.' : 'It is deleted from your Meta account too, and the name cannot be reused for 30 days.', confirm: 'Delete', danger: true })).ok && remove.mutate(t.id)
-                    }
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              )}
-            </Panel>
-          ))}
+        <>
+          <div className="grid items-start gap-4 lg:grid-cols-2">
+            {SECTIONS.map((s) => section(s.title, items.filter((t) => t.category === s.category), { label: s.add, category: s.category }))}
+          </div>
+          {auth.length > 0 && <div className="mt-4">{section('Authentication templates', auth)}</div>}
+        </>
+      )}
+      {edit && <TemplateEditor t={edit.t} initialCategory={edit.category} numbers={numbers} defaultNumberId={numberId} connected={!!status.data?.configured} onClose={() => setEdit(null)} onSaved={done} />}
+    </div>
+  )
+}
+
+const SubLabel = ({ children }: { children: string }) => <p className="mb-2 mt-1 text-[11px] font-bold uppercase tracking-wider text-faint">{children}</p>
+
+/** One category: ready-made drafts first, then the organisation's own templates. */
+function CategorySection({
+  title, items, filtered, canEdit, onAdd, addLabel, onEdit, onDelete,
+}: {
+  title: string
+  items: Template[]
+  filtered: boolean
+  canEdit: boolean
+  onAdd?: () => void
+  addLabel?: string
+  onEdit: (t: Template) => void
+  onDelete: (t: Template) => void
+}) {
+  const ready = items.filter((t) => t.readyMade)
+  const own = items.filter((t) => !t.readyMade)
+  const card = (t: Template) => <TemplateCard key={t.id} t={t} canEdit={canEdit} onEdit={() => onEdit(t)} onDelete={() => onDelete(t)} />
+  return (
+    <Panel
+      title={title}
+      actions={
+        canEdit && onAdd && (
+          <Button size="sm" variant="soft" onClick={onAdd}>
+            <Plus className="h-4 w-4" /> {addLabel}
+          </Button>
+        )
+      }
+    >
+      {ready.length > 0 && (
+        <div className="mb-4">
+          <SubLabel>{`Ready-made (${ready.length})`}</SubLabel>
+          <div className="space-y-3">{ready.map(card)}</div>
         </div>
       )}
-      {edit && <TemplateEditor t={edit === 'new' ? null : edit} numbers={numbers} connected={!!status.data?.configured} onClose={() => setEdit(null)} onSaved={done} />}
-      {submitFor && <SubmitDraft t={submitFor} numbers={numbers} onClose={() => setSubmitFor(null)} onSaved={done} />}
+      <SubLabel>{`Your own (${own.length})`}</SubLabel>
+      {own.length ? (
+        <div className="space-y-3">{own.map(card)}</div>
+      ) : (
+        <p className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-xs text-faint">{filtered ? 'None with this status.' : canEdit && onAdd ? 'None yet — tap + New to make one' : 'None yet.'}</p>
+      )}
+    </Panel>
+  )
+}
+
+function TemplateCard({ t, canEdit, onEdit, onDelete }: { t: Template; canEdit: boolean; onEdit: () => void; onDelete: () => void }) {
+  const draft = t.status === 'DRAFT'
+  return (
+    <div className="rounded-2xl border border-line p-3">
+      <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+        <b className="min-w-0 flex-1 truncate font-mono text-[13px]">{t.name}</b>
+        {!draft && (
+          <Badge tone="accent">
+            {t.sent ?? 0} sent
+          </Badge>
+        )}
+        <Badge tone={TPL_TONE[t.status]}>{TPL_LABEL[t.status] || t.status}</Badge>
+      </div>
+      <p className="mb-2 text-xs text-dim">
+        {t.language}
+        {t.submittedAt && ` · sent for approval ${fmtDateTime(t.submittedAt)}`}
+      </p>
+      {t.reason && <p className="mb-2 rounded-lg bg-bad-d px-2 py-1 text-xs text-bad">Meta: {t.reason}</p>}
+      <TemplatePreview tpl={t} body={t.examples} head={t.header?.example ? [t.header.example] : []} />
+      {canEdit && (
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {draft && (
+            <Button size="sm" variant="soft" onClick={onEdit}>
+              <Pencil className="h-3.5 w-3.5" /> Edit & send for approval
+            </Button>
+          )}
+          <span className="flex-1" />
+          <Button size="icon" variant="ghost" className="text-bad" aria-label={`Delete ${t.name}`} onClick={onDelete}>
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
@@ -156,22 +221,36 @@ type Form = { name: string; language: string; category: Template['category']; he
 
 const blanks = (s: string) => new Set((s.match(/\{\{(\d+)\}\}/g) || []).map((m) => m)).size
 
-function TemplateEditor({ t, numbers, connected, onClose, onSaved }: { t: Template | null; numbers: WaNumber[]; connected: boolean; onClose: () => void; onSaved: () => void }) {
+/**
+ * New template or a draft. A new one is saved as a draft or submitted at once; a draft can be
+ * saved, or saved and sent to Meta for approval ("Edit & send for approval").
+ */
+export function TemplateEditor({
+  t, numbers, connected, onClose, onSaved, initialCategory, defaultNumberId,
+}: {
+  t: Template | null
+  numbers: WaNumber[]
+  connected: boolean
+  onClose: () => void
+  onSaved: () => void
+  initialCategory?: Category
+  defaultNumberId?: string
+}) {
   const [f, setF] = useState<Form>({
     name: t?.name || '',
     language: t?.language || 'en',
-    category: t?.category || 'UTILITY',
+    category: t?.category || initialCategory || 'UTILITY',
     headerText: t?.header?.text || '',
     headerExample: t?.header?.example || '',
     body: t?.body || '',
     examples: t?.examples || [],
     footer: t?.footer || '',
     buttons: t?.buttons || [],
-    numberId: numbers[0]?.id || '',
+    numberId: (defaultNumberId && numbers.some((n) => n.id === defaultNumberId) ? defaultNumberId : numbers[0]?.id) || '',
   })
   const n = blanks(f.body)
   const examples = Array.from({ length: n }, (_, i) => f.examples[i] || '')
-  const payload = (submit: boolean) => ({
+  const fields = {
     name: f.name,
     language: f.language,
     category: f.category,
@@ -181,38 +260,46 @@ function TemplateEditor({ t, numbers, connected, onClose, onSaved }: { t: Templa
     examples,
     footer: f.footer || undefined,
     buttons: f.buttons,
-    ...(t ? {} : { submit, numberId: submit ? f.numberId : undefined }),
-  })
+  }
   const save = useMutation({
-    mutationFn: (submit: boolean) => (t ? put(`/whatsapp/templates/${t.id}`, payload(false)) : post<Template>('/whatsapp/templates', payload(submit))),
-    onSuccess: (_r, submit) => {
-      toast.success(submit ? 'Submitted to Meta for review' : 'Draft saved')
+    mutationFn: async (submit: boolean) => {
+      if (!t) return post<Template>('/whatsapp/templates', { ...fields, submit, numberId: submit ? f.numberId : undefined })
+      const saved = await put<Template>(`/whatsapp/templates/${t.id}`, fields)
+      return submit ? post<Template>(`/whatsapp/templates/${t.id}/submit`, { numberId: f.numberId }) : saved
+    },
+    onSuccess: (r, submit) => {
+      toast.success(submit ? `Sent to Meta for approval — status: ${TPL_LABEL[r.status] || r.status}` : 'Draft saved')
       onSaved()
       onClose()
     },
-    onError: errMsg,
+    onError: (e) => {
+      errMsg(e)
+      onSaved() // a draft saved before a refused submit is kept
+    },
   })
   const addBlank = () => setF({ ...f, body: `${f.body}{{${n + 1}}}` })
   const setBtn = (i: number, b: Partial<TplButton>) => setF({ ...f, buttons: f.buttons.map((x, j) => (j === i ? ({ ...x, ...b } as TplButton) : x)) })
   const valid = /^[a-z0-9_]+$/.test(f.name) && f.body.trim() && examples.every((e) => e.trim())
+  const draft = !t || t.status === 'DRAFT'
 
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
       title={t ? `Edit draft ${t.name}` : 'New template'}
+      description={t?.readyMade ? 'A ready-made template. Adjust the wording if you like, then send it to Meta for approval.' : undefined}
       className="max-w-3xl"
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant={t ? 'primary' : 'secondary'} disabled={!valid} loading={save.isPending && save.variables === false} onClick={() => save.mutate(false)}>
+          <Button variant="secondary" disabled={!valid} loading={save.isPending && save.variables === false} onClick={() => save.mutate(false)}>
             Save draft
           </Button>
-          {!t && (
+          {draft && (
             <Button disabled={!valid || !connected || !f.numberId} loading={save.isPending && save.variables === true} onClick={() => save.mutate(true)} title={connected ? undefined : 'Connect WhatsApp first'}>
-              <Send className="h-4 w-4" /> Submit for review
+              <Send className="h-4 w-4" /> Send for approval
             </Button>
           )}
         </>
@@ -295,8 +382,8 @@ function TemplateEditor({ t, numbers, connected, onClose, onSaved }: { t: Templa
               <Plus className="h-4 w-4" /> Add button
             </Button>
           </div>
-          {!t && numbers.length > 0 && (
-            <Field label="Submit to the account of" hint="Templates belong to a WhatsApp Business Account; numbers of that account can use them.">
+          {draft && numbers.length > 0 && (
+            <Field label="Send for approval to the account of" hint="Templates belong to a WhatsApp Business Account; numbers of that account can use them.">
               <Select value={f.numberId} onChange={(e) => setF({ ...f, numberId: e.target.value })}>
                 {numbers.map((x) => (
                   <option key={x.id} value={x.id}>
@@ -311,47 +398,6 @@ function TemplateEditor({ t, numbers, connected, onClose, onSaved }: { t: Templa
           <TemplatePreview tpl={{ header: f.headerText ? { format: 'TEXT', text: f.headerText } : undefined, body: f.body || 'Your message…', footer: f.footer, buttons: f.buttons }} head={[f.headerExample]} body={examples} />
         </div>
       </div>
-    </Dialog>
-  )
-}
-
-function SubmitDraft({ t, numbers, onClose, onSaved }: { t: Template; numbers: WaNumber[]; onClose: () => void; onSaved: () => void }) {
-  const [numberId, setNumberId] = useState(numbers[0]?.id || '')
-  const submit = useMutation({
-    mutationFn: () => post<Template>(`/whatsapp/templates/${t.id}/submit`, { numberId }),
-    onSuccess: (r) => {
-      toast.success(`Submitted — Meta status: ${TPL_LABEL[r.status] || r.status}`)
-      onSaved()
-      onClose()
-    },
-    onError: errMsg,
-  })
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title={`Submit ${t.name} to Meta`}
-      description="Meta usually reviews templates within minutes to a day. The status updates here automatically."
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button disabled={!numberId} loading={submit.isPending} onClick={() => submit.mutate()}>
-            Submit
-          </Button>
-        </>
-      }
-    >
-      <Field label="WhatsApp account (via number)">
-        <Select value={numberId} onChange={(e) => setNumberId(e.target.value)}>
-          {numbers.map((x) => (
-            <option key={x.id} value={x.id}>
-              {numberName(x)}
-            </option>
-          ))}
-        </Select>
-      </Field>
     </Dialog>
   )
 }

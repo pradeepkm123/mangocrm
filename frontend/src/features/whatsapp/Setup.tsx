@@ -9,7 +9,7 @@ import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/component
 import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
 import { errMsg, usePeople } from '../shared'
-import { useLabels, useQuickReplies, type AutoReplies, type Label, type QuickReply, type Visibility, type WaNumberFull, type WaSettings } from './api'
+import { shortDay, useLabels, useLimits, useQuickReplies, type AutoReplies, type Label, type QuickReply, type Visibility, type WaNumberFull, type WaSettings } from './api'
 
 type TestResult = {
   ok: boolean
@@ -33,9 +33,11 @@ const VIS: { value: Visibility; label: string; hint: string }[] = [
   { value: 'all', label: 'Every chat', hint: 'Everyone who can use a number sees all of its chats.' },
 ]
 
-/** Admin settings: Cloud API connection, webhook, numbers with auto-replies, labels and quick replies. */
-export function SetupSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const [tab, setTab] = useState<'connection' | 'numbers' | 'labels' | 'quick'>('connection')
+export type SetupTab = 'connection' | 'numbers' | 'limits' | 'labels' | 'quick'
+
+/** Admin settings: Cloud API connection, webhook, numbers with auto-replies, monthly limits, labels and quick replies. */
+export function SetupSheet({ open, onOpenChange, initialTab = 'connection' }: { open: boolean; onOpenChange: (o: boolean) => void; initialTab?: SetupTab }) {
+  const [tab, setTab] = useState<SetupTab>(initialTab)
   const settings = useQuery({ queryKey: ['whatsapp', 'settings'], queryFn: () => get<WaSettings>('/whatsapp/settings'), enabled: open })
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title="WhatsApp settings" description="WhatsApp Business Cloud API (Meta). Changes apply to the whole organisation.">
@@ -46,6 +48,7 @@ export function SetupSheet({ open, onOpenChange }: { open: boolean; onOpenChange
         options={[
           { value: 'connection', label: 'Connection' },
           { value: 'numbers', label: 'Numbers' },
+          { value: 'limits', label: 'Limits' },
           { value: 'labels', label: 'Labels' },
           { value: 'quick', label: 'Quick replies' },
         ]}
@@ -59,6 +62,8 @@ export function SetupSheet({ open, onOpenChange }: { open: boolean; onOpenChange
           <Connection s={settings.data} />
         ) : tab === 'numbers' ? (
           <Numbers s={settings.data} />
+        ) : tab === 'limits' ? (
+          <Limits s={settings.data} />
         ) : tab === 'labels' ? (
           <Labels />
         ) : (
@@ -66,6 +71,42 @@ export function SetupSheet({ open, onOpenChange }: { open: boolean; onOpenChange
         )
       ) : null}
     </Sheet>
+  )
+}
+
+/** CRM safety limits for paid messages per calendar month. The server refuses sends beyond them. */
+function Limits({ s }: { s: WaSettings }) {
+  const qc = useQueryClient()
+  const usage = useLimits()
+  const [f, setF] = useState({ bulkMonthlyLimit: String(s.bulkMonthlyLimit), templateMonthlyLimit: String(s.templateMonthlyLimit) })
+  const valid = (v: string) => /^\d{1,7}$/.test(v)
+  const save = useMutation({
+    mutationFn: () => put<WaSettings>('/whatsapp/settings', { bulkMonthlyLimit: Number(f.bulkMonthlyLimit), templateMonthlyLimit: Number(f.templateMonthlyLimit) }),
+    onSuccess: () => {
+      toast.success('Limits saved')
+      qc.invalidateQueries({ queryKey: ['whatsapp'] })
+    },
+    onError: errMsg,
+  })
+  const u = usage.data
+  return (
+    <Panel title="Monthly limits for paid messages">
+      <p className="mb-4 text-[13px] text-dim">
+        Meta charges for every template message, and bulk campaigns can send many at once. These limits stop the CRM from sending more than you planned in a calendar month. Free replies inside the 24-hour window are not limited.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Bulk messages a month" hint={u ? `${u.bulk.sent} sent this month${u.bulk.reserved ? `, ${u.bulk.reserved} waiting in campaigns` : ''}` : undefined} error={valid(f.bulkMonthlyLimit) ? undefined : 'Use a whole number'}>
+          <Input inputMode="numeric" value={f.bulkMonthlyLimit} onChange={(e) => setF({ ...f, bulkMonthlyLimit: e.target.value.replace(/\D/g, '') })} />
+        </Field>
+        <Field label="Template messages a month" hint={u ? `${u.template.sent} sent this month (chats, tests and campaigns)` : undefined} error={valid(f.templateMonthlyLimit) ? undefined : 'Use a whole number'}>
+          <Input inputMode="numeric" value={f.templateMonthlyLimit} onChange={(e) => setF({ ...f, templateMonthlyLimit: e.target.value.replace(/\D/g, '') })} />
+        </Field>
+      </div>
+      {u && <p className="mt-3 text-xs text-faint">Counts again from {shortDay(u.resetsOn)}.</p>}
+      <Button className="mt-4" loading={save.isPending} disabled={!valid(f.bulkMonthlyLimit) || !valid(f.templateMonthlyLimit)} onClick={() => save.mutate()}>
+        Save limits
+      </Button>
+    </Panel>
   )
 }
 
@@ -251,6 +292,7 @@ function Numbers({ s }: { s: WaSettings }) {
           </div>
           <p className="mt-1 text-xs text-dim">
             {n.sample ? 'Holds the demo chats. It cannot send; add your own number to go live.' : `Phone number ID ${n.phoneNumberId || '—'} · Account ${n.wabaId || '—'} · ${n.access === 'everyone' ? 'Everyone with WhatsApp access' : `${n.memberIds.length} selected people`}`}
+            {!n.sample && ` · ${n.autoLead ? 'Creates leads for new numbers' : 'No automatic leads'}`}
           </p>
           {n.lastTest && !n.lastTest.ok && n.lastTest.error && <p className="mt-1 text-xs text-bad">{n.lastTest.error}</p>}
         </div>
@@ -278,12 +320,15 @@ function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => voi
     enabled: n?.enabled ?? true,
     access: n?.access || ('everyone' as 'everyone' | 'selected'),
     memberIds: n?.memberIds || [],
+    autoLead: n?.autoLead ?? true, // on by default for new numbers
+    defaultAssigneeId: n?.defaultAssigneeId || '',
   })
   const [auto, setAuto] = useState(defaultAuto(n?.auto))
   const save = useMutation({
     mutationFn: () => {
       const body = {
         ...f,
+        defaultAssigneeId: f.defaultAssigneeId || null,
         ...(n?.sample ? { phoneNumberId: undefined, wabaId: undefined } : {}),
         auto: { ...auto, keywords: auto.keywords.filter((k) => k.keyword.trim() && k.reply.trim()) },
       }
@@ -334,6 +379,24 @@ function NumberForm({ n, onClose }: { n: WaNumberFull | null; onClose: () => voi
           )}
         </div>
         <Checkbox checked={f.enabled} onChange={(v) => setF({ ...f, enabled: v })} label="Enabled (shown in the inbox and can send)" />
+        {!n?.sample && (
+          <div className="rounded-xl border border-line p-3">
+            <Checkbox checked={f.autoLead} onChange={(v) => setF({ ...f, autoLead: v })} label="Create a lead for new numbers" />
+            <p className="mt-1 text-xs text-dim">A message from a number that matches no lead or customer creates a lead in the first stage, with source “WhatsApp” and the WhatsApp profile name, linked to the chat.</p>
+            {f.autoLead && (
+              <Field label="Default person for these leads" hint="Gets the new lead and its chat. Empty: your lead assignment rule decides." className="mt-3">
+                <Select value={f.defaultAssigneeId} onChange={(e) => setF({ ...f, defaultAssigneeId: e.target.value })}>
+                  <option value="">Nobody in particular</option>
+                  {(people.data || []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+          </div>
+        )}
         <Field label="Who can use this number" hint="WhatsApp managers always see every number.">
           <Select value={f.access} onChange={(e) => setF({ ...f, access: e.target.value as 'everyone' | 'selected' })}>
             <option value="everyone">Everyone with WhatsApp access</option>

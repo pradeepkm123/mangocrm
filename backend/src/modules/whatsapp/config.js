@@ -16,7 +16,13 @@ export const DEFAULT_GRAPH_VERSION = process.env.WHATSAPP_GRAPH_VERSION || 'v21.
 export const WINDOW_MS = 24 * 60 * 60 * 1000;
 export const VISIBILITY = ['mine_new', 'mine', 'all'];
 
-const DEFAULTS = { graphVersion: DEFAULT_GRAPH_VERSION, defaultCountryCode: '91', chatVisibility: 'mine_new' };
+/** CRM safety limits for paid messages per calendar month (IST); administrators can change them. */
+export const DEFAULT_MONTHLY_LIMIT = 1000;
+
+const DEFAULTS = {
+  graphVersion: DEFAULT_GRAPH_VERSION, defaultCountryCode: '91', chatVisibility: 'mine_new',
+  bulkMonthlyLimit: DEFAULT_MONTHLY_LIMIT, templateMonthlyLimit: DEFAULT_MONTHLY_LIMIT,
+};
 
 /** Settings with defaults; creates the webhook key and verify token on first use. */
 export async function loadSettings(ctx) {
@@ -79,6 +85,16 @@ export function phoneRegex(e164) {
 export function crmPhone(e164, cc = '91') {
   return e164.startsWith(cc) && e164.length - cc.length === 10 ? e164.slice(cc.length) : `+${e164}`;
 }
+
+/** First name for greetings: drops a title such as "Mr." and keeps the first word. */
+export const firstName = (name) => String(name || '').trim().replace(/^(mr|ms|mrs|miss|dr|m\/s)\.?\s+/i, '').split(/\s+/)[0] || '';
+
+/** Replace {name} with the person's first name; without a name the placeholder is dropped cleanly. */
+export const withName = (text, name) => {
+  const first = firstName(name);
+  const out = String(text || '').replace(/\{name\}/gi, first);
+  return first ? out : out.replace(/[ \t]+([,.!?])/g, '$1').replace(/[ \t]{2,}/g, ' ');
+};
 
 /** {{1}}, {{2}} … used in a text. */
 export const paramCount = (text) => {
