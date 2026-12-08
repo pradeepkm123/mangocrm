@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { BranchField, branchBody } from '../settings/Branches'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -81,6 +82,7 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
   const [voices, setVoices] = useState<FileRef[]>([])
   const [giveNow, setGiveNow] = useState(false)
   const [sentOn, setSentOn] = useState(ymd())
+  const [branch, setBranch] = useState('')
   const form = useForm<CaseValues>({ resolver: zodResolver(caseSchema), defaultValues: { kind: 'Warranty', item: '', brand: '', model: '', serial: '', qty: '1', problem: '', customerNote: '', accessories: '', purchaseDate: '', handling: 'undecided', engineerId: '', partnerId: '', docketNo: '', chargeType: 'free', customerCharge: '' } })
   useEffect(() => {
     if (open) {
@@ -90,6 +92,7 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
       setGiveNow(false)
       setSentOn(ymd())
       setCustErr('')
+      setBranch('')
       setCustomer(initial ? ({ ...initial, createdAt: '' } as Customer) : null)
     }
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -111,6 +114,7 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
         customerCharge: x.chargeType === 'paid' && x.customerCharge ? Number(x.customerCharge) : undefined,
         photoIds: photos.map((p) => p.id),
         voiceIds: voices.map((p) => p.id),
+        ...branchBody(branch || customer?.branchId || ''),
       }),
     onSuccess: (c) => {
       toast.success(`Case W&S #${c.caseNo} opened`)
@@ -142,6 +146,7 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
           <Field label="Serial number"><Input {...form.register('serial')} /></Field>
           <Field label="Quantity" error={e.qty?.message}><Input {...form.register('qty')} inputMode="numeric" /></Field>
           <Field label="Purchase date"><Input {...form.register('purchaseDate')} type="date" /></Field>
+          <BranchField value={branch} onChange={setBranch} />
           <Field label="Problem" className="sm:col-span-2"><Textarea {...form.register('problem')} className="min-h-16" /></Field>
           <Field label="Accessories received" className="sm:col-span-2"><Input {...form.register('accessories')} placeholder="Adaptor, remote, box…" /></Field>
           <Field label="Note for the customer" hint="Shown on the case, e.g. “Brand will replace the board in 7 days”" className="sm:col-span-2"><Input {...form.register('customerNote')} maxLength={500} /></Field>

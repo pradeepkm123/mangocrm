@@ -79,6 +79,26 @@ describe('branches', () => {
     expect((await api.get('/api/v1/projects/stats').set(org.auth)).body.data.total).toBe(2);
   });
 
+  it('accepts a branch chosen on the form, refuses a foreign branch, and lets it be changed', async () => {
+    const org = await newOrg('Pick');
+    const h = (await api.post('/api/v1/branches').set(org.auth).send({ name: 'Heaven' })).body.data.id;
+    const g = (await api.post('/api/v1/branches').set(org.auth).send({ name: 'G Media' })).body.data.id;
+    // Chosen on the form while viewing another branch: the choice wins.
+    const r = await api.post('/api/v1/leads').set(org.auth).set('X-Branch', h).send({ firstName: 'Picked', phone: '9811122233', branchId: g });
+    expect(r.status).toBe(201);
+    expect(r.body.data.branchId).toBe(g);
+    const other = await newOrg('Foreign');
+    const foreign = (await api.post('/api/v1/branches').set(other.auth).send({ name: 'X' })).body.data.id;
+    expect((await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Bad', phone: '9811122244', branchId: foreign })).status).toBe(400);
+    const moved = await api.patch(`/api/v1/leads/${r.body.data.id}`).set(org.auth).send({ branchId: h });
+    expect(moved.status).toBe(200);
+    expect(moved.body.data.branchId).toBe(h);
+    expect((await api.patch(`/api/v1/leads/${r.body.data.id}`).set(org.auth).send({ branchId: foreign })).status).toBe(400);
+    const c = await api.post('/api/v1/customers').set(org.auth).send({ name: 'Cust', phone: '9811122255', branchId: h });
+    expect(c.status).toBe(201);
+    expect(c.body.data.branchId).toBe(h);
+  });
+
   it('refuses to delete a branch that is still in use, but allows switching it off', async () => {
     const org = await newOrg('Del');
     const b = (await api.post('/api/v1/branches').set(org.auth).send({ name: 'Old' })).body.data.id;

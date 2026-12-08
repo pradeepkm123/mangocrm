@@ -22,6 +22,7 @@ export type Contact = { name?: string; phone?: string; email?: string; company?:
 export type TaskCounts = { total: number; done: number; doing: number }
 
 export type ProjectCard = {
+  branchId?: Id | null
   id: Id
   projectNo: number
   name: string

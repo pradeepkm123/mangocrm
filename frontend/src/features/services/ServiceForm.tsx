@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { BranchField, branchBody } from '../settings/Branches'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -38,12 +39,14 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
   const { data: techs } = useQuery({ queryKey: ['technicians'], queryFn: () => get<Tech[]>('/services/technicians'), enabled: open && can('services.assign') })
   const { data: config } = useQuery({ queryKey: ['service-config'], queryFn: () => get<{ jobTypes: string[] }>('/service-config'), enabled: open, staleTime: 5 * 60_000 })
   const types = kind === 'Job' && config?.jobTypes.length ? config.jobTypes : settings?.issueTypes || []
+  const [branch, setBranch] = useState('')
   const form = useForm<F>({ resolver: zodResolver(schema), defaultValues: { issueType: '', description: '', priority: 'Normal', technicianId: '', scheduledAt: '', charges: '', address: '' } })
   const cform = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: { name: '', company: '', phone: '', whatsapp: '', email: '', gstin: '', address: '', city: '', state: '', tags: '' } })
   useEffect(() => {
     if (open) {
       form.reset()
       cform.reset()
+      setBranch('')
       setCustomer(initialCustomer || null)
       setMode('pick')
       setKind(initialKind)
@@ -64,6 +67,7 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
         scheduledAt: v.scheduledAt ? new Date(v.scheduledAt).toISOString() : undefined,
         charges: v.charges ? Number(v.charges) : undefined,
         address: v.address || customer?.address || undefined,
+        ...branchBody(branch || (mode === 'pick' ? customer?.branchId || '' : '')),
       }),
     onSuccess: (s) => {
       qc.invalidateQueries({ queryKey: ['services'] })
@@ -141,6 +145,7 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
             ))}
           </Select>
         </Field>
+        <BranchField value={branch} onChange={setBranch} />
         <Field label="Description" className="sm:col-span-2" error={errors.description?.message}>
           <Textarea {...form.register('description')} placeholder="What does the customer need?" />
         </Field>

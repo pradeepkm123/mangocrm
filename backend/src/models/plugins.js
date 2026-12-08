@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { currentTenantId, currentBranchId, creationBranchId } from '../utils/tenantContext.js';
+import { ApiError } from '../utils/errors.js';
 
 const GUARDED_OPS = [
   'find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace',
@@ -56,10 +57,17 @@ export function branchPlugin(schema) {
     if ('branchId' in f || '_id' in f) return;
     this.where({ branchId: { $in: [b, null] } });
   });
-  schema.pre('validate', function tagBranch() {
+  schema.pre('validate', async function tagBranch() {
     if (this.isNew && !this.branchId) {
       const b = creationBranchId();
       if (b) this.branchId = b;
+      return;
+    }
+    // A branch chosen by hand must be a branch of the same company.
+    if (this.branchId && this.isModified('branchId')) {
+      const Branch = mongoose.models.Branch;
+      const found = Branch && await Branch.exists({ tenantId: this.tenantId, _id: this.branchId });
+      if (!found) throw new ApiError(400, 'VALIDATION', 'Branch not found');
     }
   });
 }

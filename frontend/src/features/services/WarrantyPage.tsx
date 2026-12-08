@@ -16,6 +16,7 @@ import { CaseForm, PartnerForm, usePartners, type Partner } from './WarrantyForm
 import { caseLabel, kindLabel, PAY_MODES } from './ops'
 
 export type CaseRow = {
+  branchId?: string | null
   id: string
   caseNo: number
   kind: 'Warranty' | 'Repair'

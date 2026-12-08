@@ -17,6 +17,7 @@ import { LeadForm } from './LeadForm'
 import { TaskForm } from '../tasks/TaskForm'
 import { RecordCollab } from '../projects/RecordCollab'
 import { EmailButton } from '../mail/Compose'
+import { BranchChip } from '../settings/Branches'
 
 const PlanFromLead = lazy(() => import('../field/PlanFromLead'))
 
@@ -89,6 +90,7 @@ export default function LeadDetail() {
           <h1 className="text-[28px] font-extrabold leading-tight tracking-tight">{name}</h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <Badge color={STAGE_COLOR[lead.stage]}>{lead.stage}</Badge>
+            <BranchChip id={lead.branchId} />
             <Badge tone={lead.priority === 'Hot' ? 'bad' : lead.priority === 'Warm' ? 'warn' : 'info'}>{lead.priority}</Badge>
             {lead.company && <span className="text-[13px] text-dim">{lead.company}</span>}
             {lead.convertedAt && <Badge tone="ok">Converted {fmtYmd(lead.convertedAt.slice(0, 10))}</Badge>}

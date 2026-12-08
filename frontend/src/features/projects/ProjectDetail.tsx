@@ -17,6 +17,7 @@ import { mapsFor, PROJECT_COLOR, PROJECT_STATUSES, progressOf, projectKeys, useP
 import { ProjectForm } from './ProjectForm'
 import { ProjectTasks } from './ProjectTasks'
 import { ProjectFiles, ProjectHistory, ProjectMoney, ProjectTeam, ProjectTickets, useChatFiles } from './ProjectPanels'
+import { BranchChip } from '../settings/Branches'
 
 const LG = '(min-width: 1024px)'
 const subscribe = (cb: () => void) => {
@@ -152,6 +153,7 @@ export default function ProjectDetail() {
             ) : (
               <Badge color={PROJECT_COLOR[p.status]}>{p.status}</Badge>
             )}
+            <BranchChip id={p.branchId} />
             {p.fromLead && <Badge tone="info"><Target className="mr-1 inline h-3 w-3" />From a lead</Badge>}
             {(p.customer?.name || p.contact.company) && <span className="text-[13px] text-dim">{p.customer?.name || p.contact.company}</span>}
           </div>

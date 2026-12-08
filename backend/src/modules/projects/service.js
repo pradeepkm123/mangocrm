@@ -57,6 +57,7 @@ const brief = (p) => ({ id: sid(p._id), projectNo: p.projectNo, name: p.name, st
 function card(p, counts) {
   return {
     ...brief(p),
+    branchId: p.branchId ? sid(p.branchId) : null,
     customer: p.customerId?._id ? { id: sid(p.customerId._id), name: p.customerId.name, company: p.customerId.company } : null,
     contact: p.contact || {},
     siteAddress: p.siteAddress,

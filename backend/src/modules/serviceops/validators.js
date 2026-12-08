@@ -53,6 +53,7 @@ export const issue = {
 };
 
 const caseBase = {
+  branchId: optId,
   kind: z.enum(['Warranty', 'Repair']).optional(),
   item: str(160).min(1, 'What product is it?'),
   brand: optStr(80), model: optStr(80), serial: optStr(80),

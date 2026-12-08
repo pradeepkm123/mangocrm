@@ -12,6 +12,7 @@ const mapUrl = z.union([z.literal(''), z.string().trim().max(500).regex(/^https:
 const contact = z.object({ name: text(140), phone, email, company: text(140) }).partial();
 
 const base = {
+  branchId: optId,
   name: str(140).min(2, 'Give the project a name'),
   status: z.enum(PROJECT_STATUSES),
   customerId: optId,

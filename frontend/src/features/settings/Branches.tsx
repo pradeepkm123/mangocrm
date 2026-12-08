@@ -6,7 +6,7 @@ import { del, get, patch, post } from '@/lib/api'
 import { useBranch } from '@/store/branch'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Field, Input } from '@/components/ui/form'
+import { Field, Input, Select } from '@/components/ui/form'
 import { Badge, Panel } from '@/components/ui/misc'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu'
 import { Dialog } from '@/components/ui/dialog'
@@ -75,6 +75,28 @@ export function BranchChip({ id, className }: { id?: string | null; className?: 
   const name = useBranchName()(id)
   return name ? <Badge tone="neutral" className={className}>{name}</Badge> : null
 }
+
+/**
+ * Branch picker for record forms; renders nothing for companies without branches.
+ * '' = automatic: the branch being viewed in the switcher, else the creator's own branch.
+ */
+export function BranchField({ value, onChange, className }: { value: string; onChange: (v: string) => void; className?: string }) {
+  const branches = (useBranches().data || []).filter((b) => b.active || b.id === value)
+  const viewing = useBranch((s) => s.branchId)
+  if (!branches.length) return null
+  const auto = branches.find((b) => b.id === viewing)?.name
+  return (
+    <Field label="Branch" className={className}>
+      <Select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{auto ? `${auto} (current)` : 'Automatic — your branch'}</option>
+        {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+      </Select>
+    </Field>
+  )
+}
+
+/** Request body fragment for BranchField: only sent when a branch was picked. */
+export const branchBody = (v: string) => (v ? { branchId: v } : {})
 
 type Draft = { id?: string; name: string; code: string; phone: string; address: string }
 const empty: Draft = { name: '', code: '', phone: '', address: '' }

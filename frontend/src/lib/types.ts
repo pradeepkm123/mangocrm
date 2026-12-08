@@ -60,6 +60,7 @@ export const STAGE_COLOR: Record<LeadStage, string> = {
 
 export type Lead = {
   id: Id
+  branchId?: Id | null
   leadNo: number
   title?: string
   firstName: string
@@ -91,6 +92,7 @@ export type Lead = {
 
 export type Customer = {
   id: Id
+  branchId?: Id | null
   name: string
   company?: string
   email?: string
@@ -131,6 +133,7 @@ export const SERVICE_FLOW: Record<ServiceStatus, ServiceStatus[]> = {
 
 export type Service = {
   id: Id
+  branchId?: Id | null
   ticketNo: number
   kind: 'Service' | 'Job'
   customerId: { id: Id; name: string; company?: string; phone?: string; address?: string }

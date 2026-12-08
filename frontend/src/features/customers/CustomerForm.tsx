@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { BranchField, branchBody } from '../settings/Branches'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -45,11 +46,12 @@ export const customerBody = (v: CustomerFormValues, editing: boolean) => {
 export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; customer?: Customer; onSaved?: (c: Customer) => void }) {
   const qc = useQueryClient()
   const { register, handleSubmit, reset, setError, formState: { errors } } = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: toForm(customer) })
+  const [branch, setBranch] = useState('')
   useEffect(() => {
-    if (open) reset(toForm(customer))
+    if (open) { reset(toForm(customer)); setBranch(customer?.branchId || '') }
   }, [open, customer, reset])
   const m = useMutation({
-    mutationFn: (v: CustomerFormValues) => (customer ? patch<Customer>(`/customers/${customer.id}`, customerBody(v, true)) : post<Customer>('/customers', customerBody(v, false))),
+    mutationFn: (v: CustomerFormValues) => (customer ? patch<Customer>(`/customers/${customer.id}`, { ...customerBody(v, true), ...branchBody(branch) }) : post<Customer>('/customers', { ...customerBody(v, false), ...branchBody(branch) })),
     onSuccess: (c) => {
       qc.invalidateQueries({ queryKey: ['customers'] })
       qc.invalidateQueries({ queryKey: ['customer', c.id] })
@@ -79,6 +81,7 @@ export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: 
     >
       <form className="grid grid-cols-1 gap-4 sm:grid-cols-2" onSubmit={submit}>
         <CustomerFields register={register} errors={errors} />
+        <BranchField value={branch} onChange={setBranch} />
         <button type="submit" hidden />
       </form>
     </Dialog>

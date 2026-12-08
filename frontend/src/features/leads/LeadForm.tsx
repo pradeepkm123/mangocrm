@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm, Controller } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -13,6 +13,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Textarea, Segmented } from '@/components/ui/form'
 import { applyServerErrors, clean, useOrgSettings, usePeople } from '../shared'
+import { BranchField, branchBody } from '../settings/Branches'
 
 const phone = z.string().trim().regex(/^(\+?[0-9\s-]{6,20})?$/, 'Enter a valid phone number')
 const schema = z.object({
@@ -61,15 +62,16 @@ export function LeadForm({ open, onOpenChange, lead }: { open: boolean; onOpenCh
   const settings = useOrgSettings()
   const { data: people } = usePeople()
   const { register, handleSubmit, control, reset, setError, formState: { errors } } = useForm<F>({ resolver: zodResolver(schema), defaultValues: toForm(lead) })
+  const [branch, setBranch] = useState('')
   useEffect(() => {
-    if (open) reset(toForm(lead))
+    if (open) { reset(toForm(lead)); setBranch(lead?.branchId || '') }
   }, [open, lead, reset])
 
   const m = useMutation({
     mutationFn: async ({ data, allowDuplicate }: { data: F; allowDuplicate?: boolean }) => {
       const { note, value, followUp, ...rest } = data
       // On edit, send blanks so cleared fields are cleared server-side; on create, omit them.
-      const body = { ...(lead ? rest : clean(rest)), value: value ? Number(value) : 0, followUp: followUp || null, ...(lead ? {} : { note: note || undefined, allowDuplicate }) }
+      const body = { ...(lead ? rest : clean(rest)), ...branchBody(branch), value: value ? Number(value) : 0, followUp: followUp || null, ...(lead ? {} : { note: note || undefined, allowDuplicate }) }
       if (!lead && !can('leads.assign')) delete (body as Record<string, unknown>).assigneeId
       return lead ? patch<Lead>(`/leads/${lead.id}`, body) : post<Lead>('/leads', body)
     },
@@ -131,6 +133,7 @@ export function LeadForm({ open, onOpenChange, lead }: { open: boolean; onOpenCh
         <Field label="Location" error={errors.location?.message}>
           <Input {...register('location')} placeholder="Area / city" />
         </Field>
+        <BranchField value={branch} onChange={setBranch} />
         <Field label="Phone" error={errors.phone?.message}>
           <Input {...register('phone')} inputMode="tel" aria-invalid={!!errors.phone} />
         </Field>

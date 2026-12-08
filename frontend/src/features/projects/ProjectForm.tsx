@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { BranchField, branchBody } from '../settings/Branches'
 import { z } from 'zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
@@ -58,10 +59,12 @@ export function ProjectForm({ open, onOpenChange, project }: { open: boolean; on
   const navigate = useNavigate()
   const can = useCan()
   const [customer, setCustomer] = useState<Customer | null>(null)
+  const [branch, setBranch] = useState('')
   const { register, handleSubmit, reset, setError, getValues, setValue, formState: { errors } } = useForm<F>({ resolver: zodResolver(schema), defaultValues: toForm(project) })
   useEffect(() => {
     if (!open) return
     reset(toForm(project))
+    setBranch(project?.branchId || '')
     setCustomer(project?.customer ? ({ ...project.customer, createdAt: '' } as Customer) : null)
   }, [open, project, reset])
 
@@ -90,6 +93,7 @@ export function ProjectForm({ open, onOpenChange, project }: { open: boolean; on
         startDate: v.startDate,
         endDate: v.endDate,
         ...(project && v.ownerId ? { ownerId: v.ownerId } : {}),
+        ...branchBody(branch),
       }
       return project ? patch<Project>(`/projects/${project.id}`, body) : post<Project>('/projects', body)
     },
@@ -157,6 +161,7 @@ export function ProjectForm({ open, onOpenChange, project }: { open: boolean; on
             {PROJECT_STATUSES.map((s) => <option key={s}>{s}</option>)}
           </Select>
         </Field>
+        <BranchField value={branch} onChange={setBranch} />
         <Field label="Project value (₹)" error={errors.value?.message}>
           <Input {...register('value')} inputMode="decimal" aria-invalid={!!errors.value} />
         </Field>

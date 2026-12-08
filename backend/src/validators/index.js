@@ -40,6 +40,7 @@ export const role = {
 };
 
 const leadBase = {
+  branchId: optId,
   title: z.enum(['', 'Mr.', 'Ms.', 'Mrs.', 'Miss', 'Dr.', 'M/s.']).optional(),
   firstName: str(80).min(1, 'First name is required'),
   lastName: optStr(80),
@@ -76,6 +77,7 @@ export const lead = {
 };
 
 const customerBase = {
+  branchId: optId,
   name: str(140).min(1, 'Name is required'), company: optStr(140), email: optEmail, phone: optPhone, whatsapp: optPhone,
   gstin: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined)),
   address: optStr(500), city: optStr(80), state: optStr(80), tags, custom, ownerId: optId,
@@ -91,11 +93,11 @@ export const service = {
     kind: z.enum(['Service', 'Job']).optional(), customerId: optId,
     customer: z.object(customerBase).optional(), // create customer inline
     issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
-    technicianId: optId, helperId: optId, scheduledAt: z.coerce.date().optional(), address: optStr(500), charges: rupees.optional(),
+    technicianId: optId, helperId: optId, scheduledAt: z.coerce.date().optional(), address: optStr(500), charges: rupees.optional(), branchId: optId,
   }).refine((v) => v.customerId || v.customer, { message: 'Choose or create a customer', path: ['customerId'] }),
   update: z.object({
     issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
-    scheduledAt: z.coerce.date().optional().nullable(), address: optStr(500), charges: rupees.optional(), discount: rupees.optional(), resolution: optStr(4000),
+    scheduledAt: z.coerce.date().optional().nullable(), address: optStr(500), charges: rupees.optional(), discount: rupees.optional(), resolution: optStr(4000), branchId: optId,
   }),
   assign: z.object({ technicianId: optId, helperId: optId }),
   status: z.object({ status: z.enum(SERVICE_STATUSES), note: optStr(500), resolution: optStr(4000), cancelReason: optStr(300) }),

@@ -16,6 +16,7 @@ import { CustomerForm } from './CustomerForm'
 import { ServiceForm } from '../services/ServiceForm'
 import { TaskForm } from '../tasks/TaskForm'
 import { EmailButton } from '../mail/Compose'
+import { BranchChip } from '../settings/Branches'
 
 type Full = {
   customer: Customer
@@ -75,6 +76,7 @@ export default function CustomerDetail() {
         <div className="min-w-[16rem] flex-1">
           <div className="kick">Customer 360°</div>
           <h1 className="truncate text-[28px] font-extrabold leading-tight tracking-tight">{c.name}</h1>
+          <BranchChip id={c.branchId} className="mt-1" />
           <p className="text-[13px] text-dim">{[c.company, c.phone, c.city].filter(Boolean).join(' · ')}</p>
         </div>
         <div className="flex flex-wrap gap-2">

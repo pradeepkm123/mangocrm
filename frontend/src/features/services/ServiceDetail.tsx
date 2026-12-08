@@ -17,6 +17,7 @@ import { MaterialsPanel, PhotosPanel, WorkPanel } from './JobWorkflow'
 import { MoneyPanel } from './JobMoney'
 import { LinkedCases, PreviousJobs, SharePanel, SignOffPanel } from './JobExtras'
 import { mapsFor, waLink, type Job, type JobDetail } from './ops'
+import { BranchChip } from '../settings/Branches'
 
 type Tech = { id: string; name: string; openJobs: number }
 
@@ -58,6 +59,7 @@ export default function ServiceDetail() {
           <h1 className="text-[28px] font-extrabold leading-tight tracking-tight">{s.issueType || s.kind} · {s.customerId.name}</h1>
           <div className="mt-1.5 flex flex-wrap gap-2">
             <Badge color={SERVICE_COLOR[s.status]}>{s.status}</Badge>
+            <BranchChip id={s.branchId} />
             <Badge tone={s.priority === 'Urgent' ? 'bad' : s.priority === 'High' ? 'warn' : 'neutral'}>{s.priority}</Badge>
             <span className="text-[13px] text-dim">Opened {ago(s.createdAt)}</span>
           </div>

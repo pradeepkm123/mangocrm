@@ -15,6 +15,7 @@ import { errMsg, usePeople } from '../shared'
 import { CASE_COLOR, PayPartnerDialog, type CaseRow } from './WarrantyPage'
 import { KIND_OPTIONS, usePartners } from './WarrantyForm'
 import { caseLabel, kindLabel, PAY_MODES } from './ops'
+import { BranchChip } from '../settings/Branches'
 
 type Leg = 'from_customer' | 'to_partner' | 'from_partner' | 'to_customer'
 const LEG: Record<Leg, string> = { from_customer: 'Received from customer', to_partner: 'Sent to vendor', from_partner: 'Back from vendor', to_customer: 'Sent to customer' }
@@ -81,6 +82,7 @@ export default function WarrantyDetail() {
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
             <Badge tone="accent">W&amp;S #{c.caseNo}</Badge>
             <Badge color={CASE_COLOR[c.status]}>{caseLabel(c.status)}</Badge>
+            <BranchChip id={c.branchId} />
             <Badge>{kindLabel(c.kind)}</Badge>
             {c.overdue && <Badge tone="bad"><AlertTriangle className="h-3 w-3" /> Overdue with vendor since {fmtYmd(c.expectedBackOn)}</Badge>}
           </div>
