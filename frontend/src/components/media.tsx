@@ -142,7 +142,7 @@ export function FileList({ files, onRemove, className }: { files: FileRef[]; onR
  * Voice note recorder (MediaRecorder). Records up to `maxSeconds`, uploads the clip, and calls
  * onRecorded with the stored file. Needs microphone permission and HTTPS (or localhost).
  */
-export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180 }: { purpose: string; onRecorded: (f: FileRef) => void; maxSeconds?: number }) {
+export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180, label = 'Voice note' }: { purpose: string; onRecorded: (f: FileRef) => void; maxSeconds?: number; label?: string }) {
   const [state, setState] = useState<'idle' | 'recording' | 'uploading'>('idle')
   const [secs, setSecs] = useState(0)
   const rec = useRef<MediaRecorder | null>(null)
@@ -193,7 +193,7 @@ export function VoiceRecorder({ purpose, onRecorded, maxSeconds = 180 }: { purpo
     )
   return (
     <Button variant="secondary" size="sm" onClick={start} loading={state === 'uploading'}>
-      <Mic className="h-4 w-4" /> Voice note
+      <Mic className="h-4 w-4" /> {label}
     </Button>
   )
 }

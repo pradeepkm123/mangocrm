@@ -108,13 +108,16 @@ export async function seed({ tenant, users, ctxFor }) {
   if (fc) await confirm(admin, { ids: [String(fc._id)] });
   await ticket({ customerId: c(0), kind: 'Service', issueType: 'AMC Visit', description: 'Quarterly AMC check of all cameras and the NVR.', charges: 0, scheduledAt: at(1, '10:30') }, users.tech2);
 
-  // Warranty & service: partners and three cases in different states
-  const hik = await W.createPartner(admin, { name: 'Vision Care Service Centre', company: 'Vision Care Electronics', phone: '9876501234', handles: 'Cameras, NVRs, DVRs', turnaroundDays: 10, address: 'Ritchie Street, Chennai' });
-  await W.createPartner(admin, { name: 'BioTrack Repairs', company: 'BioTrack Systems', phone: '9876505678', handles: 'Biometric and access control devices', turnaroundDays: 7 });
+  // Warranty & service: W&S vendors and cases in different states
+  const hik = await W.createPartner(admin, {
+    name: 'Vision Care Service Centre', company: 'Vision Care Electronics', phone: '9876501234', handles: 'Cameras, NVRs, DVRs', turnaroundDays: 10,
+    address: 'Ritchie Street, Chennai', city: 'Chennai', pincode: '600002', gstin: '33AABCV1234F1ZV', openingBalance: 250000, notes: 'Collects from our office every Tuesday.',
+  });
+  const bio = await W.createPartner(admin, { name: 'BioTrack Repairs', company: 'BioTrack Systems', phone: '9876505678', handles: 'Biometric and access control devices', turnaroundDays: 7, city: 'Bengaluru', state: 'Karnataka' });
 
   await W.create(admin, { customerId: c(3), serviceId: d, kind: 'Warranty', item: 'NVR 8 Channel', brand: 'Vision', model: 'NV-8108', serial: 'NV8108A2291', problem: 'Does not boot; stuck on the logo screen.', accessories: 'Adaptor, mouse', engineerId: t(users.tech) });
 
-  const w2 = await W.create(admin, { customerId: c(1), kind: 'Warranty', item: 'Dome camera 2MP', brand: 'Vision', model: 'VD-2201', serial: 'VD2201Z8812', qty: 2, problem: 'Night vision not working on both cameras.', receivedOn: day(-16), partnerId: String(hik._id), docketNo: 'RMA-55120' });
+  const w2 = await W.create(admin, { customerId: c(1), kind: 'Warranty', item: 'Dome camera 2MP', brand: 'Vision', model: 'VD-2201', serial: 'VD2201Z8812', qty: 2, problem: 'Night vision not working on both cameras.', customerNote: 'Brand will replace the IR board in 7 days.', receivedOn: day(-16), partnerId: String(hik._id), docketNo: 'RMA-55120' });
   await W.addTransport(admin, String(w2._id), { leg: 'from_customer', date: day(-16), mode: 'hand', person: 'Murugan K', note: 'Collected during the service visit' });
   await W.addTransport(admin, String(w2._id), { leg: 'to_partner', date: day(-15), mode: 'courier', courier: 'Professional Couriers', docket: 'PC88213409' });
   await W.setStatus(admin, String(w2._id), { status: 'With partner', date: day(-15), note: 'Handed to Vision Care under warranty' });
@@ -128,4 +131,20 @@ export async function seed({ tenant, users, ctxFor }) {
   await W.customerPayment(admin, id3, { amount: 180000, mode: 'UPI', reference: 'UPI 7781' });
   await W.setStatus(admin, id3, { status: 'Delivered', date: day(-2), note: 'Delivered and demonstrated to the customer' });
   await W.setStatus(admin, id3, { status: 'Closed', note: 'Customer satisfied' });
+
+  // Collected by the engineer on site during a visit, then given to the vendor; back and ready for the customer.
+  const w4 = await W.create(tech, { customerId: c(2), serviceId: cc, kind: 'Warranty', item: 'Biometric device', brand: 'BioTrack', model: 'BT-200', serial: 'BT200-7731', problem: 'Restarts every few minutes even on the new adaptor.', accessories: 'Wall bracket' });
+  await W.update(admin, String(w4._id), { partnerId: String(bio._id), handling: 'offsite', partnerCharge: 45000 });
+  await W.addTransport(admin, String(w4._id), { leg: 'to_partner', date: day(-6), mode: 'hand', person: 'Office boy' });
+  await W.setStatus(admin, String(w4._id), { status: 'With partner', date: day(-6) });
+  await W.setStatus(admin, String(w4._id), { status: 'Back from partner', date: day(-1), note: 'Mainboard replaced under warranty' });
+
+  // Repaired by our engineer, converted to a service visit to refit it at the customer's site.
+  const w5 = await W.create(admin, { customerId: c(5), kind: 'Repair', item: 'PTZ camera', brand: 'Vision', model: 'VP-420', problem: 'Pan motor jams; needs refitting on the pole after repair.', engineerId: t(users.tech2), chargeType: 'paid', customerCharge: 90000 });
+  await W.setStatus(admin, String(w5._id), { status: 'In repair' });
+  await W.convert(admin, String(w5._id));
+
+  // Cancelled: the customer took the product back unrepaired.
+  const w6 = await W.create(admin, { customerId: c(0), kind: 'Repair', item: 'Old DVR 4 channel', brand: 'Vision', problem: 'Hard disk not detected.' });
+  await W.setStatus(admin, String(w6._id), { status: 'Cancelled', note: 'Customer decided to buy a new NVR instead', materialAt: 'with_customer' });
 }

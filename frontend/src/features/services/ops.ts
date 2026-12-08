@@ -180,3 +180,44 @@ export function jobReport(s: Job, org?: string) {
   ]
   return lines.filter(Boolean).join('\n')
 }
+
+// ---------------- Warranty & service ----------------
+
+/** What the UI calls each case status (the API keeps the workflow names, e.g. "With partner"). */
+const CASE_LABEL: Record<string, string> = { Received: 'New', 'In repair': 'In progress', 'With partner': 'With vendor', 'Back from partner': 'Back from vendor' }
+export const caseLabel = (s: string) => CASE_LABEL[s] || s
+/** Case type: "Repair" in the API is shown as Service. */
+export const kindLabel = (k: string) => (k === 'Repair' ? 'Service' : 'Warranty')
+
+// GSTIN of a W&S vendor
+
+/** GST state codes (first two digits of a GSTIN). Mirrors backend/src/modules/serviceops/gstin.js. */
+export const GST_STATES: Record<string, string> = {
+  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh', '05': 'Uttarakhand', '06': 'Haryana',
+  '07': 'Delhi', '08': 'Rajasthan', '09': 'Uttar Pradesh', '10': 'Bihar', '11': 'Sikkim', '12': 'Arunachal Pradesh', '13': 'Nagaland',
+  '14': 'Manipur', '15': 'Mizoram', '16': 'Tripura', '17': 'Meghalaya', '18': 'Assam', '19': 'West Bengal', '20': 'Jharkhand', '21': 'Odisha',
+  '22': 'Chhattisgarh', '23': 'Madhya Pradesh', '24': 'Gujarat', '25': 'Dadra and Nagar Haveli and Daman and Diu', '26': 'Dadra and Nagar Haveli and Daman and Diu',
+  '27': 'Maharashtra', '28': 'Andhra Pradesh', '29': 'Karnataka', '30': 'Goa', '31': 'Lakshadweep', '32': 'Kerala', '33': 'Tamil Nadu', '34': 'Puducherry',
+  '35': 'Andaman and Nicobar Islands', '36': 'Telangana', '37': 'Andhra Pradesh', '38': 'Ladakh', '97': 'Other Territory',
+}
+export const INDIAN_STATES = [...new Set(Object.values(GST_STATES))].sort()
+
+const GST_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+/** Check character of a GSTIN (mod-36 over the first 14 characters). */
+export function gstinCheckChar(first14: string) {
+  let sum = 0
+  for (let i = 0; i < 14; i++) {
+    const p = GST_CHARS.indexOf(first14[i]) * (i % 2 ? 2 : 1)
+    sum += Math.floor(p / 36) + (p % 36)
+  }
+  return GST_CHARS[(36 - (sum % 36)) % 36]
+}
+/** null when the GSTIN is valid (format, state code, check digit), else the reason. */
+export function gstinProblem(raw: string) {
+  const g = raw.trim().toUpperCase()
+  if (!/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/.test(g)) return 'Enter a valid 15-character GSTIN'
+  if (!GST_STATES[g.slice(0, 2)]) return 'The first two digits are not a GST state code'
+  if (gstinCheckChar(g) !== g[14]) return 'The GSTIN check digit does not match: check for a typing mistake'
+  return null
+}
+export type GstinLookup = { gstin: string; state: string | null; provider: boolean; legalName?: string; tradeName?: string; address?: string; city?: string; pincode?: string; status?: string }

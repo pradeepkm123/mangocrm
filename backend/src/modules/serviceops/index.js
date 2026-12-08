@@ -14,7 +14,7 @@ if (!statusGuards.includes(statusGuard)) statusGuards.push(statusGuard);
 /**
  * Service operations: technician dashboard and My Jobs, the job workflow on a ticket (start with
  * GPS, photos, materials, extra charges, discount approval, signature, work done, collection,
- * work bill), material issues, warranty & service cases with partners, crew stats and field
+ * work bill), material issues, warranty & service cases with W&S vendors (ServicePartner), crew stats and field
  * collections. Ticket sub-routes live under /services (already gated by the `service` feature).
  */
 export default {
@@ -77,11 +77,16 @@ export default {
     r.post('/warranty/cases/:id/status', P('warranty.edit'), validate({ body: V.warranty.status }), C.warranty.status);
     r.post('/warranty/cases/:id/notes', P('warranty.view'), validate({ body: V.warranty.note }), C.warranty.note);
     r.post('/warranty/cases/:id/transport', P('warranty.edit'), validate({ body: V.warranty.transport }), C.warranty.transport);
+    r.patch('/warranty/cases/:id/transport/:tid', P('warranty.edit'), validate({ body: V.warranty.transport }), C.warranty.updateTransport);
     r.delete('/warranty/cases/:id/transport/:tid', P('warranty.edit'), C.warranty.removeTransport);
     r.post('/warranty/cases/:id/photos', P('warranty.view'), validate({ body: V.warranty.photos }), C.warranty.photos);
+    r.delete('/warranty/cases/:id/photos/:fileId', P('warranty.edit'), C.warranty.removePhoto);
+    r.post('/warranty/cases/:id/voice', P('warranty.view'), validate({ body: V.warranty.voice }), C.warranty.voice);
+    r.delete('/warranty/cases/:id/voice/:fileId', P('warranty.edit'), C.warranty.removeVoice);
     r.post('/warranty/cases/:id/payments', P('warranty.edit', 'payments.create'), validate({ body: V.warranty.customerPayment }), C.warranty.customerPayment);
     r.post('/warranty/cases/:id/convert', P('warranty.edit', 'services.create'), C.warranty.convert);
     r.get('/warranty/partners', P('warranty.view'), C.warranty.partners);
+    r.get('/warranty/gstin/:gstin', anyPerm('warranty.create', 'warranty.edit'), validate({ params: V.warranty.gstin }), C.warranty.gstin);
     r.post('/warranty/partners', P('warranty.create'), validate({ body: V.warranty.partner.create }), C.warranty.createPartner);
     r.get('/warranty/partners/:id', P('warranty.view'), C.warranty.partner);
     r.patch('/warranty/partners/:id', P('warranty.edit'), validate({ body: V.warranty.partner.update }), C.warranty.updatePartner);

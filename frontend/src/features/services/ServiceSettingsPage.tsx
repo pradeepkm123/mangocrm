@@ -83,7 +83,7 @@ export default function ServiceSettingsPage() {
           <Field label="Add a product"><ProductPicker value={pick} onChange={setPick} /></Field>
         </Panel>
         <Panel title="Warranty follow-up">
-          <Field label="Days a product may stay with a service partner" hint="Used when the partner has no turnaround of its own. Later cases show as overdue and the warranty desk gets a daily alert." error={daysOk ? undefined : '1 to 180 days'}>
+          <Field label="Days a product may stay with a W&S vendor" hint="Used when the vendor has no turnaround of its own. Later cases show as overdue and the warranty desk gets a daily alert." error={daysOk ? undefined : '1 to 180 days'}>
             <Input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value.replace(/\D/g, ''))} className="max-w-32" />
           </Field>
         </Panel>

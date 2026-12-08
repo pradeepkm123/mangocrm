@@ -74,6 +74,12 @@ const servicePartnerSchema = new Schema({
   phone: { type: String, trim: true, maxlength: 20 },
   email: { type: String, trim: true, lowercase: true, maxlength: 160 },
   address: { type: String, trim: true, maxlength: 500 },
+  city: { type: String, trim: true, maxlength: 80 },
+  state: { type: String, trim: true, maxlength: 80 },
+  pincode: { type: String, trim: true, maxlength: 6 },
+  gstin: { type: String, trim: true, uppercase: true, maxlength: 15 },
+  legalName: { type: String, trim: true, maxlength: 160 }, // from the GST data provider, when one is configured
+  openingBalance: { type: Number, default: 0, min: 0 }, // what we owed them before using the CRM, paise
   handles: { type: String, trim: true, maxlength: 300 }, // brands / products they repair
   turnaroundDays: { type: Number, min: 1, max: 365 },
   notes: { type: String, maxlength: 2000 },
@@ -84,9 +90,13 @@ servicePartnerSchema.index({ tenantId: 1, name: 1 });
 export const ServicePartner = model('ServicePartner', servicePartnerSchema);
 
 // ---------- Warranty & service case ----------
-export const CASE_STATUSES = ['Received', 'In repair', 'With partner', 'Back from partner', 'Awaiting customer', 'Delivered', 'Closed', 'Cancelled'];
+// "Converted": the case became a service visit (terminal, like Closed and Cancelled).
+export const CASE_STATUSES = ['Received', 'In repair', 'With partner', 'Back from partner', 'Awaiting customer', 'Delivered', 'Closed', 'Cancelled', 'Converted'];
 export const OPEN_CASE_STATUSES = ['Received', 'In repair', 'With partner', 'Back from partner', 'Awaiting customer', 'Delivered']; // not yet closed
+export const DONE_CASE_STATUSES = ['Closed', 'Cancelled', 'Converted'];
+export const READY_CASE_STATUSES = ['Back from partner', 'Awaiting customer']; // back from the vendor or waiting for the customer
 export const TRANSPORT_LEGS = ['from_customer', 'to_partner', 'from_partner', 'to_customer'];
+export const MATERIAL_AT = ['with_us', 'with_customer', 'with_partner']; // where the product is when a case is closed or cancelled
 
 const transportSchema = new Schema({
   leg: { type: String, enum: TRANSPORT_LEGS, required: true },
@@ -99,6 +109,8 @@ const transportSchema = new Schema({
   by: { type: ObjectId, ref: 'User' },
   byName: String,
   at: { type: Date, default: Date.now },
+  editedByName: String,
+  editedAt: Date,
 });
 transportSchema.plugin(toJsonPlugin);
 
@@ -114,6 +126,7 @@ const warrantyCaseSchema = new Schema({
   serial: { type: String, trim: true, maxlength: 80 },
   qty: { type: Number, default: 1, min: 1 },
   problem: { type: String, maxlength: 2000 },
+  customerNote: { type: String, maxlength: 500 }, // for the customer, e.g. "Brand will replace the board in 7 days"
   accessories: { type: String, maxlength: 300 },
   purchaseDate: ymd,
   handling: { type: String, enum: ['undecided', 'onsite', 'offsite'], default: 'undecided' },
@@ -132,8 +145,11 @@ const warrantyCaseSchema = new Schema({
   customerPaymentIds: [{ type: ObjectId, ref: 'Payment' }],
   partnerCharge: { type: Number, default: 0, min: 0 }, // what the partner bills us, paise
   photoIds: [{ type: ObjectId, ref: 'FileObject' }],
+  voiceIds: [{ type: ObjectId, ref: 'FileObject' }], // voice notes from the engineer / desk
   closeNote: String,
   cancelReason: String,
+  materialAt: { type: String, enum: MATERIAL_AT }, // where the product was left when closed or cancelled
+  closedOn: ymd,
   overdueAlertedOn: ymd,
   createdBy: { type: ObjectId, ref: 'User' },
   history: [logSchema],

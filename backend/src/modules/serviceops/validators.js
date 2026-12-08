@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { fields } from '../../validators/index.js';
-import { CASE_STATUSES, ISSUE_REASONS, TRANSPORT_LEGS } from './model.js';
+import { CASE_STATUSES, ISSUE_REASONS, MATERIAL_AT, TRANSPORT_LEGS } from './model.js';
+import { gstinProblem, INDIAN_STATES } from './gstin.js';
 
 const { id, optId, str, optStr, ymd, rupees, optPhone, optEmail } = fields;
 const qty = z.coerce.number().positive('Quantity must be more than zero').max(100000);
@@ -56,23 +57,36 @@ const caseBase = {
   item: str(160).min(1, 'What product is it?'),
   brand: optStr(80), model: optStr(80), serial: optStr(80),
   qty: z.coerce.number().int().min(1).max(1000).optional(),
-  problem: optStr(2000), accessories: optStr(300), purchaseDate: optYmd, receivedOn: optYmd,
+  problem: optStr(2000), customerNote: optStr(500), accessories: optStr(300), purchaseDate: optYmd, receivedOn: optYmd,
   handling: z.enum(['undecided', 'onsite', 'offsite']).optional(),
   engineerId: optId, partnerId: optId, docketNo: optStr(80), expectedBackOn: optYmd,
   chargeType: z.enum(['free', 'paid']).optional(), customerCharge: rupees.optional(), partnerCharge: rupees.optional(),
 };
+/** Optional GSTIN: format, GST state code and check digit. */
+const gstin = z.string().trim().toUpperCase().superRefine((v, c) => { const p = gstinProblem(v); if (p) c.addIssue({ code: 'custom', message: p }); })
+  .optional().or(z.literal('').transform(() => undefined));
 const partnerBase = {
   name: str(140).min(1, 'Name is required'), company: optStr(140), phone: optPhone, email: optEmail, address: optStr(500),
+  city: optStr(80), state: z.enum(INDIAN_STATES).optional().or(z.literal('').transform(() => undefined)),
+  pincode: z.string().trim().regex(/^[1-9][0-9]{5}$/, 'Enter a 6-digit pincode').optional().or(z.literal('').transform(() => undefined)),
+  gstin, legalName: optStr(160), openingBalance: rupees.optional(),
   handles: optStr(300), turnaroundDays: z.coerce.number().int().min(1).max(365).optional().or(z.literal('').transform(() => undefined)), notes: optStr(2000),
 };
+const transport = { leg: z.enum(TRANSPORT_LEGS), date: ymd, mode: z.enum(['courier', 'hand']).optional(), courier: optStr(80), docket: optStr(80), person: optStr(80), note: optStr(300) };
 export const warranty = {
-  list: z.object({ tab: z.enum(['open', 'overdue', 'closed', 'all', ...CASE_STATUSES]).optional(), q: optStr(100), partnerId: id.optional(), handling: z.enum(['undecided', 'onsite', 'offsite']).optional(), serviceId: id.optional(), page: z.coerce.number().optional(), limit: z.coerce.number().optional() }),
-  create: z.object({ ...caseBase, customerId: id, serviceId: optId, photoIds: z.array(id).max(8).optional() }),
+  list: z.object({
+    tab: z.enum(['open', 'overdue', 'ready', 'closed', 'all', ...CASE_STATUSES]).optional(), q: optStr(100), partnerId: id.optional(), handling: z.enum(['undecided', 'onsite', 'offsite']).optional(),
+    serviceId: id.optional(), sort: z.enum(['updated', 'newest', 'oldest', 'caseNo']).optional(), page: z.coerce.number().optional(), limit: z.coerce.number().optional(),
+  }),
+  create: z.object({ ...caseBase, customerId: id, serviceId: optId, photoIds: z.array(id).max(8).optional(), voiceIds: z.array(id).max(5).optional(), giveNow: z.boolean().optional(), sentOn: optYmd })
+    .refine((v) => !v.giveNow || v.partnerId, { message: 'Choose the W&S vendor to give it to', path: ['partnerId'] }),
   update: z.object(caseBase).partial(),
-  status: z.object({ status: z.enum(CASE_STATUSES), note: optStr(500), date: optYmd }),
+  status: z.object({ status: z.enum(CASE_STATUSES), note: optStr(500), date: optYmd, materialAt: z.enum(MATERIAL_AT).optional(), confirmDue: z.boolean().optional() }),
   note: z.object({ text: str(1000).min(1) }),
-  transport: z.object({ leg: z.enum(TRANSPORT_LEGS), date: ymd, mode: z.enum(['courier', 'hand']).optional(), courier: optStr(80), docket: optStr(80), person: optStr(80), note: optStr(300) }),
+  transport: z.object(transport),
   photos: z.object({ fileIds: z.array(id).min(1).max(8) }),
+  voice: z.object({ fileIds: z.array(id).min(1).max(5) }),
+  gstin: z.object({ gstin: z.string().trim().toUpperCase().max(15) }),
   customerPayment: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), receivedAt: z.coerce.date().optional() }),
   partnerPayment: z.object({ amount: positive, mode: z.enum(MODES).optional(), reference: optStr(120), paidOn: ymd, note: optStr(300), caseId: optId }),
   partner: { create: z.object(partnerBase), update: z.object({ ...partnerBase, active: z.boolean() }).partial() },
