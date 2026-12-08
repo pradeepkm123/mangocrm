@@ -1,6 +1,6 @@
 import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Settings, Sun, Monitor, UserCog } from 'lucide-react'
 import { Sheet } from '@/components/ui/dialog'
 import { cn, APP_NAME, ago } from '@/lib/utils'
@@ -9,7 +9,7 @@ import { useAuth, useCan } from '@/store/auth'
 import { useUi } from '@/store/ui'
 import { disconnectSocket } from '@/lib/socket'
 import type { Notification } from '@/lib/types'
-import { visibleNav, navLabel, NAV } from './nav'
+import { visibleNav, navLabel, badgeText, NAV, type NavItem } from './nav'
 import { Avatar, SkeletonRows } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel } from '@/components/ui/menu'
 import { Tip, TipProvider } from '@/components/ui/tooltip'
@@ -30,12 +30,42 @@ export function Logo({ size = 36, light = false }: { size?: number; light?: bool
   )
 }
 
+/**
+ * Live counts of the visible menu entries that declare a `badge` (see NavBadge in nav.ts), by path.
+ * The rail, the top tabs and the phone tab bar share the same queries.
+ */
+function useNavBadges(items: NavItem[]) {
+  const withBadge = items.filter((n) => n.badge)
+  const results = useQueries({
+    queries: withBadge.map((n) => ({ queryKey: n.badge!.queryKey, queryFn: n.badge!.fetch, refetchInterval: n.badge!.refetchInterval ?? 120_000, staleTime: 10_000 })),
+  })
+  const counts = new Map<string, number>()
+  withBadge.forEach((n, i) => {
+    const v = results[i]?.data
+    if (typeof v === 'number' && v > 0) counts.set(n.to, v)
+  })
+  return counts
+}
+
+const badgeSr = (n: NavItem, count: number) => (n.badge?.label ? n.badge.label(count) : `${count} new`)
+
+/** The count pill (same look as the bell's). The text is for sighted users; links carry the spoken version. */
+function NavCount({ n, className }: { n?: number; className?: string }) {
+  if (!n) return null
+  return (
+    <span aria-hidden className={cn('grid h-4 min-w-4 place-items-center rounded-full bg-bad px-1 text-[10px] font-extrabold leading-none text-white', className)}>
+      {badgeText(n)}
+    </span>
+  )
+}
+
 /** Violet rail inside the canvas: icons with tooltips, or icons with labels when widened. */
 function Sidebar() {
   const profile = useAuth((s) => s.profile)
   const { pathname } = useLocation()
   const { collapsed, toggleCollapsed } = useUi()
   const items = visibleNav(profile)
+  const badges = useNavBadges(items)
   // Longest matching entry is the active one (so /whatsapp/bulk does not also light up /whatsapp).
   const activeTo = items.filter((n) => pathname === n.to || pathname.startsWith(n.to + '/')).sort((a, b) => b.to.length - a.to.length)[0]?.to
   const rail = useRef<HTMLElement>(null)
@@ -54,20 +84,23 @@ function Sidebar() {
           {items.map((n) => {
             const label = navLabel(n, profile)
             const active = n.to === activeTo
+            const count = badges.get(n.to)
             // A plain className string: the tooltip trigger merges classes as text, so no function form here.
             const link = (
               <Link
                 to={n.to}
-                aria-label={collapsed ? label : undefined}
+                aria-label={collapsed ? (count ? `${label}, ${badgeSr(n, count)}` : label) : undefined}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'flex h-11 shrink-0 items-center gap-3 rounded-2xl text-[13.5px] font-bold transition',
+                  'relative flex h-11 shrink-0 items-center gap-3 rounded-2xl text-[13.5px] font-bold transition',
                   collapsed ? 'mx-auto w-11 justify-center' : 'px-3',
                   active ? 'bg-white text-accent shadow-[0_10px_22px_rgba(20,20,70,0.2)]' : 'text-sb-text hover:bg-white/15 hover:text-white',
                 )}
               >
                 <n.icon className="h-5 w-5 shrink-0" />
                 {!collapsed && <span className="truncate">{label}</span>}
+                {!collapsed && count ? <span className="sr-only">, {badgeSr(n, count)}</span> : null}
+                <NavCount n={count} className={collapsed ? 'absolute -right-1 -top-1' : 'ml-auto'} />
               </Link>
             )
             return collapsed ? <Tip key={n.to} label={label}>{link}</Tip> : <Fragment key={n.to}>{link}</Fragment>
@@ -208,6 +241,7 @@ function Topbar() {
   const current = NAV.filter((n) => pathname === n.to || pathname.startsWith(n.to + '/')).sort((a, b) => b.to.length - a.to.length)[0]
   const visible = visibleNav(profile)
   const tabs = TOP_TABS.map((to) => visible.find((n) => n.to === to)).filter((n): n is NonNullable<typeof n> => !!n).slice(0, 3)
+  const badges = useNavBadges(tabs)
   const settingsTo = can('settings.manage') ? '/settings' : '/profile'
   const creates = [
     can('leads.create') && (['lead', 'New lead'] as const),
@@ -226,6 +260,8 @@ function Topbar() {
         {tabs.map((n) => (
           <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('relative flex items-center gap-2 py-2 text-[15px] font-bold transition', isActive ? 'text-fg after:absolute after:inset-x-0 after:-bottom-0.5 after:h-[3px] after:rounded-full after:bg-ink dark:after:bg-accent' : 'text-dim hover:text-fg')}>
             <n.icon className="h-[18px] w-[18px]" /> {navLabel(n, profile)}
+            {badges.get(n.to) ? <span className="sr-only">, {badgeSr(n, badges.get(n.to)!)}</span> : null}
+            <NavCount n={badges.get(n.to)} />
           </NavLink>
         ))}
       </nav>
@@ -271,6 +307,8 @@ function BottomNav() {
   const all = visibleNav(profile)
   const items = all.filter((n) => n.mobile).slice(0, 4)
   const rest = all.filter((n) => !items.includes(n))
+  const badges = useNavBadges(all)
+  const hidden = rest.reduce((a, n) => a + (badges.get(n.to) || 0), 0)
   useEffect(() => setMoreOpen(false), [pathname])
   const tab = (active: boolean) => cn('flex flex-1 flex-col items-center gap-1 py-2 text-[10.5px] font-bold text-faint', active && 'text-accent')
   return (
@@ -280,23 +318,33 @@ function BottomNav() {
           <NavLink key={n.to} to={n.to} className={({ isActive }) => tab(isActive)}>
             {({ isActive }) => (
               <>
-                <span className={cn('grid h-8 w-12 place-items-center rounded-2xl transition', isActive && 'bg-tint')}><n.icon className="h-5 w-5" /></span>
+                <span className={cn('relative grid h-8 w-12 place-items-center rounded-2xl transition', isActive && 'bg-tint')}>
+                  <n.icon className="h-5 w-5" />
+                  <NavCount n={badges.get(n.to)} className="absolute -top-1 right-0.5" />
+                </span>
                 {navLabel(n, profile).replace(' list', '')}
+                {badges.get(n.to) ? <span className="sr-only">, {badgeSr(n, badges.get(n.to)!)}</span> : null}
               </>
             )}
           </NavLink>
         ))}
         <button onClick={() => setMoreOpen(true)} className={tab(rest.some((n) => pathname.startsWith(n.to)))} aria-haspopup="dialog">
-          <span className="grid h-8 w-12 place-items-center rounded-2xl"><LayoutGrid className="h-5 w-5" /></span>
+          <span className="relative grid h-8 w-12 place-items-center rounded-2xl">
+            <LayoutGrid className="h-5 w-5" />
+            <NavCount n={hidden} className="absolute -top-1 right-0.5" />
+          </span>
           More
+          {hidden > 0 && <span className="sr-only">, {hidden} new</span>}
         </button>
       </nav>
       <Sheet open={moreOpen} onOpenChange={setMoreOpen} title="All pages">
         <div className="grid grid-cols-3 gap-2">
           {rest.map((n) => (
-            <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('flex flex-col items-center gap-1.5 rounded-2xl p-3 text-center text-xs font-bold transition', isActive ? 'bg-accent text-white' : 'bg-s2 text-dim hover:bg-hover')}>
+            <NavLink key={n.to} to={n.to} className={({ isActive }) => cn('relative flex flex-col items-center gap-1.5 rounded-2xl p-3 text-center text-xs font-bold transition', isActive ? 'bg-accent text-white' : 'bg-s2 text-dim hover:bg-hover')}>
               <n.icon className="h-5 w-5" />
               {navLabel(n, profile)}
+              {badges.get(n.to) ? <span className="sr-only">, {badgeSr(n, badges.get(n.to)!)}</span> : null}
+              <NavCount n={badges.get(n.to)} className="absolute right-2 top-2" />
             </NavLink>
           ))}
         </div>

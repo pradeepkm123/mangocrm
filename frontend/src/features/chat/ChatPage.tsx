@@ -26,7 +26,8 @@ function ChatIcon({ c }: { c: ChatSummary }) {
 
 function ChatRow({ c, active, onOpen }: { c: ChatSummary; active: boolean; onOpen: () => void }) {
   const last = c.lastMessage
-  const preview = last ? `${last.mine ? 'You: ' : c.kind !== 'dm' && last.byName ? `${last.byName.split(' ')[0]}: ` : ''}${last.text}` : c.kind === 'dm' ? 'Say hello' : 'No messages yet'
+  const prefix = last && last.kind !== 'system' ? (last.mine ? 'You: ' : c.kind !== 'dm' && last.byName ? `${last.byName.split(' ')[0]}: ` : '') : ''
+  const preview = last ? `${prefix}${last.text}` : 'Say hi 👋'
   return (
     <li>
       <button

@@ -14,7 +14,8 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu'
 import { useConfirm } from '@/components/ui/dialog'
 import { VoiceRecorder } from '@/components/media'
 import { errMsg } from '../shared'
-import { chatKeys, dayKey, dayLabel, kindLabel, MEDIA_PURPOSE, previewOf, timeOf, useChat, type ChatDetail, type ChatMessage, type MessagePage } from './api'
+import { chatKeys, dayKey, dayLabel, kindLabel, MEDIA_PURPOSE, memberNames, previewOf, timeOf, useChat, voiceLabel, type ChatDetail, type ChatMessage, type MessagePage } from './api'
+import { keptMentions, matchMembers, mentionAt, MentionPicker, WithMentions, type Tag } from './Mentions'
 
 const URL_RX = /(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g
 const MAX_PENDING = 10
@@ -91,7 +92,12 @@ function Bubble({ m, mine, showName, showAvatar, receipt, canModerate, onReply, 
       {!mine && <div className="w-7 shrink-0">{showAvatar && <Avatar name={m.userName} size="sm" />}</div>}
       <div className={cn('flex max-w-[82%] items-center gap-1 sm:max-w-[70%]', mine && 'flex-row-reverse')}>
         <div className={cn('min-w-0 rounded-2xl px-3 py-2 text-[13.5px] leading-relaxed', mine ? 'rounded-br-md bg-accent text-accent-fg' : 'rounded-bl-md bg-s2 text-fg', m.deleted && 'italic opacity-70')}>
-          {showName && !mine && <div className="mb-0.5 text-[11.5px] font-extrabold text-accent">{m.userName}</div>}
+          {showName && !mine && (
+            <div className="mb-0.5 truncate text-[11.5px] font-extrabold text-accent">
+              {m.userName}
+              {m.userRole && <span className="font-bold text-dim"> · {m.userRole}</span>}
+            </div>
+          )}
           {m.replyTo && !m.deleted && (
             <button type="button" onClick={() => onJump(m.replyTo!.id)} className={cn('mb-1.5 block w-full rounded-lg border-l-[3px] px-2 py-1 text-left text-xs', mine ? 'border-white/70 bg-white/15' : 'border-accent bg-surface')}>
               <b className="block">{m.replyTo.userName || 'Message'}</b>
@@ -103,7 +109,12 @@ function Bubble({ m, mine, showName, showAvatar, receipt, canModerate, onReply, 
           ) : (
             <>
               {m.files.length > 0 && <Attachments files={m.files} mine={mine} onLoad={onMedia} />}
-              {m.text && <p className={cn('whitespace-pre-wrap break-words', m.files.length > 0 && 'mt-1.5')}><Linkified text={m.text} /></p>}
+              {m.kind === 'voice' && m.duration != null && <p className={cn('mt-1 text-[11.5px] font-bold', mine ? 'text-accent-fg/80' : 'text-dim')}>{voiceLabel(m.duration)}</p>}
+              {m.text && (
+                <p className={cn('whitespace-pre-wrap break-words', m.files.length > 0 && 'mt-1.5')}>
+                  <WithMentions text={m.text} mentions={m.mentions || []} mine={mine} plain={(t) => <Linkified text={t} />} />
+                </p>
+              )}
             </>
           )}
           <div className={cn('mt-0.5 flex items-center justify-end gap-1 text-[10.5px]', mine ? 'text-accent-fg/75' : 'text-faint')}>
@@ -225,6 +236,10 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
   const [editing, setEditing] = useState<ChatMessage | null>(null)
   const [pending, setPending] = useState<FileRef[]>([])
   const [uploading, setUploading] = useState(false)
+  // @mentions: the "@query" being typed (null when the picker is closed), the highlighted row and the members picked so far.
+  const [tagging, setTagging] = useState<{ start: number; query: string } | null>(null)
+  const [tagRow, setTagRow] = useState(0)
+  const [tags, setTags] = useState<Tag[]>([])
   const input = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
@@ -232,6 +247,8 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
     setReply(null)
     setEditing(null)
     setPending([])
+    setTags([])
+    setTagging(null)
     stick.current = true
     prev.current = { height: 0, top: 0 }
     sentRead.current = undefined
@@ -246,7 +263,7 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
   const patchCache = (fn: (m: ChatMessage) => ChatMessage) =>
     qc.setQueryData<InfiniteData<MessagePage>>(chatKeys.messages(chatId), (d) => d && { ...d, pages: d.pages.map((p) => ({ ...p, data: p.data.map(fn) })) })
   const send = useMutation({
-    mutationFn: (b: { text?: string; fileIds?: string[]; replyTo?: string | null }) => post<ChatMessage>(`/chats/${chatId}/messages`, b),
+    mutationFn: (b: { text?: string; fileIds?: string[]; replyTo?: string | null; mentions?: string[]; duration?: number }) => post<ChatMessage>(`/chats/${chatId}/messages`, b),
     onSuccess: (m) => {
       stick.current = true
       qc.setQueryData<InfiniteData<MessagePage>>(chatKeys.messages(chatId), (d) =>
@@ -275,10 +292,26 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
       return
     }
     if (!body && !pending.length) return input.current?.focus()
-    await send.mutateAsync({ text: body || undefined, fileIds: pending.map((f) => f.id), replyTo: reply?.id || null }).then(
-      () => { setText(''); setPending([]); setReply(null); input.current?.focus() },
+    const mentions = keptMentions(body, tags)
+    await send.mutateAsync({ text: body || undefined, fileIds: pending.map((f) => f.id), replyTo: reply?.id || null, ...(mentions.length ? { mentions } : {}) }).then(
+      () => { setText(''); setPending([]); setReply(null); setTags([]); setTagging(null); input.current?.focus() },
       () => undefined,
     )
+  }
+  const tagOptions = tagging && chat && !editing ? matchMembers(chat.members, tagging.query, me) : []
+  const watchTag = (value: string, caret: number) => setTagging(editing ? null : mentionAt(value, caret))
+  const pickTag = (t: Tag) => {
+    if (!tagging) return
+    const caret = tagging.start + 1 + tagging.query.length
+    const next = `${text.slice(0, tagging.start)}@${t.name} ${text.slice(caret)}`
+    const pos = tagging.start + t.name.length + 2
+    setText(next)
+    setTags((x) => (x.some((y) => y.id === t.id) ? x : [...x, t]))
+    setTagging(null)
+    requestAnimationFrame(() => {
+      input.current?.focus()
+      input.current?.setSelectionRange(pos, pos)
+    })
   }
   const pick = async (list: FileList | null) => {
     if (!list?.length) return
@@ -322,7 +355,8 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
 
   const myLast = [...items].reverse().find((m) => m.userId === me && !m.deleted && m.kind !== 'system')
   const receipt = myLast ? receiptFor(chat, myLast, me) : ''
-  const sub = chat ? (chat.kind === 'dm' ? chat.other?.title || 'Direct message' : kindLabel(chat)) : ''
+  // Under the title: the DM partner's role, or the kind of chat and its members' first names ("Lead discussion · You, Ravi, Anu +2").
+  const sub = chat ? (chat.kind === 'dm' ? chat.other?.title || 'Direct message' : `${chat.kind === 'group' ? 'Group' : kindLabel(chat)} · ${memberNames(chat.members, me)}`) : ''
 
   return (
     <div className={cn('flex min-h-0 flex-col', className)}>
@@ -456,13 +490,39 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
               <input ref={fileInput} type="file" multiple hidden accept="image/*,application/pdf,audio/*,video/mp4,video/webm,.docx,.xlsx,.csv,.txt" onChange={(e) => pick(e.target.files)} aria-label="Attach photos or files" />
             </>
           )}
-          <Field label={<span className="sr-only">Message</span>} className="min-w-0 flex-1 [&>label]:mb-0">
+          <Field label={<span className="sr-only">Message</span>} className="relative min-w-0 flex-1 [&>label]:mb-0">
+            <MentionPicker items={tagOptions} active={Math.min(tagRow, Math.max(0, tagOptions.length - 1))} onPick={pickTag} onHover={setTagRow} />
             <Textarea
               ref={input}
               rows={1}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                setText(e.target.value)
+                watchTag(e.target.value, e.target.selectionStart)
+                setTagRow(0)
+              }}
+              onSelect={(e) => tagging && watchTag(e.currentTarget.value, e.currentTarget.selectionStart)}
+              onBlur={() => setTagging(null)}
               onKeyDown={(e) => {
+                if (tagOptions.length) {
+                  const n = tagOptions.length
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault()
+                    setTagRow((r) => (Math.min(r, n - 1) + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+                    return
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault()
+                    const m = tagOptions[Math.min(tagRow, n - 1)]
+                    pickTag({ id: m.id, name: m.name })
+                    return
+                  }
+                  if (e.key === 'Escape') {
+                    e.preventDefault()
+                    setTagging(null)
+                    return
+                  }
+                }
                 if (e.key === 'Enter' && !e.shiftKey && !coarse) {
                   e.preventDefault()
                   submit()
@@ -473,12 +533,16 @@ export function ChatThread({ chatId, onBack, onInfo, header = true, className, e
                 }
               }}
               maxLength={4000}
-              placeholder={editing ? 'Edit message' : 'Write a message'}
+              placeholder={editing ? 'Edit message' : 'Message · @ to tag'}
+              aria-autocomplete="list"
+              aria-expanded={tagOptions.length > 0}
+              aria-controls={tagOptions.length ? 'mention-list' : undefined}
+              aria-activedescendant={tagOptions.length ? `mention-${tagOptions[Math.min(tagRow, tagOptions.length - 1)].id}` : undefined}
               className="max-h-36 min-h-10 resize-none py-2"
             />
           </Field>
           {!editing && !text.trim() && !pending.length ? (
-            <VoiceRecorder purpose={MEDIA_PURPOSE} onRecorded={(f) => send.mutate({ fileIds: [f.id], replyTo: reply?.id || null }, { onSuccess: () => setReply(null) })} />
+            <VoiceRecorder purpose={MEDIA_PURPOSE} onRecorded={(f, { seconds }) => send.mutate({ fileIds: [f.id], replyTo: reply?.id || null, duration: seconds }, { onSuccess: () => setReply(null) })} />
           ) : (
             <Button type="submit" size="icon" loading={send.isPending || edit.isPending} aria-label={editing ? 'Save edit' : 'Send message'}>
               {!(send.isPending || edit.isPending) && <SendHorizontal className="h-5 w-5" />}
