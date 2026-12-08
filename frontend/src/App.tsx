@@ -27,6 +27,7 @@ const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'))
 const ProfilePage = lazy(() => import('@/features/settings/ProfilePage'))
 const AuditPage = lazy(() => import('@/features/settings/AuditPage'))
 const CompaniesPage = lazy(() => import('@/features/platform/CompaniesPage'))
+const PublicServiceReport = lazy(() => import('@/features/services/PublicServiceReport'))
 const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').then((m) => ({ default: m.SubscriptionInvoice })))
 
 const Spinner = () => (
@@ -84,6 +85,7 @@ export default function App() {
         <Route path="/reset-password" element={<ResetPage />} />
         <Route path="/accept-invite" element={<AcceptInvitePage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/r/service/:token" element={<PublicServiceReport />} />
         <Route
           element={
             <RequireAuth>

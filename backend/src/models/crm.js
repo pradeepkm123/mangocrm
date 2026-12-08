@@ -88,7 +88,33 @@ leadSchema.virtual('name').get(function name() { return [this.firstName, this.la
 export const Lead = model('Lead', leadSchema);
 
 // ---------- Service ticket / Job ----------
-const geoSchema = new Schema({ lat: Number, lng: Number, accuracy: Number, at: Date, by: { type: ObjectId, ref: 'User' } }, { _id: false });
+// `byName` / `source` record who set a site pin and how ('start' = GPS at work start, 'pin' = pinned by hand).
+const geoSchema = new Schema({ lat: Number, lng: Number, accuracy: Number, at: Date, by: { type: ObjectId, ref: 'User' }, byName: String, source: String }, { _id: false });
+const PHOTO_STAGES = ['before', 'after', 'report'];
+const jobPhotoSchema = new Schema({ fileId: { type: ObjectId, ref: 'FileObject' }, stage: { type: String, enum: PHOTO_STAGES }, by: { type: ObjectId, ref: 'User' }, at: { type: Date, default: Date.now } }, { _id: false });
+
+/**
+ * An earlier allocation of the ticket (modules/serviceops "Re-allocate"): who had it, how far the
+ * work got and its photos, kept when the ticket goes back to Assigned for a new (or the same) crew.
+ */
+const allocationSchema = new Schema({
+  technicianId: { type: ObjectId, ref: 'User' },
+  technicianName: String,
+  helperId: { type: ObjectId, ref: 'User' },
+  helperName: String,
+  status: String, // status when it was re-allocated
+  assignedAt: Date,
+  startedAt: Date,
+  pendingReason: String,
+  startLocation: geoSchema,
+  photos: [jobPhotoSchema],
+  charges: Number, // ticket amounts at that moment (paise); they stay on the ticket
+  paid: Number,
+  by: { type: ObjectId, ref: 'User' },
+  byName: String,
+  at: { type: Date, default: Date.now },
+});
+allocationSchema.plugin(toJsonPlugin);
 
 /**
  * Material on a job. Stock leaves the store when it is issued (custody of the technician),
@@ -153,9 +179,12 @@ const serviceSchema = new Schema({
   notes: [noteSchema],
   history: [historySchema],
   // ---- Job workflow (modules/serviceops). `charges` stays the grand total: base charge + extras + charged materials.
+  visitMode: { type: String, enum: ['onsite', 'carry_in', 'remote'], default: 'onsite' },
   startLocation: geoSchema, // where the technician was when work started
   siteLocation: geoSchema, // customer site pin
-  photos: [{ _id: false, fileId: { type: ObjectId, ref: 'FileObject' }, stage: { type: String, enum: ['before', 'after'] }, by: { type: ObjectId, ref: 'User' }, at: { type: Date, default: Date.now } }],
+  photos: [jobPhotoSchema],
+  allocations: [allocationSchema], // earlier allocations, oldest first
+  voiceNotes: [{ _id: false, fileId: { type: ObjectId, ref: 'FileObject' }, seconds: Number, by: { type: ObjectId, ref: 'User' }, byName: String, at: { type: Date, default: Date.now } }],
   materials: [jobMaterialSchema],
   extras: [extraChargeSchema],
   discountRequest: {
@@ -164,11 +193,18 @@ const serviceSchema = new Schema({
     approvedAmount: Number, note: String, decidedBy: { type: ObjectId, ref: 'User' }, decidedByName: String, decidedAt: Date,
   },
   signature: { fileId: { type: ObjectId, ref: 'FileObject' }, name: String, by: { type: ObjectId, ref: 'User' }, at: Date },
+  engineerSignature: { fileId: { type: ObjectId, ref: 'FileObject' }, name: String, by: { type: ObjectId, ref: 'User' }, at: Date },
   pendingReason: { type: String, maxlength: 500 },
   doneAt: Date,
   doneBy: { type: ObjectId, ref: 'User' },
-  review: { rating: { type: Number, min: 1, max: 5 }, comment: { type: String, maxlength: 1000 }, by: { type: ObjectId, ref: 'User' }, byName: String, at: Date },
+  // A manager approves the rating before the public report offers the Google review link.
+  review: {
+    rating: { type: Number, min: 1, max: 5 }, comment: { type: String, maxlength: 1000 }, by: { type: ObjectId, ref: 'User' }, byName: String, at: Date,
+    approvedBy: { type: ObjectId, ref: 'User' }, approvedByName: String, approvedAt: Date,
+  },
   billDocId: { type: ObjectId, ref: 'BillingDoc' },
+  reportNo: Number, // service report number, given when work is done
+  reportKey: { type: String, select: false }, // secret behind the customer's report link (rotating it revokes old links)
 }, { timestamps: true });
 applyCommon(serviceSchema);
 serviceSchema.plugin(branchPlugin);

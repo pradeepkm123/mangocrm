@@ -1,4 +1,5 @@
-import { Product, Customer, Service } from '../../models/index.js';
+import mongoose from 'mongoose';
+import { Product, Customer, Service, User, Role } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import * as billing from '../../services/billing.service.js';
 import { moveStock } from '../../services/stock.service.js';
@@ -7,19 +8,56 @@ import { localDate } from '../../services/helpers.js';
 import * as J from './jobs.service.js';
 import * as M from './materials.service.js';
 import * as W from './warranty.service.js';
+import * as V from './visits.service.js';
+import * as R from './report.service.js';
 import { CONFIG_KEY, confirm } from './ops.service.js';
+import { BillingAccount } from '../billing-plus/model.js';
+import { createAccount } from '../billing-plus/accounts.js';
 import { FieldCollection, MaterialIssue } from './model.js';
 import { due } from './common.js';
 
 const day = (n) => localDate('Asia/Kolkata', new Date(Date.now() + n * 864e5));
 const at = (n, hhmm) => new Date(`${day(n)}T${hhmm}:00+05:30`);
 
-/** Demo data: technician jobs in every workflow state, materials, issues, collections and warranty cases. */
+/** The tenant's technicians, oldest first (the demo's own logins come first). */
+async function technicians(tenantId) {
+  const role = await Role.findOne({ tenantId, key: 'technician' });
+  return role ? User.find({ tenantId, roleId: role._id }).sort({ createdAt: 1 }) : [];
+}
+
+/** Bank & cash accounts staff pick when they record money. Billing's demo adds the main two; this adds what is missing. */
+async function ensureAccounts(ctx) {
+  const list = await BillingAccount.find({ tenantId: ctx.tenantId, active: true });
+  if (!list.some((a) => a.kind === 'cash')) list.push(await createAccount(ctx, { name: 'Cash in hand', kind: 'cash', isDefault: true }));
+  if (!list.some((a) => a.kind === 'bank')) list.push(await createAccount(ctx, { name: 'Current account', kind: 'bank', isDefault: true }));
+  const upi = list.find((a) => /upi/i.test(a.name)) || await createAccount(ctx, { name: 'UPI collections', kind: 'bank', isDefault: false });
+  const field = list.find((a) => a.kind === 'cash' && /field/i.test(a.name)) || await createAccount(ctx, { name: 'Field cash (technicians)', kind: 'cash', isDefault: false });
+  return { upi: String(upi._id), field: String(field._id) };
+}
+
+/** Move a finished ticket back in time (created, worked, history), so it reads as an earlier visit. */
+async function backdate(tenantId, id, days) {
+  const ms = days * 864e5;
+  const back = (f) => ({ $cond: [{ $ifNull: [`$${f}`, false] }, { $subtract: [`$${f}`, ms] }, '$$REMOVE'] });
+  await Service.collection.updateOne({ tenantId, _id: new mongoose.Types.ObjectId(String(id)) }, [{
+    $set: {
+      createdAt: back('createdAt'), startedAt: back('startedAt'), doneAt: back('doneAt'), completedAt: back('completedAt'), scheduledAt: back('scheduledAt'),
+      'review.at': back('review.at'), 'review.approvedAt': back('review.approvedAt'),
+      history: { $map: { input: '$history', in: { $mergeObjects: ['$$this', { at: { $subtract: ['$$this.at', ms] } }] } } },
+    },
+  }]);
+}
+
+/** Demo data: technician jobs in every workflow state, re-allocations, materials, issues, collections, ratings, report settings and warranty cases. */
 export async function seed({ tenant, users, ctxFor }) {
+  const crew = await technicians(tenant._id);
+  const [T1 = users.tech, T2 = users.tech2] = crew;
+  const T3 = crew[2] || users.staff || users.support; // helper on a few jobs
   const admin = await ctxFor(users.admin);
-  const tech = await ctxFor(users.tech);
-  const tech2 = await ctxFor(users.tech2);
+  const tech = await ctxFor(T1);
+  const tech2 = await ctxFor(T2);
   const t = (u) => String(u._id);
+  users = { ...users, tech: T1, tech2: T2, helper: T3 };
 
   // Stock-tracked products (opening stock through the ledger) and a consumable.
   const stockOf = { 'CAM-D2': [40, 1800], 'NVR-8': [10, 6100], 'BIO-1': [8, 4700] };
@@ -48,9 +86,11 @@ export async function seed({ tenant, users, ctxFor }) {
     overdueDays: 15,
   });
 
-  const custs = await Customer.find({ tenantId: tenant._id }).sort({ createdAt: 1 }).limit(9);
+  const accounts = await ensureAccounts(admin);
+
+  const custs = await Customer.find({ tenantId: tenant._id }).sort({ createdAt: 1 }).limit(12);
   if (custs.length < 6) return;
-  const c = (i) => String(custs[i]._id);
+  const c = (i) => String(custs[i % custs.length]._id);
   const ticket = async (data, techUser, helperUser) => {
     const s = await desk.create(admin, { priority: 'Normal', ...data });
     await desk.assign(admin, s._id, { technicianId: t(techUser), helperId: helperUser ? t(helperUser) : null });
@@ -61,12 +101,15 @@ export async function seed({ tenant, users, ctxFor }) {
   // tech@ — today: new job with material issued
   const a = await ticket({ customerId: c(0), kind: 'Job', issueType: 'Installation', description: 'Install 4 dome cameras at the godown entrance and billing counter.', charges: 350000, scheduledAt: at(0, '11:00') }, users.tech, users.tech2);
   await M.issueDirect(admin, a, { items: [{ productId: pid('CAM-D2'), qty: 4 }, { productId: pid('cable'), qty: 60 }] });
+  const aCam = (await Service.findOne({ tenantId: tenant._id, _id: a })).materials.find((m) => String(m.productId) === pid('CAM-D2'));
+  await M.returns(admin, a, { items: [{ id: String(aCam._id), qty: 1 }], note: 'Customer reduced the order to three cameras' });
 
   // tech@ — in progress, extra charge and a pending discount request
   const b = await ticket({ customerId: c(1), kind: 'Service', issueType: 'Repair', description: 'NVR shows no signal on channels 5–8. Customer suspects cable damage.', charges: 150000, scheduledAt: at(0, '09:30') }, users.tech);
   await M.issueDirect(admin, b, { items: [{ productId: pid('cable'), qty: 30 }] });
   await J.start(tech, b, site);
   await M.usage(tech, b, { items: [{ id: String((await Service.findOne({ tenantId: tenant._id, _id: b })).materials[0]._id), used: 25 }] });
+  await M.returns(admin, b, { items: [{ id: String((await Service.findOne({ tenantId: tenant._id, _id: b })).materials[0]._id), qty: 5 }], note: 'Leftover cable handed back at the store' });
   await J.addExtra(tech, b, { label: 'Re-crimping 8 connectors', amount: 60000 });
   await J.requestDiscount(tech, b, { amount: 50000, reason: 'Long-standing AMC customer; manager agreed on the phone to waive part of the visit charge.' });
 
@@ -97,16 +140,19 @@ export async function seed({ tenant, users, ctxFor }) {
     await M.decide(admin, String(issue._id), { action: 'deduct', deductions: [{ userId: t(users.tech2), amount: 9000 }, { userId: t(users.tech), amount: 5000 }], note: 'Split 60/40 between technician and helper.' });
   }
   const eFresh = await Service.findOne({ tenantId: tenant._id, _id: e });
-  if (due(eFresh) > 0) await J.settle(tech2, e, { amount: due(eFresh), mode: 'Cash' });
+  if (due(eFresh) > 0) await J.settle(tech2, e, { amount: due(eFresh), mode: 'Cash', accountId: accounts.field });
+  await R.approveReview(admin, e, { approve: true });
   await Service.updateOne({ tenantId: tenant._id, _id: e }, { $set: { startedAt: at(-2, '12:10'), doneAt: at(-2, '14:05'), completedAt: at(-2, '14:20') } });
 
   // tech2@ — in progress with a partial UPI collection (already confirmed by accounts) and an upcoming job
   const g = await ticket({ customerId: c(5), kind: 'Job', issueType: 'Commissioning', description: 'Configure remote viewing on customer phones and set recording schedule.', charges: 250000, scheduledAt: at(0, '14:30') }, users.tech2);
   await J.start(tech2, g, { lat: 10.7905, lng: 78.7047, accuracy: 30 });
-  const paid = await J.settle(tech2, g, { amount: 100000, mode: 'UPI', reference: 'UPI 4521 7788 1203' });
+  const paid = await J.settle(tech2, g, { amount: 100000, mode: 'UPI', reference: 'UPI 4521 7788 1203', accountId: accounts.upi });
   const fc = await FieldCollection.findOne({ tenantId: tenant._id, paymentId: paid.payment._id });
   if (fc) await confirm(admin, { ids: [String(fc._id)] });
-  await ticket({ customerId: c(0), kind: 'Service', issueType: 'AMC Visit', description: 'Quarterly AMC check of all cameras and the NVR.', charges: 0, scheduledAt: at(1, '10:30') }, users.tech2);
+  const amc = await ticket({ customerId: c(0), kind: 'Service', issueType: 'AMC Visit', description: 'Quarterly AMC check of all cameras and the NVR.', charges: 0, scheduledAt: at(1, '10:30') }, users.tech2);
+
+  await more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticket, site, ids: [a, b, cc, d, e, g, amc] });
 
   // Warranty & service: W&S vendors and cases in different states
   const hik = await W.createPartner(admin, {
@@ -147,4 +193,139 @@ export async function seed({ tenant, users, ctxFor }) {
   // Cancelled: the customer took the product back unrepaired.
   const w6 = await W.create(admin, { customerId: c(0), kind: 'Repair', item: 'Old DVR 4 channel', brand: 'Vision', problem: 'Hard disk not detected.' });
   await W.setStatus(admin, String(w6._id), { status: 'Cancelled', note: 'Customer decided to buy a new NVR instead', materialAt: 'with_customer' });
+
+  // Repaired in-house right now.
+  const w7 = await W.create(admin, { customerId: c(6), kind: 'Repair', item: 'Dome camera 2MP', brand: 'Vision', model: 'VD-2201', problem: 'Water inside the lens; the picture is foggy.', engineerId: t(users.tech), chargeType: 'paid', customerCharge: 60000 });
+  await W.setStatus(admin, String(w7._id), { status: 'In repair', note: 'Drying and resealing the housing' });
+
+  // Repaired and waiting for the customer to collect it.
+  const w8 = await W.create(admin, { customerId: c(7), kind: 'Warranty', item: 'Biometric device', brand: 'BioTrack', model: 'BT-100', serial: 'BT100-5521', problem: 'Fingerprint sensor does not read.', engineerId: t(users.tech2) });
+  await W.setStatus(admin, String(w8._id), { status: 'In repair' });
+  await W.setStatus(admin, String(w8._id), { status: 'Awaiting customer', note: 'Sensor replaced under warranty. Customer will collect on Saturday.' });
+
+  // Delivered with part of the charge still due.
+  const w9 = await W.create(admin, { customerId: c(8), kind: 'Repair', item: 'NVR 8 Channel', brand: 'Vision', model: 'NV-8108', problem: 'Loud fan and the unit overheats.', engineerId: t(users.tech2), chargeType: 'paid', customerCharge: 75000 });
+  await W.setStatus(admin, String(w9._id), { status: 'In repair' });
+  await W.setStatus(admin, String(w9._id), { status: 'Delivered', note: 'Fan replaced and dust cleaned' });
+  await W.customerPayment(admin, String(w9._id), { amount: 25000, mode: 'UPI', reference: 'UPI 9912', accountId: accounts.upi });
+
+  // A vendor the company no longer uses.
+  const old = await W.createPartner(admin, { name: 'City DVR Clinic', phone: '9876509911', handles: 'Older DVR models', turnaroundDays: 14, city: 'Chennai', notes: 'Stopped using them after repeated delays.' });
+  await W.updatePartner(admin, String(old._id), { active: false });
+}
+
+/**
+ * The rest of the job demo: a new and a cancelled ticket, re-allocations (one with a work form,
+ * one mid-work), every material-issue outcome, approved and unapproved ratings, a remote visit,
+ * earlier visits for the customer history, report settings and branch tags when branches exist.
+ * No photos, voice notes or signatures are invented: those need real files.
+ */
+async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticket, site, ids }) {
+  const t = (u) => String(u._id);
+  const line = async (id, k = 0) => String((await Service.findOne({ tenantId: tenant._id, _id: id })).materials[k]._id);
+  const issueOf = (id) => MaterialIssue.findOne({ tenantId: tenant._id, serviceId: id }).sort({ createdAt: -1 });
+  const helper = users.helper && ![t(users.tech), t(users.tech2)].includes(t(users.helper)) ? users.helper : null;
+
+  // New, not yet allocated: the customer brings the unit to the office.
+  const fresh = String((await desk.create(admin, { customerId: c(7), kind: 'Service', issueType: 'Repair', visitMode: 'carry_in', priority: 'High', description: 'DVR shows no video output. Customer will bring it to the office this evening.', charges: 50000 }))._id);
+
+  // Cancelled before anyone went.
+  const gone = await ticket({ customerId: c(6), kind: 'Service', issueType: 'Inspection', description: 'Check why two cameras go offline at night.', charges: 50000, scheduledAt: at(-3, '16:00') }, users.tech);
+  await desk.changeStatus(admin, gone, { status: 'Cancelled', cancelReason: 'Customer found a loose power plug and fixed it himself.' });
+
+  // Re-allocated with a work form: the store issues the listed material straight away.
+  const realloc = await ticket({ customerId: c(5), kind: 'Job', issueType: 'Installation', description: 'Add two cameras to cover the new parking area.', charges: 300000, scheduledAt: at(1, '09:30') }, users.tech2);
+  await V.reallocate(admin, realloc, { technicianId: t(users.tech), helperId: helper ? t(helper) : undefined, items: [{ productId: pid('CAM-D2'), qty: 2 }, { productId: pid('cable'), qty: 40 }], confirmBusy: true, note: 'Imran is on another site all week' });
+
+  // Re-allocated mid-work: the first engineer started, was called away; the second carried on.
+  const handover = await ticket({ customerId: c(2), kind: 'Service', issueType: 'Repair', description: 'PTZ camera does not turn left; check the motor and the cable.', charges: 120000, scheduledAt: at(0, '10:00') }, users.tech);
+  await J.start(tech, handover, { lat: 9.9312, lng: 78.1214, accuracy: 18 });
+  await V.reallocate(admin, handover, { technicianId: t(users.tech2), confirmBusy: true, note: 'Murugan called away to an urgent breakdown' });
+  await J.start(tech2, handover, { lat: 9.9310, lng: 78.1219, accuracy: 9 });
+
+  // Material came back in full after the job: issue closed as received.
+  const back = await ticket({ customerId: c(1), kind: 'Job', issueType: 'Cabling', description: 'Shift the reception camera and extend its cable.', charges: 90000, scheduledAt: at(-4, '11:00') }, users.tech);
+  await M.issueDirect(admin, back, { items: [{ productId: pid('cable'), qty: 15 }] });
+  await J.start(tech, back, site);
+  await M.usage(tech, back, { items: [{ id: await line(back), used: 10 }] });
+  await J.done(tech, back, { resolution: 'Camera shifted, 10 m cable used, picture checked on the NVR.' });
+  const backIssue = await issueOf(back);
+  if (backIssue) {
+    await M.giveReason(tech, String(backIssue._id), { kind: 'will_return', note: 'The rest of the cable is in the van; will hand it in tomorrow.' });
+    await M.receiveIssue(admin, String(backIssue._id), { qty: backIssue.qty, note: 'Handed in at the store' });
+  }
+  await J.settle(tech, back, { amount: 90000, mode: 'Cash', accountId: accounts.field });
+  await J.review(tech, back, { rating: 4, comment: 'Good work, came a little late.' });
+  await R.approveReview(admin, back, { approve: true });
+
+  // Damaged on site: approved without a salary cut.
+  const cut = await ticket({ customerId: c(3), kind: 'Job', issueType: 'Cabling', description: 'Cable the warehouse loading bay camera.', charges: 110000, scheduledAt: at(-5, '10:00') }, users.tech2, helper);
+  await M.issueDirect(admin, cut, { items: [{ productId: pid('cable'), qty: 12 }] });
+  await J.start(tech2, cut, { lat: 12.9784, lng: 77.6408, accuracy: 14 });
+  await M.usage(tech2, cut, { items: [{ id: await line(cut), used: 8 }] });
+  await J.done(tech2, cut, { resolution: 'Camera cabled and focused on the loading bay.' });
+  const cutIssue = await issueOf(cut);
+  if (cutIssue) {
+    await M.giveReason(tech2, String(cutIssue._id), { kind: 'damaged', note: 'The rolling shutter cut the spare cable while we were pulling it.' });
+    await M.decide(admin, String(cutIssue._id), { action: 'write_off', note: 'Site accident, nobody at fault.' });
+  }
+  await J.settle(admin, cut, { amount: 110000, mode: 'UPI', reference: 'UPI 6620 1187', accountId: accounts.upi });
+  await J.review(tech2, cut, { rating: 3, comment: 'Work is fine but the site was left dusty.' });
+
+  // Part of the material came back; the rest is still with the engineer.
+  const part = await ticket({ customerId: c(4), kind: 'Job', issueType: 'Installation', description: 'Cable four rooms of the guest house for future cameras.', charges: 160000, scheduledAt: at(-2, '09:00') }, users.tech2);
+  await M.issueDirect(admin, part, { items: [{ productId: pid('cable'), qty: 20 }] });
+  await J.start(tech2, part, { lat: 11.0168, lng: 76.9558, accuracy: 20 });
+  await M.usage(tech2, part, { items: [{ id: await line(part), used: 10 }] });
+  await J.done(tech2, part, { resolution: 'Conduits and cable laid in all four rooms.' });
+  const partIssue = await issueOf(part);
+  if (partIssue) {
+    await M.giveReason(tech2, String(partIssue._id), { kind: 'will_return', note: 'Six metres are with me; four metres were left at the next site by mistake.' });
+    await M.receiveIssue(admin, String(partIssue._id), { qty: Math.min(6, partIssue.qty), note: 'Six metres returned' });
+  }
+
+  // A remote visit, settled and rated.
+  const remote = await ticket({ customerId: c(8), kind: 'Service', issueType: 'Repair', visitMode: 'remote', description: 'Forgot the NVR password; mobile app shows offline.', charges: 30000, scheduledAt: at(-1, '17:00') }, users.tech);
+  await J.start(tech, remote, {});
+  await J.done(tech, remote, { resolution: 'Password reset over a video call and the app linked again.' });
+  await J.settle(admin, remote, { amount: 30000, mode: 'UPI', reference: 'UPI 3301 4410', accountId: accounts.upi });
+  await J.review(tech, remote, { rating: 5, comment: 'Solved in ten minutes without a visit.' });
+  await R.approveReview(admin, remote, { approve: true });
+
+  // Earlier visits for one customer, so the ticket's customer history has a timeline.
+  const earlier = [];
+  for (const [days, data, who] of [
+    [190, { issueType: 'Installation', kind: 'Job', description: 'Install 4 cameras and an 8-channel NVR at the reception and stores.', charges: 0 }, users.tech],
+    [95, { issueType: 'Maintenance', kind: 'Service', description: 'Cameras 2 and 3 blurry; clean the domes and refocus.', charges: 0 }, users.tech2],
+    [40, { issueType: 'Repair', kind: 'Service', description: 'NVR beeping; hard disk warning.', charges: 0 }, users.tech],
+  ]) {
+    const id = await ticket({ customerId: c(1), priority: 'Normal', ...data }, who);
+    const ctx = who === users.tech ? tech : tech2;
+    await J.start(ctx, id, { lat: 13.0418, lng: 80.2341, accuracy: 16 });
+    await J.done(ctx, id, { resolution: { 190: 'Cameras installed, recording checked for 24 hours, app set up on two phones.', 95: 'Domes cleaned and refocused; picture is clear day and night.', 40: 'Hard disk health checked; bad sectors found, replacement advised.' }[days] });
+    await J.review(ctx, id, { rating: days === 40 ? 4 : 5 });
+    if (days !== 40) await R.approveReview(admin, id, { approve: true });
+    await backdate(tenant._id, id, days);
+    earlier.push(id);
+  }
+
+  // Report settings: complaint number, Google review link (a working search link) and the message.
+  const Branch = mongoose.models.Branch;
+  const branches = Branch ? await Branch.find({ tenantId: tenant._id, active: true }).sort({ createdAt: 1 }).limit(3) : [];
+  const phone = users.admin?.phone || '';
+  await R.saveReportSettings(admin, {
+    all: {
+      waNumberId: 'auto', complaintPhone: phone,
+      reviewUrl: `https://www.google.com/search?q=${encodeURIComponent(`${tenant.name} reviews`)}`,
+      message: 'Not happy with the work, or want to tell us something? Call this number and a manager will call you back the same day.',
+    },
+    branches: branches[1] ? { [String(branches[1]._id)]: { complaintPhone: branches[1].phone || '', message: `Complaints about the ${branches[1].name} team: call this number.` } } : {},
+  });
+
+  // With two or more branches, put the re-allocated jobs in another branch so busy engineers show a warning.
+  if (branches.length >= 2) {
+    const all = [...ids, fresh, gone, back, cut, part, remote, ...earlier];
+    await Service.updateMany({ tenantId: tenant._id, _id: { $in: all } }, { $set: { branchId: branches[0]._id } });
+    await Service.updateMany({ tenantId: tenant._id, _id: { $in: [realloc, handover] } }, { $set: { branchId: branches[1]._id } });
+  }
 }

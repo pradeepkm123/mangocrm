@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { MessageCircle, Settings2, X } from 'lucide-react'
+import { MessageCircle, Settings2 } from 'lucide-react'
 import { get, patch } from '@/lib/api'
 import type { OrgSettings } from '@/lib/types'
 import { useAuth, useCan } from '@/store/auth'
@@ -18,25 +18,11 @@ import type { WaSettings } from '../whatsapp/api'
 import { BranchesPanel } from './Branches'
 import { ListsPanel } from './Lists'
 import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
+import { BankAccountsPanel, ServiceReportPanel, ServiceTypesPanel } from '../services/SettingsPanels'
+
+const EMPTY: string[] = []
 
 type Org = { id: string; name: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
-
-function ListEditor({ label, values, onChange, placeholder }: { label: string; values: string[]; onChange: (v: string[]) => void; placeholder: string }) {
-  const [v, setV] = useState('')
-  const add = () => { const t = v.trim(); if (t && !values.includes(t)) onChange([...values, t]); setV('') }
-  return (
-    <Field label={label}>
-      <div className="mb-2 flex flex-wrap gap-1.5">
-        {values.map((x) => (
-          <span key={x} className="inline-flex items-center gap-1 rounded-lg bg-s2 px-2 py-1 text-xs font-bold">
-            {x}<button onClick={() => onChange(values.filter((y) => y !== x))} aria-label={`Remove ${x}`} className="text-faint hover:text-bad"><X className="h-3 w-3" /></button>
-          </span>
-        ))}
-      </div>
-      <div className="flex gap-2"><Input value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), add())} placeholder={placeholder} /><Button variant="secondary" onClick={add}>Add</Button></div>
-    </Field>
-  )
-}
 
 /** WhatsApp numbers at a glance, with "Set up" for the connection, numbers, team inbox and webhook log. */
 function WhatsAppNumbersPanel() {
@@ -79,7 +65,7 @@ export default function SettingsPage() {
   const save = useMutation({
     mutationFn: () => patch('/settings/organization', {
       name: v.name, gstin: v.gstin || '', legalName: v.legalName || '', address: v.address || '', state: v.state || '', phone: v.phone || '', email: v.email || '',
-      invoiceTerms: v.invoiceTerms || '', issueTypes: v.issueTypes, leadAutoAssign: v.leadAutoAssign,
+      invoiceTerms: v.invoiceTerms || '', leadAutoAssign: v.leadAutoAssign,
     }),
     onSuccess: async () => { setErrors({}); toast.success('Settings saved'); await reloadProfile(); refetch() },
     onError: (e) => applyServerErrors(e, ((k: string, o: { message?: string }) => setErrors((x) => ({ ...x, [k]: o.message || '' }))) as never),
@@ -108,15 +94,13 @@ export default function SettingsPage() {
             <Select value={v.leadAutoAssign || 'off'} onChange={s('leadAutoAssign')}><option value="off">Off — assign to the creator</option><option value="round_robin">Round robin</option></Select>
           </Field>
         </Panel>
-        {/* Slot: Service report and Issue / Job types (jobs builder). */}
-        <Panel title="Service desk">
-          <ListEditor label="Issue & job types" values={v.issueTypes || []} onChange={(x) => setV({ ...v, issueTypes: x })} placeholder="e.g. Biometric Issue" />
-        </Panel>
+        <ServiceTypesPanel initial={data.settings.issueTypes || EMPTY} />
+        <ServiceReportPanel />
+        <BankAccountsPanel />
         <ListsPanel />
         {whatsapp && <WhatsAppNumbersPanel />}
         {canMail && <MyEmailPanel />}
         <BranchesPanel />
-        {/* Slot: Bank & cash accounts (accounts builder). */}
         {/* Slot: Office location for attendance (attendance builder). */}
         <div id="backup" className="scroll-mt-6">
           <BackupPanel />

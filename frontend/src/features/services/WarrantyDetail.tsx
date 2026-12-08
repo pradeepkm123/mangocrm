@@ -15,6 +15,7 @@ import { errMsg, usePeople } from '../shared'
 import { CASE_COLOR, PayPartnerDialog, type CaseRow } from './WarrantyPage'
 import { KIND_OPTIONS, usePartners } from './WarrantyForm'
 import { caseLabel, kindLabel, PAY_MODES } from './ops'
+import { ReceivedInto } from './AccountPick'
 import { BranchChip } from '../settings/Branches'
 
 type Leg = 'from_customer' | 'to_partner' | 'from_partner' | 'to_customer'
@@ -377,7 +378,8 @@ function CustomerPayDialog({ c, onClose }: { c: CaseDetail; onClose: () => void 
   const [amount, setAmount] = useState(toRupees(c.money.customerDue))
   const [mode, setMode] = useState('UPI')
   const [reference, setReference] = useState('')
-  const m = useCaseMutation(() => post(`/warranty/cases/${c.id}/payments`, { amount: Number(amount), mode, reference: reference || undefined }), 'Payment recorded', onClose)
+  const [accountId, setAccountId] = useState('')
+  const m = useCaseMutation(() => post(`/warranty/cases/${c.id}/payments`, { amount: Number(amount), mode, reference: reference || undefined, accountId: accountId || undefined }), 'Payment recorded', onClose)
   const over = Math.round(Number(amount || 0) * 100) > c.money.customerDue
   const ok = /^\d+(\.\d{1,2})?$/.test(amount) && Number(amount) > 0 && !over
   return (
@@ -386,6 +388,7 @@ function CustomerPayDialog({ c, onClose }: { c: CaseDetail; onClose: () => void 
         <Field label="Amount (₹)" className="col-span-2" error={over ? 'More than the amount due' : undefined}><Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} autoFocus /></Field>
         <Field label="Mode"><Select value={mode} onChange={(e) => setMode(e.target.value)}>{PAY_MODES.map((x) => <option key={x}>{x}</option>)}</Select></Field>
         <Field label="Reference"><Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} /></Field>
+        <ReceivedInto value={accountId} onChange={setAccountId} mode={mode} className="col-span-2" />
       </div>
     </Dialog>
   )

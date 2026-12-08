@@ -1,3 +1,5 @@
+import rateLimit from 'express-rate-limit';
+import env from '../../config/env.js';
 import { requirePerm as P, requireFeature } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { statusGuards } from '../../services/service.service.js';
@@ -10,6 +12,12 @@ import { seed } from './seed.js';
 
 // A ticket cannot be resolved while it has an open material issue, nor lose track of issued stock.
 if (!statusGuards.includes(statusGuard)) statusGuards.push(statusGuard);
+
+/** The public report page is opened by customers; keep guessing and scraping slow. */
+const reportLimiter = rateLimit({
+  windowMs: 60_000, limit: env.isTest ? 10000 : 30, standardHeaders: 'draft-7', legacyHeaders: false,
+  message: { error: { code: 'RATE_LIMITED', message: 'Too many requests. Please wait a minute.' } },
+});
 
 /**
  * Service operations: technician dashboard and My Jobs, the job workflow on a ticket (start with
@@ -24,7 +32,11 @@ export default {
     { key: 'warranty', label: 'Warranty & service — cases, partners and their payments', models: ['WarrantyCase', 'ServicePartner', 'PartnerPayment'] },
   ],
   feature: 'service',
-  paths: ['/tech', '/mat-requests', '/svc-products', '/mat-issues', '/discount-requests', '/warranty', '/service-config', '/crew', '/collections'],
+  paths: ['/tech', '/mat-requests', '/svc-products', '/svc-accounts', '/mat-issues', '/discount-requests', '/warranty', '/service-config', '/crew', '/collections'],
+  publicRoutes(r) {
+    // The customer's service report: no login, the signed token in the link is the capability.
+    r.get('/public/service-report/:token', reportLimiter, C.report.public);
+  },
   routes(r) {
     // Technician dashboard and My Jobs
     r.get('/tech/dashboard', P('services.view'), C.jobs.dashboard);
@@ -33,6 +45,14 @@ export default {
     // Job workflow on a ticket
     r.get('/services/:id/job', P('services.view'), C.jobs.detail);
     r.get('/services/:id/previous', P('services.view'), C.jobs.previous);
+    r.get('/services/:id/visits/:visitId', P('services.view'), C.jobs.visit);
+    r.get('/services/:id/crew-options', P('services.assign'), C.jobs.crewOptions);
+    r.post('/services/:id/reallocate', P('services.assign'), validate({ body: V.job.reallocate }), C.jobs.reallocate);
+    r.patch('/services/:id/customer', P('services.view', 'customers.edit'), validate({ body: V.job.customer }), C.jobs.editCustomer);
+    r.post('/services/:id/voice', P('services.edit'), validate({ body: V.job.voice }), C.jobs.addVoice);
+    r.delete('/services/:id/voice/:fileId', P('services.edit'), C.jobs.removeVoice);
+    r.post('/services/:id/review/approve', P('services.assign'), validate({ body: V.job.reviewApprove }), C.jobs.approveReview);
+    r.post('/services/:id/report-link', P('services.assign'), C.jobs.rotateReport);
     r.post('/services/:id/start', P('services.edit'), validate({ body: V.job.start }), C.jobs.start);
     r.post('/services/:id/location', P('services.edit'), validate({ body: V.job.location }), C.jobs.location);
     r.post('/services/:id/photos', P('services.edit'), validate({ body: V.job.photos }), C.jobs.addPhotos);
@@ -96,6 +116,9 @@ export default {
     // Settings lists, crew stats, field collections
     r.get('/service-config', P('services.view'), C.ops.config);
     r.put('/service-config', P('settings.manage'), validate({ body: V.ops.settings }), C.ops.setConfig);
+    r.get('/service-config/report', P('settings.manage'), C.report.settings);
+    r.put('/service-config/report', P('settings.manage'), validate({ body: V.ops.report }), C.report.save);
+    r.get('/svc-accounts', anyPerm('services.edit', 'payments.create', 'warranty.edit'), C.ops.accounts);
     r.get('/crew/stats', P('services.assign'), validate({ query: V.ops.crew }), C.ops.crew);
     r.get('/collections', P('payments.view'), C.ops.collections);
     r.post('/collections/confirm', P('payments.create'), validate({ body: V.ops.confirm }), C.ops.confirm);

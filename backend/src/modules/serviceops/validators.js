@@ -14,15 +14,22 @@ const optYmd = ymd.optional().or(z.literal('').transform(() => undefined));
 export const job = {
   start: z.object({ lat: geo.lat.optional(), lng: geo.lng.optional(), accuracy: geo.accuracy, note: optStr(300) }).refine((v) => (v.lat == null) === (v.lng == null), { message: 'Send both latitude and longitude', path: ['lat'] }),
   location: z.object(geo),
-  photos: z.object({ fileIds: z.array(id).min(1).max(10), stage: z.enum(['before', 'after']) }),
+  photos: z.object({ fileIds: z.array(id).min(1).max(10), stage: z.enum(['before', 'after', 'report']) }),
   extra: z.object({ label: str(160).min(1, 'Describe the charge'), amount: positive }),
   discountRequest: z.object({ amount: positive, reason: str(500).min(3, 'Give a reason for the discount') }),
   discountDecision: z.object({ approve: z.boolean(), amount: rupees.optional(), note: optStr(500) }),
-  signature: z.object({ fileId: id, name: str(100).min(1, 'Name of the person signing') }),
+  signature: z.object({ fileId: id, name: str(100).min(1, 'Name of the person signing'), who: z.enum(['customer', 'engineer']).default('customer') }),
   done: z.object({ resolution: str(4000).min(3, 'Describe the work done') }),
   pending: z.object({ reason: str(500).min(3, 'Give a reason') }),
-  settle: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), note: optStr(300) }),
+  settle: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), note: optStr(300), accountId: optId }),
   review: z.object({ rating: z.coerce.number().int().min(1).max(5), comment: optStr(1000) }),
+  reviewApprove: z.object({ approve: z.boolean() }),
+  reallocate: z.object({
+    technicianId: id, helperId: optId, note: optStr(300), confirmBusy: z.boolean().optional(),
+    items: z.array(z.object({ productId: id, qty })).max(30).optional(),
+  }).refine((v) => !v.helperId || v.helperId !== v.technicianId, { message: 'Helper must be a different person', path: ['helperId'] }),
+  customer: z.object({ name: str(140).min(1, 'Name is required'), phone: optPhone }),
+  voice: z.object({ fileId: id, seconds: z.coerce.number().min(0).max(300, 'A voice message can be up to 5 minutes').optional() }),
   workbill: z.object({ gst: z.boolean().default(true), notes: optStr(2000) }),
   jobs: z.object({ tab: z.enum(['today', 'upcoming', 'open', 'new', 'in_progress', 'pending', 'awaiting', 'done']).optional(), role: z.enum(['all', 'tech', 'helper']).optional(), q: optStr(100) }),
 };
@@ -88,10 +95,23 @@ export const warranty = {
   photos: z.object({ fileIds: z.array(id).min(1).max(8) }),
   voice: z.object({ fileIds: z.array(id).min(1).max(5) }),
   gstin: z.object({ gstin: z.string().trim().toUpperCase().max(15) }),
-  customerPayment: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), receivedAt: z.coerce.date().optional() }),
+  customerPayment: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), receivedAt: z.coerce.date().optional(), accountId: optId }),
   partnerPayment: z.object({ amount: positive, mode: z.enum(MODES).optional(), reference: optStr(120), paidOn: ymd, note: optStr(300), caseId: optId }),
   partner: { create: z.object(partnerBase), update: z.object({ ...partnerBase, active: z.boolean() }).partial() },
 };
+
+/** Google review link: an https URL (any host, so short links like g.page work). Empty clears it. */
+const reviewUrl = z.string().trim().max(500).refine((v) => {
+  if (!v) return true;
+  try { const u = new URL(v); return u.protocol === 'https:' && Boolean(u.hostname.includes('.')); } catch { return false; }
+}, 'Enter a full link that starts with https://').optional();
+/** Service report settings for "All branches" or one branch. `waNumberId`: a keyword or a WhatsApp number id. */
+const reportFor = (keywords) => z.object({
+  waNumberId: z.union([z.enum(keywords), z.string().regex(/^[a-f0-9]{24}$/, 'Unknown WhatsApp number')]).optional(),
+  complaintPhone: optPhone,
+  reviewUrl,
+  message: optStr(500),
+});
 
 export const ops = {
   settings: z.object({
@@ -100,5 +120,9 @@ export const ops = {
     overdueDays: z.coerce.number().int().min(1).max(180).optional(),
   }),
   crew: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM').optional() }),
+  report: z.object({
+    all: reportFor(['auto']),
+    branches: z.record(z.string().regex(/^[a-f0-9]{24}$/, 'Unknown branch'), reportFor(['inherit', 'auto'])).optional(),
+  }),
   confirm: z.object({ ids: z.array(id).min(1).max(200) }),
 };

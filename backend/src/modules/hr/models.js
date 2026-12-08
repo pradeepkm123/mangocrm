@@ -234,6 +234,8 @@ const advanceSchema = new Schema({
   startMonth: { type: String, required: true, match: YM },
   status: { type: String, enum: ['active', 'paused', 'cancelled'], default: 'active' },
   note: { type: String, maxlength: 300 },
+  // What the advance recovers when another module raised it, e.g. { kind: 'issue', id, label: 'Ticket #12 · Cable × 3 missing' }.
+  ref: { kind: String, id: ObjectId, label: String },
   createdBy: { type: ObjectId, ref: 'User' },
   createdByName: String,
 }, { timestamps: true });
