@@ -1,5 +1,11 @@
 import { tenantStore } from '../utils/tenantContext.js';
 import { localDate } from '../services/helpers.js';
+import mongoose from 'mongoose';
+import { AuditLog, Notification, StockMove } from '../models/index.js';
+import { Chat, ChatMessage } from '../modules/chat/model.js';
+
+/** An ObjectId from a string id (raw collection writes do not cast). */
+export const oid = (id) => (typeof id === 'string' ? new mongoose.Types.ObjectId(id) : id);
 
 /**
  * Small helpers shared by the demo seed (seed-lib.js, demo-core.js and the module seeds).
@@ -72,8 +78,9 @@ export const inBranch = (tenantId, branchId, fn) => tenantStore.run({ tenantId, 
  * what the services wrote (only times move).
  */
 export async function backdate(Model, tenantId, rows) {
+  const tid = oid(tenantId);
   const ops = rows.filter(([id, set]) => id && set && Object.keys(set).length)
-    .map(([id, set]) => ({ updateOne: { filter: { tenantId, _id: id }, update: { $set: set } } }));
+    .map(([id, set]) => ({ updateOne: { filter: { tenantId: tid, _id: oid(id) }, update: { $set: set } } }));
   if (ops.length) await Model.collection.bulkWrite(ops, { ordered: false });
 }
 
@@ -89,3 +96,79 @@ export const member = (users, local) => (users.team || []).find((u) => u.email.s
 
 /** Branch doc by code ("CHN", "CBE", "MDU") from users.branches. */
 export const branchOf = (users, code) => (users.branches || []).find((b) => b.code === code) || null;
+
+/**
+ * Records audit entries, stock moves and notifications made while each step runs, so they can
+ * be moved to the step's (past) time afterwards. Steps run one after another, so a time window
+ * identifies its rows exactly. `extra` adds models: [[Model, 'createdAt' | 'at']] ('at' also
+ * moves createdAt).
+ */
+export function timeline(tenantId, extra = []) {
+  const windows = [];
+  const startedAt = new Date();
+  return {
+    async at(when, fn) {
+      const s = Date.now();
+      try { return await fn(); } finally { windows.push([s, Date.now(), new Date(Math.min(new Date(when).getTime(), Date.now() - 60_000))]); }
+    },
+    async apply() {
+      if (!windows.length) return;
+      const find = (t) => {
+        const ms = t.getTime();
+        for (const [s, e, w] of windows) if (ms >= s && ms <= e) return w;
+        return null;
+      };
+      for (const [Model, field] of [[AuditLog, 'createdAt'], [Notification, 'createdAt'], [StockMove, 'at'], ...extra]) {
+        const rows = await Model.find({ tenantId, createdAt: { $gte: startedAt } }).setOptions({ withDeleted: true }).select('_id createdAt').lean();
+        const ops = [];
+        for (const r of rows) {
+          const w = find(r.createdAt);
+          if (!w) continue;
+          const set = field === 'at' ? { at: w, createdAt: w, updatedAt: w } : { createdAt: w, updatedAt: w };
+          ops.push({ updateOne: { filter: { _id: r._id }, update: { $set: set } } });
+        }
+        if (ops.length) await Model.collection.bulkWrite(ops, { ordered: false });
+      }
+    },
+  };
+}
+
+/**
+ * Recompute StockMove.balance in time order after moves were back-dated (each balance is the
+ * product's stock right after that move). Quantities and Product.stock are not changed: the
+ * final balance is the same whatever the order.
+ */
+export async function rebalanceStock(tenantId) {
+  const moves = await StockMove.find({ tenantId }).sort({ at: 1, _id: 1 }).select('_id productId qty balance').lean();
+  const bal = new Map();
+  const ops = [];
+  for (const m of moves) {
+    const k = String(m.productId);
+    const b = (bal.get(k) || 0) + m.qty;
+    bal.set(k, b);
+    if (b !== m.balance) ops.push({ updateOne: { filter: { _id: m._id }, update: { $set: { balance: b } } } });
+  }
+  if (ops.length) await StockMove.collection.bulkWrite(ops, { ordered: false });
+  return bal;
+}
+
+/**
+ * After back-dating: record discussions (lead, ticket, project chats the services open on their
+ * own) show their latest message time, and members who were added "now" joined when the chat
+ * started. Only times change.
+ */
+export async function settleRecordChats(tenantId) {
+  const tid = oid(tenantId);
+  const last = await ChatMessage.aggregate([{ $match: { tenantId: tid } }, { $group: { _id: '$chatId', at: { $max: '$createdAt' } } }]);
+  const lastAt = new Map(last.map((r) => [String(r._id), r.at]));
+  const cutoff = new Date(Date.now() - 15 * 60_000);
+  const chats = await Chat.find({ tenantId: tid, kind: 'record' }).select('_id createdAt').lean();
+  const ops = chats.map((c) => ({
+    updateOne: {
+      filter: { _id: c._id },
+      update: { $set: { lastMessageAt: lastAt.get(String(c._id)) || null, 'members.$[m].joinedAt': c.createdAt } },
+      arrayFilters: [{ 'm.joinedAt': { $gt: cutoff } }],
+    },
+  }));
+  if (ops.length) await Chat.collection.bulkWrite(ops, { ordered: false });
+}

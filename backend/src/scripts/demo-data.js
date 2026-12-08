@@ -217,7 +217,7 @@ export const CUSTOMERS = [
   ['Mr. Muthukumar T', 'Theni Cardamom Traders', 'Bodi Road', 'Theni', 'MDU'],
 ];
 
-const GST_STATE = { 'Tamil Nadu': '33', Karnataka: '29', Kerala: '32', Telangana: '36' };
+const GST_STATE = { 'Tamil Nadu': '33', Karnataka: '29', Kerala: '32', Telangana: '36', Maharashtra: '27' };
 const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 /** A well-formed sample GSTIN for a state (checksum not computed; clearly demo data). */
 export function sampleGstin(state, i) {

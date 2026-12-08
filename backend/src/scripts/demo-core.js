@@ -1,10 +1,11 @@
-import { Lead, Customer, Service, BillingDoc, Payment, Product, StockMove, AuditLog, Notification } from '../models/index.js';
+import { Lead, Customer, Service, BillingDoc, Payment, Product } from '../models/index.js';
 import { DEFAULT_LEAD_SOURCES } from '../config/permissions.js';
 import * as leads from '../services/lead.service.js';
 import * as customers from '../services/customer.service.js';
 import * as services from '../services/service.service.js';
 import * as billing from '../services/billing.service.js';
-import { inBranch, backdate, before, ago, ymd, DAY_MS } from './demo-kit.js';
+import { inBranch, backdate, before, ago, ymd, DAY_MS, timeline, settleRecordChats } from './demo-kit.js';
+import { Chat, ChatMessage } from '../modules/chat/model.js';
 import {
   BASE_PRODUCTS, MORE_PRODUCTS, ORIGINAL_PEOPLE, CITY_BRANCH, stateOf, PROSPECTS, CUSTOMERS, MALE, FEMALE, SURNAMES, sampleGstin,
 } from './demo-data.js';
@@ -23,41 +24,6 @@ const MIN = 60_000;
 const H = 60 * MIN;
 const clampPast = (t) => new Date(Math.min(t instanceof Date ? t.getTime() : t, Date.now() - MIN));
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
-
-/**
- * Records audit entries, stock moves and notifications made while each step runs, so they can
- * be moved to the step's (past) time afterwards. Steps run one after another, so a time window
- * identifies its rows exactly.
- */
-export function timeline(tenantId) {
-  const windows = [];
-  const startedAt = new Date();
-  return {
-    async at(when, fn) {
-      const s = Date.now();
-      try { return await fn(); } finally { windows.push([s, Date.now(), clampPast(when)]); }
-    },
-    async apply() {
-      if (!windows.length) return;
-      const find = (t) => {
-        const ms = t.getTime();
-        for (const [s, e, w] of windows) if (ms >= s && ms <= e) return w;
-        return null;
-      };
-      for (const [Model, field] of [[AuditLog, 'createdAt'], [Notification, 'createdAt'], [StockMove, 'at']]) {
-        const rows = await Model.find({ tenantId, createdAt: { $gte: startedAt } }).setOptions({ withDeleted: true }).select('_id createdAt').lean();
-        const ops = [];
-        for (const r of rows) {
-          const w = find(r.createdAt);
-          if (!w) continue;
-          const set = field === 'at' ? { at: w, createdAt: w, updatedAt: w } : { createdAt: w, updatedAt: w };
-          ops.push({ updateOne: { filter: { _id: r._id }, update: { $set: set } } });
-        }
-        if (ops.length) await Model.collection.bulkWrite(ops, { ordered: false });
-      }
-    },
-  };
-}
 
 // ---------------------------------------------------------------------------------------------
 // Products
@@ -606,7 +572,7 @@ async function seedBilling({ R, tl, tenantId, people, ctxOf, branchId, custRows,
  */
 export async function populateCore({ tenant, users, people, ctxFor, R }) {
   const tenantId = tenant._id;
-  const tl = timeline(tenantId);
+  const tl = timeline(tenantId, [[ChatMessage, 'createdAt'], [Chat, 'createdAt']]);
   const ctxCache = new Map();
   const ctxOf = async (u) => {
     const k = String(u._id);
@@ -629,5 +595,6 @@ export async function populateCore({ tenant, users, people, ctxFor, R }) {
   const ticketRows = await seedTickets({ R, tl, tenantId, people, ctxOf, branchId, custRows, guard });
   await seedBilling({ R, tl, tenantId, people, ctxOf, branchId, custRows, P, deals, guard });
   await tl.apply();
+  await settleRecordChats(tenantId);
   return { leads: leadRows, customers: custRows, tickets: ticketRows, products: P, problems };
 }
