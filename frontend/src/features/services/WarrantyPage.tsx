@@ -152,14 +152,14 @@ export default function WarrantyPage() {
           {list.error ? (
             <ErrorState error={list.error} onRetry={list.refetch} />
           ) : !list.data ? (
-            <div className="grid gap-3 md:grid-cols-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-32" />)}</div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-32" />)}</div>
           ) : !list.data.data.length ? (
             <Empty title={tab === 'overdue' ? 'Nothing overdue' : 'No cases here'} icon={<ShieldCheck className="h-6 w-6" />}>
               {tab === 'overdue' ? 'Every product with a W&S vendor is within its expected return date.' : 'Open a case when a customer hands over a product for warranty or repair.'}
             </Empty>
           ) : (
             <>
-              <div className="grid gap-3 md:grid-cols-2">{list.data.data.map((c) => <CaseCard key={c.id} c={c} />)}</div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">{list.data.data.map((c) => <CaseCard key={c.id} c={c} />)}</div>
               <Pagination page={list.data.meta.page} pages={list.data.meta.pages} total={list.data.meta.total} onPage={setPage} />
             </>
           )}

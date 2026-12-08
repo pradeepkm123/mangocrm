@@ -77,7 +77,7 @@ export default function DashboardPage() {
         <Shortcuts />
       </section>
 
-      <section className="mb-6 grid gap-4 lg:grid-cols-3">
+      <section className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
         <NotificationsPanel />
         {can('tasks.view') && <AssignmentsPanel />}
         {can('tasks.view') && <WeekCalendar />}
@@ -86,7 +86,7 @@ export default function DashboardPage() {
       <section className="mb-10 grid gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,0.62fr)_minmax(0,1.15fr)]">
         {can('tasks.view') && <TodayTasks />}
         <PromoCard />
-        <div className="grid content-start gap-4">
+        <div className="grid min-w-0 content-start gap-4">
           {data && (data.leads || data.services) && (
             <div className="grid gap-4 sm:grid-cols-2">
               {data.leads && <RingCard kicker="Leads" title="Win rate" value={data.leads.conversion} note={`${data.leads.won} won, ${data.leads.lost} lost ${rangeLabel}`} to="/leads?stage=Closed%20Won" action="Check" />}
