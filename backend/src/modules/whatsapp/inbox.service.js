@@ -22,7 +22,7 @@ const TABS = {
   // an auto-reply (which is not an answer). A person's reply or a campaign message takes it out.
   new: { status: 'open', lastInboundAt: { $ne: null }, repliedAt: null },
   open: { status: 'open' },
-  mine: (ctx) => ({ status: 'open', assigneeId: ctx.userId }),
+  mine: (ctx) => ({ status: 'open', $or: [{ assigneeId: ctx.userId }, { helperIds: ctx.userId }] }),
   unassigned: { status: 'open', assigneeId: null },
   closed: { status: 'closed' },
   all: {},
@@ -78,15 +78,15 @@ export async function listThreads(ctx, q) {
     const either = [...(q.leadId ? [{ leadId: assertId(q.leadId) }] : []), ...(e164 ? [{ phone: e164 }] : [])];
     filters.$and = [...(filters.$and || []), { $or: either.length ? either : [{ _id: null }] }];
   }
-  const tabOf = (k) => (typeof TABS[k] === 'function' ? TABS[k](ctx) : TABS[k]);
+  // The tab condition goes into $and, so its own $or (Mine) cannot replace the visibility $or.
+  const tabOf = (k) => ({ ...filters, $and: [...(filters.$and || []), typeof TABS[k] === 'function' ? TABS[k](ctx) : TABS[k]] });
   const tab = TABS[q.tab] ? q.tab : 'open';
   const paging = parsePaging(q, { defaultLimit: 40, maxLimit: 100 });
-  const listFilter = { ...filters, ...tabOf(tab) };
-  // A tab condition on assigneeId must not drop the visibility $or.
+  const listFilter = tabOf(tab);
   const [items, total, counts, unread] = await Promise.all([
     WaThread.find(listFilter).sort({ lastMessageAt: -1 }).skip(paging.skip).limit(paging.limit).populate(THREAD_POP),
     WaThread.countDocuments(listFilter),
-    Promise.all(Object.keys(TABS).map(async (k) => [k, await WaThread.countDocuments({ ...filters, ...tabOf(k) })])),
+    Promise.all(Object.keys(TABS).map(async (k) => [k, await WaThread.countDocuments(tabOf(k))])),
     WaThread.aggregate([{ $match: { ...scope, deletedAt: null, unread: { $gt: 0 } } }, { $group: { _id: '$numberId', n: { $sum: '$unread' }, chats: { $sum: 1 } } }]),
   ]);
   return {
@@ -189,7 +189,9 @@ export async function updateThread(ctx, id, data) {
       thread.assigneeId = null;
       notes.push(`${ctx.userName} unassigned the chat`);
     }
+    thread.helperIds = (thread.helperIds || []).filter((h) => String(h) !== String(thread.assigneeId || ''));
   }
+  if (data.handlerIds) notes.push(...(await setHandlers(ctx, thread, number, data.handlerIds)));
   if ('leadId' in data) {
     if (data.leadId) {
       if (!can(ctx, 'leads.view')) throw ApiError.forbidden('You cannot link leads');
@@ -201,7 +203,64 @@ export async function updateThread(ctx, id, data) {
   await thread.save();
   for (const n of notes) await systemNote(ctx, thread, n);
   changed(ctx);
+  // Someone who just left a chat (or handed it on) may not see it any more: say so instead of a 404.
+  if (!(await WaThread.exists({ ...threadScope(ctx, [number], settings.chatVisibility), _id: thread._id }))) {
+    await thread.populate(THREAD_POP);
+    return { ...threadJson(thread, [number]), hidden: true };
+  }
   return getThread(ctx, id, { limit: 1 }).then((r) => r.thread);
+}
+
+const names = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list[0] || '');
+
+/**
+ * Everyone handling a chat, main person first: the main person is the chat's assignee, the others
+ * are helpers who see the chat and get it under Mine. WhatsApp managers set anyone who can see the
+ * number; other staff can only add or remove themselves (and cannot take the main place from someone).
+ * Returns the chat notes describing the change.
+ */
+async function setHandlers(ctx, thread, number, ids) {
+  const me = String(ctx.userId);
+  const before = [thread.assigneeId, ...(thread.helperIds || [])].filter(Boolean).map(String);
+  const after = ids.map(String);
+  const oldMain = before[0] || null;
+  const newMain = after[0] || null;
+  const added = after.filter((x) => !before.includes(x));
+  const removed = before.filter((x) => !after.includes(x));
+  if (!added.length && !removed.length && oldMain === newMain) return [];
+  if (!can(ctx, 'whatsapp.manage')) {
+    const othersChanged = [...added, ...removed].some((x) => x !== me);
+    if (othersChanged || (oldMain && oldMain !== me && newMain !== oldMain)) throw ApiError.forbidden('Only WhatsApp managers can change who else handles a chat');
+  }
+  const users = new Map();
+  for (const uid of added) {
+    const u = await assertTenantUser(ctx, uid, 'Person');
+    const role = await User.findOne({ tenantId: ctx.tenantId, _id: u._id, status: 'active' }).populate({ path: 'roleId', select: 'permissions' }).select('roleId');
+    if (!role?.roleId?.permissions?.includes('whatsapp.view')) throw ApiError.badRequest(`${u.name} cannot use WhatsApp`);
+    if (!(await userCanSeeNumber(ctx, number, u._id))) throw ApiError.badRequest(`${u.name} cannot see chats of the ${number.label} number`);
+    users.set(uid, u);
+  }
+  const named = await User.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set([...before, ...after])].map(assertId) } }).select('name');
+  const nameOf = (uid) => users.get(uid)?.name || named.find((u) => String(u._id) === uid)?.name || 'Someone';
+  thread.assigneeId = newMain ? assertId(newMain) : null;
+  thread.helperIds = after.slice(1).map(assertId);
+
+  const notes = [];
+  const selfOnly = added.concat(removed).every((x) => x === me);
+  if (selfOnly && added.length) notes.push(`${ctx.userName} joined the chat${newMain === me ? ' as the main person' : ''}`);
+  else if (selfOnly && removed.length) notes.push(`${ctx.userName} left the chat`);
+  else {
+    if (added.length) notes.push(`${ctx.userName} added ${names(added.map(nameOf))} to the chat`);
+    if (removed.length) notes.push(`${ctx.userName} removed ${names(removed.map(nameOf))} from the chat`);
+  }
+  if (newMain !== oldMain && !(selfOnly && newMain === me && added.includes(me))) notes.push(newMain ? `${nameOf(newMain)} is now the main person` : 'Nobody handles this chat now');
+  const title = thread.name || `+${thread.phone}`;
+  for (const uid of added.filter((x) => x !== me)) {
+    await notify(ctx.tenantId, assertId(uid), uid === newMain
+      ? { type: 'whatsapp.assigned', title: 'WhatsApp chat assigned to you', body: title, link: `/whatsapp?t=${thread._id}` }
+      : { type: 'whatsapp.assigned', title: `${ctx.userName} added you to a WhatsApp chat`, body: title, link: `/whatsapp?t=${thread._id}` });
+  }
+  return notes;
 }
 
 export async function addNote(ctx, id, text) {
@@ -406,10 +465,14 @@ export async function assignablePeople(ctx, numberId) {
   const numbers = await visibleNumbers(ctx);
   const number = numbers.find((n) => String(n._id) === String(numberId));
   if (!number) throw ApiError.notFound('WhatsApp number not found');
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).populate({ path: 'roleId', select: 'permissions name' }).select('name roleId title').sort({ name: 1 });
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).populate({ path: 'roleId', select: 'permissions name scope' }).select('name roleId title managerId').sort({ name: 1 });
+  // manages / scope / managerId let the inbox show who can see a chat under the chat visibility setting.
   return users
     .filter((u) => u.roleId?.permissions?.includes('whatsapp.view'))
     .filter((u) => number.access === 'everyone' || u.roleId.permissions.includes('whatsapp.manage') || number.memberIds.some((m) => String(m) === String(u._id)))
-    .map((u) => ({ id: String(u._id), name: u.name, role: u.roleId?.name }));
+    .map((u) => ({
+      id: String(u._id), name: u.name, role: u.roleId?.name,
+      manages: u.roleId.permissions.includes('whatsapp.manage'), scope: u.roleId?.scope || 'own', managerId: u.managerId ? String(u.managerId) : null,
+    }));
 }
 

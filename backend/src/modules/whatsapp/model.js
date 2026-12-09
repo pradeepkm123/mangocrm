@@ -51,7 +51,8 @@ const threadSchema = new Schema({
   name: { type: String, trim: true, maxlength: 120 },
   leadId: { type: ObjectId, ref: 'Lead', default: null },
   customerId: { type: ObjectId, ref: 'Customer', default: null },
-  assigneeId: { type: ObjectId, ref: 'User', default: null },
+  assigneeId: { type: ObjectId, ref: 'User', default: null }, // the main person handling the chat
+  helperIds: [{ type: ObjectId, ref: 'User' }], // others handling it with them (they see the chat too)
   labelIds: [{ type: ObjectId, ref: 'WaLabel' }],
   status: { type: String, enum: ['open', 'closed'], default: 'open' },
   unread: { type: Number, default: 0 },
@@ -132,7 +133,8 @@ const templateSchema = new Schema({
   category: { type: String, enum: ['MARKETING', 'UTILITY', 'AUTHENTICATION'], required: true },
   status: { type: String, required: true, default: 'DRAFT' }, // DRAFT | PENDING | APPROVED | REJECTED | PAUSED | DISABLED | IN_APPEAL …
   reason: String,
-  header: { format: String, text: String, example: String },
+  // format TEXT (text, example) or IMAGE (fileId: the photo kept in the CRM, sent with each message).
+  header: { format: String, text: String, example: String, fileId: { type: ObjectId, ref: 'FileObject' } },
   body: { type: String, required: true, maxlength: 1024 },
   footer: { type: String, maxlength: 60 },
   buttons: [{ _id: false, type: { type: String }, text: String, url: String, phone: String }],
@@ -164,6 +166,9 @@ const campaignSchema = new Schema({
   templateId: { type: ObjectId, ref: 'WaTemplate', required() { return this.kind !== 'text'; } },
   template: { name: String, language: String, category: String, body: String, header: String, footer: String, paramCount: Number, headerParamCount: Number },
   mapping: [{ _id: false, kind: { type: String, enum: ['field', 'text'] }, field: String, text: String, fallback: String }],
+  // Photo-header templates: the photo sent at the top, and its Meta media id once uploaded to the number.
+  headerFileId: { type: ObjectId, ref: 'FileObject' },
+  headerMedia: { id: String, phoneNumberId: String, at: Date },
   audience: {
     source: { type: String, enum: ['leads', 'customers', 'csv', 'paste', 'campaign'] },
     stages: [String], priorities: [String], sources: [String], assigneeId: ObjectId, tag: String, city: String,

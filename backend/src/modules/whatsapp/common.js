@@ -23,7 +23,7 @@ export async function visibleNumbers(ctx) {
 export function threadScope(ctx, numbers, visibility = 'mine_new') {
   const f = { tenantId: ctx.tenantId, numberId: { $in: numbers.map((n) => n._id) } };
   if (can(ctx, 'whatsapp.manage') || visibility === 'all') return f;
-  const mine = scopeFilter(ctx, ['assigneeId']);
+  const mine = scopeFilter(ctx, ['assigneeId', 'helperIds']);
   if (visibility === 'mine') return { ...f, ...mine };
   return mine.$or ? { ...f, $or: [...mine.$or, { assigneeId: null }] } : f;
 }
@@ -89,6 +89,7 @@ export function threadJson(t, numbers = []) {
   const lead = t.leadId && t.leadId._id ? t.leadId : null;
   const customer = t.customerId && t.customerId._id ? t.customerId : null;
   const assignee = t.assigneeId && t.assigneeId._id ? t.assigneeId : null;
+  const helpers = (t.helperIds || []).map((h) => (h && h._id ? { id: String(h._id), name: h.name } : { id: sid(h) }));
   const leadName = lead ? [lead.firstName, lead.lastName].filter(Boolean).join(' ') : null;
   const ends = t.lastInboundAt ? new Date(new Date(t.lastInboundAt).getTime() + WINDOW_MS) : null;
   return {
@@ -101,6 +102,7 @@ export function threadJson(t, numbers = []) {
     lead: lead ? { id: String(lead._id), leadNo: lead.leadNo, name: leadName, stage: lead.stage } : t.leadId ? { id: sid(t.leadId) } : null,
     customer: customer ? { id: String(customer._id), name: customer.name } : t.customerId ? { id: sid(t.customerId) } : null,
     assignee: assignee ? { id: String(assignee._id), name: assignee.name } : t.assigneeId ? { id: sid(t.assigneeId) } : null,
+    helpers,
     labelIds: (t.labelIds || []).map(String),
     status: t.status,
     unread: t.unread,
@@ -119,4 +121,5 @@ export const THREAD_POP = [
   { path: 'leadId', select: 'leadNo firstName lastName stage' },
   { path: 'customerId', select: 'name' },
   { path: 'assigneeId', select: 'name' },
+  { path: 'helperIds', select: 'name' },
 ];

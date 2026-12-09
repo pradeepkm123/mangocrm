@@ -30,6 +30,7 @@ const QUICK_REPLIES = [
  *   note  who, text                 an internal note
  *   assign who                      the admin assigns the chat
  *   take  who                       a person takes the chat
+ *   team  who, [people]             who handles the chat, main person first (set by that person)
  *   label who, [labels]             labels set by that person
  *   close who                       closed by that person
  *   lead  who, { lead fields }      a lead created from the chat by that person
@@ -40,6 +41,7 @@ const CHATS = [
     ['in', 3, '10:05', 'Hi, I saw your Instagram post about the CCTV offer. Is the 4 camera combo still available?'],
     ['in', 3, '10:06', 'Need it for my shop in T. Nagar'],
     ['assign', 3, '10:30', 'sales'],
+    ['team', 3, '10:50', 'admin', ['sales', 'support']],
     ['note', 3, '11:10', 'sales', 'Called him. Wants 4 cameras + DVR; visiting on Thursday.'],
     ['label', 3, '11:12', 'sales', ['Hot lead', 'Site visit booked']],
     ['in', 1, '18:40', 'Sir, what time will your engineer come on Thursday?'],
@@ -90,6 +92,7 @@ const CHATS = [
   { num: 'chn', kind: 'customer', script: [
     ['in', 6, '10:45', 'Our AMC expires this month. Please send the renewal quote.'],
     ['assign', 6, '11:00', 'manager'],
+    ['team', 6, '11:20', 'admin', ['manager', 'sales', 'support']],
     ['label', 6, '11:30', 'manager', ['AMC renewal', 'Quotation sent']],
     ['note', 6, '11:35', 'manager', 'Renewal quotation sent by email.'],
     ['in', 5, '17:10', 'Received. We will process the payment next week.'],
@@ -124,6 +127,7 @@ const CHATS = [
   ] },
   { num: 'cbe', kind: 'lead', script: [
     ['in', 2, '11:00', 'Hello, we run a clinic in RS Puram. Need cameras for the reception and pharmacy.'],
+    ['team', 2, '11:20', 'admin', ['divya', 'prakash']],
     ['note', 2, '11:40', 'divya', 'Clinic with 2 floors; suggested 6 dome cameras. Visit on Wednesday.'],
     ['label', 2, '11:41', 'divya', ['Site visit booked']],
     ['in', 0, '10:30', 'Can the visit be after 3 pm? Doctor is busy in the morning'],
@@ -243,11 +247,12 @@ export async function seedWhatsApp({ tenant, users, ctxFor }) {
     const id = String(thread._id);
     let unread = 0, lastIn = null, last = null, closedAt = null;
     let assignee = thread.assigneeId;
+    let helpers = [];
     // Staff who only see their own (or their team's) chats get the chat assigned by the admin first.
     const reach = async (who, at) => {
       const c = await ctxOf(who);
       const uid = String(person(who)._id);
-      if (c.scope === 'all' || !assignee || String(assignee) === uid || (c.teamIds || []).some((x) => String(x) === String(assignee))) return;
+      if (c.scope === 'all' || !assignee || String(assignee) === uid || helpers.includes(uid) || (c.teamIds || []).some((x) => String(x) === String(assignee))) return;
       await tl.at(new Date(at.getTime() - 30_000), () => inbox.updateThread(ctx, id, { assigneeId: uid }));
       assignee = person(who)._id;
     };
@@ -261,9 +266,11 @@ export async function seedWhatsApp({ tenant, users, ctxFor }) {
       unread = 0; // someone opened the chat
       if (['note', 'label', 'close', 'lead'].includes(type)) await reach(args[0], at);
       if (type === 'assign' || type === 'take') assignee = person(args[0])._id;
+      if (type === 'team') { assignee = person(args[1][0])._id; helpers = args[1].slice(1).map((k) => String(person(k)._id)); }
       if (type === 'note') await tl.at(at, async () => inbox.addNote(await ctxOf(args[0]), id, args[1]));
       else if (type === 'assign') await tl.at(at, () => inbox.updateThread(ctx, id, { assigneeId: String(person(args[0])._id) }));
       else if (type === 'take') await tl.at(at, async () => inbox.updateThread(await ctxOf(args[0]), id, { assigneeId: String(person(args[0])._id) }));
+      else if (type === 'team') await tl.at(at, async () => inbox.updateThread(await ctxOf(args[0]), id, { handlerIds: args[1].map((k) => String(person(k)._id)) }));
       else if (type === 'label') await tl.at(at, async () => inbox.updateThread(await ctxOf(args[0]), id, { labelIds: args[1].map((n) => labelId[n]).filter(Boolean) }));
       else if (type === 'close') { await tl.at(at, async () => inbox.updateThread(await ctxOf(args[0]), id, { status: 'closed' })); closedAt = at; }
       else if (type === 'lead') {

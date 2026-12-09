@@ -18,7 +18,7 @@ function graph(route) {
     const url = new URL(String(input));
     const method = init.method || 'GET';
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body;
-    calls.push({ url, path: url.pathname, method, body });
+    calls.push({ url, path: url.pathname, method, body, headers: init.headers || {} });
     const r = route(url, method, body) || { status: 404, json: { error: { message: `not mocked: ${method} ${url.pathname}`, code: 100 } } };
     if (r.bytes) return new Response(r.bytes, { status: 200, headers: { 'content-type': r.mime } });
     return new Response(JSON.stringify(r.json ?? {}), { status: r.status || 200, headers: { 'content-type': 'application/json' } });
@@ -479,6 +479,16 @@ describe('whatsapp: bulk campaigns', () => {
     await post(org.path, inbound(sentRows[0].phone, 'wamid.REPLY1', { text: { body: 'Yes please' } }));
     const rep = (await api.get(`/api/v1/whatsapp/campaigns/${created.body.data.id}`).set(manager.auth)).body.data.stats;
     expect(rep).toMatchObject({ total: 3, sent: 2, delivered: 2, read: 1, replied: 1, noReply: 1, readNoReply: 0, skipped: 1, failed: 0, alreadyLeads: 3 });
+    // The results chart splits everyone without overlap: replied, read, delivered, sent, failed, skipped, waiting.
+    expect(rep).toMatchObject({ deliveredNoRead: 1, sentNoReceipt: 0 });
+    expect(rep.replied + rep.readNoReply + rep.deliveredNoRead + rep.sentNoReceipt + rep.failed + rep.skipped + rep.queued).toBe(rep.total);
+    const fs2 = (await api.get(`/api/v1/whatsapp/campaigns/${created.body.data.id}?result=failedskipped`).set(manager.auth)).body.data.recipients.data;
+    expect(fs2.map((r) => r.status)).toEqual(['skipped']);
+    // Each person links to their chat on the campaign's number.
+    const chats = (await api.get('/api/v1/whatsapp/threads?tab=all').set(manager.auth)).body.data;
+    const withChat = (await api.get(`/api/v1/whatsapp/campaigns/${created.body.data.id}`).set(manager.auth)).body.data.recipients.data;
+    for (const r of withChat) expect(r.threadId).toBe(chats.find((t) => t.phone === r.phone)?.id);
+    expect(withChat.every((r) => r.threadId)).toBe(true);
     const list = await api.get('/api/v1/whatsapp/campaigns').set(manager.auth);
     expect(list.body.data.totals).toMatchObject({ sent: 2, replied: 1 });
     const csv = await api.get(`/api/v1/whatsapp/campaigns/${created.body.data.id}/export`).set(manager.auth);
@@ -930,5 +940,159 @@ describe('whatsapp: ready-made templates and usage counts', () => {
     expect(list.body.data.items.find((x) => x.id === tpl.id).sent).toBe(3);
     const usage = await api.get('/api/v1/whatsapp/usage').set(org.auth);
     expect(usage.body.data.numbers[0]).toMatchObject({ free: 1, chatTemplates: 2, bulk: 1, templates: 3, failed: 1 });
+  });
+});
+
+describe('whatsapp: who handles a chat', () => {
+  it('a main person and helpers: helpers see the chat under Mine, staff only add or remove themselves, notes and notifications follow', async () => {
+    const org = await connectedOrg('WaTeam');
+    const sales = await addMember(org, 'sales_executive');
+    const sales2 = await addMember(org, 'sales_executive');
+    const sales3 = await addMember(org, 'sales_executive');
+    const tech = await addMember(org, 'technician');
+    await post(org.path, inbound('919800700001', 'wamid.TEAM1'));
+    const t = (await api.get('/api/v1/whatsapp/threads').set(org.auth)).body.data[0];
+    const handlers = (who, ids) => api.patch(`/api/v1/whatsapp/threads/${t.id}`).set(who.auth).send({ handlerIds: ids });
+
+    const set = await handlers(org, [sales.id, sales2.id]);
+    expect(set.status).toBe(200);
+    expect(set.body.data.assignee.id).toBe(sales.id);
+    expect(set.body.data.helpers.map((h) => h.id)).toEqual([sales2.id]);
+    expect(set.body.data.helpers[0].name).toBeTruthy();
+    // The helper sees the assigned chat and has it under Mine; someone else does not see it.
+    const asHelper = await api.get('/api/v1/whatsapp/threads?tab=mine').set(sales2.auth);
+    expect(asHelper.body.data.map((x) => x.id)).toEqual([t.id]);
+    expect(asHelper.body.meta.tabs.mine).toBe(1);
+    expect((await api.get(`/api/v1/whatsapp/threads/${t.id}`).set(sales3.auth)).status).toBe(404);
+    expect((await api.get('/api/v1/whatsapp/threads').set(sales3.auth)).body.data).toHaveLength(0);
+    // The chat says who changed what.
+    const notes = (await api.get(`/api/v1/whatsapp/threads/${t.id}`).set(org.auth)).body.data.messages.filter((m) => m.type === 'system').map((m) => m.body);
+    expect(notes.some((b) => /added .+ and .+ to the chat/.test(b))).toBe(true);
+    expect(notes.some((b) => /is now the main person/.test(b))).toBe(true);
+    const bell = await api.get('/api/v1/notifications').set(sales2.auth);
+    expect(JSON.stringify(bell.body.data)).toContain('added you to a WhatsApp chat');
+
+    // Staff cannot add others or take the main place; they can leave.
+    expect((await handlers(sales2, [sales.id, sales2.id, sales3.id])).status).toBe(403);
+    expect((await handlers(sales2, [sales2.id, sales.id])).status).toBe(403);
+    const left = await handlers(sales2, [sales.id]);
+    expect(left.status).toBe(200);
+    expect(left.body.data).toMatchObject({ helpers: [], hidden: true });
+    expect((await api.get(`/api/v1/whatsapp/threads/${t.id}`).set(sales2.auth)).status).toBe(404);
+    // The main person can step down; nobody handles it then, so it is unassigned again.
+    const down = await handlers(sales, []);
+    expect(down.body.data.assignee).toBeNull();
+    expect((await api.get('/api/v1/whatsapp/threads?tab=unassigned').set(org.auth)).body.data).toHaveLength(1);
+    // Joining an unassigned chat makes you the main person.
+    expect((await handlers(sales3, [sales3.id])).body.data.assignee.id).toBe(sales3.id);
+
+    // Only people who use WhatsApp and see the number; each person once.
+    expect((await handlers(org, [sales.id, tech.id])).status).toBe(400);
+    expect((await handlers(org, [sales.id, sales.id])).status).toBe(422);
+    await api.patch(`/api/v1/whatsapp/numbers/${org.numberId}`).set(org.auth).send({ access: 'selected', memberIds: [sales.id, sales3.id] });
+    expect((await handlers(org, [sales.id, sales2.id])).status).toBe(400);
+    // Assigning a new main person directly keeps the helpers, minus the new main person.
+    expect((await handlers(org, [sales3.id, sales.id])).status).toBe(200);
+    const direct = await api.patch(`/api/v1/whatsapp/threads/${t.id}`).set(org.auth).send({ assigneeId: sales.id });
+    expect(direct.body.data.assignee.id).toBe(sales.id);
+    expect(direct.body.data.helpers).toEqual([]);
+
+    // The people list carries what the inbox needs to show who can see a chat.
+    const people = await api.get(`/api/v1/whatsapp/people?numberId=${org.numberId}`).set(org.auth);
+    const me = people.body.data.find((p) => p.id === org.user.id);
+    expect(me).toMatchObject({ manages: true });
+    expect(people.body.data.find((p) => p.id === sales.id)).toMatchObject({ manages: false, scope: 'own' });
+  });
+});
+
+describe('whatsapp: photo at the top of a template', () => {
+  it('keeps the photo with the template, uploads it to Meta for review, and sends it from chats and bulk campaigns', async () => {
+    const org = await connectedOrg('WaPhoto');
+    const up = await api.post('/api/v1/files').set(org.auth).field('purpose', 'whatsapp.media').attach('file', PNG, { filename: 'offer.png', contentType: 'image/png' });
+    expect(up.status).toBe(201);
+    const photoId = up.body.data.id;
+    const base = { name: 'season_offer', language: 'en', category: 'MARKETING', headerFormat: 'IMAGE', body: 'Hello {{1}}, see this week’s offer.', examples: ['Ravi'] };
+    expect((await api.post('/api/v1/whatsapp/templates').set(org.auth).send({ ...base, submit: false })).status).toBe(400); // no photo
+    const draft = await api.post('/api/v1/whatsapp/templates').set(org.auth).send({ ...base, submit: false, headerFileId: photoId, headerText: 'ignored' });
+    expect(draft.status).toBe(201);
+    expect(draft.body.data.header).toMatchObject({ format: 'IMAGE', fileId: photoId });
+    expect(draft.body.data.header.text).toBeUndefined();
+    const listed = (await api.get('/api/v1/whatsapp/templates?status=draft').set(org.auth)).body.data.items.find((t) => t.name === 'season_offer');
+    expect(listed.headerFile).toMatchObject({ id: photoId, mime: 'image/png' });
+    expect(listed.headerFile.url).toBeTruthy();
+
+    // Submitting: the photo goes to the token's app (resumable upload) and its handle is the example.
+    const calls = graph((url, method) => {
+      if (method === 'GET' && url.pathname.endsWith('/app')) return { json: { id: '5550001', name: 'CRM app' } };
+      if (method === 'POST' && url.pathname.endsWith('/5550001/uploads')) return { json: { id: 'upload:SESSION1' } };
+      if (method === 'POST' && url.pathname.endsWith('/upload:SESSION1')) return { json: { h: 'HANDLE-1' } };
+      if (method === 'POST' && url.pathname.endsWith(`/${WABA}/message_templates`)) return { json: { id: '999001', status: 'PENDING', category: 'MARKETING' } };
+      return null;
+    });
+    const sub = await api.post(`/api/v1/whatsapp/templates/${draft.body.data.id}/submit`).set(org.auth).send({ numberId: org.numberId });
+    expect(sub.status).toBe(200);
+    const session = calls.find((c) => c.path.endsWith('/uploads'));
+    expect(session.url.searchParams.get('file_type')).toBe('image/png');
+    expect(Number(session.url.searchParams.get('file_length'))).toBe(PNG.length);
+    const bytes = calls.find((c) => c.path.endsWith('/upload:SESSION1'));
+    expect(bytes.headers).toMatchObject({ Authorization: 'OAuth EAAG-test-token', file_offset: '0' });
+    expect(Buffer.from(bytes.body).equals(PNG)).toBe(true);
+    expect(calls.find((c) => c.path.endsWith('/message_templates')).body.components[0]).toEqual({ type: 'HEADER', format: 'IMAGE', example: { header_handle: ['HANDLE-1'] } });
+    vi.restoreAllMocks();
+    await post(org.path, { object: 'whatsapp_business_account', entry: [{ id: WABA, changes: [{ field: 'message_template_status_update', value: { event: 'APPROVED', message_template_id: 999001, message_template_name: 'season_offer', message_template_language: 'en', reason: 'NONE' } }] }] });
+    const tpl = (await api.get(`/api/v1/whatsapp/templates?numberId=${org.numberId}&status=approved`).set(org.auth)).body.data.items.find((t) => t.name === 'season_offer');
+    expect(tpl.header).toMatchObject({ format: 'IMAGE', fileId: photoId });
+
+    // From a chat: the stored photo is uploaded to the number and sent as the header.
+    await post(org.path, inbound('919800600001', 'wamid.PH1'));
+    const t = (await api.get('/api/v1/whatsapp/threads').set(org.auth)).body.data[0];
+    let sends = graph((url, method) => (method === 'POST' && url.pathname.endsWith(`/${PHONE_ID}/media`) ? { json: { id: 'MEDIA-1' } } : okSend(url, method)));
+    const sent = await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ template: { templateId: tpl.id, params: ['Ravi'] } });
+    expect(sent.status).toBe(201);
+    expect(sent.body.data).toMatchObject({ type: 'template', status: 'sent', fileId: photoId });
+    const msg = sends.find((c) => c.path.endsWith('/messages')).body;
+    expect(msg.template.components[0]).toEqual({ type: 'header', parameters: [{ type: 'image', image: { id: 'MEDIA-1' } }] });
+    expect(msg.template.components[1]).toEqual({ type: 'body', parameters: [{ type: 'text', text: 'Ravi' }] });
+    vi.restoreAllMocks();
+
+    // Bulk: the photo is uploaded once and reused for everyone.
+    const camp = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ numberId: org.numberId, templateId: tpl.id, mapping: [{ kind: 'field', field: 'firstName', fallback: 'there' }], audience: { source: 'paste', pasted: 'Asha, 98006 00002\nBala, 98006 00003' } });
+    expect(camp.status).toBe(201);
+    const { runBulk } = await import('../src/modules/whatsapp/bulk.service.js');
+    sends = graph((url, method) => (method === 'POST' && url.pathname.endsWith(`/${PHONE_ID}/media`) ? { json: { id: 'MEDIA-2' } } : okSend(url, method)));
+    await runBulk({ tenantId: org.user.tenantId });
+    expect(sends.filter((c) => c.path.endsWith('/media'))).toHaveLength(1);
+    const bulkMsgs = sends.filter((c) => c.path.endsWith('/messages'));
+    expect(bulkMsgs).toHaveLength(2);
+    for (const b of bulkMsgs) expect(b.body.template.components[0].parameters[0].image.id).toBe('MEDIA-2');
+    vi.restoreAllMocks();
+
+    // A photo template synced from Meta has no photo in the CRM: the sender must pick one.
+    graph((url) => (url.pathname.endsWith(`/${WABA}/message_templates`)
+      ? { json: { data: [
+        { id: '777009', name: 'meta_photo', language: 'en', status: 'APPROVED', category: 'MARKETING', components: [{ type: 'HEADER', format: 'IMAGE' }, { type: 'BODY', text: 'New stock has arrived.' }] },
+        { id: '999001', name: 'season_offer', language: 'en', status: 'APPROVED', category: 'MARKETING', components: [{ type: 'HEADER', format: 'IMAGE', example: { header_handle: ['https://scontent.example/x'] } }, { type: 'BODY', text: 'Hello {{1}}, see this week’s offer.' }] },
+      ] } }
+      : null));
+    await api.post('/api/v1/whatsapp/templates/sync').set(org.auth).send({});
+    vi.restoreAllMocks();
+    const metaTpl = (await api.get(`/api/v1/whatsapp/templates?numberId=${org.numberId}&status=approved`).set(org.auth)).body.data.items.find((x) => x.name === 'meta_photo');
+    expect(metaTpl.headerFile).toBeNull();
+    // Syncing kept the photo stored with our own template.
+    const ours = (await api.get(`/api/v1/whatsapp/templates?numberId=${org.numberId}&status=approved`).set(org.auth)).body.data.items.find((x) => x.name === 'season_offer');
+    expect(ours.header.fileId).toBe(photoId);
+    expect(ours.headerFile.id).toBe(photoId);
+    graph(okSend);
+    const none = await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ template: { templateId: metaTpl.id, params: [] } });
+    expect(none.status).toBe(400);
+    expect(none.body.error.message).toMatch(/Pick a photo/);
+    vi.restoreAllMocks();
+    sends = graph((url, method) => (method === 'POST' && url.pathname.endsWith(`/${PHONE_ID}/media`) ? { json: { id: 'MEDIA-3' } } : okSend(url, method)));
+    const picked = await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ template: { templateId: metaTpl.id, params: [], headerFileId: photoId } });
+    expect(picked.status).toBe(201);
+    // Only JPG or PNG photos.
+    const pdf = await api.post('/api/v1/files').set(org.auth).field('purpose', 'whatsapp.media').attach('file', Buffer.from('%PDF-1.4'), { filename: 'a.pdf', contentType: 'application/pdf' });
+    const wrong = await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ template: { templateId: metaTpl.id, params: [], headerFileId: pdf.body.data.id } });
+    expect(wrong.status).toBe(400);
   });
 });

@@ -18,12 +18,13 @@ export class GraphError extends Error {
 
 const TIMEOUT_MS = 20_000;
 
-async function call(cfg, method, path, { body, form, query } = {}) {
+async function call(cfg, method, path, { body, form, query, bytes, headers: extra } = {}) {
   const url = new URL(`${GRAPH_BASE}/${cfg.version}/${String(path).replace(/^\/+/, '')}`);
   for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
-  const headers = { Authorization: `Bearer ${cfg.token}` };
+  const headers = { Authorization: `Bearer ${cfg.token}`, ...extra };
   let payload;
   if (form) payload = form;
+  else if (bytes) payload = bytes;
   else if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
     payload = JSON.stringify(body);
@@ -85,6 +86,22 @@ export async function listTemplates(cfg, wabaId) {
     if (!r.paging?.next || !after) break;
   }
   return out;
+}
+
+/** The Meta app the access token belongs to: GET /app → { id, name }. */
+export const getApp = (cfg) => call(cfg, 'GET', 'app', { query: { fields: 'id,name' } });
+
+/**
+ * Upload a sample file for template review with Meta's Resumable Upload API and return its handle
+ * (used as example.header_handle of a photo header): POST /{app-id}/uploads opens a session,
+ * POST /{session-id} with the bytes returns { h }.
+ */
+export async function uploadTemplateSample(cfg, appId, { buffer, mime, name }) {
+  const session = await call(cfg, 'POST', `${appId}/uploads`, { query: { file_name: name || 'photo', file_length: buffer.length, file_type: mime } });
+  if (!session.id) throw new GraphError(200, { message: 'Meta did not open an upload session' });
+  const r = await call(cfg, 'POST', session.id, { bytes: buffer, headers: { Authorization: `OAuth ${cfg.token}`, file_offset: '0' } });
+  if (!r.h) throw new GraphError(200, { message: 'Meta did not return a handle for the photo' });
+  return r.h;
 }
 
 export const createTemplate = (cfg, wabaId, body) => call(cfg, 'POST', `${wabaId}/message_templates`, { body });

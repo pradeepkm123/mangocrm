@@ -54,6 +54,8 @@ export const threadUpdate = z.object({
   status: z.enum(['open', 'closed']).optional(),
   labelIds: z.array(id).max(20).optional(),
   assigneeId: optId,
+  // Everyone handling the chat, main person first ([] = nobody).
+  handlerIds: z.array(id).max(10).refine((a) => new Set(a).size === a.length, 'Each person once').optional(),
   leadId: optId,
 }).refine((v) => Object.keys(v).length > 0, 'Nothing to update');
 
@@ -61,7 +63,8 @@ export const send = z.object({
   text: z.string().trim().max(4096).optional(),
   fileId: id.optional(),
   replyToId: id.optional(),
-  template: z.object({ templateId: id, params: z.array(str(1000)).max(20).default([]), headerParams: z.array(str(60)).max(1).default([]) }).optional(),
+  // headerFileId: the photo for a template with a photo header (default: the template's own photo).
+  template: z.object({ templateId: id, params: z.array(str(1000)).max(20).default([]), headerParams: z.array(str(60)).max(1).default([]), headerFileId: optId }).optional(),
 }).refine((v) => v.text || v.fileId || v.template, 'Write a message, attach a file or pick a template');
 
 export const note = z.object({ text: str(4000).min(1, 'Write the note') });
@@ -99,8 +102,11 @@ const templateBase = {
   name: tplName,
   language: z.string().trim().regex(/^[a-z]{2,3}(_[A-Z]{2})?$/, 'Language code like en, en_US, hi, ta'),
   category: z.enum(['MARKETING', 'UTILITY', 'AUTHENTICATION']),
+  // Top of the message: nothing, a heading (text, one blank allowed) or a photo (JPG/PNG, up to 5 MB).
+  headerFormat: z.enum(['NONE', 'TEXT', 'IMAGE']).optional(),
   headerText: optStr(60),
   headerExample: optStr(60),
+  headerFileId: optId,
   body: str(1024).min(1, 'Write the message'),
   examples: z.array(str(200)).max(20).default([]),
   footer: optStr(60),
@@ -135,6 +141,7 @@ const campaignBase = {
   kind: z.enum(['template', 'text']).default('template'),
   templateId: id.optional(),
   text: z.string().trim().max(4096).optional(),
+  headerFileId: optId, // photo-header templates: another photo than the template's own
   mapping: mapping.default([]),
   audience,
 };
@@ -150,10 +157,10 @@ export const campaign = {
   })
     .refine(messageChosen, { message: 'Choose an approved template or write the message', path: ['templateId'] })
     .refine((v) => v.when !== 'later' || v.scheduledAt, { message: 'Pick the date and time to send', path: ['scheduledAt'] }),
-  test: z.object({ numberId: id, templateId: id.optional(), text: z.string().trim().max(4096).optional(), phone: z.string().trim().min(6).max(24), params: z.array(str(1000).min(1)).max(20).default([]) })
+  test: z.object({ numberId: id, templateId: id.optional(), text: z.string().trim().max(4096).optional(), phone: z.string().trim().min(6).max(24), params: z.array(str(1000).min(1)).max(20).default([]), headerFileId: optId })
     .refine((v) => v.templateId || v.text, { message: 'Choose a template or write the message', path: ['templateId'] }),
   list: z.object({ status: z.enum(['scheduled', 'sending', 'sent', 'stopped', 'cancelled']).optional() }),
-  get: z.object({ result: z.enum(['all', 'replied', 'read', 'delivered', 'noreply', 'readnoreply', 'failed', 'skipped', 'queued', 'added']).optional(), q: optStr(60), page: z.coerce.number().optional(), limit: z.coerce.number().optional() }),
+  get: z.object({ result: z.enum(['all', 'replied', 'read', 'delivered', 'noreply', 'readnoreply', 'failed', 'skipped', 'failedskipped', 'queued', 'added']).optional(), q: optStr(60), page: z.coerce.number().optional(), limit: z.coerce.number().optional() }),
 };
 
 export const optOut = { create: z.object({ phone: z.string().trim().min(6).max(24), note: optStr(200) }), list: z.object({ q: optStr(30), page: z.coerce.number().optional() }) };

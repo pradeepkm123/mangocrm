@@ -6,6 +6,7 @@ import { WaMessage, WaThread, WaTemplate } from './model.js';
 import { loadConfig, loadSettings, requireReady, fillParams } from './config.js';
 import { loadThread, windowOpen, previewOf } from './common.js';
 import { assertTemplateAllowance } from './limits.service.js';
+import { assertTemplatePhoto } from './template.service.js';
 import * as graph from './graph.js';
 
 /** WhatsApp Cloud API media types for a stored file's mime type (null = WhatsApp does not accept it). */
@@ -30,12 +31,23 @@ export function assertSendable(number) {
   if (!number.phoneNumberId) throw new ApiError(409, 'NUMBER_INCOMPLETE', `The ${number.label} number has no Meta phone number ID yet.`);
 }
 
-/** Template message payload (text header + body parameters). */
-export function templatePayload(tpl, params = [], headerParams = []) {
+/** Template message payload (text header or photo header + body parameters). `photoId`: Meta media id of the header photo. */
+export function templatePayload(tpl, params = [], headerParams = [], photoId = null) {
   const components = [];
-  if (headerParams.length) components.push({ type: 'header', parameters: headerParams.map((text) => ({ type: 'text', text })) });
+  if (photoId) components.push({ type: 'header', parameters: [{ type: 'image', image: { id: photoId } }] });
+  else if (headerParams.length) components.push({ type: 'header', parameters: headerParams.map((text) => ({ type: 'text', text })) });
   if (params.length) components.push({ type: 'body', parameters: params.map((text) => ({ type: 'text', text })) });
   return { type: 'template', template: { name: tpl.name, language: { code: tpl.language }, ...(components.length ? { components } : {}) } };
+}
+
+/**
+ * The photo for a template with a photo header: one the sender picked (their own upload) or the
+ * photo stored with the template. Templates synced from Meta have no stored photo, so one must be picked.
+ */
+export async function templatePhoto(ctx, tpl, pickedId) {
+  if (pickedId) return assertTemplatePhoto(ctx, pickedId);
+  if (!tpl.header?.fileId) throw ApiError.badRequest(`Pick a photo for the top of ${tpl.name}: this template's photo is not stored in the CRM`);
+  return assertTemplatePhoto(ctx, tpl.header.fileId, { ownOnly: false });
 }
 
 /** The text the customer sees for a template (stored as the message body). */
@@ -46,7 +58,7 @@ export function renderTemplate(tpl, params = [], headerParams = []) {
 
 export function checkTemplateParams(tpl, params = [], headerParams = []) {
   if (!tpl) throw ApiError.badRequest('Choose an approved template of this number’s WhatsApp account');
-  if (tpl.header?.format && tpl.header.format !== 'TEXT') throw ApiError.badRequest('Templates with a photo, video or document header cannot be sent from the CRM yet');
+  if (tpl.header?.format && !['TEXT', 'IMAGE'].includes(tpl.header.format)) throw ApiError.badRequest('Templates with a video, document or location header cannot be sent from the CRM yet');
   if (params.length !== tpl.paramCount || params.some((p) => !String(p).trim())) throw ApiError.badRequest(`Fill in all ${tpl.paramCount} blank(s) of the template`);
   if (headerParams.length !== tpl.headerParamCount || headerParams.some((p) => !String(p).trim())) throw ApiError.badRequest('Fill in the template header blank');
 }
@@ -93,7 +105,14 @@ async function prepare(ctx, number, m) {
     const tpl = await WaTemplate.findOne({ tenantId: ctx.tenantId, wabaId: number.wabaId, name: m.template.name, language: m.template.language, status: 'APPROVED' });
     if (!tpl) throw ApiError.badRequest(`The template ${m.template.name} is no longer approved for this number`);
     const all = m.template.params || [];
-    return { payload: templatePayload(tpl, all.slice(tpl.headerParamCount), all.slice(0, tpl.headerParamCount)) };
+    const params = all.slice(tpl.headerParamCount), head = all.slice(0, tpl.headerParamCount);
+    if (tpl.header?.format === 'IMAGE') {
+      // The photo stored on the message is uploaded to the number first; its media id goes in the header.
+      if (!m.fileId) throw ApiError.badRequest('This template needs a photo at the top');
+      const { file, buffer } = await readFileBuffer(ctx, m.fileId);
+      return { upload: { buffer, mime: file.mime, name: file.name, build: (id) => templatePayload(tpl, params, head, id) } };
+    }
+    return { payload: templatePayload(tpl, params, head) };
   }
   if (m.fileId) {
     const { file, buffer } = await readFileBuffer(ctx, m.fileId);
@@ -133,8 +152,13 @@ export async function sendFromThread(ctx, threadId, input) {
     const { templateId, params = [], headerParams = [] } = input.template;
     const tpl = await WaTemplate.findOne({ tenantId: ctx.tenantId, _id: assertId(templateId), wabaId: number.wabaId || '__none__', status: 'APPROVED' });
     checkTemplateParams(tpl, params, headerParams);
+    const photo = tpl.header?.format === 'IMAGE' ? await templatePhoto(ctx, tpl, input.template.headerFileId) : null;
     await assertTemplateAllowance(ctx, 1);
-    m = new WaMessage({ ...base, type: 'template', body: renderTemplate(tpl, params, headerParams), template: { name: tpl.name, language: tpl.language, category: tpl.category, params: [...headerParams, ...params] } });
+    m = new WaMessage({
+      ...base, type: 'template', body: renderTemplate(tpl, params, headerParams), template: { name: tpl.name, language: tpl.language, category: tpl.category, params: [...headerParams, ...params] },
+      ...(photo ? { fileId: photo._id, media: { mime: photo.mime, name: photo.name, size: photo.size } } : {}),
+    });
+    if (photo) await linkFiles(ctx, [photo._id], { kind: 'WaThread', id: thread._id });
   } else {
     if (!windowOpen(thread)) {
       throw new ApiError(409, 'TEMPLATE_REQUIRED', thread.lastInboundAt

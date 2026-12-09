@@ -1,6 +1,7 @@
 import { ApiError } from '../../utils/errors.js';
 import { assertId, can } from '../../middleware/auth.js';
 import { findScoped } from '../../services/helpers.js';
+import { assertFiles, loadFiles, readFileBuffer } from '../../services/files.service.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { setSetting } from '../../services/settings.service.js';
@@ -38,8 +39,23 @@ export function fromMeta(t) {
   };
 }
 
+export const PHOTO_MAX = 5 * 1024 * 1024;
+const isPhoto = (d) => d.headerFormat === 'IMAGE';
+/** Heading text unless the top of the message is a photo or nothing. */
+const headingOf = (d) => (d.headerFormat === 'IMAGE' || d.headerFormat === 'NONE' ? '' : d.headerText || '');
+
+/** A template photo must be a JPG or PNG of up to 5 MB uploaded for WhatsApp. */
+export async function assertTemplatePhoto(ctx, fileId, { ownOnly = true } = {}) {
+  if (!fileId) throw ApiError.badRequest('Add the photo for the top of the message (JPG or PNG, up to 5 MB)');
+  const [f] = await assertFiles(ctx, [fileId], { purpose: 'whatsapp.', ownOnly });
+  if (!/^image\/(jpeg|png)$/.test(f.mime)) throw ApiError.badRequest('The photo must be a JPG or PNG');
+  if (f.size > PHOTO_MAX) throw ApiError.badRequest('The photo must be 5 MB or smaller');
+  return f;
+}
+
 /** Validate a template draft and build Meta's components array. */
 export function buildComponents(d) {
+  d = { ...d, headerText: headingOf(d) };
   const n = paramCount(d.body);
   const used = new Set([...d.body.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((m) => Number(m[1])));
   for (let i = 1; i <= n; i++) if (!used.has(i)) throw ApiError.badRequest(`Blanks must be numbered in order: {{${i}}} is missing`);
@@ -52,6 +68,9 @@ export function buildComponents(d) {
     if (hn > 1) throw ApiError.badRequest('The header can have only one blank, {{1}}');
     if (hn && !d.headerExample) throw ApiError.badRequest('Give an example for the header blank');
     comps.push({ type: 'HEADER', format: 'TEXT', text: d.headerText, ...(hn ? { example: { header_text: [d.headerExample] } } : {}) });
+  } else if (isPhoto(d)) {
+    if (!d.headerFileId) throw ApiError.badRequest('Add the photo for the top of the message (JPG or PNG, up to 5 MB)');
+    comps.push({ type: 'HEADER', format: 'IMAGE' }); // the sample photo's handle is added when it is sent to Meta
   }
   comps.push({ type: 'BODY', text: d.body, ...(n ? { example: { body_text: [examples.slice(0, n)] } } : {}) });
   if (d.footer) {
@@ -69,7 +88,7 @@ export function buildComponents(d) {
 
 const localFields = (d, built) => ({
   name: d.name, language: d.language, category: d.category,
-  header: d.headerText ? { format: 'TEXT', text: d.headerText, example: d.headerExample } : undefined,
+  header: isPhoto(d) ? { format: 'IMAGE', fileId: d.headerFileId } : headingOf(d) ? { format: 'TEXT', text: headingOf(d), example: d.headerExample } : undefined,
   body: d.body, footer: d.footer || undefined, buttons: d.buttons || [], examples: built.examples,
   paramCount: built.paramCount, headerParamCount: built.headerParamCount, components: built.components,
 });
@@ -101,6 +120,8 @@ export async function sync(ctx, { wabaId } = {}, cfg) {
       const f = fromMeta(t);
       const prev = await WaTemplate.findOne({ tenantId: ctx.tenantId, wabaId: waba, name: f.name, language: f.language });
       if (prev && prev.status !== f.status) result.changed.push({ template: prev, from: prev.status, to: f.status });
+      // Keep the photo stored with a template made here; Meta's copy cannot be used to send.
+      if (f.header?.format === 'IMAGE' && prev?.header?.fileId) f.header.fileId = prev.header.fileId;
       const doc = await WaTemplate.findOneAndUpdate(
         { tenantId: ctx.tenantId, wabaId: waba, name: f.name, language: f.language },
         { $set: { ...f, syncedAt: new Date() } },
@@ -195,8 +216,13 @@ export async function list(ctx, { numberId, status, fresh, library } = {}) {
     WaTemplate.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...scope } }, { $group: { _id: '$status', n: { $sum: 1 } } }]),
     sentCounts(ctx),
   ]);
+  const photos = new Map((await loadFiles(ctx, items.map((t) => t.header?.fileId).filter(Boolean))).map((f) => [String(f.id), f]));
   return {
-    items: items.map((t) => ({ ...t.toJSON(), sent: t.status === 'DRAFT' ? 0 : sent.get(`${t.wabaId}|${t.name}|${t.language}`) || 0 })),
+    items: items.map((t) => ({
+      ...t.toJSON(),
+      headerFile: t.header?.fileId ? photos.get(String(t.header.fileId)) || null : null,
+      sent: t.status === 'DRAFT' ? 0 : sent.get(`${t.wabaId}|${t.name}|${t.language}`) || 0,
+    })),
     counts: Object.fromEntries(counts.map((c) => [c._id, c.n])),
     syncErrors,
   };
@@ -205,7 +231,15 @@ export async function list(ctx, { numberId, status, fresh, library } = {}) {
 async function submitToMeta(ctx, wabaId, d, built) {
   const cfg = await requireReady(ctx);
   try {
-    return await graph.createTemplate(cfg, wabaId, { name: d.name, language: d.language, category: d.category, components: built.components });
+    let components = built.components;
+    if (isPhoto(d)) {
+      // Meta reviews the photo too: upload it to the token's app and pass the handle as the example.
+      const { file, buffer } = await readFileBuffer(ctx, d.headerFileId);
+      const app = await graph.getApp(cfg);
+      const h = await graph.uploadTemplateSample(cfg, app.id, { buffer, mime: file.mime, name: file.name });
+      components = components.map((c) => (c.type === 'HEADER' ? { ...c, example: { header_handle: [h] } } : c));
+    }
+    return await graph.createTemplate(cfg, wabaId, { name: d.name, language: d.language, category: d.category, components });
   } catch (e) {
     throw providerError(e);
   }
@@ -214,6 +248,7 @@ async function submitToMeta(ctx, wabaId, d, built) {
 /** New template: submit to Meta for review (status from Meta's answer) or save as a local draft. */
 export async function create(ctx, input) {
   const built = buildComponents(input);
+  if (isPhoto(input)) await assertTemplatePhoto(ctx, input.headerFileId);
   if (!input.submit) {
     const t = await WaTemplate.create({ tenantId: ctx.tenantId, wabaId: '', status: 'DRAFT', ...localFields(input, built), submittedBy: ctx.userId });
     await audit(ctx, 'whatsapp.template_draft', { entity: 'WaTemplate', entityId: t._id, summary: `Saved template draft ${t.name}` });
@@ -236,6 +271,8 @@ export async function updateDraft(ctx, id, input) {
   const t = await findScoped(WaTemplate, ctx, id);
   if (t.status !== 'DRAFT') throw ApiError.badRequest('Only drafts can be edited. Submitted templates are reviewed by Meta.');
   const built = buildComponents(input);
+  // A photo already on the draft may have been added by someone else; a new one must be the editor's own upload.
+  if (isPhoto(input)) await assertTemplatePhoto(ctx, input.headerFileId, { ownOnly: String(t.header?.fileId || '') !== String(input.headerFileId) });
   Object.assign(t, localFields(input, built));
   await t.save();
   changed(ctx);
@@ -247,7 +284,10 @@ export async function submitDraft(ctx, id, { numberId }) {
   if (t.status !== 'DRAFT') throw ApiError.badRequest('This template was already submitted');
   const wabaId = await wabaFor(ctx, numberId);
   if (await WaTemplate.exists({ tenantId: ctx.tenantId, _id: { $ne: t._id }, wabaId, name: t.name, language: t.language })) throw ApiError.conflict('A template with this name and language already exists on this account');
-  const d = { name: t.name, language: t.language, category: t.category, headerText: t.header?.text, headerExample: t.header?.example, body: t.body, examples: t.examples, footer: t.footer, buttons: t.buttons };
+  const d = {
+    name: t.name, language: t.language, category: t.category, headerFormat: t.header?.format || 'NONE', headerText: t.header?.text, headerExample: t.header?.example,
+    headerFileId: t.header?.fileId, body: t.body, examples: t.examples, footer: t.footer, buttons: t.buttons,
+  };
   const built = buildComponents(d);
   const r = await submitToMeta(ctx, wabaId, d, built);
   Object.assign(t, { wabaId, metaId: String(r.id), status: String(r.status || 'PENDING').toUpperCase(), category: r.category || t.category, submittedBy: ctx.userId, submittedAt: new Date(), sample: false });
