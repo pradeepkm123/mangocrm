@@ -22,25 +22,34 @@ async function resolveRelated(ctx, related) {
 }
 
 /**
+ * Whose list: `userId` 'me' = the caller's own to-dos (assigned to them); a person's id = that
+ * person's (needs tasks.assign, otherwise ignored); nothing = every to-do the caller's role scope
+ * shows (assigned to or created by them, their team, or everyone).
+ */
+function listOwner(ctx, userId) {
+  if (userId === 'me') return ctx.userId;
+  return userId && can(ctx, 'tasks.assign') ? assertId(userId) : null;
+}
+
+/**
  * Day view: tasks for the date + lead follow-ups due that date. Viewing today, both also carry what
  * is overdue: open tasks from earlier days (the To-do page lists them under "Overdue") and leads
  * whose follow-up date has passed. Leads come with their interest and the assignee's name, only
- * with leads.view and the plan's leads feature, and within the caller's lead scope; on another
- * person's list ("Whose list", tasks.assign) they are that person's leads.
+ * with leads.view and the plan's leads feature, and within the caller's lead scope; on one
+ * person's list (see listOwner) they are the leads assigned to that person.
  */
 export async function day(ctx, { date, userId }) {
   const today = localDate();
   const d = date || today;
-  let who = scopeFilter(ctx, SCOPE);
-  const other = userId && can(ctx, 'tasks.assign') ? assertId(userId) : null;
-  if (other) who = { assigneeId: other };
+  const owner = listOwner(ctx, userId);
+  const who = owner ? { assigneeId: owner } : scopeFilter(ctx, SCOPE);
   const dateFilter = d === today ? { $or: [{ date: d }, { date: { $lt: d }, done: false }] } : { date: d };
   const leadScope = scopeFilter(ctx, ['assigneeId', 'ownerId']);
   const [items, leads] = await Promise.all([
     // $and: the scope and the date filter are both $or clauses; spreading them would drop the scope.
     Task.find({ tenantId: ctx.tenantId, $and: [who, dateFilter] }).sort({ done: 1, time: 1, createdAt: 1 }).populate([{ path: 'assigneeId', select: 'name' }, { path: 'createdBy', select: 'name' }]),
     can(ctx, 'leads.view') && hasFeature(ctx, 'leads')
-      ? Lead.find({ tenantId: ctx.tenantId, ...(other ? { $and: [leadScope, { assigneeId: other }] } : leadScope), stage: { $in: OPEN_LEAD_STAGES }, followUp: d === today ? { $lte: d } : d })
+      ? Lead.find({ tenantId: ctx.tenantId, $and: [leadScope, owner ? { assigneeId: owner } : {}], stage: { $in: OPEN_LEAD_STAGES }, followUp: d === today ? { $lte: d } : d })
         .sort({ followUp: 1 }).limit(100).select('leadNo title firstName lastName phone stage followUp priority company interest assigneeId')
         .populate({ path: 'assigneeId', select: 'name' })
       : [],
@@ -48,9 +57,10 @@ export async function day(ctx, { date, userId }) {
   return { date: d, today, items, leads };
 }
 
-/** Per-day counts for the date strip. */
-export async function days(ctx, { from, to }) {
-  const match = { tenantId: ctx.tenantId, deletedAt: null, ...scopeFilter(ctx, SCOPE), date: { $gte: from, $lte: to } };
+/** Per-day counts for the date strip (same `userId` rule as the day view). */
+export async function days(ctx, { from, to, userId }) {
+  const owner = listOwner(ctx, userId);
+  const match = { tenantId: ctx.tenantId, deletedAt: null, ...(owner ? { assigneeId: owner } : scopeFilter(ctx, SCOPE)), date: { $gte: from, $lte: to } };
   const rows = await Task.aggregate([{ $match: match }, { $group: { _id: '$date', n: { $sum: 1 }, open: { $sum: { $cond: ['$done', 0, 1] } } } }]);
   return Object.fromEntries(rows.map((r) => [r._id, { n: r.n, open: r.open }]));
 }

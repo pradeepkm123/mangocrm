@@ -63,9 +63,9 @@ export const service = {
 export const task = {
   day: async (req, res) => ok(res, await tasks.day(req.ctx, req.query)),
   days: async (req, res) => {
-    const { from, to } = req.query;
+    const { from, to, userId } = req.query;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw ApiError.badRequest('from and to are required (YYYY-MM-DD)');
-    return ok(res, await tasks.days(req.ctx, { from, to }));
+    return ok(res, await tasks.days(req.ctx, { from, to, userId }));
   },
   create: async (req, res) => ok(res, await tasks.create(req.ctx, req.body), undefined, 201),
   update: async (req, res) => ok(res, await tasks.update(req.ctx, req.params.id, req.body)),

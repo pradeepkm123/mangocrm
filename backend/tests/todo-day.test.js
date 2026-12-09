@@ -26,6 +26,8 @@ describe('to-do day view', () => {
     await api.patch(`${V1}/tasks/${done.id}`).set(s1.auth).send({ done: true });
     await api.post(`${V1}/leads`).set(org.auth).send({ firstName: 'Kumar', phone: '9833300001', interest: 'CCTV cameras', followUp: past, assigneeId: s1.id, priority: 'Hot' });
     await api.post(`${V1}/leads`).set(org.auth).send({ firstName: 'Lata', phone: '9833300002', followUp: today, assigneeId: s2.id });
+    await add(org, { title: 'Admin today', date: today });
+    await api.post(`${V1}/leads`).set(org.auth).send({ firstName: 'Mine', phone: '9833300003', followUp: today });
   });
 
   it('shows only the caller’s own tasks today, with open ones from earlier days', async () => {
@@ -42,10 +44,26 @@ describe('to-do day view', () => {
     expect(d.leads[0]).toMatchObject({ firstName: 'Kumar', interest: 'CCTV cameras', followUp: past, priority: 'Hot', stage: 'New Enquiry' });
     expect(d.leads[0].assigneeId).toMatchObject({ id: s1.id, name: expect.any(String) });
     // The admin sees everyone's; on a person's list only that person's leads.
-    expect((await day(org)).body.data.leads.map((l) => l.firstName).sort()).toEqual(['Kumar', 'Lata']);
+    expect((await day(org)).body.data.leads.map((l) => l.firstName).sort()).toEqual(['Kumar', 'Lata', 'Mine']);
     const theirs = (await day(org, `?userId=${s2.id}`)).body.data;
     expect(theirs.leads.map((l) => l.firstName)).toEqual(['Lata']);
     expect(theirs.items.map((t) => t.title).sort()).toEqual(['S2 overdue', 'S2 today']);
+  });
+
+  it('“My list” (userId=me) is the caller’s own to-dos and leads, also for people who see everyone’s', async () => {
+    const all = (await day(org)).body.data;
+    expect(all.items.map((t) => t.title)).toEqual(expect.arrayContaining(['S1 today', 'S2 today', 'Admin today']));
+    const mine = (await day(org, '?userId=me')).body.data;
+    expect(mine.items.map((t) => t.title)).toEqual(['Admin today']);
+    expect(mine.leads.map((l) => l.firstName)).toEqual(['Mine']);
+    expect((await day(s1, '?userId=me')).body.data.items.map((t) => t.title).sort()).toEqual(['S1 overdue', 'S1 today']);
+    // Without tasks.assign another person's id is ignored: still only the caller's own.
+    expect((await day(s1, `?userId=${s2.id}`)).body.data.items.map((t) => t.title).sort()).toEqual(['S1 overdue', 'S1 today']);
+    // The date strip counts follow the same list.
+    const strip = (who, q) => api.get(`${V1}/tasks/days?from=${past}&to=${today}${q}`).set(who.auth).then((r) => r.body.data);
+    expect((await strip(org, '&userId=me'))[today]).toEqual({ n: 1, open: 1 });
+    expect((await strip(org, ''))[today].n).toBe(3);
+    expect((await strip(org, `&userId=${s1.id}`))[past]).toEqual({ n: 2, open: 1 });
   });
 
   it('leaves leads out when the plan has no leads', async () => {
