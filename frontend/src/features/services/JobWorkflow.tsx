@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, CheckCircle2, Circle, Crosshair, Hammer, PackageCheck, PackagePlus, PauseCircle, Pencil, Play, RotateCcw, Search, Undo2, X } from 'lucide-react'
+import { Check, CheckCircle2, Circle, Crosshair, Hammer, ListChecks, Package, PackageCheck, PackagePlus, PauseCircle, Pencil, Play, RotateCcw, Search, Undo2, X } from 'lucide-react'
 import { del, get, patch, post, qs } from '@/lib/api'
 import { getPosition } from '@/lib/geo'
 import { SERVICE_FLOW, type FileRef, type ServiceStatus } from '@/lib/types'
@@ -14,6 +14,7 @@ import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Panel } from '@/components/ui/misc'
 import { FileList, PhotoPicker } from '@/components/media'
 import { errMsg } from '../shared'
+import { JobFrame } from './JobBits'
 import { ISSUE_STATUS, outstanding, qty, STAGE_LABEL, type Job, type JobDetail, type JobMaterial, type PhotoStage, type PickProduct } from './ops'
 
 /** Invalidate the ticket, its workflow block and the lists after a workflow action. */
@@ -116,8 +117,8 @@ function Steps({ s, job }: { s: Job; job?: JobDetail }) {
   )
 }
 
-/** "Next step" for the ticket: start / resume with GPS, pin the site, put on hold, work done, plus office transitions. */
-export function WorkPanel({ s, job }: { s: Job; job?: JobDetail }) {
+/** "Next step" for the ticket: start / resume with GPS, pin the site, put on hold, work done, plus office transitions. `bare`: inside the ticket panel. */
+export function WorkPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const can = useCan()
   const confirm = useConfirm()
   const [doneOpen, setDoneOpen] = useState(false)
@@ -170,7 +171,7 @@ export function WorkPanel({ s, job }: { s: Job; job?: JobDetail }) {
   if (!work && !others.length && !['Assigned', 'In Progress', 'Work Pending'].includes(s.status)) return null
 
   return (
-    <Panel className="mb-4">
+    <JobFrame bare={bare} className="mb-4" label="Status" icon={ListChecks}>
       <Steps s={s} job={job} />
       {s.status === 'Work Pending' && s.pendingReason && <p className="mb-3 rounded-xl bg-warn-d px-3 py-2 text-[13px] font-semibold text-warn">On hold: {s.pendingReason}</p>}
       {s.status === 'Awaiting Payment' && (job?.issues.some((i) => i.status !== 'closed') ?? false) && (
@@ -203,7 +204,7 @@ export function WorkPanel({ s, job }: { s: Job; job?: JobDetail }) {
       </div>
       {!work && ['Assigned', 'In Progress', 'Work Pending'].includes(s.status) && <p className="mt-2 text-xs text-faint">The technician on this job updates the work from their phone.</p>}
       <DoneDialog open={doneOpen} onOpenChange={setDoneOpen} s={s} job={job} />
-    </Panel>
+    </JobFrame>
   )
 }
 
@@ -276,7 +277,7 @@ export function PhotosPanel({ s, job }: { s: Job; job?: JobDetail }) {
 
 const LINE_STATUS: Record<JobMaterial['status'], [string, 'warn' | 'ok' | 'bad']> = { requested: ['Requested', 'warn'], issued: ['Issued', 'ok'], rejected: ['Declined', 'bad'] }
 
-export function MaterialsPanel({ s, job }: { s: Job; job?: JobDetail }) {
+export function MaterialsPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const me = useAuth((st) => st.profile?.user.id)
   const confirm = useConfirm()
   const [dialog, setDialog] = useState<null | { kind: 'request' | 'issue' | 'return' } | { kind: 'approve' | 'price'; line: JobMaterial }>(null)
@@ -295,8 +296,11 @@ export function MaterialsPanel({ s, job }: { s: Job; job?: JobDetail }) {
   if (!s.materials.length && !(editable && (job.can.request || job.can.issue))) return null
 
   return (
-    <Panel
+    <JobFrame
+      bare={bare}
       title="Materials"
+      label="Materials"
+      icon={Package}
       actions={
         <div className="flex flex-wrap gap-2">
           {editable && job.can.request && <Button size="sm" variant="secondary" onClick={() => setDialog({ kind: 'request' })}><PackagePlus className="h-4 w-4" /> Request</Button>}
@@ -376,7 +380,7 @@ export function MaterialsPanel({ s, job }: { s: Job; job?: JobDetail }) {
       {dialog?.kind === 'return' && <ReturnDialog s={s} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'approve' && <ApproveDialog s={s} line={dialog.line} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'price' && <PriceDialog s={s} line={dialog.line} onClose={() => setDialog(null)} />}
-    </Panel>
+    </JobFrame>
   )
 }
 
