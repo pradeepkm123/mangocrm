@@ -8,6 +8,7 @@ import { MODULES } from '@/modules'
 import { Empty } from '@/components/ui/misc'
 import { useSession } from '@/features/auth/session'
 import { LoginPage, RegisterPage, ForgotPage, ResetPage, AcceptInvitePage, VerifyEmailPage } from '@/features/auth/AuthPages'
+import { HelpButton } from '@/features/help/HelpButton'
 
 const DashboardPage = lazy(() => import('@/features/dashboard/DashboardPage'))
 const LeadsPage = lazy(() => import('@/features/leads/LeadsPage'))
@@ -90,6 +91,7 @@ export default function App() {
           element={
             <RequireAuth>
               <AppShell />
+              <HelpButton />
             </RequireAuth>
           }
         >
