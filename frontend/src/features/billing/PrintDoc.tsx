@@ -12,8 +12,14 @@ import type { BDoc, PrintData, Template } from './types'
 export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template: Template }) {
   const tenant = useAuth((s) => s.profile?.tenant)
   const s = tenant?.settings
-  const title = d.type === 'invoice' ? (d.customerSnapshot.gstin ? 'Tax invoice' : 'Invoice') : DOC_LABEL[d.type]
-  const bank = p?.banks?.[0]
+  const bos = d.taxMode === 'bos'
+  const title = d.type === 'invoice' ? (bos ? 'Bill of supply' : d.customerSnapshot.gstin ? 'Tax invoice' : 'Invoice') : DOC_LABEL[d.type]
+  // The bank chosen on the document (null = none); print data from older servers only has the settings banks.
+  const bank = p && 'bank' in p ? p.bank : p?.banks?.[0]
+  const showSeal = p?.showSeal ?? d.showSeal !== false
+  const charges = d.otherCharges?.amount ? d.otherCharges : null
+  const linesTaxable = d.totals.taxable - (charges?.amount || 0)
+  const showRound = d.roundOff !== false || !!d.totals.roundOff
   const accent = p?.color || '#1f6f5c'
   const credited = d.amountCredited || 0
   const showBalance = d.type === 'invoice' && d.status !== 'Cancelled'
@@ -29,9 +35,11 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
           {s?.gstin && <p>GSTIN: {s.gstin}</p>}
         </div>
         <p className="my-2 border-y border-dashed border-[#999] py-1 text-center font-bold uppercase">{title}</p>
+        {bos && d.type !== 'invoice' && <p className="-mt-1 mb-1 text-center">Bill of supply</p>}
         <p>
           No: {d.number} · {fmtDate(d.date)}
         </p>
+        {d.reference && <p>Ref: {d.reference}</p>}
         <p>To: {d.customerSnapshot.name}</p>
         {d.customerSnapshot.gstin && <p>GSTIN: {d.customerSnapshot.gstin}</p>}
         <div className="my-2 border-t border-dashed border-[#999]" />
@@ -40,15 +48,17 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
             <p className="font-bold">{i.name}</p>
             <p className="flex justify-between">
               <span>
-                {i.qty} x {money(i.unitPrice)} {i.gstRate ? `+${i.gstRate}%` : ''}
+                {i.qty} x {money(i.unitPrice)} {!bos && i.gstRate ? `+${i.gstRate}%` : ''}
               </span>
               <span>{money(i.total)}</span>
             </p>
           </div>
         ))}
         <div className="my-2 border-t border-dashed border-[#999]" />
-        <TRow k="Taxable" v={d.totals.taxable} />
-        {d.interState ? <TRow k="IGST" v={d.totals.igst} /> : <><TRow k="CGST" v={d.totals.cgst} /><TRow k="SGST" v={d.totals.sgst} /></>}
+        <TRow k={bos ? 'Sub total' : 'Taxable'} v={linesTaxable} />
+        {charges && <TRow k={charges.label || 'Other charges'} v={charges.amount} />}
+        {!bos && (d.interState ? <TRow k="IGST" v={d.totals.igst} /> : <><TRow k="CGST" v={d.totals.cgst} /><TRow k="SGST" v={d.totals.sgst} /></>)}
+        {!!d.extraDiscount && <TRow k="Discount" v={-d.extraDiscount} />}
         {!!d.totals.roundOff && <TRow k="Round off" v={d.totals.roundOff} />}
         <p className="mt-1 flex justify-between text-[13px] font-bold">
           <span>TOTAL</span>
@@ -67,6 +77,7 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
             <p>Scan to pay {money(p.upi.amount)} · {p.upiId}</p>
           </div>
         )}
+        {bos && <p className="mt-2 text-center text-[10.5px]">Bill of supply · no GST charged</p>}
         <p className="mt-3 text-center">Thank you!</p>
       </article>
     )
@@ -87,10 +98,12 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
         </div>
         <div className="text-right">
           <p className={cn('text-xs font-bold uppercase tracking-[0.16em]', modern ? 'text-white/85' : '')}>{title}</p>
+          {bos && d.type !== 'invoice' && <p className={cn('text-[11px] font-semibold', modern ? 'text-white/85' : 'text-[#5f5d73]')}>Bill of supply</p>}
           <p className="text-lg font-extrabold">{d.number}</p>
           <p>Date: {fmtDate(d.date)}</p>
           {d.dueDate && <p>Due: {fmtDate(d.dueDate)}</p>}
           {d.validUntil && <p>Valid until: {fmtDate(d.validUntil)}</p>}
+          {d.reference && <p className="max-w-xs break-words">Reference: {d.reference}</p>}
           {d.againstDoc && <p>Against: {d.againstDoc.number}</p>}
         </div>
       </header>
@@ -107,7 +120,7 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
           <div className="sm:text-right">
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#9a98ad]">Place of supply</p>
             <p>
-              {d.customerSnapshot.state || s?.state || '—'} {d.interState ? '(Inter-state · IGST)' : '(Intra-state · CGST + SGST)'}
+              {d.customerSnapshot.state || s?.state || '—'} {bos ? '' : d.interState ? '(Inter-state · IGST)' : '(Intra-state · CGST + SGST)'}
             </p>
             {d.delivery?.vehicle && <p className="mt-1 text-[#5f5d73]">Vehicle: {d.delivery.vehicle}</p>}
           </div>
@@ -116,7 +129,7 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
           <table className={cn('mt-4 w-full min-w-[640px]', !modern && 'border-2 border-[#15141f]')}>
             <thead>
               <tr className={cn('text-left text-[11px] font-bold uppercase tracking-wider', modern ? 'text-white' : 'border-b-2 border-[#15141f] text-[#15141f]')} style={modern ? { background: accent } : undefined}>
-                {['#', 'Item', 'HSN/SAC', 'Qty', 'Rate', 'Disc', 'Taxable', 'GST', 'Amount'].map((h, i) => (
+                {(bos ? ['#', 'Item', 'HSN/SAC', 'Qty', 'Rate', 'Disc', 'Amount'] : ['#', 'Item', 'HSN/SAC', 'Qty', 'Rate', 'Disc', 'Taxable', 'GST', 'Amount']).map((h, i) => (
                   <th key={h} className={cn('px-2 py-2', i >= 3 && 'text-right', !modern && i > 0 && 'border-l border-[#15141f]')}>
                     {h}
                   </th>
@@ -134,8 +147,12 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
                   </td>
                   <td className={cn('px-2 py-2 text-right tabular-nums', !modern && 'border-l border-[#15141f]')}>{money(i.unitPrice)}</td>
                   <td className={cn('px-2 py-2 text-right tabular-nums', !modern && 'border-l border-[#15141f]')}>{i.discountPct ? `${i.discountPct}%` : '—'}</td>
-                  <td className={cn('px-2 py-2 text-right tabular-nums', !modern && 'border-l border-[#15141f]')}>{money(i.taxable)}</td>
-                  <td className={cn('px-2 py-2 text-right tabular-nums', !modern && 'border-l border-[#15141f]')}>{i.gstRate}%</td>
+                  {!bos && (
+                    <>
+                      <td className={cn('px-2 py-2 text-right tabular-nums', !modern && 'border-l border-[#15141f]')}>{money(i.taxable)}</td>
+                      <td className={cn('px-2 py-2 text-right tabular-nums', !modern && 'border-l border-[#15141f]')}>{i.gstRate}%</td>
+                    </>
+                  )}
                   <td className={cn('px-2 py-2 text-right font-semibold tabular-nums', !modern && 'border-l border-[#15141f]')}>{money(i.total)}</td>
                 </tr>
               ))}
@@ -145,6 +162,7 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
         <section className="mt-4 grid gap-6 sm:grid-cols-2">
           <div className="space-y-3">
             <p className="font-semibold">{rupeesInWords(d.totals.grandTotal)}</p>
+            {bos && <p className="text-xs text-[#5f5d73]">Bill of supply · no GST charged</p>}
             {bank && (bank.accountNo || bank.bankName) && (
               <div>
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#9a98ad]">Bank details</p>
@@ -162,17 +180,18 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
             )}
             {d.terms && (
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#9a98ad]">Terms</p>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#9a98ad]">Terms & conditions</p>
                 <p className="whitespace-pre-line text-[#5f5d73]">{d.terms}</p>
               </div>
             )}
           </div>
           <div>
             <dl className="space-y-1.5">
-              <Row k="Taxable value" v={d.totals.taxable} />
-              {d.interState ? <Row k="IGST" v={d.totals.igst} /> : <><Row k="CGST" v={d.totals.cgst} /><Row k="SGST" v={d.totals.sgst} /></>}
-              {!!d.extraDiscount && <Row k="Extra discount" v={-d.extraDiscount} />}
-              <Row k="Round off" v={d.totals.roundOff} />
+              <Row k={bos ? 'Sub total' : 'Taxable value'} v={linesTaxable} />
+              {charges && <Row k={charges.label || 'Other charges'} v={charges.amount} />}
+              {!bos && (d.interState ? <Row k="IGST" v={d.totals.igst} /> : <><Row k="CGST" v={d.totals.cgst} /><Row k="SGST" v={d.totals.sgst} /></>)}
+              {!!d.extraDiscount && <Row k="Discount" v={-d.extraDiscount} />}
+              {showRound && <Row k="Round off" v={d.totals.roundOff} />}
               <div className="flex justify-between border-t border-[#e7e5f1] pt-2 text-lg font-extrabold">
                 <dt>Total</dt>
                 <dd className="tabular-nums">{money(d.totals.grandTotal)}</dd>
@@ -202,9 +221,10 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
             )}
           </div>
         </section>
-        <footer className="mt-10 flex justify-end">
+        <footer className="mt-10 flex items-end justify-end gap-4">
+          {showSeal && p?.seal && <img src={p.seal.url} alt="Seal" className="h-20 w-20 rounded-full object-contain" />}
           <div className="text-center">
-            {p?.signature ? <img src={p.signature.url} alt="Signature" className="mx-auto mb-1 h-14 object-contain" /> : <div className="mb-1 h-12" />}
+            {showSeal && p?.signature ? <img src={p.signature.url} alt="Signature" className="mx-auto mb-1 h-14 object-contain" /> : <div className="mb-1 h-12" />}
             <p className="border-t border-[#e7e5f1] pt-1 text-xs text-[#5f5d73]">
               {p?.signName ? `${p.signName} · ` : ''}Authorised signatory · {s?.legalName || tenant?.name}
             </p>
