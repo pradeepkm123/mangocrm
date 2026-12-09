@@ -156,6 +156,16 @@ const extraChargeSchema = new Schema({
 });
 extraChargeSchema.plugin(toJsonPlugin);
 
+/** A priced line of the office's quotation or bill for a ticket (rate in paise, GST inclusive). */
+const billLineSchema = new Schema({
+  label: { type: String, required: true, trim: true, maxlength: 200 },
+  qty: { type: Number, min: 0, default: 1 },
+  unit: { type: String, trim: true, maxlength: 20 },
+  rate: { type: Number, min: 0, default: 0 },
+  productId: { type: ObjectId, ref: 'Product' },
+  gstRate: { type: Number, min: 0, max: 28 },
+}, { _id: false });
+
 const serviceSchema = new Schema({
   ticketNo: { type: Number, required: true },
   kind: { type: String, enum: ['Service', 'Job'], default: 'Service' },
@@ -203,6 +213,13 @@ const serviceSchema = new Schema({
     approvedBy: { type: ObjectId, ref: 'User' }, approvedByName: String, approvedAt: Date,
   },
   billDocId: { type: ObjectId, ref: 'BillingDoc' },
+  // When the ticket was last resolved or cancelled; the desk's period filter counts closed tickets by it.
+  closedAt: Date,
+  // Office billing: the crew finishes the work, the office prices it (quotation) and makes the bill
+  // (the "Billing" stage). Site billing goes straight to payment.
+  billing: { type: String, enum: ['site', 'office'], default: 'site' },
+  quote: { type: new Schema({ lines: [billLineSchema], notes: { type: String, maxlength: 1000 }, savedAt: Date, savedByName: String }, { _id: false }), default: undefined },
+  bill: { type: new Schema({ no: Number, lines: [billLineSchema], total: Number, notes: { type: String, maxlength: 1000 }, at: Date, by: { type: ObjectId, ref: 'User' }, byName: String }, { _id: false }), default: undefined },
   reportNo: Number, // service report number, given when work is done
   reportKey: { type: String, select: false }, // secret behind the customer's report link (rotating it revokes old links)
 }, { timestamps: true });

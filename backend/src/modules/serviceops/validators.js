@@ -19,7 +19,7 @@ export const job = {
   discountRequest: z.object({ amount: positive, reason: str(500).min(3, 'Give a reason for the discount') }),
   discountDecision: z.object({ approve: z.boolean(), amount: rupees.optional(), note: optStr(500) }),
   signature: z.object({ fileId: id, name: str(100).min(1, 'Name of the person signing'), who: z.enum(['customer', 'engineer']).default('customer') }),
-  done: z.object({ resolution: str(4000).min(3, 'Describe the work done') }),
+  done: z.object({ resolution: str(4000).min(3, 'Describe the work done'), billing: z.enum(['site', 'office']).optional() }),
   pending: z.object({ reason: str(500).min(3, 'Give a reason') }),
   settle: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), note: optStr(300), accountId: optId }),
   review: z.object({ rating: z.coerce.number().int().min(1).max(5), comment: optStr(1000) }),
@@ -31,6 +31,17 @@ export const job = {
   customer: z.object({ name: str(140).min(1, 'Name is required'), phone: optPhone }),
   voice: z.object({ fileId: id, seconds: z.coerce.number().min(0).max(300, 'A voice message can be up to 5 minutes').optional() }),
   workbill: z.object({ gst: z.boolean().default(true), notes: optStr(2000) }),
+  quote: z.object({
+    lines: z.array(z.object({
+      label: str(200).min(1, 'Describe each line'),
+      qty: z.coerce.number().positive('Quantity must be more than zero').max(100000),
+      unit: optStr(20),
+      rate: rupees,
+      productId: optId.transform((v) => v || undefined),
+      gstRate: z.coerce.number().refine((v) => [0, 5, 12, 18, 28].includes(v), 'GST must be 0, 5, 12, 18 or 28%').optional(),
+    })).min(1, 'Add at least one line').max(60, 'A bill can have up to 60 lines'),
+    notes: optStr(1000),
+  }),
   jobs: z.object({ tab: z.enum(['today', 'upcoming', 'open', 'new', 'in_progress', 'pending', 'awaiting', 'done']).optional(), role: z.enum(['all', 'tech', 'helper']).optional(), q: optStr(100) }),
 };
 

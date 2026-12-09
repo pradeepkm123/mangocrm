@@ -9,7 +9,7 @@ import { SERVICE_FLOW, type FileRef, type ServiceStatus } from '@/lib/types'
 import { cn, inr, toRupees } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Checkbox, Field, Input, Textarea } from '@/components/ui/form'
+import { Checkbox, Field, Input, Segmented, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Panel } from '@/components/ui/misc'
 import { FileList, PhotoPicker } from '@/components/media'
@@ -210,11 +210,14 @@ export function WorkPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: bo
 
 function DoneDialog({ open, onOpenChange, s, job }: { open: boolean; onOpenChange: (o: boolean) => void; s: Job; job?: JobDetail }) {
   const [text, setText] = useState('')
+  const [billing, setBilling] = useState<'site' | 'office'>(s.billing || 'site')
   useEffect(() => {
-    if (open) setText(s.resolution || '')
-  }, [open, s.resolution])
-  const done = useJobAction(s.id, () => post<{ status: string; issues: number }>(`/services/${s.id}/done`, { resolution: text.trim() }), (r) =>
-    r.status === 'Resolved' ? 'Work done — ticket resolved' : r.issues ? `Work done — ${r.issues} material item(s) recorded as not returned` : 'Work done — waiting for payment',
+    if (open) { setText(s.resolution || ''); setBilling(s.billing || 'site') }
+  }, [open, s.resolution, s.billing])
+  const done = useJobAction(s.id, () => post<{ status: string; issues: number }>(`/services/${s.id}/done`, { resolution: text.trim(), billing }), (r) =>
+    r.status === 'Resolved' ? 'Work done — ticket resolved'
+      : r.issues ? `Work done — ${r.issues} material item(s) recorded as not returned`
+        : billing === 'office' ? 'Work done — sent to the office for billing' : 'Work done — waiting for payment',
   )
   const waiting = s.materials.some((m) => m.status === 'requested')
   const discount = s.discountRequest?.status === 'pending'
@@ -231,6 +234,11 @@ function DoneDialog({ open, onOpenChange, s, job }: { open: boolean; onOpenChang
       <Field label="What was done?" hint="This goes on the job report.">
         <Textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={4000} autoFocus />
       </Field>
+      {!s.bill?.no && (
+        <Field label="Billing" className="mt-4" hint={billing === 'office' ? 'The office prices the work and makes the bill; the ticket waits in Billing until then.' : 'Collect the balance here, or the office records it later.'}>
+          <Segmented<'site' | 'office'> value={billing} onChange={setBilling} options={[{ value: 'site', label: 'Bill at site' }, { value: 'office', label: 'Office billing' }]} />
+        </Field>
+      )}
       <ul className="mt-4 space-y-2 text-[13px]">
         {waiting && <li className="rounded-xl bg-bad-d px-3 py-2 font-semibold text-bad">A material request is still waiting. Wait for the store or withdraw it.</li>}
         {discount && <li className="rounded-xl bg-bad-d px-3 py-2 font-semibold text-bad">A discount request is waiting for a decision.</li>}

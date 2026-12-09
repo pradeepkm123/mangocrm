@@ -15,6 +15,7 @@ import { RecordChat } from '../chat/RecordChat'
 import { BranchChip } from '../settings/Branches'
 import { MaterialsPanel, WorkPanel } from './JobWorkflow'
 import { MoneyPanel } from './JobMoney'
+import { BillPanel } from './JobBill'
 import { AssignForm, CustomerCard, CustomerHistory, JobActions, LocationPanel, TimelinePanel, VoicePanel, WhatsAppSection } from './JobSections'
 import { JobFrame } from './JobBits'
 import { VISIT_MODE, type Job, type JobDetail } from './ops'
@@ -220,6 +221,7 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
 
               <MaterialsPanel s={s} job={job} bare />
               <MoneyPanel s={s} job={job} bare />
+              <BillPanel s={s} job={job} bare />
               <LocationPanel s={s} job={job} bare />
               <VoicePanel s={s} job={job} bare />
               <TimelinePanel s={s} job={job} bare />

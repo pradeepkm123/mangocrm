@@ -1,7 +1,10 @@
 import { Service, Payment, Product, Tenant, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
-import { resolveRange } from '../../services/helpers.js';
+import { resolveRange, localDate } from '../../services/helpers.js';
+import { hasFeature } from '../../middleware/auth.js';
+import { branchMatch } from '../../models/plugins.js';
+import { Attendance, LeaveRequest } from '../hr/models.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { ApiError } from '../../utils/errors.js';
@@ -86,6 +89,72 @@ export async function crewPeople(ctx) {
   const dispatchers = new Set(users.filter((u) => u.roleId?.permissions?.includes('services.assign')).map((u) => String(u._id)));
   const homeBranch = new Map(users.map((u) => [String(u._id), u.branchId ? String(u.branchId) : null]));
   return { crew, dispatchers, oid: users.map((u) => u._id), homeBranch };
+}
+
+/**
+ * Service engineers right now, for the desk's "Free engineers" pop-up: each person's open jobs
+ * (as technician or helper), today's check-in and approved leave (when attendance is on), and
+ * the last job they finished. Free = no open job and not away; busy = has open jobs; away = on
+ * approved leave or week-off today. Dispatchers only appear while they hold an open job.
+ */
+export async function engineers(ctx) {
+  const { crew, dispatchers, oid } = await crewPeople(ctx);
+  const today = localDate();
+  const attendanceOn = hasFeature(ctx, 'attendance');
+  const OPEN = ['Assigned', 'In Progress', 'Work Pending'];
+  const [jobs, punches, leaves, lastDone] = await Promise.all([
+    Service.find({ tenantId: ctx.tenantId, status: { $in: OPEN }, $or: [{ technicianId: { $in: oid } }, { helperId: { $in: oid } }] })
+      .sort({ status: 1, scheduledAt: 1, createdAt: 1 }).limit(500)
+      .populate([{ path: 'customerId', select: 'name' }, { path: 'technicianId', select: 'name' }, { path: 'helperId', select: 'name' }])
+      .select('ticketNo kind status issueType customerId technicianId helperId scheduledAt startedAt'),
+    attendanceOn ? Attendance.find({ tenantId: ctx.tenantId, userId: { $in: oid }, date: today }).select('userId checkIn.at checkOut.at') : [],
+    attendanceOn ? LeaveRequest.find({ tenantId: ctx.tenantId, userId: { $in: oid }, status: 'approved', kind: { $in: ['leave', 'weekoff'] }, from: { $lte: today }, to: { $gte: today } }).select('userId kind half') : [],
+    Service.aggregate([
+      // Finished work: "Work done" time, or when it was resolved for tickets closed without that step.
+      { $match: { tenantId: ctx.tenantId, deletedAt: null, $and: [{ $or: [{ technicianId: { $in: oid } }, { helperId: { $in: oid } }] }, { $or: [{ doneAt: { $ne: null } }, { status: 'Resolved', completedAt: { $ne: null } }] }], ...branchMatch() } },
+      { $project: { doneAt: { $ifNull: ['$doneAt', '$completedAt'] }, ticketNo: 1, who: ['$technicianId', '$helperId'] } },
+      { $sort: { doneAt: -1 } },
+      { $unwind: '$who' },
+      { $match: { who: { $in: oid } } },
+      { $group: { _id: '$who', at: { $first: '$doneAt' }, ticketNo: { $first: '$ticketNo' } } },
+    ]),
+  ]);
+  const byUser = new Map(crew.map((c) => [c.id, []]));
+  for (const j of jobs) {
+    const tech = j.technicianId?._id ? String(j.technicianId._id) : null;
+    const helper = j.helperId?._id ? String(j.helperId._id) : null;
+    const chip = (role) => ({
+      id: String(j._id), ticketNo: j.ticketNo, kind: j.kind, status: j.status, issueType: j.issueType || null,
+      customer: j.customerId?.name || null, role,
+      partner: role === 'tech' ? j.helperId?.name || null : j.technicianId?.name || null,
+      scheduledAt: j.scheduledAt || null,
+    });
+    if (tech && byUser.has(tech)) byUser.get(tech).push(chip('tech'));
+    if (helper && byUser.has(helper)) byUser.get(helper).push(chip('helper'));
+  }
+  const punch = new Map(punches.map((a) => [String(a.userId), a]));
+  const leave = new Map(leaves.map((l) => [String(l.userId), l]));
+  const done = new Map(lastDone.map((d) => [String(d._id), d]));
+  const rank = { free: 0, busy: 1, away: 2 };
+  const rows = crew
+    .filter((c) => !dispatchers.has(c.id) || byUser.get(c.id).length)
+    .map((c) => {
+      const open = byUser.get(c.id);
+      const l = leave.get(c.id);
+      const a = punch.get(c.id);
+      const state = l ? 'away' : open.length ? 'busy' : 'free';
+      return {
+        id: c.id, name: c.name, phone: c.phone || null, role: c.role || null, state,
+        jobs: open,
+        checkIn: a?.checkIn?.at || null, checkOut: a?.checkOut?.at || null,
+        leave: l ? { kind: l.kind, half: l.half || null } : null,
+        lastDone: done.get(c.id) ? { at: done.get(c.id).at, ticketNo: done.get(c.id).ticketNo } : null,
+      };
+    })
+    .sort((x, y) => rank[x.state] - rank[y.state] || x.jobs.length - y.jobs.length || x.name.localeCompare(y.name));
+  const counts = { free: 0, busy: 0, away: 0, all: rows.length };
+  for (const r of rows) counts[r.state] += 1;
+  return { engineers: rows, counts, attendance: attendanceOn, today };
 }
 
 export async function crewStats(ctx, { month } = {}) {

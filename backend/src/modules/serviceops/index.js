@@ -7,11 +7,14 @@ import * as C from './controller.js';
 import * as V from './validators.js';
 import { anyPerm } from './common.js';
 import { statusGuard } from './materials.service.js';
+import { billingGuard } from './jobs.service.js';
 import { overdueDigest } from './warranty.service.js';
-import { seed } from './seed.js';
+import { seed, seedPeople } from './seed.js';
 
 // A ticket cannot be resolved while it has an open material issue, nor lose track of issued stock.
 if (!statusGuards.includes(statusGuard)) statusGuards.push(statusGuard);
+// A ticket sent for office billing waits for its bill before it can resolve.
+if (!statusGuards.includes(billingGuard)) statusGuards.push(billingGuard);
 
 /** The public report page is opened by customers; keep guessing and scraping slow. */
 const reportLimiter = rateLimit({
@@ -68,6 +71,8 @@ export default {
     r.post('/services/:id/review', P('services.edit'), validate({ body: V.job.review }), C.jobs.review);
     r.post('/services/:id/settle', anyPerm('services.edit', 'payments.create'), validate({ body: V.job.settle }), C.jobs.settle);
     r.post('/services/:id/workbill', requireFeature('billing'), P('billing.create'), validate({ body: V.job.workbill }), C.jobs.workbill);
+    r.put('/services/:id/quote', anyPerm('services.assign', 'billing.create'), validate({ body: V.job.quote }), C.jobs.saveQuote);
+    r.post('/services/:id/bill', anyPerm('services.assign', 'billing.create'), validate({ body: V.job.quote }), C.jobs.makeBill);
     r.get('/discount-requests', P('services.assign'), C.jobs.pendingDiscounts);
 
     // Materials on a ticket
@@ -120,9 +125,11 @@ export default {
     r.put('/service-config/report', P('settings.manage'), validate({ body: V.ops.report }), C.report.save);
     r.get('/svc-accounts', anyPerm('services.edit', 'payments.create', 'warranty.edit'), C.ops.accounts);
     r.get('/crew/stats', P('services.assign'), validate({ query: V.ops.crew }), C.ops.crew);
+    r.get('/crew/engineers', P('services.assign'), C.ops.engineers);
     r.get('/collections', P('payments.view'), C.ops.collections);
     r.post('/collections/confirm', P('payments.create'), validate({ body: V.ops.confirm }), C.ops.confirm);
   },
   jobs: [{ name: 'warranty.overdue', everyMs: 6 * 60 * 60 * 1000, run: overdueDigest }],
+  seedPeople,
   seed,
 };

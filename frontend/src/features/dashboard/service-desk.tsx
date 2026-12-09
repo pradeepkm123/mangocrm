@@ -160,7 +160,7 @@ const TILES: TileDef[] = [
   { key: 'assigned', label: 'Assigned', icon: <UserCheck className="h-[18px] w-[18px]" />, tone: 'accent', to: '/services?tab=assigned' },
   { key: 'inProgress', label: 'On-process', icon: <Hammer className="h-[18px] w-[18px]" />, tone: 'warn', to: '/services?tab=in_progress' },
   { key: 'workPending', label: 'Work pending', icon: <Hourglass className="h-[18px] w-[18px]" />, tone: 'warn', to: '/services?tab=pending' },
-  { key: 'openJobs', label: 'Open jobs', icon: <ClipboardList className="h-[18px] w-[18px]" />, tone: 'info', to: '/services?tab=all&kind=Job' },
+  { key: 'openJobs', label: 'Open jobs', icon: <ClipboardList className="h-[18px] w-[18px]" />, tone: 'info', to: '/services?tab=open&kind=Job' },
   { key: 'awaitingPayment', label: 'Awaiting payment', icon: <Wallet className="h-[18px] w-[18px]" />, tone: 'bad', to: '/services?tab=awaiting' },
   { key: 'resolvedThisMonth', label: 'Resolved this month', icon: <CheckCircle2 className="h-[18px] w-[18px]" />, tone: 'ok', to: '/services?tab=resolved' },
 ]

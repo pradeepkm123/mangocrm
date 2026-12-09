@@ -214,6 +214,21 @@ describe('demo seed', () => {
     expect(y.categories.find((c) => c.key === 'services').rows.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('fills every Service Flow card, and has engineers who are free, busy and away', async () => {
+    const c = (await api.get('/api/v1/services/counts?period=month').set(auth)).body.data;
+    for (const k of ['all', 'unassigned', 'new', 'assigned', 'in_progress', 'pending', 'billing', 'payment', 'resolved']) expect(c[k], k).toBeGreaterThan(0);
+    const { counts, engineers } = (await api.get('/api/v1/crew/engineers').set(auth)).body.data;
+    expect(counts.free).toBeGreaterThan(0);
+    expect(counts.busy).toBeGreaterThan(0);
+    expect(counts.away).toBeGreaterThan(0);
+    expect(engineers.filter((e) => e.state === 'free').every((e) => e.lastDone)).toBe(true);
+    // Office billing: one ticket waits with a saved quotation, and a billed one takes payment.
+    const billing = (await api.get('/api/v1/services?tab=billing').set(auth)).body.data;
+    expect(billing.some((t) => t.billing === 'office')).toBe(true);
+    const payment = (await api.get('/api/v1/services?tab=payment&limit=50').set(auth)).body.data;
+    expect(payment.some((t) => t.bill?.no)).toBe(true);
+  });
+
   it('downloads the whole backup over a real socket, and a download cut short does not block the next one', async () => {
     const res = await api.get('/api/v1/backup/download').set(auth).buffer(true)
       .parse((r, cb) => { const b = []; r.on('data', (x) => b.push(x)); r.on('end', () => cb(null, Buffer.concat(b))); });

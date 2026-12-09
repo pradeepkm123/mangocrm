@@ -65,7 +65,42 @@ export type Job = Service & {
   pendingReason?: string
   review?: { rating: number; comment?: string; byName?: string; at: string; approvedByName?: string; approvedAt?: string }
   billDocId?: { id: Id; number: string; status: string; type: string; totals?: { grandTotal: number }; amountPaid: number } | null
+  /** Office billing: the office prices the work and makes the bill before payment. */
+  billing?: 'site' | 'office'
+  quote?: { lines: BillLine[]; notes?: string; savedAt?: string; savedByName?: string }
+  bill?: { no: number; lines: BillLine[]; total: number; notes?: string; at: string; byName?: string }
+  closedAt?: string
 }
+
+/** A line of the office's quotation or bill (rate in paise, GST inclusive). */
+export type BillLine = { label: string; qty: number; unit?: string; rate: number; productId?: Id; gstRate?: number }
+export const lineAmount = (l: Pick<BillLine, 'qty' | 'rate'>) => Math.round((Number(l.qty) || 0) * (Number(l.rate) || 0))
+
+/** Desk stages: the status cards and the pipeline columns. */
+export type Stage = 'new' | 'assigned' | 'in_progress' | 'pending' | 'billing' | 'payment' | 'resolved' | 'cancelled'
+export const STAGE: Record<Stage, { label: string; color: string }> = {
+  new: { label: 'New', color: '#4a6fd1' },
+  assigned: { label: 'Assigned', color: '#8a63d2' },
+  in_progress: { label: 'On-process', color: '#e07b2e' },
+  pending: { label: 'Pending', color: '#b07d0e' },
+  billing: { label: 'Billing', color: '#0e7fa8' },
+  payment: { label: 'Payment', color: '#d9363e' },
+  resolved: { label: 'Resolved', color: '#2e9e6a' },
+  cancelled: { label: 'Cancelled', color: '#8b8a9b' },
+}
+
+/** A ticket on the desk's cards (list and pipeline). */
+export type DeskTicket = Job & { stage: Stage; due: number; createdByName: string | null; createdByRole: string | null }
+
+/** Service engineers right now (GET /crew/engineers). */
+export type EngineerJob = { id: Id; ticketNo: number; kind: string; status: ServiceStatus; issueType: string | null; customer: string | null; role: 'tech' | 'helper'; partner: string | null; scheduledAt: string | null }
+export type Engineer = {
+  id: Id; name: string; phone: string | null; role: string | null; state: 'free' | 'busy' | 'away'
+  jobs: EngineerJob[]; checkIn: string | null; checkOut: string | null
+  leave: { kind: 'leave' | 'weekoff'; half: 'first' | 'second' | null } | null
+  lastDone: { at: string; ticketNo: number } | null
+}
+export type EngineersBoard = { engineers: Engineer[]; counts: { free: number; busy: number; away: number; all: number }; attendance: boolean; today: string }
 
 export type MaterialIssue = {
   id: Id
@@ -138,9 +173,17 @@ export type JobDetail = {
   wa: { available: false } | { available: true; number: WaNumberRef | null }
   report: { no: number; path: string } | null
   custody: { id: Id; name: string; qty: number; unit: string }[]
+  /** Lines to start the office's quotation from (the ticket's charges). */
+  quoteSuggest: BillLine[]
+  /** Sent for office billing and the bill is not made yet. */
+  awaitingBill: boolean
   can: {
     crew: boolean; work: boolean; decide: boolean; issue: boolean; request: boolean; price: boolean; collect: boolean; bill: boolean; warranty: boolean
     reallocate: boolean; editCustomer: boolean; voice: boolean; approveReview: boolean; cancel: boolean; remove: boolean
+    /** May write the quotation and make the bill (office billing). */
+    quote: boolean
+    /** May confirm a technician's cash hand-over (accounts). */
+    confirmCollection: boolean
   }
 }
 

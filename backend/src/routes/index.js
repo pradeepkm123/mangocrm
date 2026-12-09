@@ -113,6 +113,8 @@ r.delete('/customers/:id', P('customers.delete'), customer.remove);
 // ---------- Services (service desk) ----------
 r.get('/services', P('services.view'), service.list);
 r.get('/services/counts', P('services.view'), service.counts);
+r.get('/services/pipeline', P('services.view'), service.pipeline);
+r.get('/services/issue-types', P('services.view'), service.issueTypes);
 r.get('/services/tabs', P('services.view'), service.tabs);
 r.get('/services/technicians', P('services.view'), service.technicians);
 r.post('/services', P('services.create'), validate({ body: V.service.create }), service.create);

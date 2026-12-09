@@ -1,10 +1,11 @@
 import { Service, Customer, User, Payment, nextSeq } from '../models/index.js';
+import { branchMatch } from '../models/plugins.js';
 import { effectivePermissions, OVERRIDE_FIELDS } from './access.service.js';
 import { SERVICE_STATUSES, OPEN_SERVICE_STATUSES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
 import { scopeFilter, can, assertId } from '../middleware/auth.js';
-import { findScoped, assertTenantUser, assertTenantRef } from './helpers.js';
+import { findScoped, assertTenantUser, assertTenantRef, resolveRange } from './helpers.js';
 import { audit } from './audit.service.js';
 import { notify } from './notification.service.js';
 import * as customers from './customer.service.js';
@@ -45,44 +46,159 @@ const FLOW = {
   Cancelled: ['New'],
 };
 
+// Office billing that is not billed yet: the "Billing" stage of Awaiting Payment.
+const BILLING_WAIT = { billing: 'office', 'bill.no': null };
+
+/** Desk tabs (status cards). "all" is every ticket; with a period, closed ones count by when they closed. */
 export const TABS = [
-  { key: 'all', label: 'All open', filter: { status: { $in: OPEN_SERVICE_STATUSES } } },
+  { key: 'all', label: 'All', filter: {} },
+  { key: 'open', label: 'All open', filter: { status: { $in: OPEN_SERVICE_STATUSES } } },
   { key: 'unassigned', label: 'Not assigned', filter: { status: 'New', technicianId: null } },
-  { key: 'assigned', label: 'Work not started', filter: { status: 'Assigned' } },
+  { key: 'new', label: 'New', filter: { status: 'New' } },
+  { key: 'assigned', label: 'Assigned', filter: { status: 'Assigned' } },
   { key: 'in_progress', label: 'On-process', filter: { status: 'In Progress' } },
-  { key: 'pending', label: 'Work pending', filter: { status: 'Work Pending' } },
+  { key: 'pending', label: 'Pending', filter: { status: 'Work Pending' } },
+  { key: 'billing', label: 'Billing', filter: { status: 'Awaiting Payment', ...BILLING_WAIT } },
+  { key: 'payment', label: 'Payment', filter: { status: 'Awaiting Payment', $nor: [BILLING_WAIT] } },
   { key: 'awaiting', label: 'Awaiting payment', filter: { status: 'Awaiting Payment' } },
   { key: 'resolved', label: 'Resolved', filter: { status: 'Resolved' } },
   { key: 'cancelled', label: 'Cancelled', filter: { status: 'Cancelled' } },
 ];
+/** Pipeline columns, in work order. */
+export const STAGES = ['new', 'assigned', 'in_progress', 'pending', 'billing', 'payment', 'resolved', 'cancelled'];
+export const PERIODS = ['today', 'week', 'month', 'last_month', 'year', 'custom', 'all'];
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The stage key of one ticket (the same rules as the tab filters). */
+export function stageOf(s) {
+  if (s.status === 'New') return 'new';
+  if (s.status === 'Assigned') return 'assigned';
+  if (s.status === 'In Progress') return 'in_progress';
+  if (s.status === 'Work Pending') return 'pending';
+  if (s.status === 'Awaiting Payment') return s.billing === 'office' && !s.bill?.no ? 'billing' : 'payment';
+  return s.status === 'Resolved' ? 'resolved' : 'cancelled';
+}
 
 function base(ctx) { return { tenantId: ctx.tenantId, ...scopeFilter(ctx, SCOPE) }; }
 
-export async function counts(ctx) {
-  const b = base(ctx);
-  const res = await Promise.all(TABS.map((t) => Service.countDocuments({ ...b, ...t.filter })));
+/** From/to of a desk period, or null for all time. */
+export function periodRange(q) {
+  const p = PERIODS.includes(q.period) ? q.period : 'all';
+  if (p === 'all') return null;
+  if (p === 'custom') {
+    if (!YMD.test(q.from || '') || !YMD.test(q.to || '') || q.from > q.to) throw ApiError.badRequest('Pick a from and to date for a custom period');
+    return resolveRange({ range: 'custom', from: q.from, to: q.to });
+  }
+  if (p === 'last_month') {
+    const lastDay = new Date(Date.parse(`${resolveRange({ range: 'month' }).fromYmd}T00:00:00Z`) - 864e5).toISOString().slice(0, 10);
+    return resolveRange({ range: 'custom', from: `${lastDay.slice(0, 8)}01`, to: lastDay });
+  }
+  return resolveRange({ range: p });
+}
+
+/**
+ * The filters shared by the list, the counts and the pipeline: search, kind, issue type, the
+ * technician (as technician or helper), the customer and the period. Open tickets always show;
+ * closed ones only when they closed inside the period.
+ */
+async function filters(ctx, q) {
+  const and = [];
+  const f = base(ctx);
+  if (q.kind === 'Service' || q.kind === 'Job') f.kind = q.kind;
+  if (q.issueType && typeof q.issueType === 'string') f.issueType = new RegExp(`^${escapeRegex(q.issueType.slice(0, 100))}$`, 'i');
+  if (q.technicianId) { const t = assertId(q.technicianId); and.push({ $or: [{ technicianId: t }, { helperId: t }] }); }
+  if (q.customerId) f.customerId = assertId(q.customerId);
+  if (q.q && typeof q.q === 'string') {
+    const rx = new RegExp(escapeRegex(q.q.trim().slice(0, 100)), 'i');
+    const digits = q.q.replace(/\D/g, '');
+    const custOr = [{ name: rx }, { phone: rx }, { company: rx }];
+    if (digits.length >= 4) custOr.push({ phone: new RegExp(escapeRegex(digits)) }, { whatsapp: new RegExp(escapeRegex(digits)) });
+    const custIds = (await Customer.find({ tenantId: ctx.tenantId, $or: custOr }).limit(200).select('_id')).map((c) => c._id);
+    const or = [{ customerId: { $in: custIds } }, { issueType: rx }, { description: rx }];
+    if (/^#?\d+$/.test(q.q.trim())) or.push({ ticketNo: Number(q.q.trim().replace('#', '')) });
+    and.push({ $or: or });
+  }
+  const r = periodRange(q);
+  if (r) {
+    const R = { $gte: r.from, $lt: r.to };
+    and.push({ $or: [
+      { status: { $in: OPEN_SERVICE_STATUSES } },
+      { closedAt: R },
+      // Tickets closed before closedAt existed: when they were resolved, else when last changed.
+      { closedAt: null, completedAt: R },
+      { closedAt: null, completedAt: null, updatedAt: R },
+    ] });
+  }
+  if (and.length) f.$and = and;
+  return f;
+}
+
+const withTab = (f, tab) => {
+  const { $nor, ...rest } = tab.filter;
+  const out = { ...f, ...rest };
+  if ($nor) out.$and = [...(f.$and || []), { $nor }];
+  return out;
+};
+
+export async function counts(ctx, q = {}) {
+  const f = await filters(ctx, q);
+  const res = await Promise.all(TABS.map((t) => Service.countDocuments(withTab(f, t))));
   return Object.fromEntries(TABS.map((t, i) => [t.key, res[i]]));
 }
 
+// Who raised the ticket, with their job title or role ("From MD" on the desk's cards).
+const LIST_POP = [...POP, { path: 'createdBy', select: 'name title roleId', populate: { path: 'roleId', select: 'name' } }];
+const LIST_SELECT = '-notes -history -photos -allocations -voiceNotes -quote -signature -engineerSignature -startLocation';
+
+function listItem(s) {
+  const o = s.toJSON();
+  const by = s.createdBy;
+  return {
+    ...o,
+    stage: stageOf(s),
+    due: (s.charges || 0) - (s.discount || 0) - (s.paid || 0),
+    createdBy: by?._id ? String(by._id) : by ? String(by) : null,
+    createdByName: by?.name || null,
+    createdByRole: by?.title || by?.roleId?.name || null,
+  };
+}
+
 export async function list(ctx, q) {
-  const tab = TABS.find((t) => t.key === q.tab) || TABS[0];
-  const f = { ...base(ctx), ...tab.filter };
-  if (q.kind) f.kind = q.kind;
-  if (q.technicianId) f.technicianId = assertId(q.technicianId);
-  if (q.customerId) f.customerId = assertId(q.customerId);
-  if (q.q) {
-    const rx = new RegExp(escapeRegex(q.q), 'i');
-    const custIds = (await Customer.find({ tenantId: ctx.tenantId, $or: [{ name: rx }, { phone: rx }, { company: rx }] }).limit(200).select('_id')).map((c) => c._id);
-    const or = [{ customerId: { $in: custIds } }, { issueType: rx }, { description: rx }];
-    if (/^\d+$/.test(q.q)) or.push({ ticketNo: Number(q.q) });
-    f.$and = [...(f.$and || []), { $or: or }];
-  }
+  const tab = TABS.find((t) => t.key === q.tab) || TABS.find((t) => t.key === 'open');
+  const f = withTab(await filters(ctx, q), tab);
   const paging = parsePaging(q);
   const [items, total] = await Promise.all([
-    Service.find(f).sort({ createdAt: -1 }).skip(paging.skip).limit(paging.limit).populate(POP).select('-notes -history'),
+    Service.find(f).sort({ createdAt: -1 }).skip(paging.skip).limit(paging.limit).populate(LIST_POP).select(LIST_SELECT),
     Service.countDocuments(f),
   ]);
-  return { data: items, meta: pageMeta(total, paging) };
+  return { data: items.map(listItem), meta: pageMeta(total, paging) };
+}
+
+/** Pipeline board: each stage's count and its newest tickets, with the same filters as the list. */
+export async function pipeline(ctx, q) {
+  const f = await filters(ctx, q);
+  const per = Math.min(Math.max(Number(q.per) || 20, 1), 50);
+  const stages = await Promise.all(STAGES.map(async (key) => {
+    const tab = TABS.find((t) => t.key === key);
+    const where = withTab(f, tab);
+    const [items, count] = await Promise.all([
+      Service.find(where).sort({ createdAt: -1 }).limit(per).populate(LIST_POP).select(LIST_SELECT),
+      Service.countDocuments(where),
+    ]);
+    return { key, label: tab.label, count, items: items.map(listItem) };
+  }));
+  return { stages };
+}
+
+/** Issue types in use (for the desk's issue filter), most used first. */
+export async function issueTypes(ctx) {
+  const rows = await Service.aggregate([
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, issueType: { $nin: [null, ''] }, ...branchMatch() } },
+    { $group: { _id: { $toLower: '$issueType' }, name: { $first: '$issueType' }, n: { $sum: 1 } } },
+    { $sort: { n: -1, name: 1 } },
+    { $limit: 100 },
+  ]);
+  return rows.map((r) => ({ name: r.name, count: r.n }));
 }
 
 export async function get(ctx, id) {
@@ -132,6 +248,9 @@ export async function create(ctx, input) {
 export async function update(ctx, id, input) {
   const s = await findScoped(Service, ctx, id, SCOPE);
   const data = { ...input };
+  if (s.bill?.no && data.charges != null && data.charges + chargeParts(s).extras + chargeParts(s).materials !== s.charges) {
+    throw ApiError.conflict(`Bill #${s.bill.no} is already made for this ticket. Charges cannot change now.`);
+  }
   const parts = chargeParts(s);
   // The client edits the base service charge; extras and charged materials stay on top of it.
   if (data.charges != null) {
@@ -188,6 +307,7 @@ export async function changeStatus(ctx, id, { status, note, resolution, cancelRe
   const from = s.status;
   s.history.push({ from, to: status, by: ctx.userId, byName: ctx.userName, note });
   s.status = status;
+  s.closedAt = ['Resolved', 'Cancelled'].includes(status) ? new Date() : undefined;
   if (resolution) s.resolution = resolution;
   if (cancelReason) s.cancelReason = cancelReason;
   await s.save();

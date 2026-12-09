@@ -31,6 +31,16 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
   const open = !['Resolved', 'Cancelled'].includes(s.status)
   const parts = job?.parts
   const dr = s.discountRequest
+  // Once the office has made the bill, its lines are the price: charges are locked.
+  const billed = !!s.bill?.no
+  const editable = open && !billed
+  // Money in: what the office holds, what the crew collected, and what is still with them.
+  const cols = job?.collections || []
+  const collected = cols.reduce((a, c) => a + c.amount, 0)
+  const withCrew = cols.filter((c) => c.status === 'with_collector')
+  const toReceive = withCrew.reduce((a, c) => a + c.amount, 0)
+  const holders = [...new Set(withCrew.map((c) => c.userId?.name).filter(Boolean))].join(', ')
+  const handOver = useJobAction(s.id, () => post<{ total: number }>('/collections/confirm', { ids: withCrew.map((c) => c.id) }), (r) => `${inr(r.total)} received from ${holders || 'the technician'}`)
   const row = (k: string, v: ReactNode, cls = '') => (
     <div className={`flex items-center justify-between gap-2 ${cls}`}>
       <dt className="text-dim">{k}</dt>
@@ -39,12 +49,37 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
   )
   return (
     <JobFrame bare={bare} title="Charges" label="Charges" icon={IndianRupee}>
+      {job && (
+        <div className="mb-4 grid grid-cols-2 gap-2" data-testid="payment-tiles">
+          <Tile label="Charges" value={inr(s.charges - s.discount)} />
+          <Tile label="Paid to office" value={inr(s.paid - toReceive)} tone="ok" />
+          <Tile label="Collected by tech" value={inr(collected)} />
+          <Tile label="To receive from tech" value={inr(toReceive)} tone={toReceive > 0 ? 'warn' : undefined} />
+        </div>
+      )}
+      {job && toReceive > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-warn/30 bg-warn-d px-3 py-2.5 text-[13px] text-warn">
+          <span className="min-w-0 flex-1">{inr(toReceive)} is still with {holders || 'the technician'}.</span>
+          {job.can.confirmCollection && (
+            <Button size="sm" loading={handOver.isPending} onClick={async () => (await confirm({ title: `Received ${inr(toReceive)} from ${holders || 'the technician'}?`, body: 'Confirms the hand-over of the cash or payment collected on this ticket.', confirm: 'Payment received' })).ok && handOver.mutate(undefined)}>
+              Payment received
+            </Button>
+          )}
+        </div>
+      )}
       <dl className="space-y-2 text-[13.5px]">
+        {billed ? (
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-dim">Bill #{s.bill!.no}</dt>
+            <dd className="tabular-nums font-semibold">{inr(s.bill!.total)}</dd>
+          </div>
+        ) : (
+        <>
         <div className="flex items-center justify-between gap-2">
           <dt className="text-dim">Service charge</dt>
           <dd className="flex items-center gap-1 tabular-nums font-semibold">
             {inr(parts?.base ?? s.charges)}
-            {open && can('services.edit') && job && (
+            {editable && can('services.edit') && job && (
               <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Edit service charge" onClick={() => setDialog('base')}><Pencil className="h-3.5 w-3.5" /></Button>
             )}
           </dd>
@@ -54,7 +89,7 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
             <dt className="min-w-0 truncate text-dim">+ {e.label}</dt>
             <dd className="flex items-center gap-1 tabular-nums">
               {inr(e.amount)}
-              {open && (e.by === me || job?.can.decide) && (
+              {editable && (e.by === me || job?.can.decide) && (
                 <Button size="icon" variant="ghost" className="h-7 w-7" aria-label={`Remove charge ${e.label}`} loading={removeExtra.isPending && removeExtra.variables === e.id} onClick={async () => (await confirm({ title: `Remove “${e.label}”?`, confirm: 'Remove', danger: true })).ok && removeExtra.mutate(e.id)}>
                   {!(removeExtra.isPending && removeExtra.variables === e.id) && <Trash2 className="h-3.5 w-3.5" />}
                 </Button>
@@ -63,6 +98,8 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
           </div>
         ))}
         {!!parts?.materials && row('Material used', inr(parts.materials))}
+        </>
+        )}
         {row('Total', inr(s.charges), 'border-t border-line pt-2 font-semibold')}
         {row('Discount', `− ${inr(s.discount)}`)}
         {row('Paid', <span className="text-ok">{inr(s.paid)}</span>)}
@@ -105,7 +142,7 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
           {job.can.collect && due > 0 && !['New', 'Cancelled'].includes(s.status) && (
             <Button size="sm" onClick={() => setDialog('collect')}><IndianRupee className="h-4 w-4" /> {can('payments.create') ? 'Record payment' : 'Collect payment'}</Button>
           )}
-          {open && job.can.work && <Button size="sm" variant="secondary" onClick={() => setDialog('extra')}><Plus className="h-4 w-4" /> Extra charge</Button>}
+          {editable && job.can.work && <Button size="sm" variant="secondary" onClick={() => setDialog('extra')}><Plus className="h-4 w-4" /> Extra charge</Button>}
           {open && job.can.crew && due > 0 && dr?.status !== 'pending' && <Button size="sm" variant="secondary" onClick={() => setDialog('discount')}><Percent className="h-4 w-4" /> Ask for discount</Button>}
           {s.billDocId ? (
             can('billing.view') ? (
@@ -114,7 +151,9 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
               <span className="inline-flex h-8 items-center gap-1.5 text-xs font-bold text-dim"><Receipt className="h-4 w-4" /> Invoice {s.billDocId.number}</span>
             )
           ) : (
-            job.can.bill && billing && s.status !== 'Cancelled' && s.charges > 0 && <Button size="sm" variant="secondary" onClick={() => setDialog('bill')}><FileText className="h-4 w-4" /> Create work bill</Button>
+            job.can.bill && billing && s.status !== 'Cancelled' && s.charges > 0 && !job.awaitingBill && (
+              <Button size="sm" variant="secondary" onClick={() => setDialog('bill')}><FileText className="h-4 w-4" /> {billed ? 'Make GST invoice from these lines' : 'Create work bill'}</Button>
+            )
           )}
         </div>
       )}
@@ -126,6 +165,15 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
       {dialog === 'collect' && <CollectDialog s={s} office={can('payments.create')} onClose={() => setDialog(null)} />}
       {dialog === 'bill' && <WorkBillDialog s={s} onClose={() => setDialog(null)} />}
     </JobFrame>
+  )
+}
+
+function Tile({ label, value, tone }: { label: string; value: ReactNode; tone?: 'ok' | 'warn' }) {
+  return (
+    <div className="rounded-xl border border-line bg-s2/60 px-3 py-2">
+      <p className="truncate text-[11px] font-bold uppercase tracking-wide text-faint">{label}</p>
+      <p className={`text-[15px] font-extrabold tabular-nums ${tone === 'ok' ? 'text-ok' : tone === 'warn' ? 'text-warn' : ''}`}>{value}</p>
+    </div>
   )
 }
 
@@ -226,8 +274,8 @@ function WorkBillDialog({ s, onClose }: { s: Job; onClose: () => void }) {
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title="Create work bill"
-      description="A GST invoice from this ticket: service charge, extra charges and charged material. Payments already received are linked to it."
+      title={s.bill?.no ? 'GST invoice' : 'Create work bill'}
+      description={s.bill?.no ? `A GST invoice from the lines of Bill #${s.bill.no}. Payments already received are linked to it.` : 'A GST invoice from this ticket: service charge, extra charges and charged material. Payments already received are linked to it.'}
       footer={doc ? <Button onClick={onClose}>Close</Button> : <Footer onClose={onClose} label="Create invoice" ok loading={m.isPending} onClick={() => m.mutate(undefined, { onSuccess: (r) => setDoc(r.doc) })} />}
     >
       {doc ? (

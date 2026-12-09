@@ -16,5 +16,6 @@ export default {
     { path: '/issues', perm: ['materials.use', 'materials.approve'], feature: 'service', element: lazy(() => import('./IssuesPage')) },
     { path: '/services/settings', perm: 'settings.manage', feature: 'service', element: lazy(() => import('./ServiceSettingsPage')) },
     { path: '/services/crew', perm: 'services.assign', feature: 'service', element: lazy(() => import('./CrewPage')) },
+    { path: '/services/:id/print', perm: 'services.view', feature: 'service', element: lazy(() => import('./ServiceBillPrint')) },
   ],
 } satisfies ModuleDef

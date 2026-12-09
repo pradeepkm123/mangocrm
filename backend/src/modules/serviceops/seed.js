@@ -14,6 +14,7 @@ import { CONFIG_KEY, confirm } from './ops.service.js';
 import { BillingAccount } from '../billing-plus/model.js';
 import { createAccount } from '../billing-plus/accounts.js';
 import { FieldCollection, MaterialIssue } from './model.js';
+import { Attendance, LeaveRequest } from '../hr/models.js';
 import { due } from './common.js';
 
 const day = (n) => localDate('Asia/Kolkata', new Date(Date.now() + n * 864e5));
@@ -41,11 +42,34 @@ async function backdate(tenantId, id, days) {
   const back = (f) => ({ $cond: [{ $ifNull: [`$${f}`, false] }, { $subtract: [`$${f}`, ms] }, '$$REMOVE'] });
   await Service.collection.updateOne({ tenantId, _id: new mongoose.Types.ObjectId(String(id)) }, [{
     $set: {
-      createdAt: back('createdAt'), startedAt: back('startedAt'), doneAt: back('doneAt'), completedAt: back('completedAt'), scheduledAt: back('scheduledAt'),
+      createdAt: back('createdAt'), startedAt: back('startedAt'), doneAt: back('doneAt'), completedAt: back('completedAt'), closedAt: back('closedAt'), scheduledAt: back('scheduledAt'),
       'review.at': back('review.at'), 'review.approvedAt': back('review.approvedAt'),
       history: { $map: { input: '$history', in: { $mergeObjects: ['$$this', { at: { $subtract: ['$$this.at', ms] } }] } } },
     },
   }]);
+}
+
+/** Technicians with no open job today, so the desk's engineers pop-up has people who are free. [emailLocal, name, title, phone, branch] */
+const FREE_CREW = [
+  ['dinesh', 'Dinesh Kumar', 'Field Technician', '9840000024', 'CHN'],
+  ['rajesh', 'Rajesh Kannan', 'Field Technician', '9840000025', 'CBE'],
+  ['muthu', 'Muthu Krishnan', 'Senior Technician', '9840000026', 'MDU'],
+];
+
+/** Demo people: three more technicians (same demo password as the admin), before every module's seed. */
+export async function seedPeople({ tenant, users = {} }) {
+  const tenantId = tenant._id;
+  const role = await Role.findOne({ tenantId, key: 'technician' });
+  const admin = users.admin?._id && await User.findOne({ tenantId, _id: users.admin._id }).select('passwordHash');
+  if (!role || !admin?.passwordHash) return;
+  for (const [key, name, title, phone, code] of FREE_CREW) {
+    const email = `${key}@demo.local`;
+    if (await User.exists({ email }).setOptions({ crossTenant: true })) continue;
+    await User.create({
+      tenantId, name, email, phone, title, roleId: role._id, managerId: users.support?._id || null,
+      branchId: users.branches?.find((b) => b.code === code)?._id || null, passwordHash: admin.passwordHash, emailVerified: true, status: 'active',
+    });
+  }
 }
 
 /** Demo data: technician jobs in every workflow state, re-allocations, materials, issues, collections, ratings, report settings and warranty cases. */
@@ -154,7 +178,7 @@ export async function seed({ tenant, users, ctxFor }) {
   if (fc) await confirm(admin, { ids: [String(fc._id)] });
   const amc = await ticket({ customerId: c(0), kind: 'Service', issueType: 'AMC Visit', description: 'Quarterly AMC check of all cameras and the NVR.', charges: 0, scheduledAt: at(1, '10:30') }, users.tech2);
 
-  await more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticket, site, ids: [a, b, cc, d, e, g, amc] });
+  await more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticket, site, ids: [a, b, cc, d, e, g, amc], ctxFor });
 
   // Warranty & service: W&S vendors and cases in different states
   const hik = await W.createPartner(admin, {
@@ -222,7 +246,7 @@ export async function seed({ tenant, users, ctxFor }) {
  * earlier visits for the customer history, report settings and branch tags when branches exist.
  * No photos, voice notes or signatures are invented: those need real files.
  */
-async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticket, site, ids }) {
+async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticket, site, ids, ctxFor }) {
   const t = (u) => String(u._id);
   const line = async (id, k = 0) => String((await Service.findOne({ tenantId: tenant._id, _id: id })).materials[k]._id);
   const issueOf = (id) => MaterialIssue.findOne({ tenantId: tenant._id, serviceId: id }).sort({ createdAt: -1 });
@@ -299,7 +323,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
   await J.start(tech2, yday, { lat: 13.0569, lng: 80.2425, accuracy: 12 });
   await J.done(tech2, yday, { resolution: 'IR cut filters reset on both cameras, domes cleaned, night picture checked with the customer.' });
   const ydayPaid = await J.settle(tech2, yday, { amount: 85000, mode: 'Cash', accountId: accounts.field });
-  await Service.updateOne({ tenantId: tenant._id, _id: yday }, { $set: { startedAt: at(-1, '11:10'), doneAt: at(-1, '12:25'), completedAt: at(-1, '12:40') } });
+  await Service.updateOne({ tenantId: tenant._id, _id: yday }, { $set: { startedAt: at(-1, '11:10'), doneAt: at(-1, '12:25'), completedAt: at(-1, '12:40'), closedAt: at(-1, '12:40') } });
   if (ydayPaid?.payment?._id) await Payment.updateOne({ tenantId: tenant._id, _id: ydayPaid.payment._id }, { $set: { receivedAt: at(-1, '12:35') } });
 
   // Earlier visits for one customer, so the ticket's customer history has a timeline.
@@ -319,6 +343,35 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     earlier.push(id);
   }
 
+  // Office billing: the engineer finishes, the office prices the work and makes the bill (the desk's "Billing" stage).
+  const officeA = await ticket({ customerId: c(3), kind: 'Job', issueType: 'Installation', description: 'Install a 4-camera kit at the new godown; the office will send the bill.', charges: 0, scheduledAt: at(-1, '10:00') }, users.tech, helper);
+  await M.issueDirect(admin, officeA, { items: [{ productId: pid('cable'), qty: 30 }] });
+  await J.start(tech, officeA, { lat: 13.0827, lng: 80.2707, accuracy: 15 });
+  await M.usage(tech, officeA, { items: [{ id: await line(officeA), used: 30 }] });
+  await J.done(tech, officeA, { resolution: 'Four cameras installed with 30 m cable; recording and the mobile app checked.', billing: 'office' });
+  const officeB = await ticket({ customerId: c(4), kind: 'Service', issueType: 'Maintenance', description: 'Yearly service of 8 cameras and the NVR; bill to the company.', charges: 0, scheduledAt: at(0, '09:30') }, users.tech2);
+  await J.start(tech2, officeB, { lat: 11.0168, lng: 76.9558, accuracy: 12 });
+  await J.done(tech2, officeB, { resolution: 'All 8 cameras cleaned and refocused; NVR firmware updated and disk health checked.', billing: 'office' });
+  await J.saveQuote(admin, officeB, { lines: [
+    { label: 'Preventive maintenance — 8 cameras', qty: 8, unit: 'Nos', rate: 25000, gstRate: 18 },
+    { label: 'NVR firmware update and health check', qty: 1, unit: 'Job', rate: 60000, gstRate: 18 },
+  ], notes: 'As per the yearly service rate card.' });
+  // Billed: the engineer collected part in cash (still with him), the rest is due.
+  const officeC = await ticket({ customerId: c(2), kind: 'Service', issueType: 'Repair', description: 'Replace the burnt power supply of the 16-channel DVR.', charges: 0, scheduledAt: at(-2, '15:00') }, users.tech);
+  await J.start(tech, officeC, { lat: 13.0418, lng: 80.2341, accuracy: 10 });
+  await J.done(tech, officeC, { resolution: 'Power supply replaced; all 16 channels recording again.', billing: 'office' });
+  await J.makeBill(admin, officeC, { lines: [
+    { label: 'SMPS 12V 10A power supply', qty: 1, unit: 'Nos', rate: 185000, gstRate: 18 },
+    { label: 'Service charges — DVR repair', qty: 1, unit: 'Job', rate: 65000, gstRate: 18 },
+  ], notes: 'Power supply under 6 months warranty.' });
+  await J.settle(tech, officeC, { amount: 100000, mode: 'Cash', accountId: accounts.field });
+  // Billed and paid in full at the office: resolved.
+  const officeD = await ticket({ customerId: c(5), kind: 'Service', issueType: 'Repair', description: 'Door phone does not ring inside; check the indoor unit.', charges: 0, scheduledAt: at(-3, '12:00') }, users.tech2);
+  await J.start(tech2, officeD, { lat: 12.9716, lng: 77.5946, accuracy: 14 });
+  await J.done(tech2, officeD, { resolution: 'Loose bell wire on the indoor unit fixed; ring tested.', billing: 'office' });
+  await J.makeBill(admin, officeD, { lines: [{ label: 'Service charges — door phone repair', qty: 1, unit: 'Job', rate: 45000, gstRate: 18 }] });
+  await J.settle(admin, officeD, { amount: 45000, mode: 'UPI', reference: 'UPI 7781 2290', accountId: accounts.upi });
+
   // Report settings: complaint number, Google review link (a working search link) and the message.
   const Branch = mongoose.models.Branch;
   const branches = Branch ? await Branch.find({ tenantId: tenant._id, active: true }).sort({ createdAt: 1 }).limit(3) : [];
@@ -334,15 +387,51 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
 
   // With two or more branches, put the re-allocated jobs in another branch so busy engineers show a warning.
   if (branches.length >= 2) {
-    const all = [...ids, fresh, gone, back, cut, part, remote, yday, ...earlier];
+    const all = [...ids, fresh, gone, back, cut, part, remote, yday, officeA, officeB, officeC, officeD, ...earlier];
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: all } }, { $set: { branchId: branches[0]._id } });
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: [realloc, handover] } }, { $set: { branchId: branches[1]._id } });
   }
 
   // These tickets were all made just now: book each one before its visit and put the work finished here on the
   // visit day, so the dashboard's last 14 days show tickets arriving and closing over the past days.
-  await bookedBeforeVisit(tenant._id, [...ids, gone, realloc, handover, back, cut, part, remote, yday]);
-  await workedOnVisit(tenant._id, [back, cut, part, remote]);
+  await bookedBeforeVisit(tenant._id, [...ids, gone, realloc, handover, back, cut, part, remote, yday, officeA, officeB, officeC, officeD]);
+  // The free technicians each finished a job earlier this week (their "last job done").
+  const freeDone = [];
+  for (const [k, [key]] of FREE_CREW.entries()) {
+    const u = await User.findOne({ tenantId: tenant._id, email: `${key}@demo.local` });
+    if (!u) continue;
+    const uctx = await ctxFor(u);
+    const id = await ticket({ customerId: c(k + 6), kind: 'Service', issueType: k === 1 ? 'Maintenance' : 'Repair', description: ['Two cameras show no picture after the rain; check the connectors.', 'Clean and refocus the parking-lot cameras.', 'Biometric device shows "memory full".'][k], charges: [60000, 45000, 35000][k], scheduledAt: at(-(k + 1), '11:00') }, u);
+    await J.start(uctx, id, {});
+    await J.done(uctx, id, { resolution: ['Connectors re-done with weatherproof boots; picture back on both cameras.', 'Domes cleaned and refocused; night view checked.', 'Old logs backed up and cleared; device syncing again.'][k] });
+    await J.settle(admin, id, { amount: [60000, 45000, 35000][k], mode: 'UPI', reference: `UPI 55${k}0 21${k}9`, accountId: accounts.upi });
+    freeDone.push(id);
+  }
+  if (freeDone.length) {
+    await bookedBeforeVisit(tenant._id, freeDone);
+    await workedOnVisit(tenant._id, freeDone);
+  }
+  await awayToday(tenant._id, admin);
+}
+
+/**
+ * One engineer on approved leave today, so the desk's engineers pop-up shows someone away: the last
+ * technician with no open job and no check-in today.
+ */
+async function awayToday(tenantId, admin) {
+  const crew = await technicians(tenantId);
+  const today = day(0);
+  for (const u of [...crew].reverse()) {
+    const busy = await Service.exists({ tenantId, status: { $in: ['Assigned', 'In Progress', 'Work Pending'] }, $or: [{ technicianId: u._id }, { helperId: u._id }] });
+    const punched = await Attendance.exists({ tenantId, userId: u._id, date: today });
+    const asked = await LeaveRequest.exists({ tenantId, userId: u._id, from: { $lte: today }, to: { $gte: today }, status: { $in: ['pending', 'approved'] } });
+    if (busy || punched || asked) continue;
+    await LeaveRequest.create({
+      tenantId, userId: u._id, kind: 'leave', leaveType: 'Casual Leave', paid: true, from: today, to: today, days: 1,
+      reason: 'Family function in the village', status: 'approved', decidedBy: admin.userId, decidedByName: admin.userName, decidedAt: new Date(),
+    });
+    return;
+  }
 }
 
 /**
@@ -369,7 +458,7 @@ async function workedOnVisit(tenantId, ids) {
     const visit = s.scheduledAt && new Date(s.scheduledAt).getTime();
     if (!visit || !s.doneAt || visit + 2 * 3600e3 > Date.now()) continue;
     const set = { startedAt: new Date(visit + 10 * 6e4), doneAt: new Date(visit + 100 * 6e4) };
-    if (s.status === 'Resolved') set.completedAt = new Date(visit + 115 * 6e4);
+    if (s.status === 'Resolved') set.completedAt = set.closedAt = new Date(visit + 115 * 6e4);
     await Service.collection.updateOne({ tenantId, _id: s._id }, { $set: set });
   }
 }

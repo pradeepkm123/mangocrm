@@ -13,6 +13,7 @@ import { errMsg } from '../shared'
 import { RecordChat } from '../chat/RecordChat'
 import { MaterialsPanel, PhotosPanel, WorkPanel } from './JobWorkflow'
 import { MoneyPanel } from './JobMoney'
+import { BillPanel } from './JobBill'
 import { LinkedCases, SharePanel, SignOffPanel } from './JobExtras'
 import { AllocationsPanel, CrewPanel, CustomerCard, CustomerHistory, JobActions, JobChips, LocationPanel, TimelinePanel, VoicePanel, WhatsAppSection } from './JobSections'
 import type { Job, JobDetail } from './ops'
@@ -93,6 +94,7 @@ export default function ServiceDetail() {
           <CrewPanel s={s} job={job} />
           <LocationPanel s={s} job={job} />
           <MoneyPanel s={s} job={job} />
+          {job && <BillPanel s={s} job={job} />}
           <SignOffPanel s={s} job={job} />
           <SharePanel s={s} job={job} />
           <LinkedCases s={s} job={job} />

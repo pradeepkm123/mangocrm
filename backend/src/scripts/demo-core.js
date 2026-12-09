@@ -374,6 +374,7 @@ async function seedTickets({ R, tl, tenantId, people, ctxOf, branchId, custRows,
     const last = hist[hist.length - 1];
     await backdate(Service, tenantId, [[s._id, {
       createdAt: t0, updatedAt: last, history, ...(s.startedAt ? { startedAt: times.started } : {}), ...(s.completedAt ? { completedAt: times.done } : {}),
+      ...(s.closedAt ? { closedAt: s.status === 'Resolved' ? times.done : last } : {}),
     }]]);
     rows.push({ id: s._id, status: s.status, code: cust.code, customerId: cust.doc._id, createdAt: t0 });
   });

@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { Service, Payment, BillingDoc, Customer, Product, User } from '../../models/index.js';
+import { Service, Payment, BillingDoc, Customer, Product, User, nextSeq } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import * as billing from '../../services/billing.service.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
@@ -172,6 +172,9 @@ export async function jobDetail(ctx, id) {
     wa,
     report,
     custody: s.materials.filter((m) => outstanding(m) > 0).map((m) => ({ id: String(m._id), name: m.name, qty: outstanding(m), unit: m.unit })),
+    // Office billing: lines to start the quotation from, and whether the bill is still to be made.
+    quoteSuggest: suggestedLines(s),
+    awaitingBill: awaitingBill(s),
     can: {
       crew,
       work: crew || can(ctx, 'services.assign'),
@@ -181,6 +184,8 @@ export async function jobDetail(ctx, id) {
       price: can(ctx, 'materials.approve') || can(ctx, 'services.assign'),
       collect: can(ctx, 'payments.create') || (crew && can(ctx, 'services.edit')),
       bill: can(ctx, 'billing.create'),
+      quote: can(ctx, 'services.assign') || can(ctx, 'billing.create'),
+      confirmCollection: can(ctx, 'payments.create'),
       warranty: can(ctx, 'warranty.create'),
       reallocate: can(ctx, 'services.assign'),
       editCustomer: can(ctx, 'customers.edit'),
@@ -259,6 +264,7 @@ export async function addExtra(ctx, id, { label, amount }) {
   const s = await loadTicket(ctx, id);
   assertCrewOr(ctx, s, 'services.assign');
   assertOpen(s);
+  assertNotBilled(s);
   s.extras.push({ label, amount, by: ctx.userId, byName: ctx.userName, at: new Date() });
   s.charges += amount;
   history(ctx, s, `Extra charge: ${label} ${rupeesText(amount)}`);
@@ -271,6 +277,7 @@ export async function addExtra(ctx, id, { label, amount }) {
 export async function removeExtra(ctx, id, extraId) {
   const s = await loadTicket(ctx, id);
   assertOpen(s);
+  assertNotBilled(s);
   const e = s.extras.id(assertId(extraId));
   if (!e) throw ApiError.notFound('Charge not found');
   if (String(e.by) !== String(ctx.userId) && !can(ctx, 'services.assign')) throw ApiError.forbidden('Only the person who added the charge can remove it');
@@ -362,7 +369,7 @@ export async function sign(ctx, id, { fileId, name, who = 'customer' }) {
   return jobDetail(ctx, id);
 }
 
-export async function done(ctx, id, { resolution }) {
+export async function done(ctx, id, { resolution, billing: billingMode }) {
   const s = await loadTicket(ctx, id);
   assertCrewOr(ctx, s, 'services.assign');
   if (s.status !== 'In Progress') throw ApiError.badRequest('Start the work before marking it done');
@@ -371,12 +378,17 @@ export async function done(ctx, id, { resolution }) {
   s.doneAt = new Date();
   s.doneBy = ctx.userId;
   s.resolution = resolution;
+  // Office billing: the office prices the work and makes the bill before payment ("Billing" stage).
+  const office = billingMode === 'office' && !s.bill?.no;
+  if (billingMode) s.billing = billingMode;
   await s.save();
   await ensureReport(ctx, s); // report number and the customer's link
   const raised = await raiseIssues(ctx, s);
   const open = raised.length > 0 || Boolean(await MaterialIssue.exists({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } }));
-  const to = due(s) <= 0 && !open ? 'Resolved' : 'Awaiting Payment';
-  await desk.changeStatus(ctx, id, { status: to, note: raised.length ? `Work done — ${raised.length} material item(s) not returned` : 'Work done', resolution });
+  const to = due(s) <= 0 && !open && !office ? 'Resolved' : 'Awaiting Payment';
+  const note = [raised.length ? `Work done — ${raised.length} material item(s) not returned` : 'Work done', office ? 'sent to the office for billing' : null].filter(Boolean).join('; ');
+  await desk.changeStatus(ctx, id, { status: to, note, resolution });
+  if (office) await notifyPerm(ctx, 'billing.create', { type: 'service.billing', title: `Ticket #${s.ticketNo} is ready for billing`, body: s.issueType || s.kind, link: `/services?tab=billing` }, { exclude: [ctx.userId] });
   return { service: await desk.get(ctx, id), issues: raised.length, status: to };
 }
 
@@ -427,7 +439,9 @@ export async function settle(ctx, id, { amount, mode, reference, note, accountId
   await Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, { $push: { history: { from: s.status, to: s.status, by: ctx.userId, byName: ctx.userName, note: `${office ? 'Payment received' : 'Collected on site'}: ${rupeesText(amount)} by ${mode}` } } });
   const fresh = await Service.findOne({ tenantId: ctx.tenantId, _id: s._id });
   let resolved = false, message;
-  if (fresh.status === 'Awaiting Payment' && due(fresh) <= 0) {
+  if (fresh.status === 'Awaiting Payment' && due(fresh) <= 0 && awaitingBill(fresh)) {
+    message = 'Payment saved. The ticket moves on once the office makes the bill.';
+  } else if (fresh.status === 'Awaiting Payment' && due(fresh) <= 0) {
     if (await MaterialIssue.exists({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } })) {
       message = 'Payment saved. The ticket resolves once its material issue is closed.';
     } else {
@@ -461,13 +475,24 @@ export async function workbill(ctx, id, { gst = true, notes }) {
   const pids = s.materials.filter((m) => m.productId).map((m) => m.productId);
   const products = new Map((await Product.find({ tenantId: ctx.tenantId, _id: { $in: pids } }).select('hsn')).map((p) => [String(p._id), p]));
   const items = [];
-  for (const m of s.materials) {
-    if (!(m.charged > 0) || !(m.used > 0)) continue;
-    const rate = gst ? m.gstRate ?? 18 : 0;
-    items.push({ productId: m.productId ? String(m.productId) : undefined, name: m.name, hsn: products.get(String(m.productId))?.hsn, qty: m.used, unit: m.unit, unitPrice: excl(m.rate, rate), gstRate: rate });
+  if (s.bill?.lines?.length) {
+    // The office's bill is the price list: invoice exactly its lines.
+    const billPids = s.bill.lines.filter((l) => l.productId).map((l) => l.productId);
+    const billProducts = new Map((await Product.find({ tenantId: ctx.tenantId, _id: { $in: billPids } }).select('hsn')).map((p) => [String(p._id), p]));
+    for (const l of s.bill.lines) {
+      if (!(l.qty > 0) || !(l.rate > 0)) continue;
+      const rate = gst ? l.gstRate ?? 18 : 0;
+      items.push({ productId: l.productId ? String(l.productId) : undefined, name: l.label, hsn: billProducts.get(String(l.productId))?.hsn, qty: l.qty, unit: l.unit || (l.productId ? 'Nos' : 'Job'), unitPrice: excl(l.rate, rate), gstRate: rate });
+    }
+  } else {
+    for (const m of s.materials) {
+      if (!(m.charged > 0) || !(m.used > 0)) continue;
+      const rate = gst ? m.gstRate ?? 18 : 0;
+      items.push({ productId: m.productId ? String(m.productId) : undefined, name: m.name, hsn: products.get(String(m.productId))?.hsn, qty: m.used, unit: m.unit, unitPrice: excl(m.rate, rate), gstRate: rate });
+    }
+    for (const e of s.extras) items.push({ name: e.label, qty: 1, unit: 'Job', unitPrice: excl(e.amount, svcRate), gstRate: svcRate });
+    if (parts.base > 0) items.push({ name: `Service charges — ${s.issueType || s.kind} (ticket #${s.ticketNo})`, qty: 1, unit: 'Job', unitPrice: excl(parts.base, svcRate), gstRate: svcRate });
   }
-  for (const e of s.extras) items.push({ name: e.label, qty: 1, unit: 'Job', unitPrice: excl(e.amount, svcRate), gstRate: svcRate });
-  if (parts.base > 0) items.push({ name: `Service charges — ${s.issueType || s.kind} (ticket #${s.ticketNo})`, qty: 1, unit: 'Job', unitPrice: excl(parts.base, svcRate), gstRate: svcRate });
   if (!items.length) throw ApiError.badRequest('Nothing to bill yet: add a service charge, extra charges or chargeable material');
   const preview = computeTotals(items, { extraDiscount: s.discount }).totals.grandTotal;
   if (preview < s.paid) throw ApiError.conflict('Payments on this ticket are more than the invoice total. Check the charges first.');
@@ -497,4 +522,92 @@ export async function workbill(ctx, id, { gst = true, notes }) {
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   changed(ctx);
   return { doc: { id: String(doc._id), number: doc.number, total: doc.totals.grandTotal }, service: await desk.get(ctx, id) };
+}
+
+// ---------------- Office billing: quotation → bill ----------------
+
+/** Office billing done, bill not made yet: the ticket sits in the "Billing" stage. */
+export const awaitingBill = (s) => s.billing === 'office' && !s.bill?.no;
+
+export function assertNotBilled(s) {
+  if (s.bill?.no) throw ApiError.conflict(`Bill #${s.bill.no} is already made for this ticket. Charges cannot change now.`);
+}
+
+const lineTotal = (l) => Math.round((l.qty || 0) * (l.rate || 0));
+const linesTotal = (lines) => lines.reduce((a, l) => a + lineTotal(l), 0);
+
+/** The ticket's charges as bill lines: charged materials, extra charges and the service charge. */
+export function suggestedLines(s) {
+  const lines = [];
+  for (const m of s.materials || []) {
+    if (!(m.charged > 0) || !(m.used > 0)) continue;
+    lines.push({ label: m.name, qty: m.used, unit: m.unit || 'Nos', rate: m.rate, productId: m.productId ? String(m.productId) : undefined, gstRate: m.gstRate ?? 18 });
+  }
+  for (const e of s.extras || []) lines.push({ label: e.label, qty: 1, unit: 'Job', rate: e.amount, gstRate: 18 });
+  const parts = desk.chargeParts(s);
+  if (parts.base > 0 || !lines.length) lines.push({ label: `Service charges — ${s.issueType || s.kind}`, qty: 1, unit: 'Job', rate: parts.base, gstRate: 18 });
+  return lines;
+}
+
+async function checkLines(ctx, lines) {
+  const pids = [...new Set(lines.filter((l) => l.productId).map((l) => String(l.productId)))];
+  if (pids.length) {
+    const found = await Product.countDocuments({ tenantId: ctx.tenantId, _id: { $in: pids } });
+    if (found !== pids.length) throw ApiError.badRequest('A product on a line was not found');
+  }
+  return lines.map((l) => ({ label: l.label, qty: l.qty, unit: l.unit, rate: l.rate, productId: l.productId || undefined, gstRate: l.gstRate }));
+}
+
+/** Save (or replace) the office's quotation for the ticket. Nothing about the charges changes yet. */
+export async function saveQuote(ctx, id, { lines, notes }) {
+  const s = await loadTicket(ctx, id);
+  if (s.status === 'Cancelled') throw ApiError.badRequest('This ticket is cancelled');
+  assertNotBilled(s);
+  s.quote = { lines: await checkLines(ctx, lines), notes, savedAt: new Date(), savedByName: ctx.userName };
+  history(ctx, s, `Quotation saved (${rupeesText(linesTotal(lines))}, ${lines.length} line${lines.length === 1 ? '' : 's'})`);
+  await s.save();
+  await audit(ctx, 'service.quote', { entity: 'Service', entityId: s._id, summary: `Quotation for #${s.ticketNo}: ${rupeesText(linesTotal(lines))}` });
+  changed(ctx);
+  return desk.get(ctx, id);
+}
+
+/**
+ * Convert the quotation into the ticket's bill: the bill gets the next bill number, its total
+ * becomes the ticket's charges, and the ticket moves on to payment (or resolves when nothing is
+ * due). Only for finished work waiting for payment, and only once.
+ */
+export async function makeBill(ctx, id, { lines, notes }) {
+  const s = await loadTicket(ctx, id);
+  assertNotBilled(s);
+  if (s.status !== 'Awaiting Payment') throw ApiError.badRequest('A bill is made once the work is done and the ticket is waiting for payment');
+  if (s.discountRequest?.status === 'pending') throw ApiError.conflict('A discount request is waiting for a decision');
+  const clean = await checkLines(ctx, lines);
+  const total = linesTotal(clean);
+  if (total < (s.discount || 0)) throw ApiError.badRequest(`The bill total is less than the approved discount of ${rupeesText(s.discount)}`);
+  if (total - (s.discount || 0) < (s.paid || 0)) throw ApiError.badRequest(`The bill total is less than the ${rupeesText(s.paid)} already paid`);
+  const no = await nextSeq(ctx.tenantId, 'service_bill');
+  const before = s.charges;
+  s.bill = { no, lines: clean, total, notes, at: new Date(), by: ctx.userId, byName: ctx.userName };
+  s.quote = { lines: clean, notes, savedAt: new Date(), savedByName: ctx.userName };
+  s.charges = total;
+  history(ctx, s, `Bill #${no} made: ${rupeesText(total)}${before !== total ? ` (was ${rupeesText(before)})` : ''}`);
+  await s.save();
+  await audit(ctx, 'service.bill', { entity: 'Service', entityId: s._id, summary: `Bill #${no} for #${s.ticketNo}: ${rupeesText(total)}` });
+  let status = s.status;
+  if (due(s) <= 0 && !(await MaterialIssue.exists({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } }))) {
+    await desk.changeStatus(ctx, id, { status: 'Resolved', note: `Bill #${no} — nothing due` });
+    status = 'Resolved';
+  }
+  for (const u of [s.technicianId, s.helperId].filter((x) => x && String(x) !== String(ctx.userId))) {
+    await notify(ctx.tenantId, u, { type: 'service.billed', title: `Bill #${no} made for ticket #${s.ticketNo}`, body: `${rupeesText(total - s.discount - s.paid)} to collect`, link: `/services/${s._id}` });
+  }
+  changed(ctx);
+  return { bill: { no, total }, status, service: await desk.get(ctx, id) };
+}
+
+/** Billing stage guard: a ticket sent for office billing cannot resolve before its bill exists. */
+export async function billingGuard(_ctx, s, to) {
+  if (to === 'Resolved' && s.status === 'Awaiting Payment' && awaitingBill(s)) {
+    throw ApiError.conflict('This ticket is waiting for the office bill. Make the bill first.');
+  }
 }

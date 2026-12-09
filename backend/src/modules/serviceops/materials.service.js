@@ -39,6 +39,7 @@ export function applyCharge(s, line) {
   const next = line.chargeable && line.status === 'issued' ? Math.round(line.used * line.rate) : 0;
   const delta = next - (line.charged || 0);
   if (!delta) return;
+  if (s.bill?.no) throw ApiError.conflict(`Bill #${s.bill.no} is already made for this ticket. Charges cannot change now.`);
   if (s.charges + delta - s.discount < s.paid) throw ApiError.conflict('This change would make the total less than the amount already paid');
   if (s.charges + delta < s.discount) throw ApiError.conflict('This change would make the total less than the approved discount');
   s.charges += delta;

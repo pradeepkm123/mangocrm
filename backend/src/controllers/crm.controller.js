@@ -52,7 +52,9 @@ export const customer = {
 
 export const service = {
   list: async (req, res) => sent(res, await services.list(req.ctx, req.query)),
-  counts: async (req, res) => ok(res, await services.counts(req.ctx)),
+  counts: async (req, res) => ok(res, await services.counts(req.ctx, req.query)),
+  pipeline: async (req, res) => ok(res, await services.pipeline(req.ctx, req.query)),
+  issueTypes: async (req, res) => ok(res, await services.issueTypes(req.ctx)),
   tabs: async (_req, res) => ok(res, services.TABS.map(({ key, label }) => ({ key, label }))),
   technicians: async (req, res) => ok(res, await services.technicians(req.ctx)),
   get: async (req, res) => ok(res, await services.get(req.ctx, req.params.id)),
