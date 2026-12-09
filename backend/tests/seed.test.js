@@ -165,6 +165,35 @@ describe('demo seed', () => {
     expect(await count('FieldPlan', { date: { $gt: today() } })).toBeGreaterThan(0);
   });
 
+  it('has leads that fill every part of the lead panel', async () => {
+    const quoted = await distinct('BillingDoc', 'leadId', { type: 'quotation', leadId: { $ne: null } });
+    expect(quoted.length).toBeGreaterThanOrEqual(2);
+    const talked = await distinct('ChatMessage', 'chatId', { kind: 'text' });
+    const full = [];
+    for (const leadId of quoted) {
+      const lead = await M.Lead.findOne({ tenantId, _id: leadId }).setOptions(X);
+      const parts = await Promise.all([
+        M.WaThread.exists({ tenantId, leadId }),
+        M.Chat.exists({ tenantId, kind: 'record', 'ref.kind': 'lead', 'ref.id': leadId, _id: { $in: talked } }),
+        M.FieldPlan.exists({ tenantId, 'target.kind': 'lead', 'target.id': leadId }),
+      ]);
+      if (lead.followUp && lead.customerId && !/^Closed/.test(lead.stage) && parts.every(Boolean)) full.push(lead);
+    }
+    expect(full.length).toBeGreaterThanOrEqual(2);
+    // Their follow-ups are overdue, today and upcoming; the stage did not change for the quotation.
+    expect(new Set(full.map((l) => Math.sign(l.followUp.localeCompare(today())))).size).toBeGreaterThanOrEqual(2);
+    // What the panel loads, through the API.
+    const id = String(full[0]._id);
+    const [docs, chats, visits] = await Promise.all([
+      api.get(`/api/v1/billing/docs?leadId=${id}`).set(auth),
+      api.get(`/api/v1/whatsapp/threads?tab=all&leadId=${id}`).set(auth),
+      api.get(`/api/v1/field/for/lead/${id}`).set(auth),
+    ]);
+    expect(docs.body.data.some((d) => d.type === 'quotation' && d.leadId === id)).toBe(true);
+    expect(chats.body.data.length).toBeGreaterThan(0);
+    expect(visits.body.data.plans.length + visits.body.data.visits.length).toBeGreaterThan(0);
+  });
+
   it('serves the dashboard with figures computed from the records', async () => {
     const res = await api.get('/api/v1/dashboard').set(auth);
     expect(res.status).toBe(200);
