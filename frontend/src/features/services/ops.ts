@@ -63,7 +63,7 @@ export type Job = Service & {
   extras: ExtraCharge[]
   discountRequest?: DiscountRequest
   pendingReason?: string
-  review?: { rating: number; comment?: string; byName?: string; at: string; approvedByName?: string; approvedAt?: string }
+  review?: { rating: number; engineerRating?: number; comment?: string; byName?: string; at: string; approvedByName?: string; approvedAt?: string }
   billDocId?: { id: Id; number: string; status: string; type: string; totals?: { grandTotal: number }; amountPaid: number } | null
   /** Office billing: the office prices the work and makes the bill before payment. */
   billing?: 'site' | 'office'
@@ -195,15 +195,23 @@ export type PrevVisit = {
 }
 /** One earlier visit, opened from the customer history. */
 export type PastVisit = {
-  id: Id; ticketNo: number; kind: string; issueType?: string; status: ServiceStatus; visitMode: VisitMode; branch: string | null
+  id: Id; ticketNo: number; kind: string; issueType?: string; product?: string; status: ServiceStatus; visitMode: VisitMode; branch: string | null
   customer: { name: string; phone?: string; area: string }
   times: { created: string; assigned: string | null; started: string | null; finished: string | null; resolved: string | null }
   engineer: string | null; helper: string | null; createdBy: string | null
   problem: string; workDone: string; photos: JobPhoto[]; materials: { name: string; qty: number; unit: string }[]
   total: number; paid: number; rating: number | null
+  review: { rating: number; engineerRating: number | null; comment: string } | null
+  signatures: { engineer: VisitSignature | null; customer: VisitSignature | null }
+  /** The team's chat on that ticket (null when there is none, or for people without team chat). */
+  chat: { count: number; messages: { id: Id; by: string; kind: 'text' | 'attachment' | 'voice'; text: string; files: number; at: string }[] } | null
   timeline: { from?: string; to?: string; byName?: string; at: string; note?: string }[]
   report: { no: number; path: string } | null
 }
+export type VisitSignature = { url: string; name: string; at: string | null }
+
+/** A ticket's issue types: "Camera Issue, Automation Issue" → ['Camera Issue', 'Automation Issue']. */
+export const issueList = (v?: string | null) => (v || '').split(',').map((x) => x.trim()).filter(Boolean)
 
 /** The customer's service report (public page, no login). */
 export type PublicReport = {

@@ -3,8 +3,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
-  AlertTriangle, Ban, ChevronDown, ChevronUp, ExternalLink, FolderKanban, FolderPlus, History as HistoryIcon, MapPin, MessageCircle, Mic,
-  Navigation, PackagePlus, Pencil, Phone, Plus, Trash2, UserCog, X,
+  AlertTriangle, Ban, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FolderKanban, FolderPlus, History as HistoryIcon, MapPin, MessageCircle, Mic,
+  Navigation, Package, PackagePlus, Pencil, Phone, Plus, Trash2, UserCog, UserRound, X,
 } from 'lucide-react'
 import { api, ApiError, del, get, patch, post, qs } from '@/lib/api'
 import { SERVICE_COLOR, SERVICE_FLOW, type ServiceStatus } from '@/lib/types'
@@ -12,7 +12,7 @@ import { ago, fmtDate, fmtDateTime, inr } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
 import { Button, buttonClass } from '@/components/ui/button'
-import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
+import { Field, Input, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Avatar, Badge, KV, Panel } from '@/components/ui/misc'
 import { VoiceRecorder } from '@/components/media'
@@ -25,7 +25,7 @@ import { ProductPicker, useJobAction, useJobRefresh } from './JobWorkflow'
 import { PastVisitDialog } from './PastVisitDialog'
 import { JobFrame, PhotoGrid, TimeTiles } from './JobBits'
 import {
-  mapsFor, qty, timeTiles, VISIT_MODE, waLink,
+  issueList, mapsFor, qty, timeTiles, VISIT_MODE, waLink,
   type Allocation, type Job, type JobDetail, type PickProduct, type PrevVisit, type VisitMode,
 } from './ops'
 
@@ -49,30 +49,32 @@ export function JobChips({ s }: { s: Job }) {
   )
 }
 
-/** Cancel job, edit / add extra work, make a project, delete — each only for those allowed. `compact`: square delete button (ticket panel footer). */
+/** Cancel the ticket (or job), edit / add extra work, make a project, delete — each only for those allowed. `compact`: square delete button (ticket panel footer). */
 export function JobActions({ s, job, onDelete, compact }: { s: Job; job?: JobDetail; onDelete: () => void; compact?: boolean }) {
   const can = useCan()
   const confirm = useConfirm()
   const [editing, setEditing] = useState(false)
-  const cancel = useJobAction(s.id, (reason: string) => post(`/services/${s.id}/status`, { status: 'Cancelled', cancelReason: reason }), 'Job cancelled')
+  const noun = s.kind === 'Job' ? 'job' : 'ticket'
+  const cancel = useJobAction(s.id, (reason: string) => post(`/services/${s.id}/status`, { status: 'Cancelled', cancelReason: reason }), s.kind === 'Job' ? 'Job cancelled' : 'Ticket cancelled')
   const canCancel = !!job?.can.cancel && SERVICE_FLOW[s.status].includes('Cancelled')
   const canEdit = can('services.edit') && !['Resolved', 'Cancelled'].includes(s.status)
   return (
     <>
-      {canEdit && <Button variant="secondary" onClick={() => setEditing(true)}><Pencil className="h-4 w-4" /> Edit / add extra work</Button>}
-      <ProjectAction s={s} />
       {canCancel && (
         <Button
           variant="secondary"
+          className="text-bad"
           loading={cancel.isPending}
           onClick={async () => {
-            const r = await confirm({ title: `Cancel job #${s.ticketNo}?`, reason: { label: 'Reason for cancelling', required: true }, confirm: 'Cancel job', danger: true })
+            const r = await confirm({ title: `Cancel ${noun} #${s.ticketNo}?`, reason: { label: 'Reason for cancelling', required: true }, confirm: `Cancel ${noun}`, danger: true })
             if (r.ok && r.reason) cancel.mutate(r.reason)
           }}
         >
-          <Ban className="h-4 w-4" /> Cancel job
+          <Ban className="h-4 w-4" /> Cancel {noun}
         </Button>
       )}
+      {canEdit && <Button variant="secondary" onClick={() => setEditing(true)}><Pencil className="h-4 w-4" /> Edit / add extra work</Button>}
+      <ProjectAction s={s} />
       {job?.can.remove && (
         <Button variant="ghost" size={compact ? 'icon' : undefined} aria-label="Delete ticket" onClick={async () => (await confirm({ title: `Delete ticket #${s.ticketNo}?`, body: 'Tickets with payments or issued material cannot be deleted — cancel them instead.', confirm: 'Delete', danger: true })).ok && onDelete()}>
           <Trash2 className="h-4 w-4" />
@@ -121,58 +123,135 @@ const local = (d?: string) => {
   return new Date(x.getTime() - x.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
 
+/**
+ * "Edit / add extra work": one form. Extra work (with an optional charge) is added to the ticket and
+ * the crew is notified; the details below are saved only where they changed.
+ */
 function EditJobDialog({ s, job, onClose }: { s: Job; job?: JobDetail; onClose: () => void }) {
   const settings = useOrgSettings()
-  const [tab, setTab] = useState<'details' | 'extra'>('details')
+  const refresh = useJobRefresh(s.id)
   const { data: config } = useQuery({ queryKey: ['service-config'], queryFn: () => get<{ jobTypes: string[] }>('/service-config'), staleTime: 5 * 60_000 })
-  const types = [...new Set([...(s.kind === 'Job' && config?.jobTypes.length ? config.jobTypes : settings?.issueTypes || []), ...(s.issueType ? [s.issueType] : [])])]
-  const [f, setF] = useState({ issueType: s.issueType || '', priority: s.priority, visitMode: (s.visitMode || 'onsite') as VisitMode, scheduledAt: local(s.scheduledAt), address: s.address || '', description: s.description || '' })
+  const current = issueList(s.issueType)
+  const types = [...new Set([...(s.kind === 'Job' && config?.jobTypes.length ? config.jobTypes : settings?.issueTypes || []), ...current])]
+  const base = job?.parts.base ?? s.charges
+  const initial = {
+    issues: current, product: s.product || '', priority: s.priority, visitMode: (s.visitMode || 'onsite') as VisitMode,
+    scheduledAt: local(s.scheduledAt), address: s.address || '', description: s.description || '', charges: String(base / 100),
+  }
+  const [f, setF] = useState(initial)
   const [label, setLabel] = useState('')
   const [amount, setAmount] = useState('')
-  const save = useJobAction(s.id, () => patch(`/services/${s.id}`, {
-    issueType: f.issueType || undefined, priority: f.priority, visitMode: f.visitMode, scheduledAt: f.scheduledAt ? new Date(f.scheduledAt).toISOString() : null,
-    address: f.address.trim() || undefined, description: f.description.trim() || undefined,
-  }), 'Ticket updated')
-  const extra = useJobAction(s.id, () => post(`/services/${s.id}/extras`, { label: label.trim(), amount: Number(amount) }), 'Extra work added')
   const canExtra = !!job?.can.work
-  const amountOk = /^\d+(\.\d{1,2})?$/.test(amount.trim()) && Number(amount) > 0
-  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value })
+  const billed = !!s.bill?.no
+  const issueType = f.issues.join(', ')
+  const amountOk = !amount.trim() || /^\d+(\.\d{1,2})?$/.test(amount.trim())
+  const chargesOk = /^\d+(\.\d{1,2})?$/.test(f.charges.trim())
+  const tooMany = issueType.length > 300
+  const extraCharge = Number(amount || 0)
+  const set = (k: 'product' | 'priority' | 'visitMode' | 'scheduledAt' | 'address' | 'description' | 'charges') =>
+    (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value })
+  const toggle = (t: string) => setF({ ...f, issues: f.issues.includes(t) ? f.issues.filter((x) => x !== t) : [...f.issues, t] })
+
+  // Only what changed is sent, so an untouched charge never trips the "bill already made" lock.
+  const changes = () => {
+    const body: Record<string, unknown> = {}
+    if (issueType !== current.join(', ')) body.issueType = issueType
+    if (f.product.trim() !== initial.product) body.product = f.product.trim()
+    if (f.priority !== initial.priority) body.priority = f.priority
+    if (f.visitMode !== initial.visitMode) body.visitMode = f.visitMode
+    if (f.scheduledAt !== initial.scheduledAt) body.scheduledAt = f.scheduledAt ? new Date(f.scheduledAt).toISOString() : null
+    if (f.address.trim() !== initial.address.trim() && f.address.trim()) body.address = f.address.trim()
+    if (f.description.trim() !== initial.description.trim() && f.description.trim()) body.description = f.description.trim()
+    if (!billed && Math.round(Number(f.charges) * 100) !== base) body.charges = Number(f.charges)
+    return body
+  }
+  const save = useMutation({
+    mutationFn: async () => {
+      const done: string[] = []
+      if (label.trim()) {
+        await post(`/services/${s.id}/extras`, { label: label.trim(), ...(extraCharge > 0 ? { amount: extraCharge } : {}) })
+        done.push(extraCharge > 0 ? `Extra work added (${inr(Math.round(extraCharge * 100))})` : 'Extra work added')
+      }
+      const body = changes()
+      if (Object.keys(body).length) {
+        await patch(`/services/${s.id}`, body)
+        done.push('Details saved')
+      }
+      return done
+    },
+    onSuccess: (done) => {
+      refresh()
+      toast.success(done.length ? done.join(' · ') : 'Nothing to change')
+      onClose()
+    },
+    // An extra may have been saved before the details failed: refresh either way.
+    onError: (e) => { refresh(); errMsg(e) },
+  })
+  const kick = 'mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-faint'
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
-      title={`Edit ${s.kind.toLowerCase()} #${s.ticketNo}`}
-      description="Change the ticket details, or add extra work done at the site (it is added to the charges)."
+      title="Edit / add extra work"
+      description={`${s.kind === 'Job' ? 'Job' : 'Ticket'} #${s.ticketNo}`}
       className="max-w-xl"
       footer={
         <>
-          <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          {tab === 'details' ? (
-            <Button loading={save.isPending} onClick={() => save.mutate(undefined, { onSuccess: onClose })}>Save changes</Button>
-          ) : (
-            <Button disabled={!label.trim() || !amountOk} loading={extra.isPending} onClick={() => extra.mutate(undefined, { onSuccess: onClose })}><Plus className="h-4 w-4" /> Add extra work</Button>
-          )}
+          <Button variant="secondary" onClick={onClose}><ChevronLeft className="h-4 w-4" /> Back</Button>
+          <Button className="ml-auto" disabled={!amountOk || !chargesOk || tooMany || (!!amount.trim() && !label.trim())} loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
         </>
       }
     >
-      {canExtra && <Segmented className="mb-4" value={tab} onChange={setTab} options={[{ value: 'details', label: 'Ticket details' }, { value: 'extra', label: 'Extra work' }]} />}
-      {tab === 'details' ? (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label={s.kind === 'Job' ? 'Job type' : 'Issue type'}>
-            <Select value={f.issueType} onChange={set('issueType')}><option value="">—</option>{types.map((t) => <option key={t}>{t}</option>)}</Select>
-          </Field>
-          <Field label="Priority"><Select value={f.priority} onChange={set('priority')}>{['Low', 'Normal', 'High', 'Urgent'].map((p) => <option key={p}>{p}</option>)}</Select></Field>
-          <Field label="Visit mode"><Select value={f.visitMode} onChange={set('visitMode')}>{(Object.keys(VISIT_MODE) as VisitMode[]).map((m) => <option key={m} value={m}>{VISIT_MODE[m]}</option>)}</Select></Field>
-          <Field label="Visit date & time"><Input type="datetime-local" value={f.scheduledAt} onChange={set('scheduledAt')} /></Field>
-          <Field label="Site address" className="sm:col-span-2"><Input value={f.address} onChange={set('address')} maxLength={500} /></Field>
-          <Field label="Problem / description" className="sm:col-span-2"><Textarea value={f.description} onChange={set('description')} maxLength={4000} /></Field>
-        </div>
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Field label="Extra work" className="sm:col-span-2"><Input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={160} placeholder="e.g. Shifted the camera to the gate" autoFocus /></Field>
-          <Field label="Amount (₹)"><Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} /></Field>
-        </div>
-      )}
+      <div className="space-y-5">
+        {canExtra && (
+          <section aria-label="Add extra work">
+            <p className={kick}><Plus className="h-3.5 w-3.5 text-accent" aria-hidden /> Add extra work</p>
+            <Textarea aria-label="Extra work" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={160} rows={2} className="min-h-12" placeholder="e.g. Customer wants 2 more cameras at the gate" />
+            <Field label="Extra charge (₹, optional)" className="mt-3" error={amountOk ? (amount.trim() && !label.trim() ? 'Describe the extra work for this charge' : undefined) : 'Enter an amount like 500 or 499.50'}>
+              <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="0" disabled={billed} />
+            </Field>
+            <p className="mt-1.5 text-xs text-dim">
+              {s.technicianId ? 'The technician and helper get a notification.' : 'Whoever is assigned sees it on the ticket.'} To explain by voice, record a voice message on the ticket after saving.
+              {billed && ' The bill is already made, so this can only be work with no charge.'}
+            </p>
+          </section>
+        )}
+        <section aria-label="Edit details" className={canExtra ? 'border-t border-line pt-4' : ''}>
+          <p className={kick}>Edit details</p>
+          <fieldset>
+            <legend className="mb-2 text-[13px] font-bold">{s.kind === 'Job' ? 'Job type' : 'Issue type'} <span className="font-semibold text-faint">(one or more)</span></legend>
+            <div className="flex flex-wrap gap-1.5">
+              {types.map((t) => {
+                const on = f.issues.includes(t)
+                return (
+                  <button
+                    key={t}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => toggle(t)}
+                    className={on ? 'rounded-full bg-accent px-3 py-1.5 text-[12.5px] font-bold text-white shadow-sm' : 'rounded-full bg-s2 px-3 py-1.5 text-[12.5px] font-semibold text-fg hover:bg-hover'}
+                  >
+                    {t}
+                  </button>
+                )
+              })}
+              {!types.length && <p className="text-[13px] text-faint">No issue types yet — add them in Settings.</p>}
+            </div>
+            {tooMany && <p className="mt-1.5 text-xs font-semibold text-bad">Too many issue types for one ticket — pick fewer.</p>}
+          </fieldset>
+          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            <Field label="Visit"><Select value={f.visitMode} onChange={set('visitMode')}>{(Object.keys(VISIT_MODE) as VisitMode[]).map((m) => <option key={m} value={m}>{VISIT_MODE[m]}</option>)}</Select></Field>
+            <Field label="Product"><Input value={f.product} onChange={set('product')} maxLength={200} placeholder="e.g. 8-channel DVR" /></Field>
+            <Field label="Charges (₹)" hint={billed ? `Bill #${s.bill?.no} is made` : base !== s.charges ? 'Service charge; extras and material are added on top' : undefined} error={chargesOk ? undefined : 'Enter an amount'}>
+              <Input inputMode="decimal" value={f.charges} onChange={(e) => setF({ ...f, charges: e.target.value.replace(/[^0-9.]/g, '') })} disabled={billed} />
+            </Field>
+            <Field label="Priority"><Select value={f.priority} onChange={set('priority')}>{['Low', 'Normal', 'High', 'Urgent'].map((p) => <option key={p}>{p}</option>)}</Select></Field>
+            <Field label="Visit date & time" className="sm:col-span-2"><Input type="datetime-local" value={f.scheduledAt} onChange={set('scheduledAt')} /></Field>
+            <Field label="Site address" className="sm:col-span-3"><Input value={f.address} onChange={set('address')} maxLength={500} /></Field>
+            <Field label="Request details" className="sm:col-span-3"><Textarea value={f.description} onChange={set('description')} maxLength={4000} /></Field>
+          </div>
+        </section>
+      </div>
     </Dialog>
   )
 }
@@ -639,25 +718,36 @@ export function CustomerHistory({ s, job, bare, open = true, onToggle, sectionRe
   const list = q.isLoading ? (
     <p className="text-[13px] text-faint">Loading…</p>
   ) : (
-    <ol className="relative space-y-3 border-l-2 border-line pl-4">
-      {q.data?.map((p) => (
-        <li key={p.id}>
-          <span className="absolute -left-[7px] mt-3 h-3 w-3 rounded-full border-2 border-surface" style={{ background: SERVICE_COLOR[p.status] }} />
-          <button type="button" onClick={() => setVisit(p.id)} className="block w-full rounded-xl border border-line p-3 text-left text-[13px] hover:bg-hover">
-            <div className="flex flex-wrap items-center gap-2">
-              <b>#{p.ticketNo}</b>
-              <span className="text-dim">{p.issueType || p.kind}</span>
-              <Badge color={SERVICE_COLOR[p.status]}>{p.status}</Badge>
-              <span className="ml-auto text-xs text-faint">{fmtDate(p.createdAt)}</span>
-            </div>
-            {(p.resolution || p.description) && <p className="mt-1 line-clamp-2 text-dim">{p.resolution || p.description}</p>}
-            <p className="mt-1 text-xs text-faint">
-              {[p.technician && `${p.technician}${p.helper ? ` · ${p.helper}` : ''}`, p.branch, VISIT_MODE[p.visitMode], p.photos ? `${p.photos} photo${p.photos > 1 ? 's' : ''}` : '', `${inr(p.total)} · paid ${inr(p.paid)}`, p.rating ? `★ ${p.rating}` : ''].filter(Boolean).join(' · ')}
-            </p>
-          </button>
-        </li>
-      ))}
-    </ol>
+    <>
+      {bare && <p className="mb-3 text-[13px] text-dim">Tap a visit to see everything — photos, signatures, material, the team’s chat and the full report.</p>}
+      <ol className="relative space-y-3 border-l-2 border-line pl-4">
+        {q.data?.map((p) => {
+          const used = p.materials.length
+          return (
+            <li key={p.id}>
+              <span className="absolute -left-[7px] mt-4 h-3 w-3 rounded-full border-2 border-surface" style={{ background: SERVICE_COLOR[p.status] }} />
+              <button type="button" onClick={() => setVisit(p.id)} className="flex w-full items-center gap-2 rounded-2xl border border-line bg-surface p-3 text-left text-[13px] transition-colors hover:bg-hover" aria-label={`Open visit #${p.ticketNo} of ${fmtDate(p.createdAt)}`}>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <b className="mr-0.5 text-[14px] font-extrabold">{fmtDate(p.createdAt)}</b>
+                    {issueList(p.issueType).length ? <Badge tone="info" className="max-w-full whitespace-normal">{issueList(p.issueType).join(', ')}</Badge> : <Badge>{p.kind}</Badge>}
+                    <Badge color={SERVICE_COLOR[p.status]}>{p.status}</Badge>
+                  </span>
+                  <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-dim">
+                    <span className="font-bold tabular-nums">#{p.ticketNo}</span>
+                    {p.technician && <span className="inline-flex items-center gap-1"><UserRound className="h-3.5 w-3.5 text-faint" aria-hidden />{p.technician}{p.helper ? ` · ${p.helper}` : ''}</span>}
+                    {p.photos > 0 && <span className="inline-flex items-center gap-1" title="Photos"><Camera className="h-3.5 w-3.5 text-faint" aria-hidden />{p.photos}<span className="sr-only"> photo{p.photos > 1 ? 's' : ''}</span></span>}
+                    {used > 0 && <span className="inline-flex items-center gap-1" title="Material used"><Package className="h-3.5 w-3.5 text-faint" aria-hidden />{used}<span className="sr-only"> material item{used > 1 ? 's' : ''}</span></span>}
+                    {p.branch && <span className="text-faint">{p.branch}</span>}
+                  </span>
+                </span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </>
   )
   if (bare)
     return (
@@ -693,7 +783,7 @@ export function VoicePanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
       title={<span className="flex items-center gap-2"><Mic className="h-4 w-4 text-accent" /> Voice messages</span>}
       label="Voice messages"
       icon={Mic}
-      actions={canAdd && <VoiceRecorder purpose="service.voice" maxSeconds={300} label="Record (up to 5 min)" onRecorded={(f, { seconds }) => add.mutate({ fileId: f.id, seconds })} />}
+      actions={canAdd && !bare && <VoiceRecorder purpose="service.voice" maxSeconds={300} label="Record (up to 5 min)" onRecorded={(f, { seconds }) => add.mutate({ fileId: f.id, seconds })} />}
     >
       {job.voice.length ? (
         <ul className="space-y-2">
@@ -710,7 +800,12 @@ export function VoicePanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
           ))}
         </ul>
       ) : (
-        <p className="text-[13px] text-faint">No voice messages yet. Record one for the crew or the desk.</p>
+        <p className="text-[13px] text-faint">No voice messages yet. Record an instruction for the technician and helper.</p>
+      )}
+      {canAdd && bare && (
+        <div className="mt-3">
+          <VoiceRecorder purpose="service.voice" maxSeconds={300} hero={{ title: 'Tap to record', hint: 'Speak your message — up to 5 minutes' }} onRecorded={(f, { seconds }) => add.mutate({ fileId: f.id, seconds })} />
+        </div>
       )}
     </JobFrame>
   )

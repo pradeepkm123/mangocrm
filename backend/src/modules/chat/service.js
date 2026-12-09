@@ -1,4 +1,4 @@
-import { User, Lead, Service, Customer } from '../../models/index.js';
+import { User, Role, Lead, Service, Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex } from '../../utils/query.js';
 import { can, hasFeature, scopeFilter, assertId } from '../../middleware/auth.js';
@@ -38,6 +38,8 @@ const RECORDS = {
       return `${s.kind === 'Job' ? 'Job' : 'Ticket'} #${s.ticketNo}${c ? ` · ${c.name}` : ''}`;
     },
     people: (s) => [s.technicianId, s.helperId, s.createdBy],
+    // The desk is in every ticket's chat from the start: company admins and the ticket branch's admins.
+    desk: (ctx, s) => serviceDesk(ctx, s),
     fields: 'technicianId helperId createdBy',
     link: (id) => `/services/${id}`,
   },
@@ -85,6 +87,38 @@ async function usersById(ctx, ids) {
   return new Map(users.map((u) => [sid(u._id), u]));
 }
 
+/**
+ * The desk on every service ticket's chat: the company's admins (Tenant Admin, or a role that works
+ * like it, whatever their home branch) and the ticket branch's service desk — people based in that
+ * branch (or in no branch) who can assign tickets, by role or by a personal grant.
+ */
+async function serviceDesk(ctx, s) {
+  const roles = await Role.find({ tenantId: ctx.tenantId }).select('key worksLike permissions');
+  const admins = roles.filter((r) => r.key === 'tenant_admin' || r.worksLike === 'tenant_admin').map((r) => r._id);
+  const assigners = roles.filter((r) => (r.permissions || []).includes('services.assign')).map((r) => r._id);
+  const inBranch = s.branchId ? { branchId: { $in: [s.branchId, null] } } : {};
+  const rows = await User.find({
+    tenantId: ctx.tenantId, status: 'active',
+    $or: [
+      { roleId: { $in: admins } },
+      { ...inBranch, roleId: { $in: assigners }, permRevokes: { $ne: 'services.assign' } },
+      { ...inBranch, permGrants: 'services.assign' },
+    ],
+  }).select('_id').limit(50);
+  return rows.map((r) => r._id);
+}
+
+/** Add people to a chat quietly (no "added" message): the desk joining a record's chat. */
+async function addQuietly(ctx, chat, ids) {
+  const left = new Set((chat.leftBy || []).map(sid));
+  const missing = [...new Set(ids.map(sid))].filter((u) => !memberOf(chat, u) && !left.has(u));
+  if (!missing.length) return chat;
+  await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id }, { $push: { members: { $each: missing.map((u) => ({ userId: assertId(u), joinedAt: new Date() })) } } });
+  const fresh = await Chat.findOne({ tenantId: ctx.tenantId, _id: chat._id });
+  emitChat(fresh, 'members');
+  return fresh;
+}
+
 /** Ids of the given users that are active members of the caller's tenant (unknown ids are dropped). */
 async function activeIds(ctx, ids) {
   const unique = [...new Set(ids.filter(Boolean).map(sid))];
@@ -130,7 +164,7 @@ async function access(ctx, id, { join = false } = {}) {
 }
 
 async function joinChat(ctx, chat) {
-  await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id, 'members.userId': { $ne: ctx.userId } }, { $push: { members: { userId: ctx.userId, joinedAt: new Date() } } });
+  await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id, 'members.userId': { $ne: ctx.userId } }, { $push: { members: { userId: ctx.userId, joinedAt: new Date() } }, $pull: { leftBy: ctx.userId } });
   return Chat.findOne({ tenantId: ctx.tenantId, _id: chat._id });
 }
 
@@ -364,7 +398,9 @@ export async function leave(ctx, id) {
   if (chat.kind === 'dm') throw ApiError.badRequest('You cannot leave a direct conversation — mute it instead');
   const me = memberOf(chat, ctx.userId);
   if (!me) return { left: true };
-  await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id }, { $pull: { members: { userId: ctx.userId } } });
+  const update = { $pull: { members: { userId: ctx.userId } } };
+  if (chat.kind === 'record') update.$addToSet = { leftBy: ctx.userId };
+  await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id }, update);
   const fresh = await Chat.findOne({ tenantId: ctx.tenantId, _id: chat._id });
   if (chat.kind === 'group') {
     if (fresh.members.length && !fresh.members.some((m) => m.role === 'admin')) {
@@ -525,8 +561,9 @@ export async function recordChat(ctx, { kind, id }) {
   const rec = await loadRecord(ctx, { kind, id });
   const name = await def.label(rec, ctx);
   let chat = await Chat.findOne({ tenantId: ctx.tenantId, 'ref.kind': kind, 'ref.id': rec._id });
+  const desk = def.desk ? await def.desk(ctx, rec) : [];
   if (!chat) {
-    const people = await activeIds(ctx, [ctx.userId, ...def.people(rec)]);
+    const people = await activeIds(ctx, [ctx.userId, ...def.people(rec), ...desk]);
     try {
       chat = await Chat.create({ tenantId: ctx.tenantId, kind: 'record', name, ref: { kind, id: rec._id }, createdBy: ctx.userId, members: people.map((userId) => ({ userId })) });
     } catch (e) {
@@ -537,6 +574,7 @@ export async function recordChat(ctx, { kind, id }) {
     await Chat.updateOne({ tenantId: ctx.tenantId, _id: chat._id }, { $set: { name } });
     chat.name = name;
   }
+  if (desk.length) chat = await addQuietly(ctx, chat, desk);
   if (!memberOf(chat, ctx.userId)) chat = await joinChat(ctx, chat);
   return detail(ctx, chat);
 }
@@ -562,8 +600,10 @@ export async function recordPeopleChanged(ctx, kind, rec, { created = false, not
     let fresh = false;
     if (!chat) {
       if (people.length < 2 && !note) return null;
+      // The desk joins with the first members, but is never announced as "added".
+      const desk = def.desk ? (await def.desk(ctx, rec)).filter((u) => !people.some((p) => sid(p) === sid(u))) : [];
       try {
-        chat = await Chat.create({ tenantId: ctx.tenantId, kind: 'record', name: await def.label(rec, ctx), ref: { kind, id: rec._id }, createdBy: ctx.userId, members: people.map((userId) => ({ userId })) });
+        chat = await Chat.create({ tenantId: ctx.tenantId, kind: 'record', name: await def.label(rec, ctx), ref: { kind, id: rec._id }, createdBy: ctx.userId, members: [...people, ...desk].map((userId) => ({ userId })) });
         fresh = true;
         if (!created) added = people.filter((u) => sid(u) !== sid(ctx.userId));
       } catch (e) {

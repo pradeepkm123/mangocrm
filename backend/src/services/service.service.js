@@ -105,7 +105,8 @@ async function filters(ctx, q) {
   const and = [];
   const f = base(ctx);
   if (q.kind === 'Service' || q.kind === 'Job') f.kind = q.kind;
-  if (q.issueType && typeof q.issueType === 'string') f.issueType = new RegExp(`^${escapeRegex(q.issueType.slice(0, 100))}$`, 'i');
+  // A ticket can have several issue types ("Camera Issue, Automation Issue"): match any one of them.
+  if (q.issueType && typeof q.issueType === 'string') f.issueType = new RegExp(`(^|,)\\s*${escapeRegex(q.issueType.trim().slice(0, 100))}\\s*(,|$)`, 'i');
   if (q.technicianId) { const t = assertId(q.technicianId); and.push({ $or: [{ technicianId: t }, { helperId: t }] }); }
   if (q.customerId) f.customerId = assertId(q.customerId);
   if (q.q && typeof q.q === 'string') {
@@ -194,7 +195,11 @@ export async function pipeline(ctx, q) {
 export async function issueTypes(ctx) {
   const rows = await Service.aggregate([
     { $match: { tenantId: ctx.tenantId, deletedAt: null, issueType: { $nin: [null, ''] }, ...branchMatch() } },
-    { $group: { _id: { $toLower: '$issueType' }, name: { $first: '$issueType' }, n: { $sum: 1 } } },
+    // A ticket with several issue types counts once for each of them.
+    { $project: { part: { $map: { input: { $split: ['$issueType', ','] }, in: { $trim: { input: '$$this' } } } } } },
+    { $unwind: '$part' },
+    { $match: { part: { $ne: '' } } },
+    { $group: { _id: { $toLower: '$part' }, name: { $first: '$part' }, n: { $sum: 1 } } },
     { $sort: { n: -1, name: 1 } },
     { $limit: 100 },
   ]);

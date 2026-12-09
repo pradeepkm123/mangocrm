@@ -227,6 +227,22 @@ describe('demo seed', () => {
     expect(billing.some((t) => t.billing === 'office')).toBe(true);
     const payment = (await api.get('/api/v1/services?tab=payment&limit=50').set(auth)).body.data;
     expect(payment.some((t) => t.bill?.no)).toBe(true);
+
+    // A customer who called again: an unassigned ticket with several issue types and a product, whose
+    // earlier visits carry both ratings and the team's chat, and whose map pin comes from one of them.
+    const unassigned = (await api.get('/api/v1/services?tab=unassigned&limit=50').set(auth)).body.data;
+    const repeat = unassigned.find((t) => t.product && t.issueType?.includes(','));
+    expect(repeat).toBeTruthy();
+    const job = (await api.get(`/api/v1/services/${repeat.id}/job`).set(auth)).body.data;
+    expect(job.previous).toBeGreaterThanOrEqual(3);
+    expect(job.location?.fromTicketNo).toBeTruthy();
+    const earlier = (await api.get(`/api/v1/services/${repeat.id}/previous`).set(auth)).body.data;
+    const visits = await Promise.all(earlier.map(async (p) => (await api.get(`/api/v1/services/${repeat.id}/visits/${p.id}`).set(auth)).body.data));
+    expect(visits.some((v) => v.review?.engineerRating && v.review.comment)).toBe(true);
+    expect(visits.some((v) => v.chat?.count > 0)).toBe(true);
+    // The demo has the fuller issue-type list, and most tickets name a product.
+    const types = (await api.get('/api/v1/services/issue-types').set(auth)).body.data.map((t) => t.name);
+    expect(types.length).toBeGreaterThanOrEqual(6);
   });
 
   it('downloads the whole backup over a real socket, and a download cut short does not block the next one', async () => {

@@ -142,7 +142,8 @@ export async function overview(ctx, { month } = {}) {
     Service.aggregate([{ $match: { ...m, status: 'Resolved', completedAt: { $gte: cur.from, $lt: cur.to } } }, { $count: 'n' }]),
     Service.aggregate([{ $match: { ...m, createdAt: { $gte: days.from, $lt: days.to } } }, { $group: { _id: day('$createdAt'), n: { $sum: 1 } } }]),
     Service.aggregate([{ $match: and(m, finishedIn(days.from, days.to)) }, { $group: { _id: day(FINISHED_AT), n: { $sum: 1 } } }]),
-    Service.aggregate([{ $match: m }, { $group: { _id: '$issueType', n: { $sum: 1 } } }]),
+    // A ticket with several issue types ("Repair, Maintenance") counts once, under the first one.
+    Service.aggregate([{ $match: m }, { $group: { _id: { $trim: { input: { $arrayElemAt: [{ $split: [{ $ifNull: ['$issueType', ''] }, ','] }, 0] } } }, n: { $sum: 1 } } }]),
     Service.aggregate([
       { $match: { ...m, status: { $in: OPEN_WORK }, technicianId: { $ne: null } } },
       { $group: { _id: '$technicianId', n: { $sum: 1 }, branches: { $addToSet: '$branchId' } } },

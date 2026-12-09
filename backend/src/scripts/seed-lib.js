@@ -19,6 +19,14 @@ import { showcaseLeads } from './demo-leads.js';
 
 const X = { crossTenant: true };
 
+// The demo company's issue types (a security & automation installer): the desk's issue chips and filters.
+const DEMO_ISSUE_TYPES = [
+  'Installation', 'Repair', 'Maintenance', 'AMC Visit', 'Inspection',
+  'Camera Issue', 'DVR / NVR Issue', 'Recording Issue', 'Mobile App Setup', 'Network / Wi-Fi Issue',
+  'Door Lock / Access Issue', 'Biometric Issue', 'Intercom / Door Phone', 'Alarm / Sensor Issue', 'Gate Automation',
+  'Power / Wiring Issue', 'Password Reset', 'Relocation Work', 'Site Visit',
+];
+
 /** Creates the platform tenant + super admin from SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD if set. */
 export async function ensureSuperAdmin() {
   const email = process.env.SUPERADMIN_EMAIL, password = process.env.SUPERADMIN_PASSWORD;
@@ -64,7 +72,7 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
   const tenant = await Tenant.create({
     name: 'Demo Services Pvt Ltd', slug: `demo-${crypto.randomBytes(2).toString('hex')}`, plan: 'enterprise',
     settings: {
-      leadSources: [...DEFAULT_LEAD_SOURCES, ...EXTRA_SOURCES], issueTypes: ['Installation', 'Repair', 'Maintenance', 'AMC Visit', 'Inspection'],
+      leadSources: [...DEFAULT_LEAD_SOURCES, ...EXTRA_SOURCES], issueTypes: DEMO_ISSUE_TYPES,
       state: 'Tamil Nadu', gstin: '33ABCDE1234F1Z5', legalName: 'Demo Services Private Limited', address: '12 Anna Salai, Chennai 600002',
       phone: '044 2855 0100', email: 'hello@demoservices.example', invoiceTerms: 'Payment due within 15 days. Goods once sold will not be taken back.',
     },

@@ -33,6 +33,8 @@ const chatSchema = new Schema({
   dmKey: { type: String },
   ref: { kind: { type: String, enum: RECORD_KINDS }, id: { type: ObjectId } },
   members: { type: [memberSchema], default: [] },
+  // Record threads: people who left. Admins are not added back to a ticket's chat after leaving it.
+  leftBy: { type: [ObjectId], default: undefined },
   createdBy: { type: ObjectId, ref: 'User' },
   lastMessageAt: { type: Date, default: null },
   lastMessage: { msgId: ObjectId, text: String, kind: { type: String }, by: ObjectId, byName: String },

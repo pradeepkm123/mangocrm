@@ -45,9 +45,12 @@ export function SignOffPanel({ s, job }: { s: Job; job?: JobDetail }) {
       <div className="mt-3 border-t border-line pt-3">
         {s.review ? (
           <div className="text-[13px]">
-            <div className="flex items-center gap-0.5" aria-label={`Rated ${s.review.rating} out of 5`}>
-              {[1, 2, 3, 4, 5].map((n) => <Star key={n} className={cn('h-4 w-4', n <= s.review!.rating ? 'fill-[#f5a623] text-[#f5a623]' : 'text-faint')} />)}
-            </div>
+            {([['company', s.review.rating], ['engineer', s.review.engineerRating]] as [string, number | undefined][]).filter(([, r]) => r).map(([who, r]) => (
+              <div key={who} className="flex items-center gap-1.5" aria-label={`${who === 'company' ? 'Company' : 'Engineer'} rated ${r} out of 5`}>
+                <span className="flex gap-0.5" aria-hidden>{[1, 2, 3, 4, 5].map((n) => <Star key={n} className={cn('h-4 w-4', n <= r! ? 'fill-[#f5a623] text-[#f5a623]' : 'text-faint')} />)}</span>
+                <span className="text-xs font-bold text-dim">{who}</span>
+              </div>
+            ))}
             {s.review.comment && <p className="mt-1 text-dim">“{s.review.comment}”</p>}
             <p className="text-xs text-faint">Recorded by {s.review.byName} · {fmtDate(s.review.at)}</p>
             {s.review.approvedAt ? (
@@ -118,23 +121,33 @@ function SignDialog({ s, who, onClose }: { s: Job; who: 'customer' | 'engineer';
 
 function RatingDialog({ s, onClose }: { s: Job; onClose: () => void }) {
   const [rating, setRating] = useState(s.review?.rating || 0)
+  const [engineer, setEngineer] = useState(s.review?.engineerRating || 0)
   const [comment, setComment] = useState(s.review?.comment || '')
-  const m = useJobAction(s.id, () => post(`/services/${s.id}/review`, { rating, comment: comment.trim() || undefined }), 'Rating saved')
+  const m = useJobAction(s.id, () => post(`/services/${s.id}/review`, { rating, engineerRating: engineer || undefined, comment: comment.trim() || undefined }), 'Rating saved')
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title="Customer rating" description="How did the customer rate this visit? (internal record)" footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!rating} loading={m.isPending} onClick={() => m.mutate(undefined, { onSuccess: onClose })}>Save</Button></>}>
       <div className="space-y-4">
-        <Field label="Rating">
-          <div className="flex gap-1" role="radiogroup">
-            {[1, 2, 3, 4, 5].map((n) => (
-              <button key={n} type="button" role="radio" aria-checked={rating === n} aria-label={`${n} star${n > 1 ? 's' : ''}`} onClick={() => setRating(n)} className="rounded-lg p-1 hover:bg-hover">
-                <Star className={cn('h-7 w-7', n <= rating ? 'fill-[#f5a623] text-[#f5a623]' : 'text-faint')} />
-              </button>
-            ))}
-          </div>
-        </Field>
+        <StarPick label="Company / service" value={rating} onChange={setRating} />
+        <StarPick label="Engineer (optional)" value={engineer} onChange={(n) => setEngineer(n === engineer ? 0 : n)} />
         <Field label="Comment"><Textarea value={comment} onChange={(e) => setComment(e.target.value)} maxLength={1000} className="min-h-16" /></Field>
       </div>
     </Dialog>
+  )
+}
+
+/** Five stars as a radio group. */
+function StarPick({ label, value, onChange }: { label: string; value: number; onChange: (n: number) => void }) {
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-[13px] font-bold">{label}</legend>
+      <div className="flex gap-1" role="radiogroup" aria-label={label}>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <button key={n} type="button" role="radio" aria-checked={value === n} aria-label={`${n} star${n > 1 ? 's' : ''}`} onClick={() => onChange(n)} className="rounded-lg p-1 hover:bg-hover">
+            <Star className={cn('h-7 w-7', n <= value ? 'fill-[#f5a623] text-[#f5a623]' : 'text-faint')} />
+          </button>
+        ))}
+      </div>
+    </fieldset>
   )
 }
 

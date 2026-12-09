@@ -7,6 +7,7 @@ import { assertTenantUser, assertTenantRef } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { recordPeopleChanged } from '../chat/service.js';
+import { Chat, ChatMessage } from '../chat/model.js';
 import { can, assertId } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
 import { emitToTenant } from '../../realtime/socket.js';
@@ -241,8 +242,13 @@ export async function visit(ctx, id, visitId) {
   const photos = allPhotos.map((p) => files.get(String(p.fileId)) && { ...files.get(String(p.fileId)), stage: p.stage, at: p.at }).filter(Boolean);
   const names = await branchNames(ctx, [v.branchId]);
   const report = v.doneAt && v.status !== 'Cancelled' ? await ensureReport(ctx, v) : null;
+  const signs = await loadFiles(ctx, [v.engineerSignature?.fileId, v.signature?.fileId].filter(Boolean));
+  const sign = (x) => {
+    const f = x?.fileId && signs.find((g) => g.id === String(x.fileId));
+    return f ? { url: f.url, name: x.name || '', at: x.at || null } : null;
+  };
   return {
-    id: String(v._id), ticketNo: v.ticketNo, kind: v.kind, issueType: v.issueType, status: v.status, visitMode: v.visitMode || 'onsite',
+    id: String(v._id), ticketNo: v.ticketNo, kind: v.kind, issueType: v.issueType, product: v.product || '', status: v.status, visitMode: v.visitMode || 'onsite',
     branch: names.get(String(v.branchId)) || null,
     customer: { name: v.customerId?.name, phone: v.customerId?.phone, area: v.customerId?.city || v.customerId?.address || v.address || '' },
     times: {
@@ -252,7 +258,27 @@ export async function visit(ctx, id, visitId) {
     engineer: v.technicianId?.name || null, helper: v.helperId?.name || null, createdBy: v.createdBy?.name || null,
     problem: v.description || '', workDone: v.resolution || '', photos,
     materials: usedMaterials(v), total: v.charges - v.discount, paid: v.paid, rating: v.review?.rating || null,
+    review: v.review?.rating ? { rating: v.review.rating, engineerRating: v.review.engineerRating || null, comment: v.review.comment || '' } : null,
+    signatures: { engineer: sign(v.engineerSignature), customer: sign(v.signature) },
+    chat: await visitChat(ctx, v),
     timeline: [...v.history].reverse().map((h) => ({ from: h.from, to: h.to, byName: h.byName, at: h.at, note: h.note })),
     report,
+  };
+}
+
+/**
+ * The team's chat on an earlier visit, read-only, for people who use team chat (null otherwise, and
+ * when nobody wrote on that ticket). Reading it does not join that chat.
+ */
+async function visitChat(ctx, v) {
+  if (!can(ctx, 'chat.use')) return null;
+  const chat = await Chat.findOne({ tenantId: ctx.tenantId, 'ref.kind': 'service', 'ref.id': v._id }).select('_id');
+  if (!chat) return null;
+  const msgs = await ChatMessage.find({ tenantId: ctx.tenantId, chatId: chat._id, kind: { $ne: 'system' } }).sort({ _id: 1 }).limit(200).select('userId kind text fileIds createdAt');
+  if (!msgs.length) return null;
+  const users = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set(msgs.map((m) => String(m.userId)))] } }).select('name')).map((u) => [String(u._id), u.name]));
+  return {
+    count: msgs.length,
+    messages: msgs.map((m) => ({ id: String(m._id), by: users.get(String(m.userId)) || 'Former user', kind: m.kind, text: m.text || '', files: (m.fileIds || []).length, at: m.createdAt })),
   };
 }

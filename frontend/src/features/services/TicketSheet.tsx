@@ -111,7 +111,8 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
   const assignRef = useRef<HTMLElement>(null)
   const waRef = useRef<HTMLElement>(null)
   const historyRef = useRef<HTMLElement>(null)
-  const [history, setHistory] = useState(false)
+  // Customer history shows open, as in the ticket's flow: location, the customer's earlier visits, voice.
+  const [history, setHistory] = useState(true)
   // Starts the inline assign form afresh after each update.
   const [round, setRound] = useState(0)
   const scrollTo = (el: HTMLElement | null) => el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -204,7 +205,7 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
 
               {can('chat.use') && (
                 <JobFrame bare label="Ticket chat" icon={MessageSquare}>
-                  <p className="mb-2.5 text-[13px] text-dim">Talk about this ticket with your team — messages, voice notes and photos. Everyone who can see the ticket can read and reply.</p>
+                  <p className="mb-2.5 text-[13px] text-dim">The company’s admins, everyone in this branch who can assign tickets, and the people on this ticket — messages, voice notes and photos. Anyone else who can see the ticket joins when they open it.</p>
                   <RecordChat kind="service" id={s.id} bare details height="h-[24rem]" className="overflow-hidden rounded-2xl border border-line bg-surface" />
                 </JobFrame>
               )}
@@ -223,9 +224,9 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
               <MoneyPanel s={s} job={job} bare />
               <BillPanel s={s} job={job} bare />
               <LocationPanel s={s} job={job} bare />
+              <CustomerHistory s={s} job={job} bare open={history} onToggle={() => setHistory((h) => !h)} sectionRef={historyRef} />
               <VoicePanel s={s} job={job} bare />
               <TimelinePanel s={s} job={job} bare />
-              <CustomerHistory s={s} job={job} bare open={history} onToggle={() => setHistory((h) => !h)} sectionRef={historyRef} />
             </>
           ) : jq.error ? (
             <ErrorState error={jq.error} onRetry={jq.refetch} />
@@ -257,6 +258,7 @@ function TicketFacts({ s }: { s: Job }) {
     ['Visit', VISIT_MODE[s.visitMode || 'onsite']],
     ['Phone', phone && <a href={`tel:${phone}`} className="tabular-nums hover:text-accent">{phone}</a>],
     ['Scheduled', s.scheduledAt ? fmtDateTime(s.scheduledAt) : <span className="font-semibold text-faint">Not scheduled</span>],
+    ...(s.product ? ([['Product', s.product]] as [string, ReactNode][]) : []),
   ]
   const long: [string, string | undefined][] = [
     ['Problem', s.description],

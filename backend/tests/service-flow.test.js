@@ -233,3 +233,87 @@ describe('office billing: quotation, bill and payment', () => {
     expect(doc.items.map((i) => [i.name, i.qty])).toEqual([['Hard disk 1 TB', 2], ['Installation', 1]]);
   });
 });
+
+describe('ticket panel: issue types, extra work, past visits and the ticket chat', () => {
+  let org, tech;
+  beforeAll(async () => {
+    org = await newOrg('Panel');
+    tech = await addMember(org, 'technician');
+  });
+
+  it('keeps several issue types and a product on a ticket, filters by any whole type and lists each type once', async () => {
+    const a = await newTicket(org, { issueType: 'Repair, Camera Issue', product: '8-channel NVR' });
+    const b = await newTicket(org, { issueType: 'Camera Issue' });
+    await newTicket(org, { issueType: 'Installation' });
+    expect(a).toMatchObject({ issueType: 'Repair, Camera Issue', product: '8-channel NVR' });
+    const ids = async (t) => (await api.get(`${V}/services?tab=all&issueType=${encodeURIComponent(t)}`).set(org.auth)).body.data.map((s) => s.id).sort();
+    expect(await ids('Camera Issue')).toEqual([a.id, b.id].sort());
+    expect(await ids('repair')).toEqual([a.id]);
+    expect(await ids('Camera')).toEqual([]); // whole types only
+    const types = (await api.get(`${V}/services/issue-types`).set(org.auth)).body.data;
+    expect(types.find((t) => t.name === 'Camera Issue').count).toBe(2);
+    expect(types.some((t) => t.name.includes(','))).toBe(false);
+
+    const e = await api.patch(`${V}/services/${a.id}`).set(org.auth).send({ issueType: 'Repair', product: '' });
+    expect(e.status).toBe(200);
+    expect(e.body.data.issueType).toBe('Repair');
+    expect(e.body.data.product || '').toBe('');
+    expect((await api.patch(`${V}/services/${a.id}`).set(org.auth).send({ issueType: 'x'.repeat(301) })).status).toBe(422);
+  });
+
+  it('adds extra work with or without a charge and tells the crew', async () => {
+    const t = await newTicket(org, { technicianId: tech.id, charges: 500 });
+    const free = await api.post(`${V}/services/${t.id}/extras`).set(org.auth).send({ label: 'Check the gate camera too' });
+    expect(free.status).toBe(201);
+    expect(free.body.data.charges).toBe(50000);
+    const paid = await api.post(`${V}/services/${t.id}/extras`).set(org.auth).send({ label: 'Two more cameras', amount: 1200 });
+    expect(paid.body.data.charges).toBe(170000);
+    const bell = (await api.get(`${V}/notifications`).set(tech.auth)).body.data.items.filter((n) => n.type === 'service.extra');
+    expect(bell.map((n) => n.body)).toEqual(expect.arrayContaining([expect.stringContaining('Check the gate camera too'), expect.stringContaining('Two more cameras · ₹1,200')]));
+    const s = await Service.findOne({ tenantId: org.user.tenantId, _id: t.id });
+    expect(s.history.map((h) => h.note)).toEqual(expect.arrayContaining(['Extra work: Check the gate camera too', expect.stringMatching(/^Extra charge: Two more cameras/)]));
+    // The technician adding work themselves is not told about it.
+    await api.post(`${V}/services/${t.id}/extras`).set(tech.auth).send({ label: 'Tightened the mount' });
+    expect((await api.get(`${V}/notifications`).set(tech.auth)).body.data.items.filter((n) => n.type === 'service.extra')).toHaveLength(2);
+  });
+
+  it('shows an earlier visit with both ratings, signatures and the team chat', async () => {
+    const first = await newTicket(org, { technicianId: tech.id, charges: 0 });
+    expect((await finish(org, tech, first.id)).status).toBe('Resolved');
+    const r = await api.post(`${V}/services/${first.id}/review`).set(tech.auth).send({ rating: 5, engineerRating: 4, comment: 'Neat work' });
+    expect(r.status).toBe(200);
+    const chat = (await api.post(`${V}/chats/record`).set(org.auth).send({ kind: 'service', id: first.id })).body.data;
+    expect((await api.post(`${V}/chats/${chat.id}/messages`).set(org.auth).send({ text: 'Please call before you reach' })).status).toBe(201);
+
+    // The customer calls again: the new ticket's customer history opens the earlier visit.
+    const again = (await api.post(`${V}/services`).set(org.auth).send({ customerId: first.customer.id, issueType: 'Camera Issue' })).body.data;
+    const v = (await api.get(`${V}/services/${again.id}/visits/${first.id}`).set(org.auth)).body.data;
+    expect(v.review).toEqual({ rating: 5, engineerRating: 4, comment: 'Neat work' });
+    expect(v.signatures).toEqual({ engineer: null, customer: null });
+    expect(v.chat.count).toBe(1);
+    expect(v.chat.messages[0]).toMatchObject({ text: 'Please call before you reach', kind: 'text', by: expect.any(String) });
+    // Reading it does not join that chat.
+    const members = (await api.post(`${V}/chats/record`).set(org.auth).send({ kind: 'service', id: first.id })).body.data.members.length;
+    expect(members).toBe(chat.members.length);
+  });
+
+  it('puts the admins in a ticket chat from the start, and does not add back an admin who left', async () => {
+    const admin2 = await addMember(org, 'tenant_admin');
+    const coordinator = await addMember(org, 'support_executive'); // assigns service tickets
+    const sales = await addMember(org, 'sales_executive');
+    const t = await newTicket(org, { technicianId: tech.id });
+    const chat = (await api.post(`${V}/chats/record`).set(tech.auth).send({ kind: 'service', id: t.id })).body.data;
+    expect(chat.members.map((m) => m.id)).toEqual(expect.arrayContaining([tech.id, org.user.id, admin2.id, coordinator.id]));
+    expect(chat.members.map((m) => m.id)).not.toContain(sales.id);
+    // No "added" message for the admins.
+    const msgs = (await api.get(`${V}/chats/${chat.id}/messages`).set(tech.auth)).body.data;
+    expect(JSON.stringify(msgs)).not.toContain('added');
+
+    expect((await api.post(`${V}/chats/${chat.id}/leave`).set(admin2.auth)).status).toBe(200);
+    const again = (await api.post(`${V}/chats/record`).set(tech.auth).send({ kind: 'service', id: t.id })).body.data;
+    expect(again.members.map((m) => m.id)).not.toContain(admin2.id);
+    // Opening the ticket's chat themselves brings them back.
+    const back = (await api.post(`${V}/chats/record`).set(admin2.auth).send({ kind: 'service', id: t.id })).body.data;
+    expect(back.members.map((m) => m.id)).toContain(admin2.id);
+  });
+});

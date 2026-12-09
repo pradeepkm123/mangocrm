@@ -139,7 +139,10 @@ export type Service = {
   ticketNo: number
   kind: 'Service' | 'Job'
   customerId: { id: Id; name: string; company?: string; phone?: string; address?: string }
+  /** One or more issue types, comma-separated ("Camera Issue, Automation Issue"). */
   issueType?: string
+  /** The product or model being serviced, as written. */
+  product?: string
   description?: string
   priority: 'Low' | 'Normal' | 'High' | 'Urgent'
   status: ServiceStatus

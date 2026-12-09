@@ -149,7 +149,7 @@ jobMaterialSchema.plugin(toJsonPlugin);
 
 const extraChargeSchema = new Schema({
   label: { type: String, required: true, maxlength: 160 },
-  amount: { type: Number, required: true, min: 1 }, // paise
+  amount: { type: Number, required: true, min: 0 }, // paise; 0 = extra work with no charge
   by: { type: ObjectId, ref: 'User' },
   byName: String,
   at: { type: Date, default: Date.now },
@@ -170,7 +170,9 @@ const serviceSchema = new Schema({
   ticketNo: { type: Number, required: true },
   kind: { type: String, enum: ['Service', 'Job'], default: 'Service' },
   customerId: { type: ObjectId, ref: 'Customer', required: true },
-  issueType: { type: String, trim: true, maxlength: 100 },
+  // One or more issue types, comma-separated ("Camera Issue, Automation Issue").
+  issueType: { type: String, trim: true, maxlength: 300 },
+  product: { type: String, trim: true, maxlength: 200 }, // the product or model being serviced, as written
   description: { type: String, trim: true, maxlength: 4000 },
   priority: { type: String, enum: ['Low', 'Normal', 'High', 'Urgent'], default: 'Normal' },
   status: { type: String, enum: SERVICE_STATUSES, default: 'New' },
@@ -209,7 +211,9 @@ const serviceSchema = new Schema({
   doneBy: { type: ObjectId, ref: 'User' },
   // A manager approves the rating before the public report offers the Google review link.
   review: {
-    rating: { type: Number, min: 1, max: 5 }, comment: { type: String, maxlength: 1000 }, by: { type: ObjectId, ref: 'User' }, byName: String, at: Date,
+    rating: { type: Number, min: 1, max: 5 }, // the company / service
+    engineerRating: { type: Number, min: 1, max: 5 }, // the engineer who did the work (optional)
+    comment: { type: String, maxlength: 1000 }, by: { type: ObjectId, ref: 'User' }, byName: String, at: Date,
     approvedBy: { type: ObjectId, ref: 'User' }, approvedByName: String, approvedAt: Date,
   },
   billDocId: { type: ObjectId, ref: 'BillingDoc' },

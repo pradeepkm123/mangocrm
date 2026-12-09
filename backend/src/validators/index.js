@@ -114,12 +114,12 @@ export const service = {
   create: z.object({
     kind: z.enum(['Service', 'Job']).optional(), customerId: optId,
     customer: z.object(customerBase).optional(), // create customer inline
-    issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
+    issueType: optStr(300), product: optStr(200), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
     technicianId: optId, helperId: optId, scheduledAt: z.coerce.date().optional(), address: optStr(500), charges: rupees.optional(), branchId: optId,
     visitMode: z.enum(['onsite', 'carry_in', 'remote']).optional(),
   }).refine((v) => v.customerId || v.customer, { message: 'Choose or create a customer', path: ['customerId'] }),
   update: z.object({
-    issueType: optStr(100), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
+    issueType: optStr(300), product: z.string().trim().max(200).optional(), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
     scheduledAt: z.coerce.date().optional().nullable(), address: optStr(500), charges: rupees.optional(), discount: rupees.optional(), resolution: optStr(4000), branchId: optId,
     visitMode: z.enum(['onsite', 'carry_in', 'remote']).optional(),
   }),

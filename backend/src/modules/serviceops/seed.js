@@ -16,6 +16,8 @@ import { createAccount } from '../billing-plus/accounts.js';
 import { FieldCollection, MaterialIssue } from './model.js';
 import { Attendance, LeaveRequest } from '../hr/models.js';
 import { due } from './common.js';
+import { Chat } from '../chat/model.js';
+import { writeHistory } from '../chat/seed.js';
 
 const day = (n) => localDate('Asia/Kolkata', new Date(Date.now() + n * 864e5));
 const at = (n, hhmm) => new Date(`${day(n)}T${hhmm}:00+05:30`);
@@ -156,7 +158,7 @@ export async function seed({ tenant, users, ctxFor }) {
   await J.start(tech2, e, { lat: 13.0827, lng: 80.2707, accuracy: 10 });
   const es = await Service.findOne({ tenantId: tenant._id, _id: e });
   await M.usage(tech2, e, { items: [{ id: String(es.materials[0]._id), used: 1 }, { id: String(es.materials[1]._id), used: 6 }] });
-  await J.review(tech2, e, { rating: 5, comment: 'Quick and neat work.' });
+  await J.review(tech2, e, { rating: 5, engineerRating: 5, comment: 'Quick and neat work.' });
   await J.done(tech2, e, { resolution: 'New device installed, staff enrolled and data sync checked.' });
   const issue = await MaterialIssue.findOne({ tenantId: tenant._id, serviceId: e });
   if (issue) {
@@ -281,7 +283,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     await M.receiveIssue(admin, String(backIssue._id), { qty: backIssue.qty, note: 'Handed in at the store' });
   }
   await J.settle(tech, back, { amount: 90000, mode: 'Cash', accountId: accounts.field });
-  await J.review(tech, back, { rating: 4, comment: 'Good work, came a little late.' });
+  await J.review(tech, back, { rating: 4, engineerRating: 3, comment: 'Good work, came a little late.' });
   await R.approveReview(admin, back, { approve: true });
 
   // Damaged on site: approved without a salary cut.
@@ -296,7 +298,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     await M.decide(admin, String(cutIssue._id), { action: 'write_off', note: 'Site accident, nobody at fault.' });
   }
   await J.settle(admin, cut, { amount: 110000, mode: 'UPI', reference: 'UPI 6620 1187', accountId: accounts.upi });
-  await J.review(tech2, cut, { rating: 3, comment: 'Work is fine but the site was left dusty.' });
+  await J.review(tech2, cut, { rating: 3, engineerRating: 4, comment: 'Work is fine but the site was left dusty.' });
 
   // Part of the material came back; the rest is still with the engineer.
   const part = await ticket({ customerId: c(4), kind: 'Job', issueType: 'Installation', description: 'Cable four rooms of the guest house for future cameras.', charges: 160000, scheduledAt: at(-2, '09:00') }, users.tech2);
@@ -315,7 +317,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
   await J.start(tech, remote, {});
   await J.done(tech, remote, { resolution: 'Password reset over a video call and the app linked again.' });
   await J.settle(admin, remote, { amount: 30000, mode: 'UPI', reference: 'UPI 3301 4410', accountId: accounts.upi });
-  await J.review(tech, remote, { rating: 5, comment: 'Solved in ten minutes without a visit.' });
+  await J.review(tech, remote, { rating: 5, engineerRating: 5, comment: 'Solved in ten minutes without a visit.' });
   await R.approveReview(admin, remote, { approve: true });
 
   // Finished yesterday with a helper, cash collected on site by the engineer (yesterday's champions show both).
@@ -329,19 +331,30 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
   // Earlier visits for one customer, so the ticket's customer history has a timeline.
   const earlier = [];
   for (const [days, data, who] of [
-    [190, { issueType: 'Installation', kind: 'Job', description: 'Install 4 cameras and an 8-channel NVR at the reception and stores.', charges: 0 }, users.tech],
-    [95, { issueType: 'Maintenance', kind: 'Service', description: 'Cameras 2 and 3 blurry; clean the domes and refocus.', charges: 0 }, users.tech2],
-    [40, { issueType: 'Repair', kind: 'Service', description: 'NVR beeping; hard disk warning.', charges: 0 }, users.tech],
+    [190, { issueType: 'Installation, Mobile App Setup', product: '4 dome cameras + 8-channel NVR', kind: 'Job', description: 'Install 4 cameras and an 8-channel NVR at the reception and stores.', charges: 0 }, users.tech],
+    [95, { issueType: 'Maintenance, Camera Issue', product: 'Dome cameras 2 and 3', kind: 'Service', description: 'Cameras 2 and 3 blurry; clean the domes and refocus.', charges: 0 }, users.tech2],
+    [40, { issueType: 'Repair, DVR / NVR Issue', product: '8-channel NVR', kind: 'Service', description: 'NVR beeping; hard disk warning.', charges: 0 }, users.tech],
   ]) {
     const id = await ticket({ customerId: c(1), priority: 'Normal', ...data }, who);
     const ctx = who === users.tech ? tech : tech2;
     await J.start(ctx, id, { lat: 13.0418, lng: 80.2341, accuracy: 16 });
     await J.done(ctx, id, { resolution: { 190: 'Cameras installed, recording checked for 24 hours, app set up on two phones.', 95: 'Domes cleaned and refocused; picture is clear day and night.', 40: 'Hard disk health checked; bad sectors found, replacement advised.' }[days] });
-    await J.review(ctx, id, { rating: days === 40 ? 4 : 5 });
+    await J.review(ctx, id, {
+      rating: days === 40 ? 4 : 5, engineerRating: days === 95 ? 4 : 5,
+      comment: { 190: 'Neat cabling and the app works on both phones.', 95: 'Picture is clear now.', 40: 'Explained the disk problem well.' }[days],
+    });
     if (days !== 40) await R.approveReview(admin, id, { approve: true });
     await backdate(tenant._id, id, days);
+    await spreadVisit(tenant._id, id);
     earlier.push(id);
   }
+  await visitChats(tenant._id, earlier);
+  // The same customer calls again: a new ticket nobody is on yet. Its panel shows the three earlier
+  // visits and the map pin saved on one of them.
+  const repeat = await desk.create(admin, {
+    customerId: c(1), kind: 'Service', priority: 'Normal', issueType: 'DVR / NVR Issue, Camera Issue', product: '8-channel NVR',
+    description: 'NVR restarts every few hours; camera 4 at the gate shows no picture at night.', visitMode: 'onsite',
+  });
 
   // Office billing: the engineer finishes, the office prices the work and makes the bill (the desk's "Billing" stage).
   const officeA = await ticket({ customerId: c(3), kind: 'Job', issueType: 'Installation', description: 'Install a 4-camera kit at the new godown; the office will send the bill.', charges: 0, scheduledAt: at(-1, '10:00') }, users.tech, helper);
@@ -387,7 +400,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
 
   // With two or more branches, put the re-allocated jobs in another branch so busy engineers show a warning.
   if (branches.length >= 2) {
-    const all = [...ids, fresh, gone, back, cut, part, remote, yday, officeA, officeB, officeC, officeD, ...earlier];
+    const all = [...ids, fresh, gone, back, cut, part, remote, yday, officeA, officeB, officeC, officeD, ...earlier, String(repeat._id)];
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: all } }, { $set: { branchId: branches[0]._id } });
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: [realloc, handover] } }, { $set: { branchId: branches[1]._id } });
   }
@@ -412,6 +425,86 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     await workedOnVisit(tenant._id, freeDone);
   }
   await awayToday(tenant._id, admin);
+  await enrich(tenant._id);
+}
+
+/**
+ * Spread a finished visit (made in one go by the seed) over its day, in IST: booked at 09:20,
+ * assigned 25 minutes later, work started at 12:20 and finished 75 minutes after that, with every
+ * history line, the rating and the closing time in that order.
+ */
+async function spreadVisit(tenantId, id) {
+  const s = await Service.findOne({ tenantId, _id: id }).setOptions({ allBranches: true }).select('createdAt history status review').lean();
+  if (!s) return;
+  const IST = 5.5 * 3600e3, MIN = 6e4;
+  const day = Math.floor((new Date(s.createdAt).getTime() + IST) / 864e5) * 864e5 - IST;
+  const booked = day + (9 * 60 + 20) * MIN, start = day + (12 * 60 + 20) * MIN, done = start + 75 * MIN;
+  let t = booked, started = null, finished = null, closed = null, rated = null;
+  const history = s.history.map((h, i) => {
+    if (i === 0) t = booked;
+    else if (h.from === 'New' && h.to === 'Assigned') t = booked + 25 * MIN;
+    else if (h.to === 'In Progress' && h.from !== 'In Progress') t = started = start;
+    else if (h.from === 'In Progress' && h.to !== 'In Progress') t = finished = done;
+    else t += 6 * MIN;
+    if (h.to === 'Resolved' && h.from !== 'Resolved') closed = t;
+    if (/^Customer rated/.test(h.note || '')) rated = t;
+    return { ...h, at: new Date(t) };
+  });
+  const set = { createdAt: new Date(booked), scheduledAt: new Date(start), history };
+  if (started) set.startedAt = new Date(started);
+  if (finished) set.doneAt = new Date(finished);
+  if (closed) set.completedAt = set.closedAt = new Date(closed);
+  if (rated && s.review) set['review.at'] = new Date(rated);
+  await Service.collection.updateOne({ tenantId, _id: s._id }, { $set: set });
+}
+
+/**
+ * A short team chat during each of these finished visits (desk ↔ engineer), so a past visit opened
+ * from a ticket's customer history shows the chat. The thread exists from when the ticket was assigned.
+ */
+async function visitChats(tenantId, ids) {
+  for (const id of ids) {
+    const s = await Service.findOne({ tenantId, _id: id }).setOptions({ allBranches: true }).select('technicianId createdBy createdAt startedAt doneAt');
+    const chat = s && (await Chat.findOne({ tenantId, kind: 'record', 'ref.kind': 'service', 'ref.id': s._id }));
+    if (!chat || !s.doneAt) continue;
+    const [crew, deskUser] = await Promise.all([User.findOne({ tenantId, _id: s.technicianId }).select('name'), User.findOne({ tenantId, _id: s.createdBy }).select('name')]);
+    if (!crew || !deskUser || String(crew._id) === String(deskUser._id)) continue;
+    const start = (s.startedAt || s.createdAt).getTime(), end = s.doneAt.getTime();
+    const mins = (t) => Math.max(1, Math.round((Date.now() - t) / 60_000));
+    await writeHistory(tenantId, chat, [
+      [deskUser, mins(start - 30 * 60_000), `@${crew.name} the customer is at the site now. Please call before you reach.`, 'text', [crew]],
+      [crew, mins(start + Math.max(5 * 60_000, (end - start) * 0.3)), 'Reached the site. Checking it now.'],
+      [crew, mins(end - 2 * 60_000), 'Work done. Photos and the report are on the ticket.'],
+      [deskUser, mins(end + 10 * 60_000), 'Thanks. The customer confirmed on the phone.'],
+    ]);
+  }
+}
+
+/**
+ * Demo detail on every ticket, read from its own problem text: the product being serviced, and a
+ * second issue type where the problem names one ("…and the app" → Mobile App Setup).
+ */
+async function enrich(tenantId) {
+  const PRODUCTS = [
+    [/door ?phone|intercom|bell/i, 'Video door phone'], [/biometric|fingerprint/i, 'Biometric reader'], [/gate|boom|barrier/i, 'Gate motor'],
+    [/\block\b|door lock/i, 'Smart door lock'], [/alarm|sensor|siren/i, 'Alarm panel'], [/switch|curtain|automation/i, 'Smart switch panel'],
+    [/nvr|dvr|recorder|hard disk/i, '8-channel NVR'], [/wi-?fi|router|network/i, 'Wi-Fi router'], [/camera|dome|cctv/i, 'Dome camera'],
+  ];
+  const SECOND = [
+    [/\bapp\b|mobile/i, 'Mobile App Setup'], [/recording|playback|hard disk/i, 'Recording Issue'],
+    [/wi-?fi|router|network/i, 'Network / Wi-Fi Issue'], [/wiring|power supply|smps|adapter/i, 'Power / Wiring Issue'],
+  ];
+  const rows = await Service.find({ tenantId, product: { $in: [null, ''] } }).setOptions({ allBranches: true }).select('issueType description');
+  for (const r of rows) {
+    const text = r.description || '';
+    const set = {};
+    const product = PRODUCTS.find(([rx]) => rx.test(text))?.[1];
+    if (product) set.product = product;
+    const types = (r.issueType || '').split(',').map((x) => x.trim()).filter(Boolean);
+    const second = SECOND.find(([rx]) => rx.test(text))?.[1];
+    if (second && types.length === 1 && types[0] !== second) set.issueType = `${types[0]}, ${second}`;
+    if (Object.keys(set).length) await Service.updateOne({ tenantId, _id: r._id }, { $set: set }, { timestamps: false });
+  }
 }
 
 /**

@@ -15,14 +15,15 @@ export const job = {
   start: z.object({ lat: geo.lat.optional(), lng: geo.lng.optional(), accuracy: geo.accuracy, note: optStr(300) }).refine((v) => (v.lat == null) === (v.lng == null), { message: 'Send both latitude and longitude', path: ['lat'] }),
   location: z.object(geo),
   photos: z.object({ fileIds: z.array(id).min(1).max(10), stage: z.enum(['before', 'after', 'report']) }),
-  extra: z.object({ label: str(160).min(1, 'Describe the charge'), amount: positive }),
+  // Extra work at the site: what to do, with a charge if there is one (0 or empty = no charge).
+  extra: z.object({ label: str(160).min(1, 'Describe the extra work'), amount: rupees.optional() }),
   discountRequest: z.object({ amount: positive, reason: str(500).min(3, 'Give a reason for the discount') }),
   discountDecision: z.object({ approve: z.boolean(), amount: rupees.optional(), note: optStr(500) }),
   signature: z.object({ fileId: id, name: str(100).min(1, 'Name of the person signing'), who: z.enum(['customer', 'engineer']).default('customer') }),
   done: z.object({ resolution: str(4000).min(3, 'Describe the work done'), billing: z.enum(['site', 'office']).optional() }),
   pending: z.object({ reason: str(500).min(3, 'Give a reason') }),
   settle: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), note: optStr(300), accountId: optId }),
-  review: z.object({ rating: z.coerce.number().int().min(1).max(5), comment: optStr(1000) }),
+  review: z.object({ rating: z.coerce.number().int().min(1).max(5), engineerRating: z.coerce.number().int().min(1).max(5).optional(), comment: optStr(1000) }),
   reviewApprove: z.object({ approve: z.boolean() }),
   reallocate: z.object({
     technicianId: id, helperId: optId, note: optStr(300), confirmBusy: z.boolean().optional(),

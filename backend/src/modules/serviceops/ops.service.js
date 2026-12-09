@@ -165,7 +165,7 @@ export async function crewStats(ctx, { month } = {}) {
   const minutes = { $cond: [{ $and: ['$startedAt', { $ifNull: ['$doneAt', '$completedAt'] }] }, { $divide: [{ $subtract: [{ $ifNull: ['$doneAt', '$completedAt'] }, '$startedAt'] }, 60000] }, null] };
   const { crew, dispatchers, oid } = await crewPeople(ctx);
   const [asTech, asHelper, openTech, openHelper, collected, withCollector, issues] = await Promise.all([
-    Service.aggregate([{ $match: { ...base, technicianId: { $in: oid }, ...doneIn } }, { $group: { _id: '$technicianId', n: { $sum: 1 }, avgMin: { $avg: minutes }, rating: { $avg: '$review.rating' } } }]),
+    Service.aggregate([{ $match: { ...base, technicianId: { $in: oid }, ...doneIn } }, { $group: { _id: '$technicianId', n: { $sum: 1 }, avgMin: { $avg: minutes }, rating: { $avg: { $ifNull: ['$review.engineerRating', '$review.rating'] } } } }]), // the engineer's own rating when given
     Service.aggregate([{ $match: { ...base, helperId: { $in: oid }, ...doneIn } }, { $group: { _id: '$helperId', n: { $sum: 1 } } }]),
     Service.aggregate([{ $match: { ...base, technicianId: { $in: oid }, status: { $in: ['Assigned', 'In Progress', 'Work Pending'] } } }, { $group: { _id: '$technicianId', n: { $sum: 1 } } }]),
     Service.aggregate([{ $match: { ...base, helperId: { $in: oid }, status: { $in: ['Assigned', 'In Progress', 'Work Pending'] } } }, { $group: { _id: '$helperId', n: { $sum: 1 } } }]),

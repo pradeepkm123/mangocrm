@@ -260,16 +260,25 @@ export async function removePhoto(ctx, id, fileId) {
   return jobDetail(ctx, id);
 }
 
-export async function addExtra(ctx, id, { label, amount }) {
+/**
+ * Extra work at the site, with a charge when there is one (0 = work only). The crew is told, unless
+ * they added it themselves.
+ */
+export async function addExtra(ctx, id, { label, amount = 0 }) {
   const s = await loadTicket(ctx, id);
   assertCrewOr(ctx, s, 'services.assign');
   assertOpen(s);
-  assertNotBilled(s);
+  if (amount > 0) assertNotBilled(s);
   s.extras.push({ label, amount, by: ctx.userId, byName: ctx.userName, at: new Date() });
   s.charges += amount;
-  history(ctx, s, `Extra charge: ${label} ${rupeesText(amount)}`);
+  const what = amount > 0 ? `Extra charge: ${label} ${rupeesText(amount)}` : `Extra work: ${label}`;
+  history(ctx, s, what);
   await s.save();
-  await audit(ctx, 'service.extra', { entity: 'Service', entityId: s._id, summary: `Extra charge ${rupeesText(amount)} on #${s.ticketNo}: ${label}` });
+  await audit(ctx, 'service.extra', { entity: 'Service', entityId: s._id, summary: `${what} on #${s.ticketNo}` });
+  const crew = [s.technicianId, s.helperId].filter(Boolean).map(String).filter((u) => u !== String(ctx.userId));
+  for (const u of [...new Set(crew)]) {
+    await notify(ctx.tenantId, u, { type: 'service.extra', title: `Extra work on #${s.ticketNo}`, body: `${label}${amount > 0 ? ` · ${rupeesText(amount)}` : ''} — added by ${ctx.userName}`, link: `/services/${s._id}` });
+  }
   changed(ctx);
   return desk.get(ctx, id);
 }
@@ -401,12 +410,13 @@ export async function markPending(ctx, id, { reason }) {
   return desk.get(ctx, id);
 }
 
-export async function review(ctx, id, { rating, comment }) {
+/** The customer's rating of the company (and, optionally, of the engineer), with a comment. */
+export async function review(ctx, id, { rating, engineerRating, comment }) {
   const s = await loadTicket(ctx, id);
   assertCrewOr(ctx, s, 'services.assign');
   if (!['In Progress', 'Awaiting Payment', 'Resolved'].includes(s.status)) throw ApiError.badRequest('Record the customer review once work has started');
-  s.review = { rating, comment, by: ctx.userId, byName: ctx.userName, at: new Date() };
-  history(ctx, s, `Customer rated ${rating}/5${comment ? `: ${comment}` : ''}`.slice(0, 500));
+  s.review = { rating, engineerRating, comment, by: ctx.userId, byName: ctx.userName, at: new Date() };
+  history(ctx, s, `Customer rated ${rating}/5${engineerRating ? `, engineer ${engineerRating}/5` : ''}${comment ? `: ${comment}` : ''}`.slice(0, 500));
   await s.save();
   changed(ctx);
   return desk.get(ctx, id);
