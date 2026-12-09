@@ -1,16 +1,17 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
 import * as D from '@radix-ui/react-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Bell, CalendarDays, ChevronLeft, ListChecks, NotebookPen, Pin, Plus, Search, SquarePen, Trash2, UserRound } from 'lucide-react'
+import { Bell, CalendarDays, ChevronLeft, ChevronRight, ListChecks, NotebookPen, Pin, Search, SquarePen, Trash2, UserRound } from 'lucide-react'
 import { api, get, patch, post, qs } from '@/lib/api'
 import { cn, fmtYmd, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Sheet, useConfirm } from '@/components/ui/dialog'
 import { Field, Input, Select } from '@/components/ui/form'
-import { Empty, Panel, SkeletonRows } from '@/components/ui/misc'
+import { Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { errMsg, usePeople } from '../shared'
+import { EmptyRow, TodoSection } from './todo-ui'
 
 export type Note = {
   id: string
@@ -361,7 +362,7 @@ function NoteCard({ note, onOpen, showOwner }: { note: Note; onOpen: () => void;
   })
   const shown = draft == null ? note : { ...note, body: draft }
   return (
-    <li className="rounded-2xl border border-line bg-surface px-3 py-2.5">
+    <li className="min-w-0 rounded-[18px] border border-card-line bg-surface px-4 py-3 shadow-panel">
       <button className="mb-1 flex w-full items-center gap-1.5 text-left" onClick={onOpen}>
         {note.pinned && <Pin className="h-3.5 w-3.5 shrink-0 text-accent" aria-label="Pinned" />}
         <b className="min-w-0 flex-1 truncate">{note.title || note.body.split('\n')[0].replace(/^[☐☑]\s*/, '') || 'Untitled'}</b>
@@ -377,38 +378,43 @@ function NoteCard({ note, onOpen, showOwner }: { note: Note; onOpen: () => void;
   )
 }
 
-/** Notes for the selected day, shown on the To-do page. */
-export function DayNotes({ date }: { date: string }) {
+/** What the To-do page can do with its Notes section (the "New note" action card). */
+export type DayNotesHandle = { newNote: () => void }
+
+/**
+ * Notes for the selected day, shown on the To-do page: the day's notes as cards, or a "Write a note
+ * for this day" placeholder, and "All notes ›" for every note. `ref.newNote()` opens the editor on a
+ * new note for the day.
+ */
+export function DayNotes({ date, ref }: { date: string; ref?: Ref<DayNotesHandle> }) {
   const [editor, setEditor] = useState<{ open: boolean; note?: Note | null }>({ open: false })
   const [all, setAll] = useState(false)
   const notes = useQuery({ queryKey: ['notes', 'day', date], queryFn: () => get<List>(`/notes${qs({ day: date })}`) })
+  useImperativeHandle(ref, () => ({ newNote: () => setEditor({ open: true, note: null }) }), [])
   return (
-    <Panel
+    <TodoSection
+      id="todo-notes"
       title="Notes"
-      actions={
-        <div className="flex items-center gap-2">
-          <button onClick={() => setAll(true)} className="text-xs font-bold text-accent">All notes</button>
-          <Button size="icon" variant="ghost" aria-label="New note" onClick={() => setEditor({ open: true, note: null })}>
-            <Plus className="h-4 w-4" />
-          </Button>
-        </div>
+      aside={
+        <button onClick={() => setAll(true)} className="inline-flex items-center gap-0.5 text-[12.5px] font-bold text-accent hover:underline">
+          All notes <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+        </button>
       }
     >
-      {!notes.data ? (
-        <SkeletonRows rows={2} />
+      {notes.error ? (
+        <ErrorState error={notes.error} onRetry={notes.refetch} />
+      ) : !notes.data ? (
+        <SkeletonRows rows={1} />
       ) : notes.data.items.length === 0 ? (
-        <button onClick={() => setEditor({ open: true, note: null })} className="flex w-full items-center gap-3 rounded-2xl border border-dashed border-line p-3 text-left text-[13px] hover:border-accent/50">
-          <NotebookPen className="h-5 w-5 text-accent" />
-          <span><b className="block">Write a note for this day</b><span className="text-dim">Lists, ideas, anything to remember.</span></span>
-        </button>
+        <EmptyRow icon={<NotebookPen className="h-5 w-5" />} title="Write a note for this day" hint="Jot anything down — lists, ideas, things to remember." onClick={() => setEditor({ open: true, note: null })} />
       ) : (
-        <ul className="space-y-2">
+        <ul className="grid gap-2 md:grid-cols-2">
           {notes.data.items.map((n) => <NoteCard key={n.id} note={n} onOpen={() => setEditor({ open: true, note: n })} />)}
         </ul>
       )}
       <NoteEditor open={editor.open} onOpenChange={(o) => setEditor({ open: o })} note={editor.note} day={date} onBack={() => setAll(true)} />
       <AllNotes open={all} onOpenChange={setAll} />
-    </Panel>
+    </TodoSection>
   )
 }
 

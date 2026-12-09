@@ -16,19 +16,20 @@ import { ForSelect, WhenFields, nextSlot } from './when'
  * Voice message · Record & schedule. Records up to 5 minutes, then saves a to-do carrying the
  * recording for me or (with "send voice messages & tasks to other staff") someone else. The reminder
  * job delivers it as an in-app notification at the chosen date and time; it plays in the to-do list.
+ * `date` (the day picked on the To-do page) is the default day when it is in the future.
  */
-export function VoiceMessage({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
+export function VoiceMessage({ open, onOpenChange, date }: { open: boolean; onOpenChange: (o: boolean) => void; date?: string }) {
   const qc = useQueryClient()
   const [clip, setClip] = useState<{ file: FileRef; seconds: number } | null>(null)
   const [title, setTitle] = useState('')
-  const [when, setWhen] = useState(nextSlot())
+  const [when, setWhen] = useState(nextSlot(date))
   const [forId, setFor] = useState('')
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     if (!open) return
-    setClip(null); setTitle(''); setWhen(nextSlot()); setFor('')
-  }, [open])
+    setClip(null); setTitle(''); setWhen(nextSlot(date)); setFor('')
+  }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A recording that is thrown away (re-recorded or dialog closed without saving) is deleted again.
   const discard = (f?: FileRef | null) => { if (f) api(`/files/${f.id}`, { method: 'DELETE' }).catch(() => undefined) }

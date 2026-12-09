@@ -80,7 +80,7 @@ export function CalendarLinks() {
           <section className="border-t border-line pt-4">
             <h4 className={kicker}><Smartphone className="h-3.5 w-3.5" /> Google Assistant (Android)</h4>
             <p className="text-dim">
-              With {APP_NAME} installed on your phone, long-press its icon and pick <b className="text-fg">Say a reminder</b> (drag it to the home screen for one tap). Or open the To-do page and tap <b className="text-fg">Speak a reminder</b>.
+              With {APP_NAME} installed on your phone, long-press its icon and pick <b className="text-fg">Say a reminder</b> (drag it to the home screen for one tap). Or open the To-do page and tap <b className="text-fg">Say a reminder</b>.
               In a Google Assistant routine you can also open <b className="break-all text-fg">{l.sayUrl}</b> with a phrase of your choice, such as “Hey Google, {shortcut}”.
             </p>
           </section>
