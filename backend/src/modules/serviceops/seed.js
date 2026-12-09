@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { Product, Customer, Service, User, Role } from '../../models/index.js';
+import { Product, Customer, Service, User, Role, Payment } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import * as billing from '../../services/billing.service.js';
 import { moveStock } from '../../services/stock.service.js';
@@ -292,6 +292,14 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
   await J.review(tech, remote, { rating: 5, comment: 'Solved in ten minutes without a visit.' });
   await R.approveReview(admin, remote, { approve: true });
 
+  // Finished yesterday with a helper, cash collected on site by the engineer (yesterday's champions show both).
+  const yday = await ticket({ customerId: c(9), kind: 'Service', issueType: 'Maintenance', description: 'Two cameras show a pink tint at night; clean the domes and check the IR cut filters.', charges: 85000, scheduledAt: at(-1, '11:00') }, users.tech2, helper);
+  await J.start(tech2, yday, { lat: 13.0569, lng: 80.2425, accuracy: 12 });
+  await J.done(tech2, yday, { resolution: 'IR cut filters reset on both cameras, domes cleaned, night picture checked with the customer.' });
+  const ydayPaid = await J.settle(tech2, yday, { amount: 85000, mode: 'Cash', accountId: accounts.field });
+  await Service.updateOne({ tenantId: tenant._id, _id: yday }, { $set: { startedAt: at(-1, '11:10'), doneAt: at(-1, '12:25'), completedAt: at(-1, '12:40') } });
+  if (ydayPaid?.payment?._id) await Payment.updateOne({ tenantId: tenant._id, _id: ydayPaid.payment._id }, { $set: { receivedAt: at(-1, '12:35') } });
+
   // Earlier visits for one customer, so the ticket's customer history has a timeline.
   const earlier = [];
   for (const [days, data, who] of [
@@ -324,7 +332,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
 
   // With two or more branches, put the re-allocated jobs in another branch so busy engineers show a warning.
   if (branches.length >= 2) {
-    const all = [...ids, fresh, gone, back, cut, part, remote, ...earlier];
+    const all = [...ids, fresh, gone, back, cut, part, remote, yday, ...earlier];
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: all } }, { $set: { branchId: branches[0]._id } });
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: [realloc, handover] } }, { $set: { branchId: branches[1]._id } });
   }

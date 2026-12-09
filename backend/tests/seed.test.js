@@ -170,4 +170,17 @@ describe('demo seed', () => {
     expect(res.status).toBe(200);
     expect(anyPositive(res.body.data)).toBe(true);
   });
+
+  it('has yesterday’s champions in every category, and this month’s', async () => {
+    for (const period of ['yesterday', 'month']) {
+      const res = await api.get(`/api/v1/champions?period=${period}`).set(auth);
+      expect(res.status).toBe(200);
+      const cats = Object.fromEntries(res.body.data.categories.map((c) => [c.key, c.rows]));
+      for (const k of ['money', 'services', 'leads', 'calls', 'followups', 'visits']) expect(cats[k]?.length, `${period} ${k}`).toBeGreaterThan(0);
+    }
+    // Yesterday: more than one person collected money and finished jobs.
+    const y = (await api.get('/api/v1/champions?period=yesterday').set(auth)).body.data;
+    expect(y.categories.find((c) => c.key === 'money').rows.length).toBeGreaterThanOrEqual(2);
+    expect(y.categories.find((c) => c.key === 'services').rows.length).toBeGreaterThanOrEqual(2);
+  });
 });
