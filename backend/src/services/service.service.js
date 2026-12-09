@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Service, Customer, User, Payment, nextSeq } from '../models/index.js';
 import { branchMatch } from '../models/plugins.js';
 import { effectivePermissions, OVERRIDE_FIELDS } from './access.service.js';
@@ -209,7 +210,10 @@ export async function issueTypes(ctx) {
 export async function get(ctx, id) {
   const s = await findScoped(Service, ctx, id, SCOPE);
   await s.populate([...POP, { path: 'billDocId', select: 'type number status totals.grandTotal amountPaid' }]);
-  const payments = await Payment.find({ tenantId: ctx.tenantId, serviceId: s._id }).sort({ receivedAt: -1 });
+  // With the cash / bank account each payment went into, when accounts are in use.
+  const pq = Payment.find({ tenantId: ctx.tenantId, serviceId: s._id }).sort({ receivedAt: -1 });
+  if (mongoose.models.BillingAccount) pq.populate({ path: 'accountId', select: 'name kind' });
+  const payments = await pq;
   return { ...s.toJSON(), payments };
 }
 

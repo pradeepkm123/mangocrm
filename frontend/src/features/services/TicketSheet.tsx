@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { ExternalLink, MessageSquare, SearchX, UserCog, UserRound, Wrench, X } from 'lucide-react'
 import { ApiError, del, get } from '@/lib/api'
 import { SERVICE_COLOR } from '@/lib/types'
-import { ago, fmtDateTime } from '@/lib/utils'
+import { ago, fmtDateTime, inr } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Badge, Empty, ErrorState, Skeleton } from '@/components/ui/misc'
@@ -18,7 +18,8 @@ import { MoneyPanel } from './JobMoney'
 import { BillPanel } from './JobBill'
 import { AllocationsPanel, AssignForm, CustomerCard, CustomerHistory, JobActions, LocationPanel, TimelinePanel, VoicePanel, WhatsAppSection } from './JobSections'
 import { JobFrame } from './JobBits'
-import { canReallocate, VISIT_MODE, type Job, type JobDetail } from './ops'
+import { ReportSection } from './JobExtras'
+import { canReallocate, due, VISIT_MODE, type Job, type JobDetail } from './ops'
 
 const PRIORITY_TONE = { Urgent: 'bad', High: 'warn', Low: 'neutral', Normal: 'neutral' } as const
 
@@ -222,6 +223,7 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
 
               <MaterialsPanel s={s} job={job} bare />
               <PhotosPanel s={s} job={job} bare />
+              <ReportSection s={s} job={job} bare />
               <AllocationsPanel job={job} bare />
               <MoneyPanel s={s} job={job} bare />
               <BillPanel s={s} job={job} bare />
@@ -253,14 +255,34 @@ const dt = 'text-[11px] font-bold uppercase tracking-wider text-faint'
 const dd = 'mt-0.5 break-words text-[14px] font-bold'
 const none = <span className="font-semibold text-faint">—</span>
 
-/** Visit mode, phone, visit time and the problem (plus the work done or why it was cancelled). */
+/**
+ * Where the money stands, once the work is done (or anything was paid): office billing waiting for
+ * the bill, free, paid (with the modes), part paid or due.
+ */
+function paymentFact(s: Job): ReactNode {
+  const done = ['Awaiting Payment', 'Resolved'].includes(s.status)
+  if (!done) return s.paid > 0 ? <span className="text-ok">{inr(s.paid)} paid so far</span> : null
+  if (s.status === 'Awaiting Payment' && s.billing === 'office' && !s.bill?.no) return <span className="text-info">Office billing · bill not made</span>
+  if (s.charges - s.discount <= 0 && !s.paid) return 'Free service'
+  const left = due(s)
+  if (left <= 0) {
+    const modes = [...new Set((s.payments || []).map((p) => p.mode))].join(', ')
+    return <span className="text-ok">Paid{modes ? ` · ${modes}` : ''}</span>
+  }
+  if (s.paid > 0) return <span className="text-warn">Part paid · {inr(left)} due</span>
+  return <span className="text-bad">{inr(left)} due</span>
+}
+
+/** Visit mode, phone, visit time, payment and the problem (plus the work done or why it was cancelled). */
 function TicketFacts({ s }: { s: Job }) {
   const phone = s.customerId.phone
+  const pay = paymentFact(s)
   const items: [string, ReactNode][] = [
     ['Visit', VISIT_MODE[s.visitMode || 'onsite']],
     ['Phone', phone && <a href={`tel:${phone}`} className="tabular-nums hover:text-accent">{phone}</a>],
     ['Scheduled', s.scheduledAt ? fmtDateTime(s.scheduledAt) : <span className="font-semibold text-faint">Not scheduled</span>],
     ...(s.product ? ([['Product', s.product]] as [string, ReactNode][]) : []),
+    ...(pay ? ([['Payment', pay]] as [string, ReactNode][]) : []),
   ]
   const long: [string, string | undefined][] = [
     ['Problem', s.description],
@@ -268,7 +290,7 @@ function TicketFacts({ s }: { s: Job }) {
     ...(s.cancelReason ? ([['Cancel reason', s.cancelReason]] as [string, string][]) : []),
   ]
   return (
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+    <dl data-testid="ticket-facts" className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
       {items.map(([k, v]) => (
         <div key={k} className="min-w-0">
           <dt className={dt}>{k}</dt>

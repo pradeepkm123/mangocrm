@@ -121,6 +121,7 @@ describe('job workflow', () => {
     expect(pay.status).toBe(201);
     expect(pay.body.data.resolved).toBe(false);
     expect(pay.body.data.message).toMatch(/material issue/);
+    expect((await api.get(`${V}/services/${id}`).set(org.auth)).body.data.history.at(-1).note).toBe('Payment saved — the ticket stays open till the material issue is closed');
     const dash = (await api.get(`${V}/tech/dashboard`).set(tech.auth)).body.data;
     expect(dash.collections.withMe).toBe(dueNow);
     expect(dash.collections.today).toBe(dueNow);
@@ -151,15 +152,17 @@ describe('job workflow', () => {
     expect((await api.get(`${V}/notifications`).set(helper.auth)).body.data.items.some((n) => n.title.includes('Salary cut of ₹15.5'))).toBe(true);
     expect((await api.post(`${V}/mat-issues/${issue.id}/decide`).set(org.auth).send({ action: 'write_off' })).status).toBe(409);
 
-    // Closing the last issue resolves the fully paid ticket.
+    // Closing the last issue resolves the fully paid ticket; the timeline shows how it was settled.
     const final = (await api.get(`${V}/services/${id}`).set(org.auth)).body.data;
     expect(final.status).toBe('Resolved');
     expect(final.history.map((h) => h.to)).toContain('Awaiting Payment');
+    expect(final.history.map((h) => h.note)).toContainEqual(expect.stringMatching(/^Material issue closed: CAT6 cable × 3 missing — salary cut: .+ ₹20, .+ ₹15\.5$/));
 
     // Accounts confirm the cash hand-over once.
     const fc = await FieldCollection.findOne({ tenantId: org.user.tenantId, serviceId: id });
     expect((await api.post(`${V}/collections/confirm`).set(tech.auth).send({ ids: [String(fc._id)] })).status).toBe(403);
     expect((await api.post(`${V}/collections/confirm`).set(org.auth).send({ ids: [String(fc._id)] })).body.data).toMatchObject({ confirmed: 1, total: dueNow });
+    expect((await api.get(`${V}/services/${id}`).set(org.auth)).body.data.history.at(-1).note).toMatch(/^Hand-over confirmed: ₹[\d,.]+ Cash collected by .+ reached the office$/);
     expect((await api.post(`${V}/collections/confirm`).set(org.auth).send({ ids: [String(fc._id)] })).status).toBe(400);
     expect((await api.get(`${V}/tech/dashboard`).set(tech.auth)).body.data.collections.withMe).toBe(0);
 
@@ -168,6 +171,8 @@ describe('job workflow', () => {
     expect(job.photos).toHaveLength(1);
     expect(job.signature).toMatchObject({ name: 'Mr Customer' });
     expect(job.parts).toMatchObject({ extras: 20000, materials: 7 * 1180 + 2 * 118000, base: 100000 });
+    // What the store holds now of each stocked product on the work form.
+    expect(job.stock).toEqual({ [cable.id]: await stockOf(org, cable.id), [camera.id]: 3 });
     expect(job.can).toMatchObject({ crew: true, decide: false, issue: false });
   });
 
@@ -179,7 +184,9 @@ describe('job workflow', () => {
     const s = (await api.get(`${V}/services/${id}`).set(tech.auth)).body.data;
     const mid = s.materials[0].id;
     expect((await api.post(`${V}/services/${id}/materials/return`).set(tech.auth).send({ items: [{ id: mid, qty: 1 }] })).status).toBe(403);
-    expect((await api.post(`${V}/services/${id}/materials/return`).set(org.auth).send({ items: [{ id: mid, qty: 1 }] })).status).toBe(200);
+    const back = await api.post(`${V}/services/${id}/materials/return`).set(org.auth).send({ items: [{ id: mid, qty: 1 }], note: 'Spare roll' });
+    expect(back.status).toBe(200);
+    expect(back.body.data.history.at(-1).note).toBe('Material received back: CAT6 cable 1 (Spare roll)');
     expect(await stockOf(org, cable.id)).toBe(before + 1);
     // Cancelling or re-assigning while material is with the technician is refused.
     expect((await api.post(`${V}/services/${id}/status`).set(org.auth).send({ status: 'Cancelled', cancelReason: 'x' })).status).toBe(409);
@@ -197,7 +204,11 @@ describe('job workflow', () => {
     const closed = await api.post(`${V}/mat-issues/${issue.id}/receive`).set(org.auth).send({ qty: 1 });
     expect(closed.body.data).toMatchObject({ status: 'closed', outcome: 'returned', receivedQty: 2 });
     expect(await stockOf(org, cable.id)).toBe(before + 3);
-    expect((await api.get(`${V}/services/${id}`).set(org.auth)).body.data.status).toBe('Resolved');
+    const after = (await api.get(`${V}/services/${id}`).set(org.auth)).body.data;
+    expect(after.status).toBe('Resolved');
+    const notes = after.history.map((h) => h.note);
+    expect(notes).toEqual(expect.arrayContaining(['Missing CAT6 cable received back: 1', 'Missing CAT6 cable received back: 1 — issue closed']));
+    expect(notes.indexOf('Missing CAT6 cable received back: 1 — issue closed')).toBeLessThan(notes.indexOf('Paid in full and material settled'));
     expect((await api.get(`${V}/mat-issues?status=closed`).set(tech.auth)).body.data.counts.closed).toBeGreaterThanOrEqual(1);
   });
 
@@ -535,6 +546,14 @@ describe('warranty & service: statuses, vendors, media and engineers in the fiel
     const noPhoto = await api.delete(`${V}/warranty/cases/${id}/photos/${up.body.data.id}`).set(support.auth);
     expect(noPhoto.body.data.photos).toHaveLength(0);
     expect(noPhoto.body.data.history.at(-1).text).toBe('Removed a photo');
+
+    // Each step of a case opened from a ticket also shows on the ticket's timeline.
+    const shut = await api.post(`${V}/warranty/cases/${id}/status`).set(support.auth).send({ status: 'Cancelled', note: 'Customer took it back', materialAt: 'with_customer' });
+    expect(shut.status).toBe(200);
+    const caseNo = shut.body.data.caseNo;
+    const steps = (await api.get(`${V}/services/${ticket.id}`).set(org.auth)).body.data.history.map((h) => h.note).filter((n) => n?.startsWith(`W&S #${caseNo}:`));
+    expect(steps[0]).toMatch(new RegExp(`^W&S #${caseNo}: (warranty|service) material received · Door phone · 1 photo$`));
+    expect(steps.at(-1)).toMatch(new RegExp(`^W&S #${caseNo}: Cancelled · .*Customer took it back`));
   });
 
   it('lets a technician open a case but keeps cases in their scope', async () => {

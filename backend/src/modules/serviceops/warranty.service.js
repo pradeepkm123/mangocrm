@@ -30,6 +30,14 @@ const today = () => localDate();
 const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 const log = (ctx, c, text, extra = {}) => c.history.push({ text, by: ctx.userId, byName: ctx.userName, at: new Date(), ...extra });
 const label = (c) => `W&S #${c.caseNo}`;
+
+/** A step of a case opened from a ticket also goes on that ticket's timeline. */
+async function ticketLog(ctx, c, text) {
+  if (!c.serviceId) return;
+  const t = await Service.findOne({ tenantId: ctx.tenantId, _id: idOf(c.serviceId) }).select('status');
+  if (!t) return;
+  await Service.updateOne({ tenantId: ctx.tenantId, _id: t._id }, { $push: { history: { from: t.status, to: t.status, by: ctx.userId, byName: ctx.userName, at: new Date(), note: `${label(c)}: ${text}`.slice(0, 1000) } } });
+}
 const idOf = (v) => v && String(v._id || v);
 /** Status names as the UI shows them (the stored names stay, e.g. "With partner"). */
 const STATUS_TEXT = { Received: 'New', 'In repair': 'In progress', 'With partner': 'With vendor', 'Back from partner': 'Back from vendor' };
@@ -202,6 +210,7 @@ export async function create(ctx, body) {
     history,
   });
   await linkFiles(ctx, [...photos, ...voices], { kind: 'WarrantyCase', id: c._id });
+  await ticketLog(ctx, c, `${c.kind === 'Repair' ? 'service' : 'warranty'} material received · ${c.item}${photos.length ? ` · ${photos.length} photo${photos.length === 1 ? '' : 's'}` : ''}${giveNow ? ' · given to the W&S vendor' : ''}`);
   await audit(ctx, 'warranty.create', { entity: 'WarrantyCase', entityId: c._id, summary: `Opened ${label(c)} for ${customer.name}: ${c.item}` });
   if (c.engineerId && String(c.engineerId) !== String(ctx.userId)) await notify(ctx.tenantId, c.engineerId, { type: 'warranty.assigned', title: `${label(c)} assigned to you`, body: c.item, link: `/warranty/${c._id}` });
   changed(ctx);
@@ -276,6 +285,7 @@ export async function setStatus(ctx, id, { status, note, date, materialAt, confi
   log(ctx, c, text, { from: c.status, to: status });
   c.status = status;
   await c.save();
+  await ticketLog(ctx, c, `${statusText(status)}${text ? ` · ${text}` : ''}`);
   await audit(ctx, 'warranty.status', { entity: 'WarrantyCase', entityId: c._id, summary: `${label(c)} → ${statusText(status)}` });
   if (c.createdBy && String(c.createdBy) !== String(ctx.userId)) await notify(ctx.tenantId, c.createdBy, { type: 'warranty.status', title: `${label(c)} is now ${statusText(status)}`, body: c.item, link: `/warranty/${c._id}` });
   changed(ctx);

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { FilePlus2, FileText, Plus, Printer, Receipt, ReceiptText, Save, Trash2 } from 'lucide-react'
 import { post, put } from '@/lib/api'
-import { fmtDateTime, inr, toRupees } from '@/lib/utils'
+import { fmtDate, fmtDateTime, inr, toRupees } from '@/lib/utils'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Input, Select, Textarea } from '@/components/ui/form'
 import { useConfirm } from '@/components/ui/dialog'
@@ -11,7 +11,7 @@ import { useAuth, useCan } from '@/store/auth'
 import { useJobAction } from './JobWorkflow'
 import { WorkBillDialog } from './JobMoney'
 import { JobFrame } from './JobBits'
-import { lineAmount, type BillLine, type Job, type JobDetail } from './ops'
+import { due, lineAmount, type BillLine, type Job, type JobDetail } from './ops'
 
 const GST = [0, 5, 12, 18, 28]
 type Row = { label: string; qty: string; unit: string; rate: string; gstRate: number; productId?: string }
@@ -77,6 +77,11 @@ function BillView({ s, job }: { s: Job; job: JobDetail }) {
       <Lines lines={b.lines} />
       <div className="flex justify-between border-t border-line pt-2 text-[13.5px] font-extrabold"><span>Bill total</span><span className="tabular-nums">{inr(b.total, { decimals: true })}</span></div>
       {b.notes && <p className="text-xs text-dim">{b.notes}</p>}
+      <p data-testid="bill-status" className={`rounded-xl px-3 py-2 text-[13px] ${due(s) > 0 ? 'bg-warn-d text-warn' : 'bg-ok-d text-ok'}`}>
+        Billed on {fmtDate(b.at)} · {due(s) > 0
+          ? <>waiting for the customer’s payment of <b className="tabular-nums">{inr(due(s), { decimals: true })}</b>. Record it under Charges{s.status === 'Awaiting Payment' ? '; receiving all of it completes the work' : ''}.</>
+          : 'paid in full.'}
+      </p>
       <GstInvoice s={s} job={job} />
     </div>
   )

@@ -89,9 +89,12 @@ export const STAGE: Record<Stage, { label: string; color: string }> = {
   cancelled: { label: 'Cancelled', color: '#8b8a9b' },
 }
 
-/** Who may re-allocate, and when: open tickets, and finished work still waiting for the office bill. */
+/**
+ * Who may re-allocate, and when: open tickets, and finished work waiting for the office bill
+ * (Billing) or for payment (Payment), until the office has made the bill.
+ */
 export const canReallocate = (s: Job, job?: JobDetail) =>
-  !!job?.can.reallocate && (['New', 'Assigned', 'In Progress', 'Work Pending'].includes(s.status) || (s.status === 'Awaiting Payment' && !!job.awaitingBill))
+  !!job?.can.reallocate && (['New', 'Assigned', 'In Progress', 'Work Pending'].includes(s.status) || (s.status === 'Awaiting Payment' && !s.bill?.no))
 
 /** A ticket on the desk's cards (list and pipeline). */
 export type DeskTicket = Job & { stage: Stage; due: number; createdByName: string | null; createdByRole: string | null }
@@ -191,6 +194,8 @@ export type JobDetail = {
   quoteSuggest: BillLine[]
   /** Sent for office billing and the bill is not made yet. */
   awaitingBill: boolean
+  /** What the store holds now of each stocked product on the work form (by product id). */
+  stock?: Record<string, number>
   can: {
     crew: boolean; work: boolean; decide: boolean; issue: boolean; request: boolean; price: boolean; collect: boolean; bill: boolean; warranty: boolean
     reallocate: boolean; editCustomer: boolean; voice: boolean; approveReview: boolean; cancel: boolean; remove: boolean

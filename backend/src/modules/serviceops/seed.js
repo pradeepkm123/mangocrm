@@ -159,6 +159,9 @@ export async function seed({ tenant, users, ctxFor }) {
   const es = await Service.findOne({ tenantId: tenant._id, _id: e });
   await M.usage(tech2, e, { items: [{ id: String(es.materials[0]._id), used: 1 }, { id: String(es.materials[1]._id), used: 6 }] });
   await J.review(tech2, e, { rating: 5, engineerRating: 5, comment: 'Quick and neat work.' });
+  // A discount asked on site and approved by the office before the work was finished.
+  await J.requestDiscount(tech2, e, { amount: 20000, reason: 'Repeat customer; the old machine was taken back for scrap.' });
+  await J.decideDiscount(admin, e, { approve: true, note: 'Fine for a repeat customer' });
   await J.done(tech2, e, { resolution: 'New device installed, staff enrolled and data sync checked.' });
   const issue = await MaterialIssue.findOne({ tenantId: tenant._id, serviceId: e });
   if (issue) {

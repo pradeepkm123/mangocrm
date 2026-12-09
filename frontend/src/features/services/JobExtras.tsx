@@ -13,6 +13,7 @@ import { Badge, Panel } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 import { SignaturePad, type SignaturePadHandle } from './SignaturePad'
 import { useJobAction, useJobRefresh } from './JobWorkflow'
+import { JobFrame } from './JobBits'
 import { CaseForm } from './WarrantyForm'
 import { caseLabel, jobReport, waLink, type Job, type JobDetail } from './ops'
 
@@ -151,6 +152,79 @@ function StarPick({ label, value, onChange }: { label: string; value: number; on
   )
 }
 
+/**
+ * The service report in the ticket panel: its link (signed or not) with WhatsApp and copy, both
+ * signatures, the customer's ratings with the manager's approval, and the sign-off actions.
+ */
+export function ReportSection({ s, job, bare }: { s: Job; job: JobDetail; bare?: boolean }) {
+  const org = useAuth((st) => st.profile?.tenant.name)
+  const [signing, setSigning] = useState<null | 'customer' | 'engineer'>(null)
+  const [rating, setRating] = useState(false)
+  const approve = useJobAction(s.id, (ok: boolean) => post(`/services/${s.id}/review/approve`, { approve: ok }), (r) => ((r as Job).review?.approvedAt ? 'Rating approved for the report' : 'Approval removed'))
+  const started = !['New', 'Cancelled'].includes(s.status)
+  const canSign = job.can.work && started
+  const canEngineer = job.can.crew && started
+  const canRate = job.can.work && ['In Progress', 'Awaiting Payment', 'Resolved'].includes(s.status)
+  const r = job.report
+  if (!r && !job.signature && !job.engineerSignature && !s.review && !canSign && !canRate) return null
+  const url = r ? `${window.location.origin}${r.path}` : ''
+  const wa = r ? waLink(s.customerId.whatsapp || s.customerId.phone, jobReport(s, org, url)) : ''
+  const rv = s.review
+  return (
+    <JobFrame bare={bare} title="Service report" label="Service report" icon={FileText}>
+      {r ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <a href={r.path} target="_blank" rel="noreferrer" className={buttonClass({ size: 'sm' })}>
+            <FileText className="h-4 w-4" /> Service report #{r.no} {job.signature ? '(signed)' : '(not signed)'}
+          </a>
+          {wa && <a href={wa} target="_blank" rel="noreferrer" className={buttonClass({ size: 'sm', variant: 'secondary' })}><MessageCircle className="h-4 w-4" /> WhatsApp</a>}
+          <Button size="sm" variant="ghost" onClick={() => copyText(url, 'Report link')}><Link2 className="h-4 w-4" /> Copy link</Button>
+        </div>
+      ) : (
+        <p className="text-[13px] text-faint">The report is made when the work is done. The customer opens it without logging in.</p>
+      )}
+      {(job.signature || job.engineerSignature) && (
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          {job.signature ? <SignatureView sig={job.signature} who="Customer" /> : <p className="text-[13px] text-faint">Customer: not signed yet.</p>}
+          {job.engineerSignature ? <SignatureView sig={job.engineerSignature} who="Engineer" /> : <p className="text-[13px] text-faint">Engineer: not signed yet.</p>}
+        </div>
+      )}
+      {rv ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl bg-s2 px-3 py-2 text-[13px]" data-testid="report-rating">
+          <Star className="h-4 w-4 shrink-0 fill-[#f5a623] text-[#f5a623]" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <b>Company {rv.rating}/5</b>{rv.engineerRating ? <> · <b>Engineer {rv.engineerRating}/5</b></> : null}{rv.comment ? <span className="text-dim"> · {rv.comment}</span> : null}
+          </span>
+          {rv.approvedAt ? <Badge tone="ok"><BadgeCheck className="mr-1 h-3.5 w-3.5" /> Approved</Badge> : !job.can.approveReview && <Badge>Not approved yet</Badge>}
+          {job.can.approveReview && (rv.approvedAt
+            ? <Button size="sm" variant="ghost" loading={approve.isPending} onClick={() => approve.mutate(false)}>Remove approval</Button>
+            : <Button size="sm" variant="secondary" loading={approve.isPending} onClick={() => approve.mutate(true)}><BadgeCheck className="h-4 w-4" /> Approve rating</Button>)}
+        </div>
+      ) : (
+        r && <p className="mt-3 text-[13px] text-faint">No customer rating yet.</p>
+      )}
+      {(canSign || canEngineer || canRate) && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {canSign && <Button size="sm" variant="secondary" onClick={() => setSigning('customer')}><PenLine className="h-4 w-4" /> {job.signature ? 'Customer signs again' : 'Customer signature'}</Button>}
+          {canEngineer && <Button size="sm" variant="secondary" onClick={() => setSigning('engineer')}><PenLine className="h-4 w-4" /> {job.engineerSignature ? 'Engineer signs again' : 'Engineer signature'}</Button>}
+          {canRate && <Button size="sm" variant="secondary" onClick={() => setRating(true)}><Star className="h-4 w-4" /> {rv ? 'Update rating' : 'Customer rating'}</Button>}
+        </div>
+      )}
+      {signing && <SignDialog s={s} who={signing} onClose={() => setSigning(null)} />}
+      {rating && <RatingDialog s={s} onClose={() => setRating(false)} />}
+    </JobFrame>
+  )
+}
+
+async function copyText(value: string, what: string) {
+  try {
+    await navigator.clipboard.writeText(value)
+    toast.success(`${what} copied`)
+  } catch {
+    toast.error('Copy is blocked in this browser')
+  }
+}
+
 // ---------------- Share the job report ----------------
 
 export function SharePanel({ s, job }: { s: Job; job?: JobDetail }) {
@@ -160,14 +234,7 @@ export function SharePanel({ s, job }: { s: Job; job?: JobDetail }) {
   const reportUrl = job?.report ? `${window.location.origin}${job.report.path}` : undefined
   const text = jobReport(s, org, reportUrl)
   const wa = waLink(s.customerId.whatsapp || s.customerId.phone, text)
-  const copy = async (value: string, what: string) => {
-    try {
-      await navigator.clipboard.writeText(value)
-      toast.success(`${what} copied`)
-    } catch {
-      toast.error('Copy is blocked in this browser')
-    }
-  }
+  const copy = copyText
   return (
     <Panel title="Job report">
       {job?.report && (

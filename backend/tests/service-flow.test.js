@@ -265,6 +265,37 @@ describe('office billing: quotation, bill and payment', () => {
     expect(late.body.error.message).toMatch(/bill is made/);
   });
 
+  it('re-allocates finished work from Payment (site billing, nothing billed) and keeps its money on the ticket', async () => {
+    const t = await newTicket(org, { technicianId: tech.id, charges: 1200 });
+    expect((await api.post(`${V}/services/${t.id}/start`).set(tech.auth).send({})).status).toBe(200);
+    expect((await api.post(`${V}/services/${t.id}/settle`).set(tech.auth).send({ amount: 200, mode: 'Cash' })).status).toBe(201);
+    const done = await api.post(`${V}/services/${t.id}/done`).set(tech.auth).send({ resolution: 'Changed the hard disk' });
+    expect(done.body.data.status).toBe('Awaiting Payment');
+    expect((await api.get(`${V}/services?tab=payment`).set(org.auth)).body.data.map((x) => x.id)).toContain(t.id);
+
+    const r = await api.post(`${V}/services/${t.id}/reallocate`).set(support.auth).send({ technicianId: tech.id, note: 'Recording stops at night' });
+    expect(r.status).toBe(200);
+    const s = r.body.data.service;
+    expect(s).toMatchObject({ status: 'Assigned', charges: 120000, paid: 20000 });
+    expect(s.doneAt ?? null).toBeNull();
+    expect(s.history.at(-1).note).toMatch(/^Re-allocated from "Payment" to the same person \(.+\) — .+'s work, amounts and photos kept on the ticket — Recording stops at night$/);
+    const job = (await api.get(`${V}/services/${t.id}/job`).set(support.auth)).body.data;
+    expect(job.allocations.at(-1)).toMatchObject({ status: 'Awaiting Payment', stage: 'payment', billing: 'site', resolution: 'Changed the hard disk', charges: 120000, paid: 20000 });
+    expect(job.allocations.at(-1).doneAt).toBeTruthy();
+  });
+
+  it('notes on the timeline that a payment waits for the office bill, and lists the account each payment went into', async () => {
+    const bank = (await api.post(`${V}/billing/accounts`).set(org.auth).send({ name: 'Service bank', kind: 'bank', bankName: 'State Bank' })).body.data;
+    const t = await newTicket(org, { technicianId: tech.id, charges: 500 });
+    await finish(org, tech, t.id, { billing: 'office' });
+    const pay = await api.post(`${V}/services/${t.id}/settle`).set(org.auth).send({ amount: 500, mode: 'Bank transfer', accountId: bank.id });
+    expect(pay.status).toBe(201);
+    expect(pay.body.data.resolved).toBe(false);
+    const s = (await api.get(`${V}/services/${t.id}`).set(org.auth)).body.data;
+    expect(s.history.at(-1).note).toBe('Payment saved — the ticket moves on once the office makes the bill');
+    expect(s.payments).toEqual([expect.objectContaining({ amount: 50000, mode: 'Bank transfer', accountId: expect.objectContaining({ id: bank.id, name: 'Service bank', kind: 'bank' }) })]);
+  });
+
   it('makes the GST invoice from the bill lines', async () => {
     const t = await newTicket(org, { technicianId: tech.id, charges: 100 });
     await finish(org, tech, t.id, { billing: 'office' });

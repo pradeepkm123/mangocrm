@@ -227,7 +227,8 @@ export async function returns(ctx, id, { items, note }) {
   await inTransaction(async (session) => {
     const s = await Service.findOne({ tenantId: ctx.tenantId, _id: scoped._id }).session(session);
     for (const it of items) await receiveOnLine(ctx, s, lineOf(s, it.id), q3(it.qty), session, note);
-    history(ctx, s, `Material returned to store${note ? `: ${note}` : ''}`);
+    const what = items.map((it) => { const l = lineOf(s, it.id); return `${l.name} ${q3(it.qty)}`; }).join(', ');
+    history(ctx, s, `Material received back: ${what}${note ? ` (${note})` : ''}`.slice(0, 500));
     await s.save({ session });
   });
   await audit(ctx, 'materials.return', { entity: 'Service', entityId: scoped._id, summary: `Material returned for #${scoped.ticketNo}` });
@@ -326,8 +327,8 @@ export async function receiveIssue(ctx, id, { qty, note }) {
     const s = await Service.findOne({ tenantId: ctx.tenantId, _id: issue.serviceId }).session(session);
     if (!s) throw ApiError.notFound('Ticket not found');
     const line = lineOf(s, issue.lineId);
-    await receiveOnLine(ctx, s, line, q3(qty), session, note);
-    history(ctx, s, `Material received back: ${line.name} × ${qty}${note ? ` (${note})` : ''}`);
+    const after = await receiveOnLine(ctx, s, line, q3(qty), session, note);
+    history(ctx, s, `Missing ${line.name} received back: ${qty}${note ? ` (${note})` : ''}${after?.status === 'closed' ? ' — issue closed' : ''}`.slice(0, 500));
     await s.save({ session });
   });
   await audit(ctx, 'materials.receive', { entity: 'MaterialIssue', entityId: issue._id, summary: `Received ${qty} ${issue.unit || ''} of ${issue.name} (ticket #${issue.ticketNo})` });
@@ -380,8 +381,15 @@ export async function decide(ctx, id, { action, deductions = [], note }) {
     }
   }
   claimed.deductions = rows;
-  claimed.history.push({ text: action === 'deduct' ? `Salary cut: ${rows.map((r) => `${r.name} ${rupeesText(r.amount)}`).join(', ')}` : `Approved without a salary cut${note ? ` — ${note}` : ''}`, by: ctx.userId, byName: ctx.userName });
+  const outcome = action === 'deduct' ? `Salary cut: ${rows.map((r) => `${r.name} ${rupeesText(r.amount)}`).join(', ')}` : `Approved without a salary cut${note ? ` — ${note}` : ''}`;
+  claimed.history.push({ text: outcome, by: ctx.userId, byName: ctx.userName });
   await claimed.save();
+  // The ticket's timeline shows how its missing material was settled.
+  const t = await Service.findOne({ tenantId: ctx.tenantId, _id: issue.serviceId });
+  if (t) {
+    history(ctx, t, `Material issue closed: ${issue.name} × ${missing} missing — ${outcome.charAt(0).toLowerCase()}${outcome.slice(1)}`.slice(0, 500));
+    await t.save();
+  }
   await audit(ctx, 'materials.decide', { entity: 'MaterialIssue', entityId: issue._id, summary: `${action === 'deduct' ? 'Salary cut for' : 'Approved without a salary cut:'} ${issue.name} × ${missing} (ticket #${issue.ticketNo})` });
   for (const u of crew) {
     const d = action === 'deduct' ? deductions.find((x) => String(x.userId) === u) : null;

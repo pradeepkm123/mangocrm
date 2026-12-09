@@ -219,6 +219,8 @@ export type Payment = {
   docId?: { id: Id; number: string } | Id | null
   serviceId?: { id: Id; ticketNo: number } | Id | null
   receivedBy?: { id: Id; name: string } | Id
+  /** The cash or bank account the money went into (named when the API includes it). */
+  accountId?: { id: Id; name: string; kind?: string } | Id | null
 }
 
 export type Task = {

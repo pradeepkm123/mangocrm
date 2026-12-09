@@ -372,6 +372,7 @@ export function MaterialsPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare
                           <b className="text-[13px]">{m.name}</b>
                           <p className="text-[11.5px] text-dim">
                             {m.bought ? 'Bought on site' : m.unit}
+                            {!m.bought && m.productId && job.stock?.[m.productId] != null ? ` · stock ${qty(job.stock[m.productId])}` : null}
                             {left ? <span className="font-semibold text-warn"> · {qty(left)} with technician</span> : null}
                           </p>
                           {m.note && <p className="text-[11.5px] text-faint">Note: {m.note}</p>}
@@ -393,8 +394,8 @@ export function MaterialsPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare
                         <td className="px-3 py-2 text-right">
                           <div className="flex items-start justify-end gap-1">
                             <div>
-                              <p className="font-bold tabular-nums">{m.chargeable ? inr(m.charged) : 'Free'}</p>
-                              {m.chargeable && <p className="text-[11px] text-faint tabular-nums">{inr(m.rate)}/{m.unit}</p>}
+                              <p className="font-bold tabular-nums">{!m.chargeable ? 'Free' : m.rate ? inr(m.charged) : <span className="text-warn">not set</span>}</p>
+                              {m.chargeable && !!m.rate && <p className="text-[11px] text-faint tabular-nums">{inr(m.rate)}/{m.unit} · GST {m.gstRate}% incl.</p>}
                             </div>
                             {job.can.price && !['Resolved', 'Cancelled'].includes(s.status) && (
                               <Button size="icon" variant="ghost" className="-my-1 h-8 w-8" aria-label={`Change price of ${m.name}`} onClick={() => setDialog({ kind: 'price', line: m })}><Pencil className="h-3.5 w-3.5" /></Button>

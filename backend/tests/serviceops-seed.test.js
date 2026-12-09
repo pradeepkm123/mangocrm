@@ -36,6 +36,13 @@ describe('service jobs demo seed', () => {
     expect(moved.some((s) => s.allocations.some((a) => a.stage === 'billing' && a.resolution && a.billing === 'office' && a.quoteTotal > 0 && a.doneAt))).toBe(true);
     expect(moved.some((s) => s.materials.some((m) => m.note === 'Work form at allocation' && m.status === 'issued'))).toBe(true);
     expect(jobs.some((s) => s.materials.some((m) => m.returned > 0))).toBe(true);
+    // An approved discount on finished, paid work.
+    expect(jobs.some((s) => s.status === 'Resolved' && s.discount > 0 && s.discountRequest?.status === 'approved')).toBe(true);
+    // The timeline tells the money and material story: returns, hand-overs, issues and W&S steps.
+    const notes = jobs.flatMap((s) => s.history.map((h) => h.note || ''));
+    for (const re of [/^Material received back: .+ \d/, /^Hand-over confirmed: ₹/, /^Material issue closed: /, /^Missing .+ received back: /, /^W&S #\d+: (warranty|service) material received · /, /^W&S #\d+: Back from vendor/]) {
+      expect(notes.some((n) => re.test(n)), String(re)).toBe(true);
+    }
 
     // Ratings: some approved for the report, some not; service reports numbered.
     expect(jobs.filter((s) => s.review?.approvedAt).length).toBeGreaterThanOrEqual(3);

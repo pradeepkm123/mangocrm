@@ -153,6 +153,9 @@ export async function jobDetail(ctx, id) {
   const signFile = (x) => (x?.fileId ? signs.find((f) => f.id === String(x.fileId)) : null);
   const crew = isCrew(ctx, s);
   const report = s.doneAt && s.status !== 'Cancelled' ? await ensureReport(ctx, s) : null;
+  // What the store holds now of each stocked product on the work form.
+  const stockIds = [...new Set(s.materials.filter((m) => m.productId).map((m) => String(m.productId)))];
+  const stocked = stockIds.length ? await Product.find({ tenantId: ctx.tenantId, _id: { $in: stockIds }, trackStock: true }).select('stock') : [];
   return {
     photos: s.photos.map(photoOf(byId)).filter(Boolean),
     signature: signFile(s.signature) ? { ...signFile(s.signature), name: s.signature.name, at: s.signature.at } : null,
@@ -172,6 +175,7 @@ export async function jobDetail(ctx, id) {
     wa,
     report,
     custody: s.materials.filter((m) => outstanding(m) > 0).map((m) => ({ id: String(m._id), name: m.name, qty: outstanding(m), unit: m.unit })),
+    stock: Object.fromEntries(stocked.map((p) => [String(p._id), p.stock])),
     // Office billing: lines to start the quotation from, and whether finished work waits for the bill
     // (the Billing stage; work re-opened or re-allocated is not waiting yet).
     quoteSuggest: suggestedLines(s),
@@ -455,11 +459,14 @@ export async function settle(ctx, id, { amount, mode, reference, note, accountId
   await Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, { $push: { history: { from: s.status, to: s.status, by: ctx.userId, byName: ctx.userName, note: `${office ? 'Payment received' : 'Collected on site'}: ${rupeesText(amount)} by ${mode}` } } });
   const fresh = await Service.findOne({ tenantId: ctx.tenantId, _id: s._id });
   let resolved = false, message;
+  const waitNote = (text) => Service.updateOne({ tenantId: ctx.tenantId, _id: s._id }, { $push: { history: { from: fresh.status, to: fresh.status, by: ctx.userId, byName: ctx.userName, note: text } } });
   if (fresh.status === 'Awaiting Payment' && due(fresh) <= 0 && awaitingBill(fresh)) {
     message = 'Payment saved. The ticket moves on once the office makes the bill.';
+    await waitNote('Payment saved — the ticket moves on once the office makes the bill');
   } else if (fresh.status === 'Awaiting Payment' && due(fresh) <= 0) {
     if (await MaterialIssue.exists({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } })) {
       message = 'Payment saved. The ticket resolves once its material issue is closed.';
+      await waitNote('Payment saved — the ticket stays open till the material issue is closed');
     } else {
       await desk.changeStatus(ctx, id, { status: 'Resolved', note: 'Paid in full' });
       resolved = true;

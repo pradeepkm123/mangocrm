@@ -117,19 +117,23 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
             {!job?.can.decide && dr.requestedBy !== me && <span className="text-xs text-dim">Waiting for a decision.</span>}
           </div>
         </div>
-      ) : dr && dr.status !== 'withdrawn' ? (
-        <p className="mt-3 text-xs text-dim">
-          Discount {dr.status === 'approved' ? `of ${inr(dr.approvedAmount)} approved` : 'declined'} by {dr.decidedByName || '—'}{dr.note ? ` — ${dr.note}` : ''}
-        </p>
+      ) : dr?.status === 'approved' ? (
+        <div className="mt-3 rounded-xl border border-ok/30 bg-ok-d px-3 py-2.5 text-[13px]" data-testid="discount-approved">
+          <p className="font-bold text-ok"><Percent className="mr-1 inline h-3.5 w-3.5" aria-hidden />Discount {inr(dr.approvedAmount)} approved by {dr.decidedByName || '—'}</p>
+          <p className="mt-0.5 text-dim">Total {inr(s.charges - s.discount)}, paid {inr(s.paid)}{dr.note ? ` · ${dr.note}` : ''}</p>
+        </div>
+      ) : dr?.status === 'rejected' ? (
+        <p className="mt-3 text-xs text-dim">Discount declined by {dr.decidedByName || '—'}{dr.note ? ` — ${dr.note}` : ''}</p>
       ) : null}
 
       {!!s.payments?.length && (
         <ul className="mt-3 space-y-1.5 border-t border-line pt-3 text-xs">
           {s.payments.map((p) => {
             const fc = job?.collections.find((c) => c.paymentId === p.id)
+            const account = p.accountId && typeof p.accountId === 'object' ? p.accountId.name : null
             return (
               <li key={p.id} className="flex items-center justify-between gap-2">
-                <span className="text-dim">{p.mode} · {fmtDateTime(p.receivedAt)}{fc && <> · <Badge tone={fc.status === 'confirmed' ? 'ok' : 'warn'}>{fc.status === 'confirmed' ? 'Handed over' : `With ${fc.userId?.name || 'technician'}`}</Badge></>}</span>
+                <span className="text-dim">{p.mode}{account && <> · <b className="font-bold uppercase tracking-wide">{account}</b></>} · {fmtDateTime(p.receivedAt)}{fc && <> · <Badge tone={fc.status === 'confirmed' ? 'ok' : 'warn'}>{fc.status === 'confirmed' ? 'Handed over' : `With ${fc.userId?.name || 'technician'}`}</Badge></>}</span>
                 <b className="tabular-nums">{inr(p.amount)}</b>
               </li>
             )
@@ -163,7 +167,15 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
       {dialog === 'base' && <BaseDialog s={s} base={parts?.base ?? s.charges} onClose={() => setDialog(null)} />}
       {dialog === 'discount' && <DiscountDialog s={s} onClose={() => setDialog(null)} />}
       {dialog === 'decide' && <DecideDialog s={s} onClose={() => setDialog(null)} />}
-      {dialog === 'collect' && <CollectDialog s={s} office={can('payments.create')} onClose={() => setDialog(null)} />}
+      {dialog === 'collect' && (
+        <CollectDialog
+          s={s}
+          office={can('payments.create')}
+          // Paying the rest closes finished work when no office bill or material issue holds it.
+          completes={s.status === 'Awaiting Payment' && !job?.awaitingBill && !job?.issues.some((i) => i.status !== 'closed')}
+          onClose={() => setDialog(null)}
+        />
+      )}
       {dialog === 'bill' && <WorkBillDialog s={s} onClose={() => setDialog(null)} />}
     </JobFrame>
   )
@@ -243,7 +255,7 @@ function DecideDialog({ s, onClose }: { s: Job; onClose: () => void }) {
   )
 }
 
-function CollectDialog({ s, office, onClose }: { s: Job; office: boolean; onClose: () => void }) {
+function CollectDialog({ s, office, completes, onClose }: { s: Job; office: boolean; completes: boolean; onClose: () => void }) {
   const max = dueOf(s)
   const [amount, setAmount] = useState(toRupees(max))
   const [mode, setMode] = useState<string>(office ? 'UPI' : 'Cash')
@@ -253,8 +265,9 @@ function CollectDialog({ s, office, onClose }: { s: Job; office: boolean; onClos
     r.resolved ? 'Payment recorded — ticket resolved' : r.message || 'Payment recorded',
   )
   const over = paise(amount) > max
+  const label = completes && valid(amount) && paise(amount) === max ? 'Payment received & complete work' : `Save ${valid(amount) && !over ? inr(paise(amount), { decimals: true }) : ''}`
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={office ? 'Record payment' : 'Collect payment'} description={`Balance due ${inr(max, { decimals: true })}`} footer={<Footer onClose={onClose} label={`Save ${valid(amount) && !over ? inr(paise(amount), { decimals: true }) : ''}`} ok={valid(amount) && !over} loading={m.isPending} onClick={() => m.mutate(undefined, { onSuccess: onClose })} />}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={office ? 'Record payment' : 'Collect payment'} description={`Balance due ${inr(max, { decimals: true })}${completes ? '. Receiving all of it resolves the ticket.' : ''}`} footer={<Footer onClose={onClose} label={label} ok={valid(amount) && !over} loading={m.isPending} onClick={() => m.mutate(undefined, { onSuccess: onClose })} />}>
       <div className="grid grid-cols-2 gap-4">
         <Field label="Amount (₹)" className="col-span-2" error={over ? 'More than the balance due' : undefined}><Input inputMode="decimal" value={amount} onChange={(e) => setAmount(clean(e.target.value))} autoFocus /></Field>
         <Field label="Mode"><Select value={mode} onChange={(e) => setMode(e.target.value)}>{PAY_MODES.map((x) => <option key={x}>{x}</option>)}</Select></Field>

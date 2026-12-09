@@ -240,6 +240,15 @@ export async function confirm(ctx, { ids }) {
   const at = new Date();
   await FieldCollection.updateMany({ tenantId: ctx.tenantId, _id: { $in: rows.map((r) => r._id) }, status: 'with_collector' }, { $set: { status: 'confirmed', confirmedBy: ctx.userId, confirmedByName: ctx.userName, confirmedAt: at } });
   const total = rows.reduce((a, r) => a + r.amount, 0);
+  // Each ticket's timeline shows the money reaching the office.
+  const people = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set(rows.map((r) => String(r.userId)))] } }).select('name')).map((u) => [String(u._id), u.name]));
+  for (const r of rows) {
+    const t = await Service.findOne({ tenantId: ctx.tenantId, _id: r.serviceId }).select('status');
+    if (!t) continue;
+    await Service.updateOne({ tenantId: ctx.tenantId, _id: t._id }, {
+      $push: { history: { from: t.status, to: t.status, by: ctx.userId, byName: ctx.userName, at, note: `Hand-over confirmed: ${rupeesText(r.amount)} ${r.mode || ''} collected by ${people.get(String(r.userId)) || 'the technician'} reached the office`.replace(/  +/g, ' ') } },
+    });
+  }
   await audit(ctx, 'payments.handover', { entity: 'FieldCollection', summary: `Confirmed ${rows.length} field collection(s) worth ${rupeesText(total)}` });
   const byUser = new Map();
   for (const r of rows) byUser.set(String(r.userId), (byUser.get(String(r.userId)) || 0) + r.amount);

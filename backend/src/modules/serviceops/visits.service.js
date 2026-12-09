@@ -78,15 +78,18 @@ const lineSum = (lines = []) => lines.reduce((a, l) => a + Math.round((l.qty || 
  * work started, the pending reason, start point and photos — is kept in `allocations`, the ticket goes
  * back to Assigned, and optional material for the engineer is requested (and issued at once when the
  * caller runs the store). Someone already on an open job of another branch needs `confirmBusy`.
- * Finished work still waiting for the office bill (the Billing stage) can go back too: when and how it
- * was done and how it was being billed are kept with the allocation; amounts, quotation and the
- * report number stay on the ticket.
+ * Finished work waiting for the office bill (Billing) or for payment (Payment) can go back too, until
+ * the bill is made: when and how it was done and how it was being billed are kept with the allocation;
+ * amounts, payments, quotation and the report number stay on the ticket.
  */
 export async function reallocate(ctx, id, { technicianId, helperId, items = [], confirmBusy, note }) {
   const s = await loadTicket(ctx, id);
   const stage = desk.stageOf(s);
-  if (!['New', ...OPEN_WORK].includes(s.status) && stage !== 'billing') {
-    throw ApiError.badRequest(s.status === 'Awaiting Payment' ? 'The bill is made for this ticket: it can only be re-allocated before the bill' : `A ticket that is "${s.status}" cannot be re-allocated`);
+  // Finished work waiting for the office bill (Billing) or for payment (Payment) can go back too,
+  // until the office has made the bill: its total then fixes the charges.
+  const finished = s.status === 'Awaiting Payment';
+  if (!['New', ...OPEN_WORK].includes(s.status) && !(finished && !s.bill?.no)) {
+    throw ApiError.badRequest(finished ? 'The bill is made for this ticket: it can only be re-allocated before the bill' : `A ticket that is "${s.status}" cannot be re-allocated`);
   }
   const tech = await assertTenantUser(ctx, technicianId, 'Technician');
   const helper = await assertTenantUser(ctx, helperId, 'Helper');
@@ -106,7 +109,6 @@ export async function reallocate(ctx, id, { technicianId, helperId, items = [], 
 
   const prevTech = sid(s.technicianId), prevHelper = sid(s.helperId);
   const names = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: [s.technicianId, s.helperId, s.doneBy].filter(Boolean) } }).select('name')).map((u) => [String(u._id), u.name]));
-  const finished = stage === 'billing';
   if (s.technicianId) {
     s.allocations.push({
       technicianId: s.technicianId, technicianName: names.get(prevTech), helperId: s.helperId || undefined, helperName: names.get(prevHelper),
