@@ -1,410 +1,483 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, Plus, ShieldAlert, Trash2 } from 'lucide-react'
+import { ArrowLeft, Link2, Printer, TextCursorInput, X } from 'lucide-react'
 import { ApiError, api, get, patch, post, qs } from '@/lib/api'
-import { DOC_LABEL, DOC_TYPES, type Customer, type DocType, type Page } from '@/lib/types'
+import { DOC_LABEL, DOC_TYPES, type Customer, type DocType, type Lead, type Page } from '@/lib/types'
 import { previewTotals } from '@/lib/money'
-import { fmtDate, fmtDateTime, inr, toRupees, ymd } from '@/lib/utils'
+import { addDays, cn, inr } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Select, Textarea, Checkbox } from '@/components/ui/form'
-import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
-import { CustomerPicker, errMsg } from '../shared'
-import { GST_RATES, isoOf, money, refreshBilling, rupeeInput, useBillingSettings, ymdOf } from './kit'
-import type { BDoc, BProduct, CreditCheck } from './types'
+import { Checkbox, Field, Input, Segmented, Select, Switch, Textarea } from '@/components/ui/form'
+import { Badge, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
+import { errMsg } from '../shared'
+import { refreshBilling, rupeeInput, useBillingSettings } from './kit'
+import { ProductForm } from './tabs/ProductsTab'
+import type { BDoc, BProduct, CreditCheck, DocBank, TaxMode } from './types'
+import { blankForm, docBody, docName, docTypeOf, filledRows, formFromDoc, missing, newRow, rowFromProduct, rowsFromDoc, snapshot, STOCK_TYPES, type EditorForm, type Row } from './editor/form'
+import { useLeaveGuard } from './editor/useLeaveGuard'
+import { UnsavedDialog } from './editor/UnsavedDialog'
+import { ProductAdder } from './editor/ProductAdder'
+import { LinesEditor } from './editor/LinesEditor'
+import { CustomerCard } from './editor/CustomerCard'
+import { TotalsCard } from './editor/TotalsCard'
+import { CreditBanner } from './editor/CreditBanner'
 
-type Row = { key: number; productId?: string; name: string; hsn: string; qty: string; unit: string; unitPrice: string; discountPct: string; gstRate: string }
-let k = 0
-const blankRow = (): Row => ({ key: ++k, name: '', hsn: '', qty: '1', unit: 'Nos', unitPrice: '', discountPct: '', gstRate: '18' })
-const STOCK_TYPES: DocType[] = ['invoice', 'challan', 'credit_note']
+const QUICK_DAYS: [string, number][] = [
+  ['Today', 0],
+  ['7 days', 7],
+  ['15 days', 15],
+  ['30 days', 30],
+]
 
-export default function DocEditor() {
+/** A fresh editor for every document / query string (e.g. "New invoice" while a quotation is open). */
+export default function DocEditorPage() {
+  const { pathname, search } = useLocation()
+  return <DocEditor key={pathname + search} />
+}
+
+function DocEditor() {
   const { id } = useParams()
   const [sp] = useSearchParams()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const can = useCan()
-  const org = useAuth((s) => s.profile?.tenant.settings)
+  const tenant = useAuth((s) => s.profile?.tenant)
+  const org = tenant?.settings
   const settings = useBillingSettings()
   const editing = !!id
-  const existing = useQuery({ queryKey: ['doc', id], queryFn: () => get<BDoc>(`/billing/docs/${id}`), enabled: editing })
   const againstParam = !editing ? sp.get('against') : null
+  const customerParam = !editing && !againstParam ? sp.get('customer') : null
+  const leadParam = !editing ? sp.get('lead') : null
+
+  const existing = useQuery({ queryKey: ['doc', id], queryFn: () => get<BDoc>(`/billing/docs/${id}`), enabled: editing })
   const against = useQuery({ queryKey: ['doc', againstParam], queryFn: () => get<BDoc>(`/billing/docs/${againstParam}`), enabled: !!againstParam })
-  const preCustomer = useQuery({ queryKey: ['customer-lite', sp.get('customer')], queryFn: () => get<Customer>(`/customers/${sp.get('customer')}`), enabled: !editing && !againstParam && !!sp.get('customer') })
-  const products = useQuery({ queryKey: ['products', 'active'], queryFn: () => api<Page<BProduct>>(`/products${qs({ active: 'true', limit: 200 })}`) })
+  const preCustomer = useQuery({ queryKey: ['customer-lite', customerParam], queryFn: () => get<Customer>(`/customers/${customerParam}`), enabled: !!customerParam })
+  const lead = useQuery({ queryKey: ['lead', leadParam], queryFn: () => get<Lead>(`/leads/${leadParam}`), enabled: !!leadParam && can('leads.view'), retry: false })
+  const banks = useQuery({ queryKey: ['billing', 'doc-banks'], queryFn: () => get<DocBank[]>('/billing/doc-banks'), staleTime: 60_000 })
+  const products = useQuery({ queryKey: ['products', 'active'], queryFn: () => api<Page<BProduct>>(`/products${qs({ active: 'true', limit: 200 })}`), enabled: can('products.view') })
 
-  const [type, setType] = useState<DocType>(againstParam ? 'credit_note' : (sp.get('type') as DocType) || 'quotation')
-  const [customer, setCustomer] = useState<Customer | null>(null)
-  const [rows, setRows] = useState<Row[]>([blankRow()])
-  const [date, setDate] = useState(ymd())
-  const [due, setDue] = useState('')
-  const [extra, setExtra] = useState('')
-  const [notes, setNotes] = useState('')
-  const [terms, setTerms] = useState('')
-  const [interOverride, setInterOverride] = useState<boolean | null>(null)
-  const [issue, setIssue] = useState(false)
-  const [moveStock, setMoveStock] = useState(true)
-  const [againstId, setAgainstId] = useState('')
-
-  useEffect(() => {
-    if (preCustomer.data) setCustomer(preCustomer.data)
-  }, [preCustomer.data])
-  const fromDoc = (d: BDoc) => d.items.map((i) => ({ key: ++k, productId: i.productId || undefined, name: i.name, hsn: i.hsn || '', qty: String(i.qty), unit: i.unit || 'Nos', unitPrice: toRupees(i.unitPrice), discountPct: i.discountPct ? String(i.discountPct) : '', gstRate: String(i.gstRate) }))
+  // The form, and the copy it started from (programmatic loads change both, so they are not "unsaved changes").
+  const [init] = useState<EditorForm>(() => ({ ...blankForm(againstParam ? 'credit_note' : docTypeOf(sp.get('type'))), leadId: leadParam || '' }))
+  const [form, setForm] = useState<EditorForm>(init)
+  const [base, setBase] = useState<EditorForm>(init)
+  const set = (p: Partial<EditorForm>) => setForm((f) => ({ ...f, ...p }))
+  const load = (p: Partial<EditorForm>) => {
+    setForm((f) => ({ ...f, ...p }))
+    setBase((b) => ({ ...b, ...p }))
+  }
+  const loaded = useRef<Record<string, boolean>>({})
+  const once = (k: string, fn: () => void) => {
+    if (loaded.current[k]) return
+    loaded.current[k] = true
+    fn()
+  }
   useEffect(() => {
     const d = existing.data
-    if (!d) return
-    setType(d.type)
-    setCustomer({ id: d.customerId, ...d.customerSnapshot } as Customer)
-    setRows(fromDoc(d))
-    setDate(ymdOf(d.date))
-    setDue(ymdOf(d.dueDate || d.validUntil))
-    setExtra(d.extraDiscount ? toRupees(d.extraDiscount) : '')
-    setNotes(d.notes || '')
-    setTerms(d.terms || '')
-    setInterOverride(d.interState)
-    setMoveStock(d.stockMode !== 'none')
-    setAgainstId(d.againstDocId || '')
-  }, [existing.data])
+    if (d) once('doc', () => load(formFromDoc(d)))
+  }, [existing.data]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const d = against.data
-    if (!d) return
-    // Credit note against an invoice: same customer, copy of the lines to trim down.
-    setType('credit_note')
-    setCustomer({ id: d.customerId, ...d.customerSnapshot } as Customer)
-    setRows(fromDoc(d))
-    setAgainstId(d.id)
-    setInterOverride(d.interState)
-    setNotes(`Against invoice ${d.number}`)
-  }, [against.data])
+    // Credit note against an invoice: same customer and tax mode, a copy of the lines to trim down.
+    if (d)
+      once('against', () =>
+        load({ type: 'credit_note', taxMode: d.taxMode || 'gst', customer: { id: d.customerId, ...d.customerSnapshot } as Customer, rows: rowsFromDoc(d), againstId: d.id, interOverride: d.interState, notes: `Against invoice ${d.number}` }),
+      )
+  }, [against.data]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const c = preCustomer.data
+    if (c) once('customer', () => load({ customer: c }))
+  }, [preCustomer.data]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    // New documents show the default bank account (or none when no account is marked default).
+    if (banks.data && !editing) once('bank', () => load({ bankId: banks.data.find((b) => b.isDefault)?.id || 'none' }))
+  }, [banks.data]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const invoices = useQuery({
-    queryKey: ['billing', 'docs', 'against', customer?.id],
-    queryFn: () => api<Page<BDoc>>(`/billing/docs${qs({ type: 'invoice', customerId: customer!.id, limit: 50 })}`),
-    enabled: type === 'credit_note' && !!customer?.id && !editing,
+  const [known, setKnown] = useState<Map<string, BProduct>>(() => new Map())
+  const [showErrors, setShowErrors] = useState(false)
+  /** Which button is saving: 'print' = Save and print. */
+  const [saving, setSaving] = useState<'final' | 'draft' | 'print' | null>(null)
+  const [done, setDone] = useState(false)
+  const [ask, setAsk] = useState<(() => void) | null>(null)
+  const [newProduct, setNewProduct] = useState<{ open: boolean; name: string; qty: string }>({ open: false, name: '', qty: '1' })
+  const [focusKey, setFocusKey] = useState(0)
+
+  const type = form.type
+  const bos = form.taxMode === 'bos'
+  const name = docName(type)
+  const autoInter = !!(form.customer?.state && org?.state && form.customer.state.trim().toLowerCase() !== org.state.trim().toLowerCase())
+  const interState = form.interOverride ?? autoInter
+  const preview = useMemo(() => {
+    const items = filledRows(form.rows).map((r) => ({ name: r.name, qty: Number(r.qty) || 0, unitPrice: Math.round(Number(r.unitPrice || 0) * 100), discountPct: Number(r.discountPct) || 0, gstRate: bos ? 0 : Number(r.gstRate) || 0 }))
+    return previewTotals(items, interState, Math.round(Number(form.extra || 0) * 100), { charges: Math.round(Number(form.chargeAmount || 0) * 100), roundOff: form.roundOff })
+  }, [form.rows, form.extra, form.chargeAmount, form.roundOff, bos, interState])
+  const total = preview.totals.grandTotal
+  const dirty = !done && (!editing || !!existing.data) && snapshot(form) !== snapshot(base)
+  const status = existing.data?.status
+  const canDraft = !editing || status === 'Draft'
+
+  const nextNo = useQuery({
+    queryKey: ['billing', 'next-number', type, form.taxMode, form.date],
+    queryFn: () => get<{ number: string }>(`/billing/next-number${qs({ type, taxMode: form.taxMode, date: form.date || undefined })}`),
+    enabled: !editing && can('billing.create'),
   })
 
-  const autoInter = !!(customer?.state && org?.state && customer.state.trim().toLowerCase() !== org.state.trim().toLowerCase())
-  const interState = interOverride ?? autoInter
-  const items = rows.filter((r) => r.name.trim())
-  const preview = useMemo(
-    () => previewTotals(items.map((r) => ({ name: r.name, qty: Number(r.qty) || 0, unitPrice: Math.round(Number(r.unitPrice || 0) * 100), discountPct: Number(r.discountPct) || 0, gstRate: Number(r.gstRate) || 0 })), interState, Math.round(Number(extra || 0) * 100)),
-    [items, interState, extra],
-  )
-  const upd = (key: number, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)))
-  const pickProduct = (key: number, pid: string) => {
-    const p = products.data?.data.find((x) => x.id === pid)
-    if (p) upd(key, { productId: p.id, name: p.name, hsn: p.hsn || '', unit: p.unit || 'Nos', unitPrice: toRupees(p.price), gstRate: String(p.gstRate) })
-  }
-  const productOf = (r: Row) => (r.productId ? products.data?.data.find((x) => x.id === r.productId) : undefined)
-
-  // Credit control preview for new invoices (the server enforces it on save).
+  // Credit control preview for invoices that will be owed when saved (the server enforces it).
   const [amountKey, setAmountKey] = useState(0)
   useEffect(() => {
-    const t = setTimeout(() => setAmountKey(preview.totals.grandTotal), 400)
+    const t = setTimeout(() => setAmountKey(total), 400)
     return () => clearTimeout(t)
-  }, [preview.totals.grandTotal])
+  }, [total])
   const credit = useQuery({
-    queryKey: ['billing', 'credit-check', customer?.id, amountKey],
-    queryFn: () => get<CreditCheck>(`/billing/credit-check${qs({ customerId: customer!.id, amount: amountKey / 100 })}`),
-    enabled: type === 'invoice' && !editing && !!customer?.id && can('billing.create'),
-  })
-  const [reqNote, setReqNote] = useState('')
-  const request = useMutation({
-    mutationFn: () => post<{ notNeeded?: boolean; already?: boolean }>('/billing/credit-approvals', { customerId: customer!.id, amount: preview.totals.grandTotal / 100, note: reqNote || undefined }),
-    onSuccess: (r) => {
-      toast.success(r.notNeeded ? 'No approval needed' : r.already ? 'A request is already waiting' : 'Approval requested; approvers have been notified')
-      credit.refetch()
-    },
-    onError: errMsg,
+    queryKey: ['billing', 'credit-check', form.customer?.id, amountKey],
+    queryFn: () => get<CreditCheck>(`/billing/credit-check${qs({ customerId: form.customer!.id, amount: amountKey / 100 })}`),
+    enabled: type === 'invoice' && (!editing || status === 'Draft') && !!form.customer?.id && can('billing.create'),
   })
 
-  const save = useMutation({
-    mutationFn: () => {
-      const body = {
-        customerId: customer!.id,
-        date: isoOf(date),
-        ...(type === 'quotation' ? { validUntil: due ? isoOf(due) : null } : { dueDate: due ? isoOf(due) : null }),
-        serviceId: sp.get('service') || undefined,
-        items: items.map((r) => ({ productId: r.productId, name: r.name.trim(), hsn: r.hsn || undefined, qty: Number(r.qty), unit: r.unit || undefined, unitPrice: Number(r.unitPrice || 0), discountPct: Number(r.discountPct) || 0, gstRate: Number(r.gstRate) })),
-        extraDiscount: Number(extra || 0),
-        notes: notes || undefined,
-        terms: terms || undefined,
-        interState,
-        ...(STOCK_TYPES.includes(type) ? { stockMode: moveStock ? 'auto' : 'none' } : {}),
-      }
-      return editing
-        ? patch<BDoc>(`/billing/docs/${id}`, body)
-        : post<BDoc>('/billing/docs', { ...body, type, ...(type === 'challan' || type === 'credit_note' ? { issue } : {}), ...(type === 'credit_note' && againstId ? { againstDocId: againstId } : {}) })
-    },
-    onSuccess: (d) => {
+  const { leave } = useLeaveGuard(dirty, (proceed) => setAsk(() => proceed))
+  const backTo = editing ? `/billing/${id}` : againstParam ? `/billing/${againstParam}` : `/billing?tab=${type}`
+  const goBack = () => leave(() => ((window.history.state?.idx ?? 0) > 0 ? navigate(-1) : navigate(backTo)))
+
+  async function submit(saveAs: 'final' | 'draft', then: 'view' | 'print' | (() => void)) {
+    const why = missing(form)
+    if (why) {
+      setShowErrors(true)
+      setAsk(null)
+      toast.error(why)
+      return
+    }
+    setSaving(then === 'print' ? 'print' : saveAs)
+    try {
+      const body = docBody(form, { editing, saveAs, interState, serviceId: sp.get('service') })
+      const d = editing ? await patch<BDoc>(`/billing/docs/${id}`, body) : await post<BDoc>('/billing/docs', body)
       refreshBilling(qc)
-      toast.success(`${DOC_LABEL[d.type]} ${d.number} saved`)
-      navigate(`/billing/${d.id}`, { replace: true })
-    },
-    onError: (e) => {
+      toast.success(`${DOC_LABEL[d.type]} ${d.number} ${d.status === 'Draft' ? 'saved as draft' : 'saved'}`)
+      setDone(true)
+      setAsk(null)
+      if (typeof then === 'function') then()
+      else leave(() => navigate(`/billing/${d.id}${then === 'print' ? '?print=1' : ''}`, { replace: true }), { force: true })
+    } catch (e) {
       if (e instanceof ApiError && e.code === 'CREDIT_LIMIT') credit.refetch()
       errMsg(e)
-    },
-  })
+    } finally {
+      setSaving(null)
+    }
+  }
+
+  const productOf = (r: Row) => (r.productId ? known.get(r.productId) || products.data?.data.find((p) => p.id === r.productId) : undefined)
+  const addProduct = (p: BProduct, qty: string) => {
+    setKnown((m) => new Map(m).set(p.id, p))
+    setForm((f) => {
+      const same = f.rows.find((r) => r.productId === p.id)
+      if (same) return { ...f, rows: f.rows.map((r) => (r === same ? { ...r, qty: String(Math.round(((Number(r.qty) || 0) + Number(qty)) * 1000) / 1000) } : r)) }
+      return { ...f, rows: [...f.rows, rowFromProduct(p, qty)] }
+    })
+  }
+  const updRow = (key: number, p: Partial<Row>) => setForm((f) => ({ ...f, rows: f.rows.map((r) => (r.key === key ? { ...r, ...p } : r)) }))
+  const addRow = (r: Row) => {
+    setForm((f) => ({ ...f, rows: [...f.rows, r] }))
+    setFocusKey(r.key)
+  }
 
   if (editing && existing.error) return <ErrorState error={existing.error} onRetry={existing.refetch} />
-  if ((editing && existing.isLoading) || (againstParam && against.isLoading)) return <SkeletonRows rows={8} />
-  const invalidRow = items.find((r) => !(Number(r.qty) > 0) || r.unitPrice === '' || !(Number(r.unitPrice) >= 0))
-  const canSave = customer && items.length > 0 && !invalidRow
+  if (againstParam && against.error) return <ErrorState error={against.error} onRetry={against.refetch} />
+  if ((editing && !existing.data) || (againstParam && !against.data)) return <SkeletonRows rows={8} />
+
+  const number = editing ? existing.data?.number : nextNo.data?.number
+  const lockedMode = editing || !!againstParam || (type === 'credit_note' && !!form.againstId)
   const defaultTerms = settings.data?.terms?.[type] || org?.invoiceTerms
   const c = credit.data
-  const againstDoc = invoices.data?.data.find((d) => d.id === againstId) || against.data
+  const staleBank = !!form.bankId && form.bankId !== 'none' && !!banks.data && !banks.data.some((b) => b.id === form.bankId)
+  const hasSeal = !!(settings.data?.seal || settings.data?.signature)
+  const settingsLink = can('settings.manage') ? (
+    <Link to="/billing?tab=settings" className="font-bold text-accent hover:underline">
+      Billing → Settings
+    </Link>
+  ) : (
+    'Billing → Settings'
+  )
+  const leadLabel = lead.data ? `Lead #${lead.data.leadNo} · ${lead.data.name || [lead.data.firstName, lead.data.lastName].filter(Boolean).join(' ')}` : lead.isError ? 'Lead not found' : 'Linked to a lead'
+  const busy = !!saving
 
   return (
-    <div className="page-in">
-      <Link to={editing ? `/billing/${id}` : `/billing?tab=${type}`} className="mb-3 mt-2 inline-flex items-center gap-1.5 text-[13px] font-bold text-dim hover:text-accent">
-        <ArrowLeft className="h-4 w-4" /> {editing ? 'Back to document' : 'Billing'}
-      </Link>
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <div className="kick">Billing desk</div>
-          <h1 className="text-[28px] font-extrabold tracking-tight">{editing ? `Edit ${existing.data?.number}` : `New ${DOC_LABEL[type].toLowerCase()}`}</h1>
+    <div className="page-in mx-auto max-w-6xl">
+      {/* Header bar */}
+      <div className="mb-4 mt-2 flex items-center gap-2 sm:gap-3">
+        <Button variant="ghost" size="icon" className="-ml-2 shrink-0" onClick={goBack} aria-label="Back">
+          <ArrowLeft className="h-5 w-5" />
+        </Button>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-[22px] font-extrabold tracking-tight sm:text-[26px]">{editing ? `Edit ${name}` : `Create ${name}`}</h1>
+          <p className="truncate text-[13px] text-dim">{tenant?.name}</p>
+          {number && <p className="truncate text-xs font-bold tabular-nums text-dim sm:hidden">No. {number}</p>}
         </div>
-        <div className="flex gap-2">
-          <Button variant="secondary" onClick={() => navigate(-1)}>
-            Cancel
-          </Button>
-          <Button disabled={!canSave} loading={save.isPending} onClick={() => save.mutate()}>
-            {(type === 'challan' || type === 'credit_note') && !editing && issue ? 'Save & issue' : `Save ${DOC_LABEL[type].toLowerCase()}`}
-          </Button>
-        </div>
+        {number && (
+          <span className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-line bg-s2 px-3 py-1.5 text-[13px] font-bold sm:inline-flex" title={editing ? undefined : 'Next number in this series; it is given when you save'}>
+            <span className="text-dim">No.</span> <span className="tabular-nums">{number}</span>
+          </span>
+        )}
+        <Button variant="ghost" className="hidden md:inline-flex" onClick={goBack} disabled={busy}>
+          Cancel
+        </Button>
+        <Button className="shrink-0" loading={saving === 'final'} disabled={busy} onClick={() => submit('final', 'view')}>
+          Save
+        </Button>
       </div>
 
-      {c?.blocked && (
-        <div className="mb-4 rounded-2xl border border-warn/30 bg-warn-d p-4 text-[13.5px]">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-warn" />
-            <div className="min-w-0 flex-1">
-              <p className="font-bold">{c.overLimit ? `This invoice takes ${c.customerName} over the credit limit` : `${c.customerName} has overdue invoices`}</p>
-              <p className="text-dim">
-                Outstanding {money(c.outstanding)}
-                {c.creditLimit ? ` · limit ${money(c.creditLimit)} · available ${money(Math.max(0, c.available || 0))}` : ''}
-                {c.overdue.n ? ` · ${c.overdue.n} overdue (${money(c.overdue.amount)})` : ''}
-              </p>
-              {c.overdue.bills.length > 0 && <p className="mt-1 text-xs text-dim">{c.overdue.bills.map((b) => `${b.number} (due ${fmtDate(b.dueDate)}, ${money(b.balance)})`).join(' · ')}</p>}
-              {can('billing.approve') ? (
-                <p className="mt-2 font-semibold">You can approve credit, so saving will go ahead and be recorded in the audit log.</p>
-              ) : c.approved ? (
-                <p className="mt-2 font-semibold text-ok">
-                  Approved by {c.approved.decidedByName || 'an approver'} until {fmtDateTime(c.approved.expiresAt)}. You can save this invoice.
-                </p>
-              ) : c.pending ? (
-                <p className="mt-2 font-semibold">
-                  Approval requested {c.pending.requestedByName ? `by ${c.pending.requestedByName} ` : ''}
-                  {fmtDateTime(c.pending.createdAt)} — waiting for a decision.
-                </p>
-              ) : (
-                <div className="mt-3 flex flex-wrap items-end gap-2">
-                  <Field label="Reason for the approver" className="min-w-52 flex-1">
-                    <Input value={reqNote} maxLength={500} onChange={(e) => setReqNote(e.target.value)} placeholder="e.g. Regular customer, payment promised Friday" />
-                  </Field>
-                  <Button loading={request.isPending} onClick={() => request.mutate()}>
-                    Request approval
-                  </Button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Panel title="Bill to" className="lg:col-span-2">
-          <CustomerPicker
-            value={customer}
-            onChange={(cu) => {
-              setCustomer(cu)
-              setInterOverride(null)
-              setAgainstId('')
-            }}
-          />
-          {customer && !customer.gstin && type === 'invoice' && <p className="mt-2 text-xs text-warn">No GSTIN on this customer — this will be a B2C invoice.</p>}
-          {type === 'credit_note' && customer && (
-            <Field label="Against invoice" className="mt-4" hint={againstDoc ? `Invoice total ${money(againstDoc.totals.grandTotal)} · balance ${money(againstDoc.balance)}` : 'Optional. Linking reduces that invoice’s balance.'}>
-              {editing ? (
-                <Input readOnly value={existing.data?.againstDoc?.number || 'Not linked'} />
-              ) : (
-                <Select value={againstId} onChange={(e) => setAgainstId(e.target.value)}>
-                  <option value="">Not linked to an invoice</option>
-                  {againstDoc && !invoices.data?.data.some((d) => d.id === againstDoc.id) && <option value={againstDoc.id}>{againstDoc.number}</option>}
-                  {invoices.data?.data
-                    .filter((d) => d.status !== 'Cancelled')
-                    .map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.number} · {fmtDate(d.date)} · {inr(d.totals.grandTotal)}
-                      </option>
-                    ))}
-                </Select>
-              )}
-            </Field>
-          )}
-        </Panel>
-        <Panel title="Document">
-          <div className="grid grid-cols-2 gap-3">
-            {!editing && (
-              <Field label="Type" className="col-span-2">
-                <Select value={type} onChange={(e) => setType(e.target.value as DocType)}>
-                  {DOC_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {DOC_LABEL[t]}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            )}
-            <Field label="Date">
-              <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
-            </Field>
-            <Field label={type === 'quotation' ? 'Valid until' : 'Due date'} hint={type === 'invoice' && !due && !editing ? 'Empty = customer’s credit days' : undefined}>
-              <Input type="date" value={due} min={date} onChange={(e) => setDue(e.target.value)} />
-            </Field>
-            <Field className="col-span-2">
-              <Checkbox checked={interState} onChange={(v) => setInterOverride(v)} label={<span>Inter-state supply (IGST) <span className="text-xs text-faint">{interOverride === null ? '· auto from state' : ''}</span></span>} />
-            </Field>
-            {STOCK_TYPES.includes(type) && (
-              <Field className="col-span-2" hint={type === 'credit_note' ? 'Turn off for a price correction where no goods come back.' : 'Turn off when the goods already left through a challan or a service job.'}>
-                <Checkbox checked={moveStock} onChange={setMoveStock} label={type === 'credit_note' ? 'Returned goods go back into stock' : 'Take products out of stock'} />
-              </Field>
-            )}
-            {!editing && (type === 'challan' || type === 'credit_note') && (
-              <Field className="col-span-2" hint="Drafts do not move stock or change balances until issued.">
-                <Checkbox checked={issue} onChange={setIssue} label="Issue now" />
-              </Field>
-            )}
-          </div>
-        </Panel>
-      </div>
-
-      <Panel title="Items" className="mt-4" pad={false}>
-        <div className="overflow-x-auto px-5 pb-2">
-          <table className="w-full min-w-[860px] text-[13px]">
-            <thead>
-              <tr className="text-left text-[11px] font-bold uppercase tracking-wider text-faint">
-                <th className="py-2 pr-2">Item</th>
-                <th className="w-24 py-2 pr-2">HSN</th>
-                <th className="w-20 py-2 pr-2">Qty</th>
-                <th className="w-28 py-2 pr-2">Rate (₹)</th>
-                <th className="w-20 py-2 pr-2">Disc %</th>
-                <th className="w-24 py-2 pr-2">GST</th>
-                <th className="w-28 py-2 text-right">Amount</th>
-                <th className="w-10" />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => {
-                const p = productOf(r)
-                const short = !editing && !!p?.trackStock && moveStock && (type === 'invoice' || type === 'challan') && Number(r.qty) > p.stock
-                return (
-                  <tr key={r.key} className="border-t border-line align-top">
-                    <td className="py-2 pr-2">
-                      <Input
-                        list="product-list"
-                        value={r.name}
-                        placeholder="Product or service"
-                        aria-label={`Item ${i + 1}`}
-                        onChange={(e) => {
-                          const found = products.data?.data.find((x) => x.name === e.target.value)
-                          if (found) pickProduct(r.key, found.id)
-                          else upd(r.key, { name: e.target.value, productId: undefined })
-                        }}
-                      />
-                      {p?.trackStock && (
-                        <span className={`mt-1 block text-[11px] ${short ? 'font-bold text-bad' : 'text-faint'}`}>
-                          {p.stock} {p.unit} in stock{short ? ' — not enough' : ''}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2 pr-2">
-                      <Input value={r.hsn} aria-label={`HSN of item ${i + 1}`} onChange={(e) => upd(r.key, { hsn: e.target.value })} />
-                    </td>
-                    <td className="py-2 pr-2">
-                      <Input inputMode="decimal" value={r.qty} aria-label={`Quantity of item ${i + 1}`} onChange={(e) => upd(r.key, { qty: e.target.value })} aria-invalid={(!!r.name && !(Number(r.qty) > 0)) || short} />
-                    </td>
-                    <td className="py-2 pr-2">
-                      <Input inputMode="decimal" value={r.unitPrice} aria-label={`Rate of item ${i + 1}`} onChange={(e) => upd(r.key, { unitPrice: rupeeInput(e.target.value) })} aria-invalid={!!r.name && r.unitPrice === ''} />
-                    </td>
-                    <td className="py-2 pr-2">
-                      <Input inputMode="decimal" value={r.discountPct} aria-label={`Discount % of item ${i + 1}`} onChange={(e) => upd(r.key, { discountPct: e.target.value })} />
-                    </td>
-                    <td className="py-2 pr-2">
-                      <Select value={r.gstRate} aria-label={`GST rate of item ${i + 1}`} onChange={(e) => upd(r.key, { gstRate: e.target.value })}>
-                        {GST_RATES.map((g) => (
-                          <option key={g} value={g}>
-                            {g}%
-                          </option>
-                        ))}
-                      </Select>
-                    </td>
-                    <td className="py-2 text-right font-semibold leading-10 tabular-nums">{r.name ? inr(preview.lines[items.indexOf(r)]?.total, { decimals: true }) : '—'}</td>
-                    <td className="py-2 text-right">
-                      <Button size="icon" variant="ghost" disabled={rows.length === 1} onClick={() => setRows(rows.filter((x) => x.key !== r.key))} aria-label={`Remove line ${i + 1}`}>
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-          <datalist id="product-list">
-            {products.data?.data.map((p) => (
-              <option key={p.id} value={p.name}>
-                {inr(p.price)} · {p.gstRate}%{p.trackStock ? ` · ${p.stock} in stock` : ''}
+      {/* Type */}
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        {!editing && !againstParam && (
+          <Select className="h-10 w-auto min-w-40" aria-label="Document type" value={type} onChange={(e) => set({ type: e.target.value as DocType, againstId: '' })}>
+            {DOC_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {DOC_LABEL[t]}
               </option>
             ))}
-          </datalist>
-          <Button variant="soft" size="sm" className="my-3" onClick={() => setRows([...rows, blankRow()])}>
-            <Plus className="h-4 w-4" /> Add line
+          </Select>
+        )}
+        {lockedMode ? (
+          <Badge tone={bos ? 'info' : 'accent'} className="py-1.5">
+            {bos ? 'Bill of Supply' : 'Regular · GST'}
+          </Badge>
+        ) : (
+          <Segmented<TaxMode>
+            value={form.taxMode}
+            onChange={(v) => set({ taxMode: v })}
+            options={[
+              { value: 'gst', label: 'Regular · GST' },
+              { value: 'bos', label: 'Bill of Supply' },
+            ]}
+          />
+        )}
+        {!editing && form.leadId && (
+          <span className={cn('inline-flex max-w-full items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold', lead.isError ? 'bg-bad-d text-bad' : 'bg-tint text-accent')}>
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{leadLabel}</span>
+            <button type="button" className="-mr-1 rounded p-0.5 hover:bg-hover" aria-label="Unlink lead" onClick={() => set({ leadId: '' })}>
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </span>
+        )}
+        {editing && existing.data?.leadId && (
+          <Badge tone="accent" className="py-1.5">
+            <Link2 className="h-3.5 w-3.5" /> From a lead
+          </Badge>
+        )}
+        {editing && status && <Badge className="py-1.5">{status}</Badge>}
+      </div>
+      {bos && <p className="-mt-2 mb-4 text-xs text-dim">A bill of supply charges no GST (exempt goods or services, or a composition dealer). It has its own number series.</p>}
+
+      {c?.blocked && form.customer && <CreditBanner c={c} customerId={form.customer.id} amount={total} onChanged={() => credit.refetch()} />}
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <CustomerCard
+          customer={form.customer}
+          onChange={(cu) => set({ customer: cu, interOverride: null, againstId: '' })}
+          onUpdated={(cu) => set({ customer: cu })}
+          type={type}
+          editing={editing}
+          invalid={showErrors && !form.customer}
+          againstId={form.againstId}
+          onAgainst={(d) => set({ againstId: d?.id || '', ...(d ? { taxMode: d.taxMode || 'gst', interOverride: d.interState } : {}) })}
+          againstDoc={against.data}
+          lockedAgainst={editing ? existing.data?.againstDoc || null : against.data ? { number: against.data.number } : null}
+        />
+        <Panel title="Dates & reference">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label={`${DOC_LABEL[type]} date`}>
+              <Input type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} />
+            </Field>
+            <Field label={type === 'quotation' ? 'Valid until' : 'Due date'} hint={type === 'invoice' && !form.due && !editing ? 'Empty = customer’s credit days' : undefined}>
+              <Input type="date" value={form.due} min={form.date} onChange={(e) => set({ due: e.target.value })} />
+            </Field>
+            <div className="flex flex-wrap items-center gap-1.5 sm:col-span-2" role="group" aria-label={type === 'quotation' ? 'Valid for' : 'Due in'}>
+              {QUICK_DAYS.map(([label, n]) => {
+                const v = form.date ? addDays(form.date, n) : ''
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    aria-pressed={!!v && form.due === v}
+                    disabled={!form.date}
+                    onClick={() => set({ due: v })}
+                    className="rounded-lg border border-line px-2.5 py-1 text-xs font-bold text-dim transition hover:border-accent hover:text-accent aria-pressed:border-accent aria-pressed:bg-tint aria-pressed:text-accent"
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+              {form.due && (
+                <button type="button" onClick={() => set({ due: '' })} className="px-1.5 py-1 text-xs font-bold text-faint hover:text-fg">
+                  Clear
+                </button>
+              )}
+            </div>
+            <Field label="Reference" className="sm:col-span-2" hint="PO number, enquiry number or any reference to print on the document">
+              <Input value={form.reference} maxLength={120} placeholder="e.g. PO 4512" onChange={(e) => set({ reference: e.target.value })} />
+            </Field>
+          </div>
+        </Panel>
+      </div>
+
+      <Panel
+        title="Products & Services"
+        className="mt-4"
+        actions={
+          can('products.create') ? (
+            <button type="button" className="text-[13px] font-bold text-accent hover:underline" onClick={() => setNewProduct({ open: true, name: '', qty: '1' })}>
+              Add new product
+            </button>
+          ) : undefined
+        }
+      >
+        <ProductAdder
+          bos={bos}
+          onAdd={addProduct}
+          onAddText={(n, qty) => setForm((f) => ({ ...f, rows: [...f.rows, newRow({ name: n, qty })] }))}
+          onCreate={can('products.create') ? (n, qty) => setNewProduct({ open: true, name: n, qty }) : undefined}
+        />
+        <div className="mt-4">
+          <LinesEditor
+            rows={form.rows}
+            lines={preview.lines}
+            bos={bos}
+            showErrors={showErrors}
+            productOf={productOf}
+            stockShort={(r, p) => !editing && !!p?.trackStock && form.moveStock && (type === 'invoice' || type === 'challan') && Number(r.qty) > p.stock}
+            onChange={updRow}
+            focusKey={focusKey}
+            onRemove={(key) => setForm((f) => ({ ...f, rows: f.rows.filter((r) => r.key !== key) }))}
+          />
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Button variant="soft" size="sm" onClick={() => addRow(newRow())}>
+            <TextCursorInput className="h-4 w-4" /> Type a line
           </Button>
+          {showErrors && !filledRows(form.rows).length && <span className="text-xs font-semibold text-bad">Add at least one product or line</span>}
         </div>
       </Panel>
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        <Panel title="Notes & terms" className="lg:col-span-2">
-          <div className="grid gap-3">
-            <Field label="Notes (shown on the document)">
-              <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} />
-            </Field>
-            <Field label="Terms" hint={!terms && defaultTerms ? 'Leave empty to use the default terms shown' : undefined}>
-              <Textarea value={terms} onChange={(e) => setTerms(e.target.value)} placeholder={defaultTerms} />
-            </Field>
-          </div>
-        </Panel>
-        <Panel title="Summary">
-          <dl className="space-y-2 text-[13.5px]">
-            <Line k="Sub-total" v={preview.totals.subTotal} />
-            <Line k="Discount" v={-preview.totals.discount} />
-            <Line k="Taxable value" v={preview.totals.taxable} />
-            {interState ? <Line k="IGST" v={preview.totals.igst} /> : <><Line k="CGST" v={preview.totals.cgst} /><Line k="SGST" v={preview.totals.sgst} /></>}
-            <div className="flex items-center justify-between gap-2">
-              <dt className="text-dim">Extra discount (₹)</dt>
-              <dd>
-                <Input className="h-8 w-28 text-right" inputMode="decimal" aria-label="Extra discount in rupees" value={extra} onChange={(e) => setExtra(rupeeInput(e.target.value))} />
-              </dd>
+      <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="grid min-w-0 gap-4">
+          <Panel title="Charges & options">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Other charges" hint={bos ? 'No GST on a bill of supply' : 'Taxed at the highest GST rate among the items'} className="sm:col-span-2">
+                <div className="flex gap-2">
+                  <Input className="min-w-0 flex-1" aria-label="Other charges name" placeholder="e.g. Delivery & packing" maxLength={60} value={form.chargeLabel} onChange={(e) => set({ chargeLabel: e.target.value })} />
+                  <Input className="w-28 shrink-0 text-right sm:w-36" aria-label="Other charges amount in rupees" inputMode="decimal" placeholder="₹ 0" value={form.chargeAmount} onChange={(e) => set({ chargeAmount: rupeeInput(e.target.value) })} />
+                </div>
+              </Field>
+              <Field label="Discount on total (₹)">
+                <Input inputMode="decimal" placeholder="0" value={form.extra} onChange={(e) => set({ extra: rupeeInput(e.target.value) })} />
+              </Field>
+              <Switch className="self-end pb-2" checked={form.roundOff} onChange={(v) => set({ roundOff: v })} label="Round off total" hint="To the nearest rupee" />
+              <Field
+                label={`Bank account shown on this ${name}`}
+                className="sm:col-span-2"
+                hint={banks.data && !banks.data.length ? (can('accounts.view') ? <>No bank accounts yet — add one under <Link to="/billing/accounts" className="font-bold text-accent hover:underline">Billing → Accounts</Link></> : 'No bank accounts yet') : undefined}
+              >
+                <Select value={form.bankId} onChange={(e) => set({ bankId: e.target.value })}>
+                  {form.bankId === '' && <option value="">{editing ? 'Bank from billing settings' : 'Default bank account'}</option>}
+                  {banks.data?.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {[b.name, b.bankName, b.last4 && `ending ${b.last4}`].filter(Boolean).join(' · ')}
+                      {b.isDefault ? ' (default)' : ''}
+                    </option>
+                  ))}
+                  {staleBank && <option value={form.bankId}>Current account (no longer active)</option>}
+                  <option value="none">Don’t show a bank account</option>
+                </Select>
+              </Field>
+              <Switch
+                className="sm:col-span-2"
+                checked={form.showSeal}
+                onChange={(v) => set({ showSeal: v })}
+                label="Show round seal & signature"
+                hint={hasSeal ? <>Uses the seal and signature from {settingsLink}</> : <>Upload them in {settingsLink}</>}
+              />
+              {!bos && (
+                <Checkbox className="sm:col-span-2" checked={interState} onChange={(v) => set({ interOverride: v })} label={<span>Inter-state supply (IGST) <span className="text-xs text-faint">{form.interOverride === null ? '· auto from state' : ''}</span></span>} />
+              )}
+              {STOCK_TYPES.includes(type) && (
+                <Field className="sm:col-span-2" hint={type === 'credit_note' ? 'Turn off for a price correction where no goods come back.' : 'Turn off when the goods already left through a challan or a service job.'}>
+                  <Checkbox checked={form.moveStock} onChange={(v) => set({ moveStock: v })} label={type === 'credit_note' ? 'Returned goods go back into stock' : 'Take products out of stock'} />
+                </Field>
+              )}
             </div>
-            <Line k="Round off" v={preview.totals.roundOff} />
-            <div className="flex justify-between border-t border-line pt-2 text-lg font-extrabold">
-              <dt>Total</dt>
-              <dd className="tabular-nums">{inr(preview.totals.grandTotal, { decimals: true })}</dd>
+          </Panel>
+          <Panel title="Notes & terms">
+            <div className="grid gap-3">
+              <Field label="Notes (shown on the document)">
+                <Textarea value={form.notes} maxLength={2000} onChange={(e) => set({ notes: e.target.value })} />
+              </Field>
+              <Field label="Terms & conditions" hint={!editing && !form.terms && defaultTerms ? 'Leave empty to use the default terms shown' : undefined}>
+                <Textarea value={form.terms} maxLength={4000} onChange={(e) => set({ terms: e.target.value })} placeholder={defaultTerms} />
+              </Field>
             </div>
-          </dl>
-          <p className="mt-3 text-xs text-faint">Totals are recalculated by the server when you save.</p>
-        </Panel>
+          </Panel>
+        </div>
+        <TotalsCard
+          className="lg:sticky lg:top-4"
+          lines={preview.lines}
+          totals={preview.totals}
+          charges={preview.charges}
+          chargeLabel={form.chargeLabel}
+          bos={bos}
+          interState={interState}
+          roundOff={form.roundOff}
+          orgState={org?.state}
+        />
       </div>
+
+      {/* Sticky actions (above the phone bottom bar) */}
+      <div className="sticky bottom-20 z-10 mt-4 md:bottom-4">
+        <div className="rounded-2xl border border-card-line bg-surface p-2 shadow-pop sm:flex sm:items-center sm:gap-2">
+          <div className="flex items-baseline justify-between gap-3 px-2 pb-1.5 sm:block sm:min-w-0 sm:flex-1 sm:pb-0">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-faint sm:block">Total</span>
+            <b className="truncate text-base tabular-nums sm:block sm:text-lg">{inr(total, { decimals: true })}</b>
+          </div>
+          <div className="flex gap-2">
+          {canDraft && (
+            <Button variant="secondary" className="flex-1 sm:flex-none" loading={saving === 'draft'} disabled={busy} onClick={() => submit('draft', 'view')}>
+              <span className="sm:hidden">Draft</span>
+              <span className="hidden sm:inline">Save as draft</span>
+            </Button>
+          )}
+          <Button variant="secondary" className="flex-1 sm:flex-none" loading={saving === 'print'} disabled={busy} onClick={() => submit('final', 'print')}>
+            {saving !== 'print' && <Printer className="h-4 w-4" />}
+            <span className="sm:hidden">Print</span>
+            <span className="hidden sm:inline">Save and print</span>
+          </Button>
+          <Button className="flex-1 sm:flex-none" loading={saving === 'final'} disabled={busy} onClick={() => submit('final', 'view')}>
+            Save
+          </Button>
+          </div>
+        </div>
+      </div>
+
+      <ProductForm
+        product={null}
+        open={newProduct.open}
+        onOpenChange={(o) => setNewProduct((p) => ({ ...p, open: o }))}
+        initialName={newProduct.name}
+        onSaved={(p) => addProduct(p, newProduct.qty)}
+      />
+      <UnsavedDialog
+        open={!!ask}
+        docName={name}
+        canDraft={canDraft}
+        saving={saving === 'print' ? 'final' : saving}
+        onSave={() => ask && submit('final', ask)}
+        onDraft={() => ask && submit('draft', ask)}
+        onDiscard={() => {
+          const go = ask
+          setAsk(null)
+          setDone(true)
+          go?.()
+        }}
+        onKeep={() => setAsk(null)}
+      />
     </div>
   )
 }
-
-const Line = ({ k: label, v }: { k: string; v: number }) => (
-  <div className="flex justify-between">
-    <dt className="text-dim">{label}</dt>
-    <dd className="tabular-nums">{v < 0 ? `− ${inr(-v, { decimals: true })}` : inr(v, { decimals: true })}</dd>
-  </div>
-)

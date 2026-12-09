@@ -44,7 +44,20 @@ export type Delivery = {
 type AccountRef = { id: Id; name: string; kind: 'cash' | 'bank' } | null
 export type BPayment = Payment & { accountId?: AccountRef | Id }
 
+export type TaxMode = 'gst' | 'bos'
+export type OtherCharges = { label: string; amount: number; gstRate: number; cgst: number; sgst: number; igst: number; total: number }
 export type BDoc = Omit<BillingDoc, 'payments'> & {
+  /** 'bos' = bill of supply (no GST); older documents may not have it (= 'gst'). */
+  taxMode?: TaxMode
+  reference?: string
+  otherCharges?: OtherCharges | null
+  /** Round the total to the rupee; missing on older documents = rounded. */
+  roundOff?: boolean
+  /** Bank account printed: missing = billing settings' first bank (older documents), null = none. */
+  bankAccountId?: Id | null
+  /** Print the round seal and signature; missing = shown. */
+  showSeal?: boolean
+  leadId?: Id | null
   amountCredited?: number
   againstDocId?: Id | null
   stockMode?: 'auto' | 'none'
@@ -223,6 +236,7 @@ export type BillingSettings = {
   terms: Partial<Record<'invoice' | 'quotation' | 'proforma' | 'challan' | 'credit_note' | 'purchase', string>>
   logoId: Id | null
   signatureId: Id | null
+  sealId: Id | null
   signName: string
   template: Template
   color: string
@@ -231,18 +245,26 @@ export type BillingSettings = {
   expenseCategories: string[]
   logo: FileRef | null
   signature: FileRef | null
+  seal: FileRef | null
 }
 
 export type PrintData = {
   template: Template
   color: string
   banks: BankDetails[]
+  /** The bank printed on this document (its chosen account, or the settings bank for older ones). */
+  bank?: BankDetails | null
   upiId: string
   signName: string
   logo: FileRef | null
   signature: FileRef | null
+  seal?: FileRef | null
+  showSeal?: boolean
   upi: { link: string; qr: string; amount: number } | null
 }
+
+/** A bank account a document can print (GET /billing/doc-banks). */
+export type DocBank = { id: Id; name: string; bankName: string; last4: string; isDefault: boolean }
 
 export type ReportColumn = { key: string; label: string; type: 'text' | 'money' | 'num' | 'pct' | 'date' }
 export type ReportRow = Record<string, unknown> & { id?: string; link?: string; bold?: boolean; indent?: boolean; muted?: boolean }
