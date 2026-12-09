@@ -93,6 +93,7 @@ export const lead = {
   list: z.object({
     q: optStr(100), stage: z.enum(LEAD_STAGES).optional(), priority: z.enum(LEAD_PRIORITIES).optional(),
     assigneeId: id.optional(), source: optStr(60), due: z.enum(['today', 'overdue']).optional(),
+    from: ymd.optional(), to: ymd.optional(), // created between these IST days (inclusive)
     page: z.coerce.number().optional(), limit: z.coerce.number().optional(), sort: optStr(60), view: z.enum(['list', 'board']).optional(),
   }),
 };

@@ -5,7 +5,7 @@ import { LEAD_STAGES, OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, parseSort, pageMeta } from '../utils/query.js';
 import { scopeFilter, can, assertId } from '../middleware/auth.js';
-import { findScoped, assertTenantUser, localDate, toCsv, parseCsv } from './helpers.js';
+import { findScoped, assertTenantUser, localDate, resolveRange, toCsv, parseCsv } from './helpers.js';
 import { audit, diff } from './audit.service.js';
 import { notify } from './notification.service.js';
 import { emitToTenant } from '../realtime/socket.js';
@@ -22,6 +22,11 @@ function listFilter(ctx, q, tz) {
   if (q.priority) f.priority = q.priority;
   if (q.source) f.source = q.source;
   if (q.assigneeId) f.assigneeId = assertId(q.assigneeId);
+  // Created between two IST days (inclusive), e.g. the dashboard's "Lead sources · this month" bars.
+  if (q.from || q.to) {
+    const r = resolveRange({ range: 'custom', from: q.from || '2000-01-01', to: q.to || localDate(tz) }, tz);
+    f.createdAt = { $gte: r.from, $lt: r.to };
+  }
   if (q.due) {
     const today = localDate(tz);
     f.stage = q.stage || { $in: OPEN_LEAD_STAGES };

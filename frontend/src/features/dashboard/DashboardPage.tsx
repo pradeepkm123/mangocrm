@@ -9,6 +9,9 @@ import { Panel, Skeleton, ErrorState } from '@/components/ui/misc'
 import { Input } from '@/components/ui/form'
 import { ColumnChart, HBarChart } from '@/components/charts'
 import type { AuditEntry } from '@/lib/types'
+import { allowed } from '@/components/layout/nav'
+import { useLeadSheet } from '../leads/sheet-store'
+import { useTicketSheet } from '../services/sheet-store'
 import { AttendanceToday } from './attendance-today'
 import { ServiceDesk } from './service-desk'
 import { AddCard, AssignmentsPanel, Hero, NextMeeting, NotificationsPanel, PromoCard, RingCard, Shortcuts, TodayTasks, WeekCalendar } from './widgets'
@@ -20,7 +23,7 @@ type Dash = {
     followUpsToday: number; followUpsOverdue: number; funnel: { stage: string; n: number; value: number }[]; bySource: { source: string; n: number }[]
   }
   services?: { created: number; resolved: number; unassigned: number; new: number; assigned: number; inProgress: number; pending: number; awaiting: number; byType: { type: string; n: number }[]; load: { name: string; n: number }[] }
-  revenue?: { collected: number; payments: number; collectedToday: number; paymentsToday: number; billed: number; invoices: number; outstanding: number; overdue: number; unpaidInvoices: number; trend: { month: string; total: number }[] }
+  revenue?: { collected: number; payments: number; collectedToday: number; paymentsToday: number; billed: number; invoices: number; outstanding: number; overdue: number; unpaidInvoices: number; trend: { month: string; total: number; n: number }[] }
   tasks: { pending: number; todayMeetings: { id: string; title: string; time?: string; type: string }[] }
   activity?: AuditEntry[]
   performance?: { id: string; name: string; newLeads: number; won: number; wonValue: number; conversion: number; jobsResolved: number; tasksDone: number }[]
@@ -56,8 +59,33 @@ function Kpi({ icon, label, value, sub, tone = 'accent', to }: { icon: ReactNode
 }
 
 const monthLabel = (m: string) => new Date(`${m}-15T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' })
+const monthName = (m: string) => new Date(`${m}-15T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+/** The payments page for one calendar month. */
+const monthPayments = (m: string) => {
+  const [y, mo] = m.split('-').map(Number)
+  return `/payments?from=${m}-01&to=${m}-${String(new Date(Date.UTC(y, mo, 0)).getUTCDate()).padStart(2, '0')}`
+}
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+
+/** Where an activity line leads: the record it is about, when the person may open it. */
+function useActivityOpen() {
+  const profile = useAuth((s) => s.profile)
+  const navigate = useNavigate()
+  return (a: AuditEntry): (() => void) | null => {
+    const id = a.entityId
+    if (!id) return null
+    // `entity` is the model name the backend logs (see audit.service.js).
+    if (a.entity === 'Lead' && allowed(profile, { perm: 'leads.view', feature: 'leads' })) return () => useLeadSheet.getState().open(id)
+    if (a.entity === 'Service' && allowed(profile, { perm: 'services.view', feature: 'service' })) return () => useTicketSheet.getState().open(id)
+    if (a.entity === 'Customer' && allowed(profile, { perm: 'customers.view' })) return () => navigate(`/customers/${id}`)
+    if (a.entity === 'BillingDoc' && allowed(profile, { perm: 'billing.view', feature: 'billing' })) return () => navigate(`/billing/${id}`)
+    if (a.entity === 'Project' && allowed(profile, { perm: 'projects.view', feature: 'leads' })) return () => navigate(`/projects/${id}`)
+    return null
+  }
+}
 
 export default function DashboardPage() {
+  const openActivity = useActivityOpen()
   const profile = useAuth((s) => s.profile)
   const [range, setRange] = useState<string>('month')
   const [custom, setCustom] = useState({ from: ymd(new Date(Date.now() - 30 * 864e5)), to: ymd() })
@@ -100,7 +128,7 @@ export default function DashboardPage() {
               {data.services && <RingCard kicker="Service" title="Jobs resolved" value={jobsPct} note={`${data.services.resolved} resolved of ${data.services.created} new ${rangeLabel}`} to="/services?tab=resolved" action="Check" />}
             </div>
           )}
-          {data && <NextMeeting meetings={data.tasks.todayMeetings} />}
+          {can('tasks.view') && <NextMeeting />}
         </div>
       </section>
 
@@ -161,17 +189,30 @@ export default function DashboardPage() {
           <div className="mt-4 grid gap-4 lg:grid-cols-3">
             {data.revenue && (
               <Panel title="Collections · last 12 months" className="lg:col-span-2">
-                <ColumnChart ariaLabel="Payments collected per month" data={data.revenue.trend.map((t) => ({ label: monthLabel(t.month), value: t.total }))} format={inrShort} />
+                <ColumnChart
+                  ariaLabel="Payments collected per month"
+                  format={inrShort}
+                  tipFormat={inr}
+                  data={data.revenue.trend.map((t) => ({ label: monthLabel(t.month), value: t.total, title: monthName(t.month), detail: t.n ? `from ${plural(t.n, 'payment')}` : 'No payments', to: t.n && can('payments.view') ? monthPayments(t.month) : undefined }))}
+                />
               </Panel>
             )}
             {data.leads && (
               <Panel title="Lead pipeline by stage">
-                <HBarChart ariaLabel="Number of leads in each stage" data={data.leads.funnel.map((f) => ({ label: f.stage, value: f.n }))} />
+                <HBarChart
+                  ariaLabel="Number of leads in each stage"
+                  tipFormat={(v) => plural(v, 'lead')}
+                  data={data.leads.funnel.map((f) => ({ label: f.stage, value: f.n, detail: f.value ? `${inr(f.value)} in value` : undefined, to: `/leads?stage=${encodeURIComponent(f.stage)}` }))}
+                />
               </Panel>
             )}
             {data.leads && (
               <Panel title={`Lead sources · ${rangeLabel}`}>
-                <HBarChart ariaLabel="New leads by source" data={data.leads.bySource.map((s) => ({ label: s.source, value: s.n }))} />
+                <HBarChart
+                  ariaLabel="New leads by source"
+                  tipFormat={(v) => `${plural(v, 'new lead')} ${rangeLabel}`}
+                  data={data.leads.bySource.map((s) => ({ label: s.source, value: s.n, to: s.source === 'Unknown' ? undefined : `/leads${qs({ source: s.source, from: data.range.from, to: data.range.to })}` }))}
+                />
               </Panel>
             )}
             {data.performance && (
@@ -207,17 +248,25 @@ export default function DashboardPage() {
             {data.activity && (
               <Panel title="Recent activity" className={activitySpan}>
                 <ul className={cn('space-y-3', activitySpan === 'lg:col-span-3' && 'lg:grid lg:grid-cols-2 lg:gap-x-8 lg:gap-y-3 lg:space-y-0')}>
-                  {data.activity.map((a) => (
-                    <li key={a.id} className="flex gap-2.5 text-[13px]">
-                      <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
-                      <span className="min-w-0">
-                        <span className="block">{a.summary}</span>
-                        <span className="text-xs text-faint">
-                          {a.userName} · {ago(a.createdAt)}
+                  {data.activity.map((a) => {
+                    const go = openActivity(a)
+                    const body = (
+                      <>
+                        <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />
+                        <span className="min-w-0">
+                          <span className={cn('block [overflow-wrap:anywhere]', go && 'group-hover:text-accent')}>{a.summary}</span>
+                          <span className="text-xs text-faint">
+                            {a.userName} · {ago(a.createdAt)}
+                          </span>
                         </span>
-                      </span>
-                    </li>
-                  ))}
+                      </>
+                    )
+                    return (
+                      <li key={a.id} className="text-[13px]">
+                        {go ? <button type="button" onClick={go} className="group -mx-2 flex w-[calc(100%+1rem)] gap-2.5 rounded-xl px-2 py-1 text-left hover:bg-s2">{body}</button> : <div className="flex gap-2.5 py-1">{body}</div>}
+                      </li>
+                    )
+                  })}
                   {!data.activity.length && <li className="text-faint">No activity yet.</li>}
                 </ul>
               </Panel>

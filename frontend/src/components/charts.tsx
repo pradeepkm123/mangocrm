@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, LabelList } from 'recharts'
 import { Empty } from '@/components/ui/misc'
 
@@ -7,54 +8,101 @@ import { Empty } from '@/components/ui/misc'
  * 4px rounded data-ends, recessive grid, per-bar hover tooltip, and direct value labels
  * on horizontal bars. Text uses text tokens, never the series colour.
  */
-type Datum = { label: string; value: number }
+/**
+ * One bar. `title` replaces the label in the tooltip (e.g. "November 2026" for "Nov 26"), `detail`
+ * adds a line under the value, and `to` makes the bar open that page (with a keyboard link too).
+ */
+export type Datum = { label: string; value: number; title?: string; detail?: string; to?: string }
 
 function Tip({ active, payload, format }: { active?: boolean; payload?: { payload: Datum }[]; format: (v: number) => string }) {
   if (!active || !payload?.length) return null
   const d = payload[0].payload
   return (
-    <div className="rounded-xl border border-line bg-surface px-3 py-2 text-xs shadow-pop">
-      <div className="font-bold text-fg">{d.label}</div>
-      <div className="text-dim">{format(d.value)}</div>
+    <div className="max-w-[16rem] rounded-xl border border-line bg-surface px-3 py-2 text-xs shadow-pop">
+      <div className="font-bold text-fg">{d.title || d.label}</div>
+      <div className="text-[13px] font-extrabold tabular-nums text-fg">{format(d.value)}</div>
+      {d.detail && <div className="text-dim">{d.detail}</div>}
+      {d.to && <div className="mt-1 font-bold text-accent">Click to open</div>}
     </div>
   )
+}
+
+/** recharts moves the hovered bar on the next frame but runs onClick at once; see `useOpen`. */
+const NO_THROTTLE: never[] = []
+
+/** Bars that open a page: click on the bar, or Tab to the matching link under the chart. */
+function useOpen(data: Datum[], format: (v: number) => string) {
+  const navigate = useNavigate()
+  const any = data.some((d) => d.to)
+  return {
+    // A click anywhere in a bar's column opens the bar the tooltip shows (recharts' active tooltip index):
+    // a bigger target than the thin bar, and always the one the person is looking at. Pointer moves are
+    // handled at once here, or a quick click or a tap would read the bar hovered before it.
+    chart: any
+      ? {
+          onClick: (state: unknown) => { const i = Number((state as { activeTooltipIndex?: number | string | null } | undefined)?.activeTooltipIndex); const to = Number.isInteger(i) ? data[i]?.to : undefined; if (to) navigate(to) },
+          style: { cursor: 'pointer' },
+          throttledEvents: NO_THROTTLE,
+        }
+      : {},
+    links: any ? (
+      <ul className="flex flex-wrap gap-1">
+        {data.filter((d) => d.to && d.value).map((d) => (
+          <li key={d.label}>
+            <Link to={d.to!} className="sr-only rounded-lg px-2 py-1 text-xs font-bold text-accent focus:not-sr-only focus:inline-block focus:outline-none focus:ring-2 focus:ring-accent">
+              {d.title || d.label}: {format(d.value)}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    ) : null,
+  }
 }
 
 const axis = { fill: 'var(--faint)', fontSize: 11, fontWeight: 600 }
 
-export function ColumnChart({ data, format = String, height = 220, ariaLabel }: { data: Datum[]; format?: (v: number) => string; height?: number; ariaLabel: string }) {
+/** `format` labels the axis (may be short, e.g. ₹4.5L); `tipFormat` the exact value in the tooltip. */
+export function ColumnChart({ data, format = String, tipFormat, height = 220, ariaLabel }: { data: Datum[]; format?: (v: number) => string; tipFormat?: (v: number) => string; height?: number; ariaLabel: string }) {
+  const open = useOpen(data, tipFormat || format)
   if (!data.length || data.every((d) => !d.value)) return <Empty title="No data for this period" />
   return (
-    <div role="img" aria-label={ariaLabel} style={{ height }}>
-      <ResponsiveContainer>
-        <BarChart data={data} margin={{ top: 8, right: 4, left: -12, bottom: 0 }} barCategoryGap="28%">
-          <CartesianGrid vertical={false} stroke="var(--grid)" />
-          <XAxis dataKey="label" tick={axis} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-          <YAxis tick={axis} axisLine={false} tickLine={false} tickFormatter={(v) => format(Number(v))} width={64} />
-          <Tooltip content={<Tip format={format} />} cursor={{ fill: 'var(--hover)', opacity: 0.6 }} />
-          <Bar dataKey="value" fill="var(--series-1)" radius={[4, 4, 0, 0]} maxBarSize={28} />
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
+    <>
+      <div role="img" aria-label={ariaLabel} style={{ height }}>
+        <ResponsiveContainer>
+          <BarChart data={data} margin={{ top: 8, right: 4, left: -12, bottom: 0 }} barCategoryGap="28%" {...open.chart}>
+            <CartesianGrid vertical={false} stroke="var(--grid)" />
+            <XAxis dataKey="label" tick={axis} axisLine={false} tickLine={false} interval="preserveStartEnd" />
+            <YAxis tick={axis} axisLine={false} tickLine={false} tickFormatter={(v) => format(Number(v))} width={64} />
+            <Tooltip content={<Tip format={tipFormat || format} />} cursor={{ fill: 'var(--hover)', opacity: 0.6 }} />
+            <Bar dataKey="value" fill="var(--series-1)" radius={[4, 4, 0, 0]} maxBarSize={28} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      {open.links}
+    </>
   )
 }
 
-export function HBarChart({ data, format = String, ariaLabel }: { data: Datum[]; format?: (v: number) => string; ariaLabel: string }) {
+export function HBarChart({ data, format = String, tipFormat, ariaLabel }: { data: Datum[]; format?: (v: number) => string; tipFormat?: (v: number) => string; ariaLabel: string }) {
+  const open = useOpen(data, tipFormat || format)
   if (!data.length || data.every((d) => !d.value)) return <Empty title="No data for this period" />
   const height = Math.max(120, data.length * 34 + 16)
   return (
-    <div role="img" aria-label={ariaLabel} style={{ height }}>
-      <ResponsiveContainer>
-        <BarChart data={data} layout="vertical" margin={{ top: 4, right: 48, left: 4, bottom: 4 }} barCategoryGap="30%">
-          <XAxis type="number" hide />
-          <YAxis type="category" dataKey="label" tick={{ ...axis, fill: 'var(--dim)' }} axisLine={false} tickLine={false} width={118} />
-          <Tooltip content={<Tip format={format} />} cursor={{ fill: 'var(--hover)', opacity: 0.6 }} />
-          <Bar dataKey="value" fill="var(--series-1)" radius={[0, 4, 4, 0]} maxBarSize={18}>
-            <LabelList dataKey="value" position="right" formatter={(v: unknown) => format(Number(v))} style={{ fill: 'var(--dim)', fontSize: 11, fontWeight: 700 }} />
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
-    </div>
+    <>
+      <div role="img" aria-label={ariaLabel} style={{ height }}>
+        <ResponsiveContainer>
+          <BarChart data={data} layout="vertical" margin={{ top: 4, right: 48, left: 4, bottom: 4 }} barCategoryGap="30%" {...open.chart}>
+            <XAxis type="number" hide />
+            <YAxis type="category" dataKey="label" tick={{ ...axis, fill: 'var(--dim)' }} axisLine={false} tickLine={false} width={118} />
+            <Tooltip content={<Tip format={tipFormat || format} />} cursor={{ fill: 'var(--hover)', opacity: 0.6 }} />
+            <Bar dataKey="value" fill="var(--series-1)" radius={[0, 4, 4, 0]} maxBarSize={18}>
+              <LabelList dataKey="value" position="right" formatter={(v: unknown) => format(Number(v))} style={{ fill: 'var(--dim)', fontSize: 11, fontWeight: 700 }} />
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      {open.links}
+    </>
   )
 }
 

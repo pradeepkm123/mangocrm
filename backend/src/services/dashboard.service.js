@@ -75,20 +75,21 @@ export async function overview(ctx, q, { sections } = {}) {
       // 12-month revenue trend (payments received), IST months
       Payment.aggregate([
         { $match: { ...m, receivedAt: { $gte: months.from } } },
-        { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$receivedAt', timezone: 'Asia/Kolkata' } }, total: { $sum: '$amount' } } },
+        { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$receivedAt', timezone: 'Asia/Kolkata' } }, total: { $sum: '$amount' }, n: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
     ]).then(([collected, today, billed, due, trend]) => {
       out.revenue = {
         collected: collected[0]?.total || 0, payments: collected[0]?.n || 0, collectedToday: today[0]?.total || 0, paymentsToday: today[0]?.n || 0,
         billed: billed[0]?.billed || 0, invoices: billed[0]?.n || 0, outstanding: due[0]?.due || 0, overdue: due[0]?.overdue || 0, unpaidInvoices: due[0]?.n || 0,
-        trend: months.keys.map((k) => ({ month: k, total: trend.find((x) => x._id === k)?.total || 0 })),
+        trend: months.keys.map((k) => { const m = trend.find((x) => x._id === k); return { month: k, total: m?.total || 0, n: m?.n || 0 }; }),
       };
     }));
   }
 
-  // Tasks always apply to the caller (own scope) or their team.
-  const tm = { tenantId: t, deletedAt: null, ...scopeFilter(ctx, ['assigneeId']) };
+  // "You have N open to-dos" and today's meetings are the caller's own (assigned to them), even for
+  // managers who can see the team's to-dos: the To-do page's "My list" counts the same way.
+  const tm = { tenantId: t, deletedAt: null, assigneeId: ctx.userId };
   if (want('tasks')) jobs.push(Promise.all([
     Task.countDocuments({ ...tm, done: false, date: { $lte: r.today } }),
     Task.find({ ...tm, done: false, date: r.today, type: { $in: ['Meeting', 'Call'] } }).sort({ time: 1 }).limit(8).select('title time type related'),

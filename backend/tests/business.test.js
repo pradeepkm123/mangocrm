@@ -183,6 +183,7 @@ describe('quotations, invoices and payments', () => {
     // Monthly series are continuous: 12 IST months, oldest first, current month last
     expect(dash.revenue.trend).toHaveLength(12);
     expect(dash.revenue.trend.at(-1).total).toBe(500000);
+    expect(dash.revenue.trend.at(-1).n).toBe(1); // payments counted per month (the chart's tooltip)
     const rep = (await api.get('/api/v1/reports?range=year').set(org.auth)).body.data;
     expect(rep.monthly.map((m) => m.month)).toEqual(dash.revenue.trend.map((t) => t.month));
     expect(rep.monthly.at(-1).billed).toBe(1180000);

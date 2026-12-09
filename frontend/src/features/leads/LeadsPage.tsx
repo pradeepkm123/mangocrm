@@ -28,7 +28,7 @@ export default function LeadsPage() {
   const confirm = useConfirm()
   const { data: people } = usePeople()
   const view = (sp.get('view') as 'list' | 'board') || (localStorage.getItem('leads:view') as 'list' | 'board') || 'list'
-  const f = { q: sp.get('q') || '', stage: sp.get('stage') || '', priority: sp.get('priority') || '', assigneeId: sp.get('assigneeId') || '', due: sp.get('due') || '', sort: sp.get('sort') || '-createdAt', page: Number(sp.get('page') || 1) }
+  const f = { q: sp.get('q') || '', stage: sp.get('stage') || '', priority: sp.get('priority') || '', assigneeId: sp.get('assigneeId') || '', due: sp.get('due') || '', source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', sort: sp.get('sort') || '-createdAt', page: Number(sp.get('page') || 1) }
   const set = (patch: Record<string, string | number | undefined>) => {
     const n = new URLSearchParams(sp)
     for (const [k, v] of Object.entries(patch)) v ? n.set(k, String(v)) : n.delete(k)
@@ -176,6 +176,16 @@ export default function LeadsPage() {
               Follow-ups {f.due} <X className="h-3.5 w-3.5" />
             </Button>
           )}
+          {f.source && (
+            <Button variant="soft" size="sm" onClick={() => set({ source: '' })} aria-label={`Remove filter: source ${f.source}`}>
+              Source: {f.source} <X className="h-3.5 w-3.5" />
+            </Button>
+          )}
+          {(f.from || f.to) && (
+            <Button variant="soft" size="sm" onClick={() => set({ from: '', to: '' })} aria-label="Remove filter: created dates">
+              Created {f.from === f.to ? fmtYmd(f.from) : `${f.from ? fmtYmd(f.from) : '…'} – ${f.to ? fmtYmd(f.to) : 'today'}`} <X className="h-3.5 w-3.5" />
+            </Button>
+          )}
           <Segmented value={view} onChange={setView} options={[{ value: 'list', label: <><List className="h-4 w-4" /> List</> }, { value: 'board', label: <><Kanban className="h-4 w-4" /> Board</> }]} />
         </div>
 
@@ -242,7 +252,7 @@ export default function LeadsPage() {
                   title={f.q || f.stage || f.priority ? 'No leads match these filters' : 'No leads yet'}
                   action={can('leads.create') && !f.q ? <Button onClick={() => setForm(true)}><UserPlus className="h-4 w-4" /> Add your first lead</Button> : undefined}
                 >
-                  {f.q || f.stage ? 'Try clearing a filter.' : 'Add enquiries manually or import a CSV.'}
+                  {f.q || f.stage || f.source || f.due || f.from || f.to ? 'Try clearing a filter.' : 'Add enquiries manually or import a CSV.'}
                 </Empty>
               }
             />

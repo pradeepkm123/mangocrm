@@ -31,7 +31,12 @@ const TODOS = {
     'Collect the cheque from KS Engineering', 'Send the AMC renewal list to accounts', 'Charge the field tablet and update the app',
   ],
 };
-const TECH_TODOS = ['Carry the ladder and crimping tool for the Reddy Apartments job', 'Return unused cable to the store', 'Check the faulty camera at SN Motors again', 'Upload photos of yesterday’s installation'];
+const TECH_TODOS = [
+  'Carry the ladder and crimping tool for the Reddy Apartments job', 'Return unused cable to the store', 'Check the faulty camera at SN Motors again',
+  'Upload photos of yesterday’s installation', 'Collect the signed service report from Green Leaf Hospital', 'Replace the hard disk in the Krishna Sweets DVR',
+  'Re-crimp the network cables at Al Noor School', 'Get the gate pass for the Prakash Builders site', 'Test the biometric device at Shankar Clinic',
+  'Hand over the cash collected at Menon & Co', 'Clean and refocus the dome cameras at LN Jewellers',
+];
 const TYPES = ['Call', 'Task', 'Follow-up', 'Meeting'];
 
 /**
@@ -79,14 +84,21 @@ export async function seed({ tenant, users = {} }) {
   const rows = [];
   people.filter((u) => perms(u).has('tasks.view')).forEach((u, i) => {
     const tech = roleById.get(String(u.roleId))?.key === 'technician';
-    const title = (type, k) => (tech && type !== 'Meeting' ? pick(TECH_TODOS, i + k) : pick(TODOS[type], i + k));
+    // Each list is walked in turn for this person (starting at a different place per person), so nobody
+    // gets the same to-do twice and neighbours' lists differ.
+    const nth = {};
+    const title = (type) => {
+      const own = tech && type !== 'Meeting' ? 'tech' : type;
+      nth[own] = (nth[own] ?? -1) + 1;
+      return pick(own === 'tech' ? TECH_TODOS : TODOS[type], i + nth[own]);
+    };
     const fromBoss = String(u._id) !== String(boss) ? boss : lead;
     const add = (offset, time, k, extra = {}) => {
       const type = extra.type || pick(TYPES, i + k);
       const date = addDays(today, offset);
       const past = date < today || (date === today && time && time <= now);
       rows.push({
-        tenantId, title: title(type, k), date, time: time || undefined, type, priority: pick(['Normal', 'High', 'Normal', 'Low'], i + k),
+        tenantId, title: extra.title || title(type), date, time: time || undefined, type, priority: pick(['Normal', 'High', 'Normal', 'Low'], i + k),
         assigneeId: u._id, createdBy: extra.createdBy || u._id, recurrence: extra.recurrence || 'none',
         done: !!extra.done, doneAt: extra.done ? new Date(Date.parse(`${date}T12:00:00Z`)) : undefined,
         // Already reminded when the time has passed, so the demo does not start with a burst of reminders.
@@ -105,7 +117,7 @@ export async function seed({ tenant, users = {} }) {
     add(5, '11:30', 8);
     add(-2, '10:00', 9, { done: true });
     add(-5, '15:00', 10, { done: true, type: 'Call' });
-    if (i % 3 === 0) add(0, '18:00', 11, { type: 'Task', recurrence: 'daily', description: 'Close the day: update job status and to-dos.' });
+    if (i % 3 === 0) add(0, '18:00', 11, { type: 'Task', recurrence: 'daily', title: 'Close the day', description: 'Update job status and tomorrow’s to-dos before leaving.' });
   });
   if (rows.length) await Task.insertMany(rows);
 

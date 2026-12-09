@@ -55,7 +55,7 @@ async function remindTenant(tenantId, now, today, hhmm) {
     const key = `fu:${today}`;
     const u = await User.findOneAndUpdate({ tenantId, _id: d._id, 'prefs.lastDigest': { $ne: key } }, { $set: { 'prefs.lastDigest': key } });
     if (u) {
-      await notify(tenantId, d._id, { type: 'lead.followup', title: `${d.n} lead follow-up(s) today`, link: '/leads?due=today' });
+      await notify(tenantId, d._id, { type: 'lead.followup', title: `${d.n} lead follow-up${d.n === 1 ? '' : 's'} today`, link: '/leads?due=today' });
       sent++;
     }
   }

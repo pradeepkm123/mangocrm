@@ -34,9 +34,14 @@ export default function PaymentsPage() {
   return <Received tabs={tabs} />
 }
 
+const isDay = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v))
+
 function Received({ tabs }: { tabs: ReactNode }) {
-  const [from, setFrom] = useState(addDays(ymd(), -30))
-  const [to, setTo] = useState(ymd())
+  // A link can pick the range, e.g. the dashboard's Collections chart: /payments?from=2026-11-01&to=2026-11-30
+  const [sp] = useSearchParams()
+  const linked = isDay(sp.get('from')) && isDay(sp.get('to')) && sp.get('from')! <= sp.get('to')!
+  const [from, setFrom] = useState(linked ? sp.get('from')! : addDays(ymd(), -30))
+  const [to, setTo] = useState(linked ? sp.get('to')! : ymd())
   const [mode, setMode] = useState('')
   const [page, setPage] = useState(1)
   const params = { from: `${from}T00:00:00+05:30`, to: `${addDays(to, 1)}T00:00:00+05:30`, mode, page, limit: 25 }
