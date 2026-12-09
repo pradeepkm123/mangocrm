@@ -31,10 +31,13 @@ export default function AttendancePage() {
   const [special, setSpecial] = useState(false)
   const [apply, setApply] = useState(false)
   const seesTeam = can('attendance.view_team') || can('attendance.manage')
+  // Same query (and cache) as the "Waiting" list on the Requests tab.
+  const waitingParams = { scope: 'team', status: 'waiting' }
+  const waiting = useQuery({ queryKey: ['attendance', 'leave', 'team', waitingParams], queryFn: () => get<LeaveReq[]>(`/leave${qs(waitingParams)}`), enabled: can('leave.approve') })
   const tabs: { value: Tab; label: string; show: boolean }[] = [
     { value: 'overview', label: 'MD overview', show: can('attendance.manage') },
     { value: 'team', label: 'Team report', show: seesTeam },
-    { value: 'requests', label: 'Requests', show: can('leave.approve') },
+    { value: 'requests', label: waiting.data?.length ? `Requests (${waiting.data.length})` : 'Requests', show: can('leave.approve') },
     { value: 'me', label: 'My attendance', show: true },
     { value: 'settings', label: 'Settings', show: can('attendance.manage') },
   ]

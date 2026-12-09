@@ -178,6 +178,11 @@ describe('re-allocation, customer history and the ticket page', () => {
     const req = await api.post(`${V}/services/${t.id}/reallocate`).set(support.auth).send({ technicianId: tech2.id, confirmBusy: true, items: [{ productId: cable.id, qty: 2 }] });
     expect(req.body.data.materials).toMatchObject({ added: 1, issued: 0 });
     expect(req.body.data.service.materials.at(-1)).toMatchObject({ status: 'requested', requested: 2 });
+    // Taking it off the work form again shows on the timeline.
+    expect((await api.delete(`${V}/services/${t.id}/materials/${req.body.data.service.materials.at(-1).id}`).set(org.auth)).status).toBe(200);
+    const after = (await api.get(`${V}/services/${t.id}`).set(org.auth)).body.data;
+    expect(after.history.at(-1).note).toBe(`Removed ${req.body.data.service.materials.at(-1).name} from the work form`);
+    expect(after.materials.some((m) => m.status === 'requested')).toBe(false);
     // Material is with tech2 now: it cannot go to someone else until returned.
     expect((await api.post(`${V}/services/${t.id}/reallocate`).set(support.auth).send({ technicianId: tech.id })).status).toBe(409);
   });

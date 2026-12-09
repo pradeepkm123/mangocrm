@@ -11,7 +11,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu'
 
 /** Emoji per notification type: the most specific prefix wins, then the area, then a bell. */
 const ICONS: [string, string][] = [
-  ['service.started', '🔧'], ['service.paused', '⏸️'], ['service.done', '✅'], ['service.collection', '💰'], ['service.discount', '🏷️'], ['service.assigned', '🧰'], ['service', '🛠️'],
+  ['service.started', '🔧'], ['service.paused', '⏸️'], ['service.done', '✅'], ['service.collection', '💰'], ['service.discount', '🏷️'], ['service.discount_decided', '🏷️'], ['service.assigned', '🧰'], ['service', '🛠️'],
   ['lead.new', '✨'], ['lead.followup', '📞'], ['lead_list', '📋'], ['lead', '🎯'],
   ['calls', '📞'], ['task', '📝'], ['note', '🗒️'],
   ['leave.approved', '✅'], ['leave.rejected', '❌'], ['leave', '🗓️'], ['attendance', '🕘'],

@@ -2,6 +2,7 @@ import { io, type Socket } from 'socket.io-client'
 import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { useAuth } from '@/store/auth'
+import { isRequest, useRequestAlerts } from '@/components/layout/request-alerts'
 import { playChime } from './sound'
 import type { Notification } from './types'
 
@@ -23,7 +24,9 @@ export function connectSocket(token: string, qc: QueryClient) {
   socket = io(import.meta.env.VITE_API_URL || '', { path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] })
   socket.on('notification', (n: Notification) => {
     qc.invalidateQueries({ queryKey: ['notifications'] })
-    toast(n.title, { description: n.body })
+    // A request to decide (leave, attendance, discount…) pops up for the approver; the rest is a toast.
+    if (isRequest(n)) useRequestAlerts.getState().push(n)
+    else toast(n.title, { description: n.body })
     // Profile → Notification sound (on unless the person turned it off).
     if (useAuth.getState().profile?.user.prefs?.notifySound !== false) playChime()
   })

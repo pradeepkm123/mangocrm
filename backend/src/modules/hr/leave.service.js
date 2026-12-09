@@ -54,9 +54,12 @@ async function approversFor(ctx, applicantId) {
   }).slice(0, 25).map((u) => u._id);
 }
 
+/** "leave.request" is only ever a request someone has to decide: the app pops it up for them. */
 async function tellApprovers(ctx, req, title, applicantName = ctx.userName) {
+  // An attendance request from outside the office says how far away the place is.
+  const far = req.kind === 'attendance' && req.site?.distanceM != null ? ` (${fmtDistance(req.site.distanceM)} from ${req.site.officeName || 'the office'})` : '';
   for (const uid of await approversFor(ctx, req.userId)) {
-    await notify(ctx.tenantId, uid, { type: 'leave.request', title, body: `${applicantName} · ${what(req)} · ${when(req)} — ${req.reason}`, link: '/attendance?tab=requests' });
+    await notify(ctx.tenantId, uid, { type: 'leave.request', title, body: `${applicantName} · ${what(req)} · ${when(req)}${far} — ${req.reason}`, link: '/attendance?tab=requests' });
   }
 }
 
@@ -139,7 +142,7 @@ export async function apply(ctx, { userId, ...input }) {
   const req = await LeaveRequest.create({ ...data, tenantId: ctx.tenantId, userId: who._id, ...(who.self ? {} : { appliedBy: ctx.userId, appliedByName: ctx.userName }) });
   await audit(ctx, 'leave.apply', { entity: 'LeaveRequest', entityId: req._id, summary: `${what(req)} requested for ${when(req)}${who.self ? '' : ` on behalf of ${who.name}`}` });
   await tellApprovers(ctx, req, `${what(req)} request from ${who.name}`, who.name);
-  if (!who.self) await notify(ctx.tenantId, who._id, { type: 'leave.request', title: `${ctx.userName} applied ${what(req).toLowerCase()} for you`, body: `${when(req)} — ${req.reason}`, link: '/attendance' });
+  if (!who.self) await notify(ctx.tenantId, who._id, { type: 'leave.applied_for_you', title: `${ctx.userName} applied ${what(req).toLowerCase()} for you`, body: `${when(req)} — ${req.reason}`, link: '/attendance' });
   changed(ctx);
   return dto(ctx, req);
 }

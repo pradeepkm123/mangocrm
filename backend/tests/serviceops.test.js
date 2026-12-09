@@ -84,6 +84,9 @@ describe('job workflow', () => {
     expect(used.status).toBe(200);
     expect(used.body.data.charges).toBe(100000 + 20000 + 7 * 1180 + 2 * 118000);
     expect((await api.post(`${V}/services/${id}/materials/usage`).set(tech.auth).send({ items: [{ id: ids['Dome camera'], used: 3 }] })).status).toBe(400);
+    // The timeline keeps the photo and what was used (the past-visit view shows it).
+    const timeline = (await api.get(`${V}/services/${id}`).set(org.auth)).body.data.history.map((h) => h.note);
+    expect(timeline).toEqual(expect.arrayContaining(['Photo uploaded (Before)', 'Materials used: CAT6 cable 7/10, Dome camera 2/2']));
 
     // Discounts: technicians ask, a services.assign holder decides.
     expect((await api.patch(`${V}/services/${id}`).set(tech.auth).send({ discount: 100 })).status).toBe(403);
@@ -98,6 +101,10 @@ describe('job workflow', () => {
     expect(pend.body.data.map((p) => p.ticketNo)).toContain(t.ticketNo);
     const dec = await api.post(`${V}/services/${id}/discount-decision`).set(support.auth).send({ approve: true, amount: 300, note: 'Approved 300' });
     expect(dec.body.data).toMatchObject({ discount: 30000, discountRequest: { status: 'approved', approvedAmount: 30000 } });
+    // The technician hears the decision under its own type ("service.discount" asks someone to decide).
+    const techNotes = (await api.get(`${V}/notifications`).set(tech.auth)).body.data.items;
+    expect(techNotes.find((n) => n.type === 'service.discount_decided')?.title).toBe(`Discount of ₹300 approved on #${t.ticketNo}`);
+    expect(techNotes.some((n) => n.type === 'service.discount')).toBe(false);
     expect((await api.get(`${V}/notifications`).set(tech.auth)).body.data.items.some((n) => n.title.includes('approved'))).toBe(true);
 
     // Work done: 3 m of cable is still with the technician → a material issue; payment is due.

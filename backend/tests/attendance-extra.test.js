@@ -117,6 +117,10 @@ describe('week-off change', () => {
     expect(r.status).toBe(201);
     expect(r.body.data).toMatchObject({ days: 0.5, half: 'second', appliedByName: expect.any(String) });
     expect(String(r.body.data.userId)).toBe(member.id);
+    // The person is told, but not as a request to decide: that pop-up is for approvers only.
+    const told = (await api.get(`${V}/notifications`).set(member.auth)).body.data.items;
+    expect(told.find((n) => n.type === 'leave.applied_for_you')?.title).toMatch(/applied casual leave for you$/);
+    expect(told.some((n) => n.type === 'leave.request')).toBe(false);
     const mine = await api.get(`${V}/leave`).set(member.auth);
     expect(mine.body.data.map((x) => x.id)).toContain(r.body.data.id);
     expect((await api.delete(`${V}/leave/${r.body.data.id}`).set(member.auth)).status).toBe(403);
@@ -157,6 +161,11 @@ describe('attendance requests from outside the office', () => {
     expect(req.status).toBe(201);
     expect(req.body.data).toMatchObject({ kind: 'attendance', status: 'pending', site: { type: 'in', place: 'Lakshmi Traders, T. Nagar', officeName: 'HQ' } });
     expect(req.body.data.site.distanceM).toBeGreaterThan(2000);
+    // The approver's request says where the person is and how far that is from the office.
+    const asked = (await api.get(`${V}/notifications`).set(org.auth)).body.data.items.find((n) => n.type === 'leave.request');
+    expect(asked.title).toMatch(/^Attendance request from technician \d+$/);
+    expect(asked.body).toMatch(/ in \d\d:\d\d at Lakshmi Traders, T\. Nagar \(\d+\.\d km from HQ\) — Installation at the customer site$/);
+    expect(asked.link).toBe('/attendance?tab=requests');
     expect((await api.post(`${V}/attendance/requests`).set(member.auth).send({ type: 'in', ...SITE, place: 'Again', reason: 'Again' })).status).toBe(409);
 
     const waiting = await api.get(`${V}/attendance/board`).set(org.auth);

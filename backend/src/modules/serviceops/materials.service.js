@@ -84,6 +84,7 @@ export async function cancelRequest(ctx, id, mid) {
   if (line.status !== 'requested') throw ApiError.conflict('Only a waiting request can be withdrawn');
   if (String(line.requestedBy) !== String(ctx.userId) && !can(ctx, 'materials.approve')) throw ApiError.forbidden('Only the person who asked can withdraw this request');
   s.materials.pull(line._id);
+  history(ctx, s, line.note === 'Work form at allocation' ? `Removed ${line.name} from the work form` : `Material request withdrawn: ${line.name}`);
   await s.save();
   changed(ctx);
   return s;
@@ -171,6 +172,7 @@ export async function usage(ctx, id, { items }) {
   assertCrewOr(ctx, s, 'materials.approve');
   if (!['In Progress', 'Work Pending'].includes(s.status)) throw ApiError.badRequest('Usage is recorded while the work is in progress');
   const locked = new Set((await MaterialIssue.find({ tenantId: ctx.tenantId, serviceId: s._id, status: { $ne: 'closed' } }).select('lineId')).map((i) => String(i.lineId)));
+  const noted = [];
   for (const it of items) {
     const line = lineOf(s, it.id);
     if (line.status !== 'issued') throw ApiError.badRequest(`${line.name} has not been issued yet`);
@@ -178,9 +180,11 @@ export async function usage(ctx, id, { items }) {
     if (locked.has(String(line._id))) throw ApiError.conflict(`${line.name} has an open material issue; settle it first`);
     const used = q3(it.used);
     if (used > q3(line.issued - line.returned)) throw ApiError.badRequest(`Only ${q3(line.issued - line.returned)} ${line.unit} of ${line.name} is with you`);
+    if (q3(line.used || 0) !== used) noted.push(`${line.name} ${used}/${q3(line.issued - line.returned)}`);
     line.used = used;
     applyCharge(s, line);
   }
+  if (noted.length) history(ctx, s, `Materials used: ${noted.join(', ')}`.slice(0, 500));
   await s.save();
   changed(ctx);
   return s;

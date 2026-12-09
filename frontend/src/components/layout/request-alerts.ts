@@ -1,0 +1,31 @@
+import { create } from 'zustand'
+import type { Notification } from '@/lib/types'
+
+/**
+ * Notifications that ask the reader to decide something, with the label of the button that opens
+ * it. The server sends them only to the people who can decide (approvers, managers), so they pop
+ * up instead of a toast. Updates about a decision use other types (e.g. "leave.approved",
+ * "service.discount_decided"), so they stay toasts.
+ */
+export const REQUEST_TYPES: Record<string, string> = {
+  'leave.request': 'Open requests',
+  'service.discount': 'Open ticket',
+  'materials.request': 'Open ticket',
+  'billing.credit_request': 'Open approvals',
+  'calls.ignore_request': 'Open calls',
+}
+export const isRequest = (n: Pick<Notification, 'type'>) => Object.hasOwn(REQUEST_TYPES, n.type)
+
+type RequestAlerts = {
+  /** Requests that arrived while the app was open, oldest first; the first one is on screen. */
+  queue: Notification[]
+  push: (n: Notification) => void
+  /** Takes the one on screen away (it stays unread in the bell). */
+  next: () => void
+}
+
+export const useRequestAlerts = create<RequestAlerts>((set) => ({
+  queue: [],
+  push: (n) => set((s) => (s.queue.some((x) => x.id === n.id) ? s : { queue: [...s.queue, n].slice(-20) })),
+  next: () => set((s) => ({ queue: s.queue.slice(1) })),
+}))

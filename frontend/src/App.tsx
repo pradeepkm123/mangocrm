@@ -13,6 +13,7 @@ import { LeadSheetHost } from '@/features/leads/LeadSheetHost'
 import { TicketSheetHost } from '@/features/services/TicketSheetHost'
 import { DocSheetHost } from '@/features/billing/DocSheetHost'
 import { CustomerSheetHost } from '@/features/customers/CustomerSheetHost'
+import { RequestAlertHost } from '@/components/layout/RequestAlert'
 
 const DashboardPage = lazy(() => import('@/features/dashboard/DashboardPage'))
 const LeadsPage = lazy(() => import('@/features/leads/LeadsPage'))
@@ -155,6 +156,8 @@ export default function App() {
       {/* Billing document and customer quick views: useDocSheet / useCustomerSheet .getState().open(id). */}
       {profile && <DocSheetHost />}
       {profile && <CustomerSheetHost />}
+      {/* "New request" pop-up for approvers, fed by the realtime notifications (lib/socket.ts). */}
+      {profile && <RequestAlertHost />}
     </Suspense>
   )
 }

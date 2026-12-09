@@ -5,7 +5,7 @@ import * as Pop from '@radix-ui/react-popover'
 import { toast } from 'sonner'
 import {
   AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Download, FileText, Loader2, Lock, MapPin, Paperclip, RefreshCw, Reply, Send, Tag, UserPlus, Users, X, Zap, LayoutTemplate, Ban,
-  MoreHorizontal, Smile, MailWarning, ExternalLink, CircleCheck, RotateCcw, Phone, Wrench, Inbox,
+  MoreHorizontal, Smile, MailWarning, ExternalLink, CircleCheck, RotateCcw, Phone, Wrench, Inbox, Contact, History, ChevronRight,
 } from 'lucide-react'
 import { ApiError, get, patch, post, qs } from '@/lib/api'
 import type { Customer } from '@/lib/types'
@@ -22,6 +22,7 @@ import { VoiceRecorder } from '@/components/media'
 import { useAuth } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
 import { errMsg } from '../shared'
+import { useCustomerSheet } from '../customers/customer-sheet-store'
 import {
   contactName, dayKey, dayLabel, fillTemplate, fmtPhone, numberName, timeOnly, useLabels, useQuickReplies, withName,
   type Person, type Template, type TemplateList, type Thread, type ThreadPage, type WaMsg, type WaStatus,
@@ -186,6 +187,7 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
     staleTime: 60_000,
   })
   const [leadOpen, setLeadOpen] = useState(false)
+  const [contact, setContact] = useState(false)
   const update = useMutation({
     mutationFn: (body: Record<string, unknown>) => patch<Thread>(`/whatsapp/threads/${thread.id}`, body),
     onSuccess: onChanged,
@@ -213,13 +215,16 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
             <ArrowLeft className="h-5 w-5" />
           </Button>
         )}
-        <Avatar name={thread.title} />
-        <div className="min-w-0 flex-1">
-          <b className="block truncate text-[15px]">{thread.title}</b>
-          <span className="block truncate text-xs text-dim">
-            {fmtPhone(thread.phone)} · {numberName(thread.number)}
+        {/* Tap the contact for its details and actions. */}
+        <button type="button" onClick={() => setContact(true)} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl text-left hover:bg-hover">
+          <Avatar name={thread.title} />
+          <span className="min-w-0 flex-1">
+            <b className="block truncate text-[15px]">{thread.title}</b>
+            <span className="block truncate text-xs text-dim">
+              {fmtPhone(thread.phone)} · {numberName(thread.number)}
+            </span>
           </span>
-        </div>
+        </button>
         <WindowPill thread={thread} />
         {status.can.send && (
           <Button size="sm" variant={thread.status === 'open' ? 'secondary' : 'soft'} loading={update.isPending && 'status' in (update.variables || {})} onClick={toggleStatus}>
@@ -233,6 +238,9 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
             </Button>
           </MenuTrigger>
           <MenuContent>
+            <MenuItem onSelect={() => setContact(true)}>
+              <Contact className="h-4 w-4 text-faint" /> Contact details
+            </MenuItem>
             {embedded ? (
               <MenuItem onSelect={() => navigate(`/whatsapp?t=${thread.id}`)}>
                 <Inbox className="h-4 w-4 text-faint" /> Open in WhatsApp inbox
@@ -345,12 +353,88 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
           </Button>
         )}
       </div>
+      <ContactDialog
+        thread={thread}
+        open={contact}
+        onOpenChange={setContact}
+        onLead={status.can.leads && !thread.lead ? () => setLeadOpen(true) : undefined}
+        onTicket={canTicket ? openTicket : undefined}
+      />
       {leadOpen && <LeadFromChat thread={thread} onClose={() => setLeadOpen(false)} onDone={onChanged} />}
       {ticket && (
         <Suspense fallback={null}>
           <ServiceForm open={ticket} onOpenChange={setTicket} customer={ticketCustomer} draft={{ name: contactName(thread) || undefined, phone: `+${thread.phone}` }} />
         </Suspense>
       )}
+    </div>
+  )
+}
+
+/**
+ * The contact's details (their WhatsApp number, which of our numbers the chat is on, the name on
+ * their WhatsApp profile, the reply window) and what can be done from here: make a lead, the
+ * customer's history (quick view), a service ticket for the number, or a call.
+ */
+function ContactDialog({ thread, open, onOpenChange, onLead, onTicket }: { thread: Thread; open: boolean; onOpenChange: (o: boolean) => void; onLead?: () => void; onTicket?: () => void }) {
+  const navigate = useNavigate()
+  const seeCustomer = useAuth((s) => allowed(s.profile, { perm: 'customers.view' }))
+  const now = useNow()
+  const windowLeft = thread.windowOpen && thread.windowEndsAt ? new Date(thread.windowEndsAt).getTime() - now : 0
+  const reply = thread.sample
+    ? 'Sample number (demo data): nothing is sent'
+    : windowLeft > 0
+      ? `Open until ${fmtDateTime(thread.windowEndsAt!)}`
+      : 'Closed: templates only'
+  // Each action closes the details first, so what it opens is on top.
+  const go = (fn: () => void) => () => {
+    onOpenChange(false)
+    fn()
+  }
+  const row = 'flex w-full items-center gap-3 rounded-2xl bg-s2 px-4 py-3 text-left text-[13.5px] font-semibold hover:bg-hover'
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange} title={thread.title} description="WhatsApp contact">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
+        <Fact k="WhatsApp" v={fmtPhone(thread.phone)} />
+        <Fact k="Our number" v={numberName(thread.number)} />
+        <Fact k="Profile name" v={thread.name || 'Not shared'} />
+        <Fact k="Reply window" v={reply} />
+        <Fact k="Last message from them" v={thread.lastInboundAt ? fmtDateTime(thread.lastInboundAt) : 'None yet'} />
+        <Fact k="Assigned to" v={thread.assignee?.name || 'Nobody'} />
+      </dl>
+      <div className="mt-5 space-y-2">
+        {onLead && (
+          <button type="button" className={row} onClick={go(onLead)}>
+            <UserPlus className="h-4 w-4 text-accent" /> <span className="flex-1">Make a lead from this chat</span> <ChevronRight className="h-4 w-4 text-faint" />
+          </button>
+        )}
+        {thread.lead && (
+          <button type="button" className={row} onClick={go(() => navigate(`/leads/${thread.lead!.id}`))}>
+            <ExternalLink className="h-4 w-4 text-accent" /> <span className="flex-1">Open lead{thread.lead.leadNo ? ` #${thread.lead.leadNo}` : ''}{thread.lead.stage ? ` · ${thread.lead.stage}` : ''}</span> <ChevronRight className="h-4 w-4 text-faint" />
+          </button>
+        )}
+        {thread.customer && seeCustomer && (
+          <button type="button" className={row} onClick={go(() => useCustomerSheet.getState().open(thread.customer!.id))}>
+            <History className="h-4 w-4 text-accent" /> <span className="flex-1">Customer history{thread.customer.name ? ` · ${thread.customer.name}` : ''}</span> <ChevronRight className="h-4 w-4 text-faint" />
+          </button>
+        )}
+        {onTicket && (
+          <button type="button" className={row} onClick={go(onTicket)}>
+            <Wrench className="h-4 w-4 text-accent" /> <span className="flex-1">New service ticket for this number</span> <ChevronRight className="h-4 w-4 text-faint" />
+          </button>
+        )}
+        <a href={`tel:+${thread.phone}`} className={row}>
+          <Phone className="h-4 w-4 text-accent" /> <span className="flex-1">Call {fmtPhone(thread.phone)}</span> <ChevronRight className="h-4 w-4 text-faint" />
+        </a>
+      </div>
+    </Dialog>
+  )
+}
+
+function Fact({ k, v }: { k: string; v: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">{k}</dt>
+      <dd className="mt-0.5 break-words text-[13.5px] font-semibold">{v}</dd>
     </div>
   )
 }

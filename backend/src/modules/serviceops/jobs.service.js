@@ -233,6 +233,8 @@ export async function pinLocation(ctx, id, { lat, lng, accuracy }) {
   return desk.get(ctx, id);
 }
 
+const STAGE_LABEL = { before: 'Before', after: 'After', report: 'Report' };
+
 export async function addPhotos(ctx, id, { fileIds, stage }) {
   const s = await loadTicket(ctx, id);
   assertCrewOr(ctx, s, 'services.assign');
@@ -243,6 +245,7 @@ export async function addPhotos(ctx, id, { fileIds, stage }) {
   const fresh = files.filter((f) => !have.has(String(f._id)));
   if (s.photos.length + fresh.length > 30) throw ApiError.badRequest('A job can have up to 30 photos');
   for (const f of fresh) s.photos.push({ fileId: f._id, stage, by: ctx.userId, at: new Date() });
+  if (fresh.length) history(ctx, s, `${fresh.length > 1 ? `${fresh.length} photos` : 'Photo'} uploaded (${STAGE_LABEL[stage] || stage})`);
   await s.save();
   await linkFiles(ctx, fresh, { kind: 'Service', id: s._id });
   changed(ctx);
@@ -255,6 +258,7 @@ export async function removePhoto(ctx, id, fileId) {
   if (!p) throw ApiError.notFound('Photo not found');
   if (String(p.by) !== String(ctx.userId) && !can(ctx, 'services.assign')) throw ApiError.forbidden('Only the person who added the photo can remove it');
   s.photos = s.photos.filter((x) => String(x.fileId) !== String(fileId));
+  history(ctx, s, `Photo removed (${STAGE_LABEL[p.stage] || p.stage || 'job'})`);
   await s.save();
   changed(ctx);
   return jobDetail(ctx, id);
@@ -345,7 +349,8 @@ export async function decideDiscount(ctx, id, { approve, amount, note }) {
   await s.save();
   await audit(ctx, 'service.discount', { entity: 'Service', entityId: s._id, summary: `${approve ? 'Approved' : 'Declined'} discount on #${s.ticketNo}` });
   await notify(ctx.tenantId, dr.requestedBy, {
-    type: 'service.discount', title: approve ? `Discount of ${rupeesText(dr.approvedAmount)} approved on #${s.ticketNo}` : `Discount declined on #${s.ticketNo}`,
+    // Its own type: "service.discount" is the request the deciders are asked about.
+    type: 'service.discount_decided', title: approve ? `Discount of ${rupeesText(dr.approvedAmount)} approved on #${s.ticketNo}` : `Discount declined on #${s.ticketNo}`,
     body: note || (approve ? 'Collect the reduced amount.' : 'Collect the full amount.'), link: `/services/${s._id}`,
   });
   changed(ctx);
