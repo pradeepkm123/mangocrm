@@ -15,6 +15,7 @@ import { ServiceForm } from '../services/ServiceForm'
 import { useTicketSheet } from '../services/sheet-store'
 import { statusTone } from '../billing/BillingPage'
 import { useDocSheet } from '../billing/doc-sheet-store'
+import { LedgerDialog } from '../billing/LedgerView'
 import { CustomerForm } from './CustomerForm'
 
 /** The parts of GET /customers/:id/full (the customer page's data) this panel shows; lists come permission-filtered. */
@@ -126,9 +127,10 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
   const seePaid = can('payments.view') || can('billing.view')
   const [edit, setEdit] = useState(false)
   const [svc, setSvc] = useState(false)
+  const [ledger, setLedger] = useState(false)
 
   const wa = (c.whatsapp || c.phone || '').replace(/\D/g, '')
-  const place = [c.address, c.city, c.state].filter(Boolean).join(', ')
+  const place = [c.address, c.city, [c.state, c.pincode].filter(Boolean).join(' ')].filter(Boolean).join(', ')
   const chip = buttonClass({ variant: 'secondary', size: 'sm' })
   const { outstanding } = data.summary
 
@@ -237,9 +239,9 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
                 </>
               )}
               {seeBilling && (
-                <Link to={`/billing/ledger/customer/${c.id}`} className={chip}>
+                <Button variant="secondary" size="sm" onClick={() => setLedger(true)}>
                   <BookOpen className="h-3.5 w-3.5" /> Ledger
-                </Link>
+                </Button>
               )}
             </div>
           )}
@@ -326,6 +328,7 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
       </div>
 
       <CustomerForm open={edit} onOpenChange={setEdit} customer={c} />
+      {seeBilling && <LedgerDialog customer={ledger ? { id: c.id, name: c.name } : null} onClose={() => setLedger(false)} />}
       {newTicket && <ServiceForm open={svc} onOpenChange={setSvc} customer={c} />}
     </>
   )

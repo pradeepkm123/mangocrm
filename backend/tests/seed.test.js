@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import mongoose from 'mongoose';
 import http from 'node:http';
 import { useTestApp, api, app } from './helpers.js';
+import { gstinProblem } from '../src/modules/serviceops/gstin.js';
 
 useTestApp();
 
@@ -71,6 +72,11 @@ describe('demo seed', () => {
   it('has customers, tickets in every status and payments on them', async () => {
     expect(await count('Customer')).toBeGreaterThanOrEqual(35);
     expect(await count('Customer', { gstin: { $nin: [null, ''] } })).toBeGreaterThan(5);
+    expect(await count('Customer', { pincode: /^[0-9]{6}$/ })).toBeGreaterThanOrEqual(30); // a real pincode for the city
+    // Every demo GSTIN (customers, vendors, the organization) has a real check character, so Fetch accepts it.
+    const gstins = [...await distinct('Customer', 'gstin'), ...await distinct('Vendor', 'gstin'), ...await M.Tenant.distinct('settings.gstin', { _id: tenantId })].filter(Boolean);
+    expect(gstins.length).toBeGreaterThan(5);
+    expect(gstins.filter((g) => gstinProblem(g))).toEqual([]);
     expect((await distinct('Service', 'status')).length).toBeGreaterThanOrEqual(6);
     expect(await count('Payment', { serviceId: { $ne: null } })).toBeGreaterThan(5);
     expect(await count('Service', { createdAt: { $lt: new Date(Date.now() - 30 * 864e5) } })).toBeGreaterThan(5);

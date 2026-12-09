@@ -16,6 +16,15 @@ import { modules } from '../modules/index.js';
 
 const r = Router();
 const P = requirePerm;
+/** Any one of the permissions (P needs all of them). */
+const anyOf = (...perms) => {
+  const mw = (req, _res, next) => {
+    if (!req.ctx) return next(ApiError.unauthorized());
+    return perms.some((p) => req.ctx.permissions.has(p)) ? next() : next(ApiError.forbidden(`Missing permission: ${perms.join(' or ')}`));
+  };
+  mw.permissions = perms;
+  return mw;
+};
 
 // CSV uploads: memory storage, 5 MB, CSV mime/extension only.
 const upload = multer({
@@ -102,6 +111,7 @@ r.delete('/leads/:id', P('leads.delete'), lead.remove);
 r.get('/customers', P('customers.view'), customer.list);
 r.get('/customers/pick', P('customers.view'), customer.pick);
 r.get('/customers/export', P('customers.export'), customer.exportCsv);
+r.get('/customers/gstin/:gstin', anyOf('customers.create', 'customers.edit'), validate({ params: V.customer.gstin }), customer.gstin);
 r.post('/customers', P('customers.create'), validate({ body: V.customer.create }), customer.create);
 r.get('/customers/:id', P('customers.view'), customer.get);
 r.get('/customers/:id/full', P('customers.view'), customer.full);

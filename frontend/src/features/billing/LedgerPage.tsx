@@ -1,17 +1,16 @@
-import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { ArrowLeft, FilePlus2, Printer, ShieldCheck } from 'lucide-react'
 import { get, qs } from '@/lib/api'
-import { fmtDate, ymd } from '@/lib/utils'
+import { ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
-import { Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
-import { Amt, DateRange, money, periodLabel, type Range } from './kit'
+import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
+import { DateRange, money, periodLabel, type Range } from './kit'
 import { TermsDialog } from './tabs/CustomersTab'
-import type { Ledger, LedgerRow } from './types'
-
-const KIND: Record<string, string> = { invoice: 'Invoice', credit_note: 'Credit note', payment: 'Payment', purchase: 'Purchase bill' }
+import { LedgerTable } from './LedgerView'
+import type { Ledger } from './types'
 
 /** Customer or vendor ledger: opening balance, documents, payments and running balance. */
 export default function LedgerPage() {
@@ -26,7 +25,15 @@ export default function LedgerPage() {
     queryFn: () => get<Ledger>(`/billing/ledger/${vendor ? 'vendor' : 'customer'}/${id}${qs(range)}`),
     placeholderData: keepPreviousData,
   })
-  const link = (r: LedgerRow) => (r.refId ? (vendor ? `/billing/purchases/${r.refId}` : `/billing/${r.refId}`) : null)
+  // "Print" from the ledger pop-up opens this page with ?print=1: print once the statement is here.
+  const [params] = useSearchParams()
+  const printed = useRef(false)
+  useEffect(() => {
+    if (params.get('print') !== '1' || !l || printed.current) return
+    printed.current = true
+    const t = window.setTimeout(() => window.print(), 300)
+    return () => window.clearTimeout(t)
+  }, [params, l])
   return (
     <div className="page-in">
       <div className="no-print">
@@ -72,68 +79,7 @@ export default function LedgerPage() {
               <p className={`text-xl font-extrabold tabular-nums ${l.closing > 0 ? (vendor ? 'text-warn' : 'text-bad') : ''}`}>{money(l.closing)}</p>
             </div>
           </header>
-          {!l.rows.length && !l.opening ? (
-            <Empty title="No transactions in this period" />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] text-[13px]">
-                <thead>
-                  <tr className="border-b border-line text-left text-[11px] font-bold uppercase tracking-wider text-faint">
-                    <th className="px-2 py-2">Date</th>
-                    <th className="px-2 py-2">Particulars</th>
-                    <th className="px-2 py-2 text-right">{vendor ? 'Bills' : 'Debit'}</th>
-                    <th className="px-2 py-2 text-right">{vendor ? 'Paid' : 'Credit'}</th>
-                    <th className="px-2 py-2 text-right">Balance</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr className="border-b border-line/60 text-dim">
-                    <td className="px-2 py-1.5">{l.from ? fmtDate(`${l.from}T12:00:00+05:30`) : ''}</td>
-                    <td className="px-2 py-1.5 font-semibold">Opening balance</td>
-                    <td />
-                    <td />
-                    <td className="px-2 py-1.5 text-right tabular-nums">{money(l.opening)}</td>
-                  </tr>
-                  {l.rows.map((r, i) => {
-                    const to = link(r)
-                    return (
-                      <tr key={i} className="border-b border-line/60 align-top">
-                        <td className="whitespace-nowrap px-2 py-1.5">{fmtDate(r.date)}</td>
-                        <td className="px-2 py-1.5">
-                          <b>{KIND[r.kind] || r.kind}</b>{' '}
-                          {to ? (
-                            <Link className="text-accent hover:underline print:text-inherit" to={to}>
-                              {r.ref}
-                            </Link>
-                          ) : (
-                            <span>{r.ref}</span>
-                          )}
-                          {r.note && <span className="block text-xs text-dim">{r.note}</span>}
-                        </td>
-                        <td className="px-2 py-1.5 text-right">
-                          <Amt v={r.debit} blankZero />
-                        </td>
-                        <td className="px-2 py-1.5 text-right">
-                          <Amt v={r.credit} blankZero />
-                        </td>
-                        <td className="px-2 py-1.5 text-right font-semibold tabular-nums">{money(r.balance)}</td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t-2 border-line font-extrabold">
-                    <td className="px-2 py-2" colSpan={2}>
-                      Closing balance
-                    </td>
-                    <td className="px-2 py-2 text-right tabular-nums">{money(l.totals.debit)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{money(l.totals.credit)}</td>
-                    <td className="px-2 py-2 text-right tabular-nums">{money(l.closing)}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          )}
+          <LedgerTable l={l} vendor={vendor} />
         </Panel>
       )}
       {!vendor && <TermsDialog customer={terms && l ? { id, name: l.party.name } : null} onOpenChange={setTerms} />}

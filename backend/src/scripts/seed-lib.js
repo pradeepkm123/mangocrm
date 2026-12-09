@@ -73,7 +73,7 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
     name: 'Demo Services Pvt Ltd', slug: `demo-${crypto.randomBytes(2).toString('hex')}`, plan: 'enterprise',
     settings: {
       leadSources: [...DEFAULT_LEAD_SOURCES, ...EXTRA_SOURCES], issueTypes: DEMO_ISSUE_TYPES,
-      state: 'Tamil Nadu', gstin: '33ABCDE1234F1Z5', legalName: 'Demo Services Private Limited', address: '12 Anna Salai, Chennai 600002',
+      state: 'Tamil Nadu', gstin: '33ABCDE1234F1Z7', legalName: 'Demo Services Private Limited', address: '12 Anna Salai, Chennai 600002',
       phone: '044 2855 0100', email: 'hello@demoservices.example', invoiceTerms: 'Payment due within 15 days. Goods once sold will not be taken back.',
     },
   });

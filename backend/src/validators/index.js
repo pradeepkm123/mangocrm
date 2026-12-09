@@ -103,11 +103,13 @@ const customerBase = {
   name: str(140).min(1, 'Name is required'), company: optStr(140), email: optEmail, phone: optPhone, whatsapp: optPhone,
   gstin: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined)),
   address: optStr(500), city: optStr(80), state: optStr(80), tags, custom, ownerId: optId,
+  pincode: z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('').transform(() => undefined)),
 };
 export const customer = {
   create: z.object(customerBase),
   update: z.object(customerBase).partial(),
   merge: z.object({ sourceId: id }),
+  gstin: z.object({ gstin: z.string().trim().toUpperCase().max(15) }),
 };
 
 export const service = {

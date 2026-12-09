@@ -4,6 +4,7 @@ import * as services from '../services/service.service.js';
 import * as tasks from '../services/task.service.js';
 import * as billing from '../services/billing.service.js';
 import { ok } from '../utils/errors.js';
+import { lookupGstin } from '../modules/serviceops/gstin.js';
 import { ApiError } from '../utils/errors.js';
 
 const csv = (res, name, body) => {
@@ -48,6 +49,8 @@ export const customer = {
   merge: async (req, res) => ok(res, await customers.merge(req.ctx, req.params.id, req.body.sourceId)),
   note: async (req, res) => ok(res, await customers.addNote(req.ctx, req.params.id, req.body.text), undefined, 201),
   exportCsv: async (req, res) => csv(res, 'customers', await customers.exportCsv(req.ctx, req.query)),
+  /** GSTIN check and its state; name and address only from a configured GST data provider. */
+  gstin: async (req, res) => ok(res, await lookupGstin(req.params.gstin)),
 };
 
 export const service = {

@@ -13,7 +13,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Textarea, Segmented } from '@/components/ui/form'
 import { applyServerErrors, CustomerPicker, useOrgSettings } from '../shared'
-import { customerSchema, customerBody, CustomerFields, type CustomerFormValues } from '../customers/CustomerForm'
+import { customerSchema, customerBody, CustomerFields, emptyCustomer, type CustomerFormValues } from '../customers/CustomerForm'
 import { VISIT_MODE, type VisitMode } from './ops'
 
 const schema = z.object({
@@ -47,7 +47,7 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
   const types = kind === 'Job' && config?.jobTypes.length ? config.jobTypes : settings?.issueTypes || []
   const [branch, setBranch] = useState('')
   const form = useForm<F>({ resolver: zodResolver(schema), defaultValues: { issueType: '', description: '', priority: 'Normal', visitMode: 'onsite', technicianId: '', scheduledAt: '', charges: '', address: '' } })
-  const cform = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: { name: '', company: '', phone: '', whatsapp: '', email: '', gstin: '', address: '', city: '', state: '', tags: '' } })
+  const cform = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: emptyCustomer })
   useEffect(() => {
     if (open) {
       form.reset()
@@ -134,7 +134,7 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
         </>
       ) : (
         <div className="grid grid-cols-1 gap-4 rounded-2xl border border-line bg-s2 p-4 sm:grid-cols-2">
-          <CustomerFields register={cform.register} errors={cform.formState.errors as never} />
+          <CustomerFields form={cform} />
         </div>
       )}
       <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">

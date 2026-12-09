@@ -33,6 +33,7 @@ const customerSchema = new Schema({
   gstin: { type: String, trim: true, uppercase: true, maxlength: 15 },
   address: { type: String, trim: true, maxlength: 500 },
   city: { type: String, trim: true },
+  pincode: { type: String, trim: true, maxlength: 6 },
   state: { type: String, trim: true },
   tags: [{ type: String, trim: true }],
   ownerId: { type: ObjectId, ref: 'User' },

@@ -7,7 +7,7 @@ import * as billing from '../services/billing.service.js';
 import { inBranch, backdate, before, ago, ymd, DAY_MS, timeline, settleRecordChats } from './demo-kit.js';
 import { Chat, ChatMessage } from '../modules/chat/model.js';
 import {
-  BASE_PRODUCTS, MORE_PRODUCTS, ORIGINAL_PEOPLE, CITY_BRANCH, stateOf, PROSPECTS, CUSTOMERS, MALE, FEMALE, SURNAMES, sampleGstin,
+  BASE_PRODUCTS, MORE_PRODUCTS, ORIGINAL_PEOPLE, CITY_BRANCH, stateOf, pincodeOf, PROSPECTS, CUSTOMERS, MALE, FEMALE, SURNAMES, sampleGstin,
 } from './demo-data.js';
 
 /**
@@ -219,7 +219,7 @@ async function seedCustomers({ R, tl, tenantId, people, ctxOf, branchId, leadRow
     const state = stateOf(city);
     const when = ago(130 - i * 2, 11, 0);
     const c = await guard(`customer ${company}`, () => tl.at(when, () => inBranch(tenantId, branchId(code), () => customers.create(admin, {
-      name: `${title} ${firstName} ${lastName}`, company, city, state, gstin: sampleGstin(state, i + 1),
+      name: `${title} ${firstName} ${lastName}`, company, city, pincode: pincodeOf(city, i), state, gstin: sampleGstin(state, i + 1),
       phone: `97${String(52000000 + i * 6007).slice(0, 8)}`, email: `accounts@${slug(company)}.in`, address: `${10 + i}, Main Road, ${city}`,
     }))));
     if (c) rows.push({ doc: c, code, createdAt: when, business: true });
@@ -233,7 +233,7 @@ async function seedCustomers({ R, tl, tenantId, people, ctxOf, branchId, leadRow
     const by = await ctxOf(k % 3 === 0 ? people.admin : owner);
     const first = name.replace(/^(Mr|Ms|Mrs|Dr)\.\s+/, '').split(' ')[0].toLowerCase();
     const c = await guard(`customer ${name}`, () => tl.at(when, () => inBranch(tenantId, branchId(code), () => customers.create(by, {
-      name, company: company || undefined, city, state, gstin: company ? sampleGstin(state, 20 + k) : undefined,
+      name, company: company || undefined, city, pincode: pincodeOf(city, 9 + k), state, gstin: company ? sampleGstin(state, 20 + k) : undefined,
       phone: `97530${String(10000 + k * 211).padStart(5, '0')}`, whatsapp: k % 2 ? `97530${String(10000 + k * 211).padStart(5, '0')}` : undefined,
       email: company ? `accounts@${slug(company).slice(0, 18)}.example` : `${first}@mail.example`,
       address: `${R.int(2, 180)}, ${R.pick(['Main Road', 'Second Street', 'Gandhi Road', 'Nehru Street', 'Bazaar Street', 'Temple Road'])}, ${area}, ${city}`,

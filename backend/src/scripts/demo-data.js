@@ -2,6 +2,7 @@
  * Static demo data: branches, the extra team, products, prospects and customers. All names,
  * companies, phone numbers and GSTINs are made up for the demo organization.
  */
+import { gstinCheckChar } from '../modules/serviceops/gstin.js';
 
 /** Three offices. `office` is where field days start; `places` are areas visited around it. */
 export const BRANCHES = [
@@ -129,6 +130,14 @@ export const CITY_BRANCH = {
 };
 export const STATE_OF = { Bengaluru: 'Karnataka', Hosur: 'Tamil Nadu', Hyderabad: 'Telangana', Kochi: 'Kerala', Palakkad: 'Kerala' };
 export const stateOf = (city) => STATE_OF[city] || 'Tamil Nadu';
+/** First pincode of each city (India Post); larger cities spread over their first twenty. */
+const PIN_BASE = {
+  Chennai: 600001, Coimbatore: 641001, Madurai: 625001, Bengaluru: 560001, Trichy: 620001, Hyderabad: 500001,
+  Vellore: 632001, Salem: 636001, Hosur: 635109, Kochi: 682001, Erode: 638001, Tiruppur: 641601, Palakkad: 678001,
+  Ooty: 643001, Virudhunagar: 626001, Rameswaram: 623526, Theni: 625531,
+};
+const BIG = new Set(['Chennai', 'Coimbatore', 'Madurai', 'Bengaluru', 'Trichy', 'Hyderabad']);
+export const pincodeOf = (city, k = 0) => (PIN_BASE[city] ? String(PIN_BASE[city] + (BIG.has(city) ? k % 20 : 0)) : undefined);
 
 /** Contact names for the generated prospects. */
 export const MALE = ['Senthil', 'Arun', 'Balaji', 'Dinesh', 'Hari', 'Jagan', 'Mani', 'Naveen', 'Prabhu', 'Rajesh', 'Saravanan', 'Vasanth', 'Yogesh', 'Ashok', 'Gopal', 'Karthikeyan', 'Murali', 'Sathish', 'Vijay', 'Anbu', 'Ilango', 'Madhan', 'Raghav', 'Siva', 'Thiru', 'Kumaran'];
@@ -223,5 +232,6 @@ const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 export function sampleGstin(state, i) {
   const code = GST_STATE[state] || '33';
   const pan = `AA${L[i % 24]}${L[(i * 7) % 24]}${L[(i * 11) % 24]}${String(1000 + ((i * 397) % 9000)).slice(-4)}${L[(i * 5) % 24]}`;
-  return `${code}${pan}1Z${L[(i * 3) % 24]}`;
+  const first14 = `${code}${pan}1Z`;
+  return first14 + gstinCheckChar(first14); // a real check character, so the GSTIN passes "Fetch"
 }

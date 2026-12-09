@@ -16,8 +16,8 @@ const DAY = 864e5;
 
 /** Vendors: [key, fields]. */
 const VENDORS = [
-  ['sv', { name: 'Secure Vision Distributors', company: 'Secure Vision Pvt Ltd', contactPerson: 'Anand Rao', phone: '9845012345', email: 'sales@securevision.example', gstin: '29AABCS1234K1Z5', address: '4 Industrial Area, Peenya', city: 'Bengaluru', state: 'Karnataka', openingBalance: R(12000) }],
-  ['cet', { name: 'Chennai Electronics Traders', company: 'CET Traders', contactPerson: 'Mohan', phone: '9840098400', gstin: '33AAFCC5678M1Z2', address: '21 Ritchie Street', city: 'Chennai', state: 'Tamil Nadu' }],
+  ['sv', { name: 'Secure Vision Distributors', company: 'Secure Vision Pvt Ltd', contactPerson: 'Anand Rao', phone: '9845012345', email: 'sales@securevision.example', gstin: '29AABCS1234K1ZC', address: '4 Industrial Area, Peenya', city: 'Bengaluru', state: 'Karnataka', openingBalance: R(12000) }],
+  ['cet', { name: 'Chennai Electronics Traders', company: 'CET Traders', contactPerson: 'Mohan', phone: '9840098400', gstin: '33AAFCC5678M1Z7', address: '21 Ritchie Street', city: 'Chennai', state: 'Tamil Nadu' }],
   ['bca', { name: 'Bharat Cables & Accessories', phone: '9444012345', city: 'Chennai', state: 'Tamil Nadu', notes: 'Cables, connectors, SMPS' }],
   ['kss', { name: 'Kovai Security Supplies', contactPerson: 'Ramesh Kannan', phone: '9843012345', email: 'orders@kovaisecurity.example', gstin: sampleGstin('Tamil Nadu', 41), address: '18 Avinashi Road', city: 'Coimbatore', state: 'Tamil Nadu', notes: 'Cameras and DVRs for the Coimbatore branch' }],
   ['wps', { name: 'Western Power Systems', company: 'Western Power Systems LLP', contactPerson: 'Sachin Patil', phone: '9822012345', email: 'accounts@westernpower.example', gstin: sampleGstin('Maharashtra', 42), address: 'Plot 22, Bhosari MIDC', city: 'Pune', state: 'Maharashtra', notes: 'UPS and batteries (inter-state, IGST)' }],
@@ -56,7 +56,7 @@ const EXPENSES = [
   [66, 'Travel & conveyance', 'Ola Cabs', 'Client meeting, Coimbatore', 640, 'UPI'],
   [64, 'Rent', 'Lakshmi Properties', 'Chennai office rent', 18000, 'Bank transfer'],
   [63, 'Rent', 'RS Puram Estates', 'Coimbatore office rent', 12000, 'Bank transfer'],
-  [63, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZQ'],
+  [63, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZU'],
   [62, 'Rent', 'Meenakshi Complex', 'Madurai office rent', 9000, 'UPI'],
   [60, 'Bank charges', 'HDFC Bank', 'NEFT / RTGS charges', 118, 'Bank transfer'],
   [58, 'Internet & phone', 'Jio', 'Staff mobile plans', 2000, 'Bank transfer', 18],
@@ -71,7 +71,7 @@ const EXPENSES = [
   [38, 'Travel & conveyance', 'TNSTC', 'Bus fare, technician to Madurai site', 420, 'Cash'],
   [36, 'Office supplies', 'Sri Ganesh Stationers', 'Toner cartridge', 3200, 'UPI', 18],
   [35, 'Fuel', 'Indian Oil', 'Service van diesel', 2300, 'Cash'],
-  [33, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZQ'],
+  [33, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZU'],
   [32, 'Rent', 'RS Puram Estates', 'Coimbatore office rent', 12000, 'Bank transfer'],
   [31, 'Rent', 'Meenakshi Complex', 'Madurai office rent', 9000, 'UPI'],
   [30, 'Bank charges', 'HDFC Bank', 'Quarterly SMS charges', 59, 'Bank transfer'],
@@ -85,7 +85,7 @@ const EXPENSES = [
   [12, 'Electricity', 'TANGEDCO', undefined, 3400, 'UPI'],
   [9, 'Office supplies', 'Online order', 'Label printer rolls', 1100, 'UPI', 18],
   [5, 'Fuel', 'Indian Oil', 'Service van diesel', 2500, 'Cash'],
-  [3, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZQ'],
+  [3, 'Internet & phone', 'Airtel', 'Office broadband', 1000, 'Bank transfer', 18, '33AAACB2894G1ZU'],
   [3, 'Rent', 'Lakshmi Properties', 'Chennai office rent', 18000, 'Bank transfer'],
   [2, 'Rent', 'RS Puram Estates', 'Coimbatore office rent', 12000, 'Bank transfer'],
   [1, 'Rent', 'Meenakshi Complex', 'Madurai office rent', 9000, 'UPI'],

@@ -103,6 +103,7 @@ export type Customer = {
   gstin?: string
   address?: string
   city?: string
+  pincode?: string
   state?: string
   tags?: string[]
   notes?: Note[]

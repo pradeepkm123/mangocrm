@@ -86,7 +86,7 @@ export async function update(ctx, id, data) {
   }
   Object.assign(c, data);
   await c.save();
-  const changes = diff(before, c.toObject(), ['name', 'company', 'phone', 'email', 'gstin', 'address', 'state']);
+  const changes = diff(before, c.toObject(), ['name', 'company', 'phone', 'email', 'gstin', 'address', 'city', 'pincode', 'state']);
   if (changes) await audit(ctx, 'customer.update', { entity: 'Customer', entityId: c._id, summary: `Updated customer ${c.name}`, changes });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'customer' });
   return c;
@@ -142,6 +142,6 @@ export async function exportCsv(ctx, q) {
   return toCsv(rows, [
     { label: 'Name', get: (c) => c.name }, { label: 'Company', get: (c) => c.company }, { label: 'Phone', get: (c) => c.phone },
     { label: 'Email', get: (c) => c.email }, { label: 'GSTIN', get: (c) => c.gstin }, { label: 'Address', get: (c) => c.address },
-    { label: 'City', get: (c) => c.city }, { label: 'State', get: (c) => c.state }, { label: 'Tags', get: (c) => (c.tags || []).join('; ') },
+    { label: 'City', get: (c) => c.city }, { label: 'Pincode', get: (c) => c.pincode }, { label: 'State', get: (c) => c.state }, { label: 'Tags', get: (c) => (c.tags || []).join('; ') },
   ]);
 }

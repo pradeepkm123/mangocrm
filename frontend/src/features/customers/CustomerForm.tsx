@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react'
 import { BranchField, branchBody } from '../settings/Branches'
-import { useForm } from 'react-hook-form'
+import { useForm, type UseFormReturn } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { patch, post } from '@/lib/api'
+import { Search } from 'lucide-react'
+import { get, patch, post } from '@/lib/api'
 import type { Customer } from '@/lib/types'
+import { useCan } from '@/store/auth'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Textarea } from '@/components/ui/form'
-import { applyServerErrors, clean } from '../shared'
+import { Field, Input, Select, Textarea } from '@/components/ui/form'
+import { applyServerErrors, clean, errMsg } from '../shared'
+import { GST_STATES, gstinProblem, INDIAN_STATES, type GstinLookup } from '../services/ops'
 
 const phone = z.string().trim().regex(/^(\+?[0-9\s-]{6,20})?$/, 'Enter a valid phone number')
 export const customerSchema = z.object({
@@ -22,10 +25,12 @@ export const customerSchema = z.object({
   gstin: z.union([z.literal(''), z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/i, 'Enter a valid 15-character GSTIN')]),
   address: z.string().trim().max(500),
   city: z.string().trim().max(80),
+  pincode: z.union([z.literal(''), z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits')]),
   state: z.string().trim().max(80),
   tags: z.string(),
 })
 export type CustomerFormValues = z.infer<typeof customerSchema>
+export const emptyCustomer: CustomerFormValues = { name: '', company: '', phone: '', whatsapp: '', email: '', gstin: '', address: '', city: '', pincode: '', state: '', tags: '' }
 const toForm = (c?: Partial<Customer>): CustomerFormValues => ({
   name: c?.name || '',
   company: c?.company || '',
@@ -35,6 +40,7 @@ const toForm = (c?: Partial<Customer>): CustomerFormValues => ({
   gstin: c?.gstin || '',
   address: c?.address || '',
   city: c?.city || '',
+  pincode: c?.pincode || '',
   state: c?.state || '',
   tags: (c?.tags || []).join(', '),
 })
@@ -43,9 +49,22 @@ export const customerBody = (v: CustomerFormValues, editing: boolean) => {
   return { ...(editing ? rest : clean(rest)), tags: tags.split(',').map((t) => t.trim()).filter(Boolean) }
 }
 
+/** Titles written before a customer's name ("M/s. Maharaja Bakery", "Dr. Revathi Balaji"). */
+export const TITLES = ['Mr.', 'Mrs.', 'Ms.', 'Dr.', 'M/s.'] as const
+const TITLE_RX = /^(mr|mrs|ms|dr|m\/s)\.?\s+/i
+/** "Dr. Revathi Balaji" → { title: 'Dr.', rest: 'Revathi Balaji' }; no title → ''. */
+export function splitTitle(name: string) {
+  const m = name.match(TITLE_RX)
+  if (!m) return { title: '', rest: name }
+  const title = TITLES.find((t) => t.toLowerCase().replace('.', '') === m[1].toLowerCase()) || ''
+  return { title, rest: name.slice(m[0].length) }
+}
+const joinTitle = (title: string, rest: string) => (title ? `${title} ${rest.replace(/^\s+/, '')}` : rest)
+
 export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; customer?: Customer; onSaved?: (c: Customer) => void }) {
   const qc = useQueryClient()
-  const { register, handleSubmit, reset, setError, formState: { errors } } = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: toForm(customer) })
+  const form = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: toForm(customer) })
+  const { handleSubmit, reset, setError } = form
   const [branch, setBranch] = useState('')
   useEffect(() => {
     if (open) { reset(toForm(customer)); setBranch(customer?.branchId || '') }
@@ -55,6 +74,8 @@ export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: 
     onSuccess: (c) => {
       qc.invalidateQueries({ queryKey: ['customers'] })
       qc.invalidateQueries({ queryKey: ['customer', c.id] })
+      qc.invalidateQueries({ queryKey: ['service'] })
+      qc.invalidateQueries({ queryKey: ['services'] })
       toast.success(customer ? 'Customer updated' : 'Customer added')
       onSaved?.(c)
       onOpenChange(false)
@@ -74,13 +95,13 @@ export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: 
             Cancel
           </Button>
           <Button loading={m.isPending} onClick={submit}>
-            {customer ? 'Save changes' : 'Add customer'}
+            {customer ? 'Save' : 'Add customer'}
           </Button>
         </>
       }
     >
       <form className="grid grid-cols-1 gap-4 sm:grid-cols-2" onSubmit={submit}>
-        <CustomerFields register={register} errors={errors} />
+        <CustomerFields form={form} />
         <BranchField value={branch} onChange={setBranch} />
         <button type="submit" hidden />
       </form>
@@ -88,42 +109,105 @@ export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: 
   )
 }
 
-/** Field set shared by the customer dialog and inline "new customer" in service tickets. */
-export function CustomerFields({ register, errors, prefix = '' }: { register: ReturnType<typeof useForm<CustomerFormValues>>['register'] | ((n: never) => object); errors: Record<string, { message?: string } | undefined>; prefix?: string }) {
-  const r = register as (n: string) => object
-  const e = (k: string) => errors?.[k]?.message
-  const n = (k: string) => (prefix ? `${prefix}.${k}` : k)
+/**
+ * Field set shared by the customer dialog and inline "new customer" in service tickets: a title
+ * before the name, and GSTIN "Fetch" that checks the number, fills the state from its first two
+ * digits and, only when a GST data provider is configured, the name and address.
+ */
+export function CustomerFields({ form }: { form: UseFormReturn<CustomerFormValues> }) {
+  const can = useCan()
+  const { register: r, formState: { errors }, setValue, getValues, watch } = form
+  const e = (k: keyof CustomerFormValues) => errors?.[k]?.message
+  const [fetching, setFetching] = useState(false)
+  const [gstNote, setGstNote] = useState('')
+  const name = watch('name') || ''
+  const { title, rest } = splitTitle(name)
+  const setName = (v: string) => setValue('name', v, { shouldDirty: true, shouldValidate: !!errors.name })
+  const state = watch('state') || ''
+  const states = state && !INDIAN_STATES.includes(state) ? [state, ...INDIAN_STATES] : INDIAN_STATES
+
+  const fetchGst = async () => {
+    const g = getValues('gstin').trim().toUpperCase()
+    setGstNote('')
+    const problem = gstinProblem(g)
+    if (problem) return form.setError('gstin', { message: problem })
+    form.clearErrors('gstin')
+    setValue('gstin', g, { shouldDirty: true })
+    if (GST_STATES[g.slice(0, 2)]) setValue('state', GST_STATES[g.slice(0, 2)], { shouldDirty: true })
+    setFetching(true)
+    try {
+      const res = await get<GstinLookup>(`/customers/gstin/${g}`)
+      if (!res.provider) return setGstNote(`Valid GSTIN · ${res.state}. Name and address need a GST data provider, so fill them by hand.`)
+      const fill = (k: keyof CustomerFormValues, val?: string) => { if (val && !getValues(k)) setValue(k, val, { shouldDirty: true }) }
+      fill('company', res.legalName)
+      fill('name', res.tradeName || res.legalName)
+      fill('address', res.address)
+      fill('city', res.city)
+      fill('pincode', res.pincode)
+      setGstNote(`Found: ${res.legalName}${res.status ? ` (${res.status})` : ''}`)
+    } catch (err) {
+      errMsg(err)
+    } finally {
+      setFetching(false)
+    }
+  }
+
   return (
     <>
-      <Field label="Name" error={e('name')}>
-        <Input {...r(n('name'))} placeholder="Mr. Suresh Kumar" aria-invalid={!!e('name')} autoFocus />
+      <Field label="Name" error={e('name')} className="sm:col-span-2">
+        <div className="flex gap-2">
+          <Select aria-label="Title" value={title} onChange={(ev) => setName(joinTitle(ev.target.value, rest))} className="w-24 shrink-0">
+            <option value="">—</option>
+            {TITLES.map((t) => <option key={t} value={t}>{t}</option>)}
+          </Select>
+          <Input
+            aria-label="Name"
+            value={rest}
+            onChange={(ev) => setName(joinTitle(title, ev.target.value))}
+            placeholder="Suresh Kumar"
+            maxLength={130}
+            aria-invalid={!!e('name')}
+            autoFocus
+          />
+        </div>
       </Field>
-      <Field label="Company" error={e('company')}>
-        <Input {...r(n('company'))} />
+      <Field label="Company" error={e('company')} className="sm:col-span-2">
+        <Input {...r('company')} />
       </Field>
       <Field label="Phone" error={e('phone')}>
-        <Input {...r(n('phone'))} inputMode="tel" aria-invalid={!!e('phone')} />
+        <Input {...r('phone')} inputMode="tel" aria-invalid={!!e('phone')} />
       </Field>
       <Field label="Email" error={e('email')}>
-        <Input {...r(n('email'))} type="email" aria-invalid={!!e('email')} />
+        <Input {...r('email')} type="email" aria-invalid={!!e('email')} />
       </Field>
-      <Field label="WhatsApp" error={e('whatsapp')}>
-        <Input {...r(n('whatsapp'))} inputMode="tel" />
+      <Field label="WhatsApp" error={e('whatsapp')} hint="Leave empty when it is the phone number">
+        <Input {...r('whatsapp')} inputMode="tel" />
       </Field>
-      <Field label="GSTIN" error={e('gstin')} hint="Needed for B2B tax invoices">
-        <Input {...r(n('gstin'))} className="uppercase" maxLength={15} aria-invalid={!!e('gstin')} />
+      <Field label="GSTIN" error={e('gstin')} hint={gstNote || 'Needed for B2B tax invoices. Fetch checks it and fills the state.'} className="sm:col-span-2">
+        <div className="flex gap-2">
+          <Input {...r('gstin')} className="uppercase" maxLength={15} placeholder="33ABCDE1234F1Z5" aria-invalid={!!e('gstin')} />
+          {(can('customers.create') || can('customers.edit')) && (
+            <Button variant="secondary" loading={fetching} onClick={fetchGst}><Search className="h-4 w-4" /> Fetch</Button>
+          )}
+        </div>
       </Field>
       <Field label="Address" error={e('address')} className="sm:col-span-2">
-        <Textarea {...r(n('address'))} className="min-h-16" />
+        <Textarea {...r('address')} className="min-h-16" />
       </Field>
       <Field label="City">
-        <Input {...r(n('city'))} />
+        <Input {...r('city')} />
+      </Field>
+      <Field label="Pincode" error={e('pincode')}>
+        <Input {...r('pincode')} inputMode="numeric" maxLength={6} placeholder="600001" aria-invalid={!!e('pincode')} />
       </Field>
       <Field label="State" hint="Decides CGST+SGST vs IGST on invoices">
-        <Input {...r(n('state'))} placeholder="Tamil Nadu" />
+        <Select {...r('state')}>
+          <option value="">—</option>
+          {states.map((st) => <option key={st} value={st}>{st}</option>)}
+        </Select>
       </Field>
-      <Field label="Tags" hint="Comma separated" className="sm:col-span-2">
-        <Input {...r(n('tags'))} placeholder="AMC, VIP" />
+      <Field label="Tags" hint="Comma separated">
+        <Input {...r('tags')} placeholder="AMC, VIP" />
       </Field>
     </>
   )

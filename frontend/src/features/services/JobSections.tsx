@@ -3,13 +3,14 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
-  AlertTriangle, Ban, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FolderKanban, FolderPlus, History as HistoryIcon, MapPin, MessageCircle, Mic,
+  AlertTriangle, Ban, Camera, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, FolderKanban, FolderPlus, History as HistoryIcon, Loader2, MapPin, MessageCircle, Mic,
   Navigation, Package, PackagePlus, Pencil, Phone, Plus, Trash2, UserCog, UserRound, X,
 } from 'lucide-react'
 import { api, ApiError, del, get, patch, post, qs } from '@/lib/api'
 import { SERVICE_COLOR, SERVICE_FLOW, type ServiceStatus } from '@/lib/types'
 import { ago, fmtDate, fmtDateTime, inr } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
+import { useCustomerSheet } from '../customers/customer-sheet-store'
 import { allowed } from '@/components/layout/nav'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Input, Select, Textarea } from '@/components/ui/form'
@@ -267,7 +268,12 @@ function EditJobDialog({ s, job, onClose }: { s: Job; job?: JobDetail; onClose: 
  */
 export function CustomerCard({ s, job, compact, onHistory, onChat }: { s: Job; job?: JobDetail; compact?: boolean; onHistory?: () => void; onChat?: () => void }) {
   const [editing, setEditing] = useState(false)
+  const can = useCan()
   const c = s.customerId
+  // The customer's quick view (contact, totals, bills, payments, ledger, every ticket) opens on top.
+  const seeCustomer = can('customers.view')
+  const openCustomer = () => useCustomerSheet.getState().open(c.id)
+  const history = seeCustomer ? openCustomer : job?.previous ? onHistory : undefined
   const area = c.city || c.address || s.address
   const wa = waLink(c.whatsapp || c.phone, `Hello ${c.name}, this is regarding your ${s.kind.toLowerCase()} #${s.ticketNo}.`)
   if (compact) {
@@ -278,7 +284,11 @@ export function CustomerCard({ s, job, compact, onHistory, onChat }: { s: Job; j
         <div className="flex items-start gap-3">
           <Avatar name={c.name} />
           <div className="min-w-0 flex-1">
-            <Link to={`/customers/${c.id}`} className="block truncate text-[16px] font-extrabold leading-snug hover:text-accent">{c.name}</Link>
+            {seeCustomer ? (
+              <button type="button" onClick={openCustomer} className="block max-w-full truncate text-left text-[16px] font-extrabold leading-snug hover:text-accent hover:underline">{c.name}</button>
+            ) : (
+              <p className="truncate text-[16px] font-extrabold leading-snug">{c.name}</p>
+            )}
             {c.company && <p className="truncate text-[13px] text-dim">{c.company}</p>}
             {job?.createdByName && (
               <p className="mt-0.5 text-xs text-dim">
@@ -301,12 +311,12 @@ export function CustomerCard({ s, job, compact, onHistory, onChat }: { s: Job; j
             )}
           </div>
         </div>
-        {(job?.can.editCustomer || (!!job?.previous && onHistory)) && (
+        {(job?.can.editCustomer || history) && (
           <div className="mt-1.5 flex flex-wrap gap-x-4 sm:pl-[52px]">
             {job?.can.editCustomer && <button type="button" className={link} onClick={() => setEditing(true)}><Pencil className="h-3.5 w-3.5" aria-hidden /> Edit name / phone</button>}
-            {!!job?.previous && onHistory && (
-              <button type="button" className={link} onClick={onHistory}>
-                <HistoryIcon className="h-3.5 w-3.5" aria-hidden /> Customer history · {job.previous}
+            {history && (
+              <button type="button" className={link} onClick={history}>
+                <HistoryIcon className="h-3.5 w-3.5" aria-hidden /> Customer history{job?.previous ? ` · ${job.previous}` : ''}
               </button>
             )}
           </div>
@@ -371,27 +381,34 @@ function EditCustomerDialog({ s, onClose }: { s: Job; onClose: () => void }) {
 // ---------------- WhatsApp ----------------
 
 /**
- * The ticket's WhatsApp chat from the branch's service number, or why there is none (never a pretend
- * chat when WhatsApp is not connected). `bare`: inside the ticket panel, with `sectionRef` to scroll to.
+ * The ticket's WhatsApp chat from the branch's service number. "Open WhatsApp chat" opens (or, on a
+ * connected number, starts) the chat with this customer inside the ticket. On a number that is not
+ * connected (or a sample number) it can only open a chat that is already there, read as it is: never
+ * a pretend chat. `bare`: inside the ticket panel, with `sectionRef` to scroll to.
  */
 export function WhatsAppSection({ s, job, bare, sectionRef }: { s: Job; job?: JobDetail; bare?: boolean; sectionRef?: Ref<HTMLElement> }) {
   const can = useCan()
   const status = useWaStatus()
   const [threadId, setThreadId] = useState<string | null>(null)
+  const [missing, setMissing] = useState('')
   const phone = s.customerId.whatsapp || s.customerId.phone || ''
+  const n = job?.wa.available ? job.wa.number : null
   const open = useMutation({
     mutationFn: async (numberId: string) => {
-      if (can('whatsapp.send')) return (await post<{ id: string }>('/whatsapp/threads', { numberId, phone, name: s.customerId.name })).id
+      if (n?.ready && can('whatsapp.send')) return (await post<{ id: string }>('/whatsapp/threads', { numberId, phone, name: s.customerId.name })).id
       const digits = phone.replace(/\D/g, '').slice(-10)
       const list = await api<{ data: { id: string }[] }>(`/whatsapp/threads${qs({ numberId, tab: 'all', q: digits })}`)
-      if (!list.data.length) throw new Error('There is no WhatsApp chat with this customer yet.')
-      return list.data[0].id
+      return list.data[0]?.id || null
     },
-    onSuccess: setThreadId,
+    onSuccess: (id) => {
+      setThreadId(id)
+      setMissing(id ? '' : n?.ready
+        ? `There is no WhatsApp chat with ${s.customerId.name} on ${n ? numberName(n) : 'this number'} yet.`
+        : `There is no chat with ${s.customerId.name} on ${n ? numberName(n) : 'this number'}, and a new one can’t be started until WhatsApp is connected.`)
+    },
     onError: (e) => (e instanceof ApiError ? errMsg(e) : toast.error((e as Error).message)),
   })
   if (!job || !job.wa.available) return null
-  const n = job.wa.number
   const note = bare ? 'rounded-2xl border border-dashed border-line px-4 py-4 text-[13px] text-dim' : 'text-[13px] text-dim'
   return (
     <JobFrame
@@ -405,8 +422,6 @@ export function WhatsAppSection({ s, job, bare, sectionRef }: { s: Job; job?: Jo
     >
       {!n ? (
         <p className={note}>WhatsApp isn’t connected: there is no WhatsApp number for service yet.{can('whatsapp.manage') && <> <Link to="/whatsapp" className="font-bold text-accent">Set it up</Link></>}</p>
-      ) : !n.ready ? (
-        <p className={note}>WhatsApp isn’t connected for <b>{numberName(n)}</b>, so messages cannot be sent or received from here.{can('whatsapp.manage') && <> <Link to="/whatsapp" className="font-bold text-accent">Connect it</Link></>}</p>
       ) : !phone ? (
         <p className={note}>Add the customer’s phone number to chat on WhatsApp.</p>
       ) : threadId && status.data ? (
@@ -420,9 +435,23 @@ export function WhatsAppSection({ s, job, bare, sectionRef }: { s: Job; job?: Jo
           </div>
         )
       ) : (
-        <div className={bare ? 'flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-line px-4 py-3' : 'flex flex-wrap items-center gap-3'}>
-          <p className="min-w-0 flex-1 text-[13px] text-dim">Chat with {s.customerId.name} from <b>{numberName(n)}</b>.</p>
-          <Button size={bare ? 'md' : 'sm'} loading={open.isPending} onClick={() => open.mutate(n.id)}><MessageCircle className="h-4 w-4" /> {can('whatsapp.send') ? 'Open or start chat' : 'Open chat'}</Button>
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => open.mutate(n.id)}
+            disabled={open.isPending}
+            className="flex w-full flex-col items-center gap-1 rounded-2xl border border-ok/25 bg-ok-d px-4 py-4 text-center transition hover:border-ok/50 disabled:opacity-70"
+          >
+            {open.isPending ? <Loader2 className="h-5 w-5 animate-spin text-ok" aria-hidden /> : <MessageCircle className="h-5 w-5 text-ok" aria-hidden />}
+            <b className="text-[14px]">Open WhatsApp chat</b>
+            <span className="text-xs text-dim">
+              {n.ready
+                ? <>Message {s.customerId.name} from <b>{numberName(n)}</b> — everyone with access to the number sees it.</>
+                : <><b>{numberName(n)}</b> isn’t connected, so nothing can be sent from here: this opens the chat already on it, if there is one.</>}
+            </span>
+          </button>
+          {missing && <p className="text-[13px] text-dim" role="status">{missing}</p>}
+          {!n.ready && can('whatsapp.manage') && <p className="text-xs text-dim"><Link to="/whatsapp" className="font-bold text-accent">Connect WhatsApp</Link> to message customers from tickets.</p>}
         </div>
       )}
     </JobFrame>
@@ -696,10 +725,24 @@ export function LocationPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?
             {loc.fromTicketNo ? ` · pinned on ticket #${loc.fromTicketNo}` : ''}
           </p>
         </>
+      ) : site ? (
+        <>
+          {/* No pin yet: the map of the address as written, until the technician's GPS pins the site. */}
+          <iframe
+            title={`Map of ${s.customerId.name}’s address`}
+            src={`https://maps.google.com/maps?q=${encodeURIComponent(site)}&z=15&output=embed`}
+            className="h-56 w-full rounded-xl border border-line"
+            loading="lazy"
+            referrerPolicy="no-referrer-when-downgrade"
+          />
+          <p className="mt-2 text-xs text-dim">
+            {s.address ? `Site address${job?.createdByName ? ` entered by ${job.createdByName}` : ''}` : 'The customer’s address'} · no map pin yet: it is saved from the technician’s GPS when work starts.
+          </p>
+        </>
       ) : (
-        <p className="text-[13px] text-dim">{site ? <>{site}<br /></> : null}<span className="text-xs text-faint">No map pin yet. It is saved from the technician’s GPS when work starts on site.</span></p>
+        <p className="text-[13px] text-dim">No address or map pin yet. The pin is saved from the technician’s GPS when work starts on site.</p>
       )}
-      {site && loc && <p className="mt-1 text-xs text-faint">{site}</p>}
+      {site && <p className="mt-1 text-xs text-faint">{site}</p>}
     </JobFrame>
   )
 }
