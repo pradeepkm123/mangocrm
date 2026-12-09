@@ -351,7 +351,7 @@ test('Ticket panel: the WhatsApp chat inside the ticket, the customer quick view
       await panel.getByRole('button', { name: /^Customer history( · \d+)?$/ }).click()
       await expect(cust).toBeVisible()
       const full = await api<{ summary: { tickets: number; openTickets: number } }>(`/api/v1/customers/${t.customerId.id}/full`)
-      await expect(cust.getByText(`${full.summary.openTickets} open / ${full.summary.tickets}`)).toBeVisible()
+      await expect(cust.getByTestId('customer-tiles')).toContainText(`${full.summary.tickets} · ${full.summary.openTickets} open`)
     })
 
     await test.step('Edit customer: the title is its own field, GSTIN Fetch checks the number, the pincode saves', async () => {
