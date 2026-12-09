@@ -336,4 +336,38 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: all } }, { $set: { branchId: branches[0]._id } });
     await Service.updateMany({ tenantId: tenant._id, _id: { $in: [realloc, handover] } }, { $set: { branchId: branches[1]._id } });
   }
+
+  // These tickets were all made just now: book each one before its visit and put the work finished here on the
+  // visit day, so the dashboard's last 14 days show tickets arriving and closing over the past days.
+  await bookedBeforeVisit(tenant._id, [...ids, gone, realloc, handover, back, cut, part, remote, yday]);
+  await workedOnVisit(tenant._id, [back, cut, part, remote]);
+}
+
+/**
+ * Dates each ticket's booking (createdAt and the "created" history entry) the day before its visit, or
+ * an hour ago when that is still ahead, with the first allocation 20 minutes after the booking.
+ */
+async function bookedBeforeVisit(tenantId, ids) {
+  const rows = await Service.find({ tenantId, _id: { $in: ids } }).select('scheduledAt history').lean();
+  const now = Date.now();
+  for (const [i, s] of rows.entries()) {
+    if (!s.scheduledAt) continue;
+    const booked = new Date(Math.min(new Date(s.scheduledAt).getTime() - 864e5 - (i % 4) * 45 * 6e4, now - 60 * 6e4));
+    const set = { createdAt: booked };
+    if (s.history?.[0]) set['history.0.at'] = booked;
+    if (s.history?.[1]?.from === 'New' && s.history[1].to === 'Assigned') set['history.1.at'] = new Date(booked.getTime() + 20 * 6e4);
+    await Service.collection.updateOne({ tenantId, _id: s._id }, { $set: set });
+  }
+}
+
+/** Work started and finished during a past visit (finished tickets only); a resolved one closes soon after. */
+async function workedOnVisit(tenantId, ids) {
+  const rows = await Service.find({ tenantId, _id: { $in: ids } }).select('scheduledAt status doneAt').lean();
+  for (const s of rows) {
+    const visit = s.scheduledAt && new Date(s.scheduledAt).getTime();
+    if (!visit || !s.doneAt || visit + 2 * 3600e3 > Date.now()) continue;
+    const set = { startedAt: new Date(visit + 10 * 6e4), doneAt: new Date(visit + 100 * 6e4) };
+    if (s.status === 'Resolved') set.completedAt = new Date(visit + 115 * 6e4);
+    await Service.collection.updateOne({ tenantId, _id: s._id }, { $set: set });
+  }
 }
