@@ -1,0 +1,347 @@
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { ArrowRight, BarChart3, LayoutList, Loader2, MessageCircleQuestion, RotateCcw, SendHorizontal, X } from 'lucide-react'
+import { useAuth } from '@/store/auth'
+import { allowed } from '@/components/layout/nav'
+import { get } from '@/lib/api'
+import { APP_NAME, cn } from '@/lib/utils'
+import type { Profile } from '@/lib/types'
+import { ARTICLES, START_TOPICS, type Article, type HelpAccess, type Step } from './articles'
+import { reply } from './match'
+import { SummaryCard, type Period, type Summary } from './Summary'
+
+type Msg =
+  | { id: string; from: 'me'; text: string }
+  | { id: string; from: 'bot'; kind: 'hello' | 'none' | 'topics' }
+  | { id: string; from: 'bot'; kind: 'text'; text: string }
+  | { id: string; from: 'bot'; kind: 'article'; article: string }
+  | { id: string; from: 'bot'; kind: 'suggest'; articles: string[] }
+  | { id: string; from: 'bot'; kind: 'summary'; data: Summary; at: string }
+  | { id: string; from: 'bot'; kind: 'error'; text: string; period: Period }
+type Bot = Extract<Msg, { from: 'bot' }>
+/** Omit that keeps each member of a union apart. */
+type NewBot = Bot extends infer B ? (B extends Bot ? Omit<B, 'id'> : never) : never
+
+type Chip = { label: string; summary?: Period; article?: string; topics?: true }
+
+const STORE_PREFIX = 'help:chat:'
+const MAX_MESSAGES = 80
+let seq = 0
+const newId = () => `${Date.now().toString(36)}-${(seq++).toString(36)}`
+const keyFor = (p: Profile) => `${STORE_PREFIX}${p.tenant.id}:${p.user.id}`
+
+/** The transcript lives in sessionStorage (this tab only), per person; other people's are removed. */
+function loadTranscript(key: string): Msg[] {
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i)
+      if (k?.startsWith(STORE_PREFIX) && k !== key) sessionStorage.removeItem(k)
+    }
+    const saved = JSON.parse(sessionStorage.getItem(key) || 'null')
+    if (Array.isArray(saved) && saved.length) return saved as Msg[]
+  } catch {
+    /* storage blocked or corrupt: start fresh */
+  }
+  return [{ id: newId(), from: 'bot', kind: 'hello' }]
+}
+
+const can = (p: Profile | null, a: HelpAccess | HelpAccess[]) => (Array.isArray(a) ? a : [a]).every((x) => allowed(p, x))
+const byId = new Map(ARTICLES.map((a) => [a.id, a]))
+const stepText = (s: Step) => (typeof s === 'string' ? s : s.text)
+
+/** "**Bold**" → <b>. */
+function Rich({ text }: { text: string }) {
+  const parts = text.split(/\*\*(.+?)\*\*/g)
+  return <>{parts.map((p, i) => (i % 2 ? <b key={i} className="font-bold">{p}</b> : <Fragment key={i}>{p}</Fragment>))}</>
+}
+
+function ArticleCard({ a, profile, onNavigate }: { a: Article; profile: Profile | null; onNavigate: () => void }) {
+  const steps = a.steps.filter((s) => typeof s === 'string' || allowed(profile, s.access))
+  return (
+    <div className="min-w-0">
+      <p className="font-extrabold">{a.title}</p>
+      <ol className="mt-1.5 list-decimal space-y-1 pl-5 marker:font-bold marker:text-faint">
+        {steps.map((s, i) => (
+          <li key={i} className="break-words pl-0.5">
+            <Rich text={stepText(s)} />
+          </li>
+        ))}
+      </ol>
+      <Link to={a.to} onClick={onNavigate} className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-xl bg-accent px-3.5 text-[13px] font-bold text-accent-fg shadow-[0_8px_18px_color-mix(in_srgb,var(--accent)_30%,transparent)] hover:brightness-110">
+        Go to {a.page} <ArrowRight className="h-4 w-4" aria-hidden />
+      </Link>
+    </div>
+  )
+}
+
+function Bubble({ me, children, wide }: { me?: boolean; children: ReactNode; wide?: boolean }) {
+  return (
+    <div className={cn('flex', me ? 'justify-end' : 'justify-start')}>
+      <div
+        className={cn(
+          'max-w-[88%] break-words rounded-[20px] px-3.5 py-2.5 text-[13.5px] leading-relaxed',
+          me ? 'rounded-br-md bg-accent text-accent-fg' : 'rounded-bl-md bg-s2 text-fg',
+          wide && 'w-full max-w-full',
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  )
+}
+
+export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void; onNavigate: () => void }) {
+  const profile = useAuth((s) => s.profile)
+  const key = profile ? keyFor(profile) : ''
+  const [msgs, setMsgs] = useState<Msg[]>(() => loadTranscript(key))
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const log = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLDivElement>(null)
+  const titleId = useId()
+
+  /** Only what this person may use is ever matched or offered. */
+  const mine = useMemo(() => ARTICLES.filter((a) => can(profile, a.access)), [profile])
+  const firstName = profile?.user.name.trim().split(/\s+/)[0] || 'there'
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(key, JSON.stringify(msgs.slice(-MAX_MESSAGES)))
+    } catch {
+      /* full or blocked: the chat still works for this visit */
+    }
+  }, [key, msgs])
+  /** Focus inside the panel: the text box on computers; on phones the conversation, so the
+   *  on-screen keyboard does not pop up over the chips. */
+  const focusIn = () => (window.matchMedia('(min-width: 768px)').matches ? input.current : log.current)?.focus({ preventScroll: true })
+  useEffect(() => {
+    focusIn()
+  }, [])
+  // New answers scroll so their start is in view (long guides are read from the top); a restored
+  // conversation opens at its end.
+  const restored = useRef(true)
+  useEffect(() => {
+    const el = log.current
+    if (!el) return
+    const items = el.querySelectorAll<HTMLElement>('[data-msg]')
+    const lastEl = items[items.length - 1]
+    const end = el.scrollHeight - el.clientHeight
+    const fromBot = !busy && lastEl?.dataset.msg === 'bot'
+    el.scrollTo({ top: fromBot && !restored.current ? Math.min(end, lastEl.offsetTop - 64) : end, behavior: restored.current ? 'auto' : 'smooth' })
+    restored.current = false
+  }, [msgs, busy])
+
+  const push = (...m: Msg[]) => setMsgs((xs) => [...xs, ...m].slice(-MAX_MESSAGES))
+  const bot = (m: NewBot): Msg => ({ ...m, id: newId() }) as Msg
+
+  async function summary(period: Period) {
+    setBusy(true)
+    try {
+      const data = await get<Summary>(`/assist/summary?period=${period}`)
+      const at = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
+      push(bot({ from: 'bot', kind: 'summary', data, at }))
+    } catch (e) {
+      push(bot({ from: 'bot', kind: 'error', text: (e as Error).message || 'Something went wrong.', period }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function answer(q: string) {
+    const r = reply(q, mine)
+    if (r.kind === 'summary') return void summary(r.period)
+    if (r.kind === 'answer') return push(bot({ from: 'bot', kind: 'article', article: r.article.id }))
+    if (r.kind === 'suggest') return push(bot({ from: 'bot', kind: 'suggest', articles: r.articles.map((a) => a.id) }))
+    if (r.kind === 'hello') return push(bot({ from: 'bot', kind: 'text', text: `Hi ${firstName}! What would you like to do?` }))
+    if (r.kind === 'thanks') return push(bot({ from: 'bot', kind: 'text', text: 'You’re welcome! Anything else?' }))
+    push(bot({ from: 'bot', kind: 'none' }))
+  }
+
+  function send(e?: FormEvent) {
+    e?.preventDefault()
+    const q = text.trim()
+    if (!q || busy) return
+    setText('')
+    push({ id: newId(), from: 'me', text: q })
+    answer(q)
+  }
+
+  function pick(c: Chip) {
+    if (busy) return
+    // The chip disappears with the new answer: keep focus in the panel.
+    focusIn()
+    push({ id: newId(), from: 'me', text: c.label })
+    if (c.summary) void summary(c.summary)
+    else if (c.article) push(bot({ from: 'bot', kind: 'article', article: c.article }))
+    else if (c.topics) push(bot({ from: 'bot', kind: 'topics' }))
+  }
+
+  const clear = () => {
+    setMsgs([{ id: newId(), from: 'bot', kind: 'hello' }])
+    focusIn()
+  }
+
+  // Esc closes from inside the panel, or when focus is nowhere in particular (a clicked chip or link
+  // went away). Other dialogs keep their own Esc: focus is inside them then.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const a = document.activeElement
+      if (!a || a === document.body || root.current?.contains(a)) onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  // ---- quick-reply chips under the latest bot message ----
+  const articleChip = (id: string): Chip | null => {
+    const a = byId.get(id)
+    return a && can(profile, a.access) ? { label: a.title, article: a.id } : null
+  }
+  const summaryChips: Chip[] = [
+    { label: 'Today summary', summary: 'today' },
+    { label: 'This month summary', summary: 'month' },
+  ]
+  const startChips = (): Chip[] => [...summaryChips, ...START_TOPICS.map(articleChip).filter((c): c is Chip => !!c).slice(0, 7), { label: 'All topics', topics: true }]
+  function chipsFor(m: Bot): Chip[] {
+    switch (m.kind) {
+      case 'article': {
+        const rel = (byId.get(m.article)?.related || []).map(articleChip).filter((c): c is Chip => !!c).slice(0, 3)
+        return [...rel, { label: 'All topics', topics: true }]
+      }
+      case 'suggest':
+        return [...m.articles.map(articleChip).filter((c): c is Chip => !!c), { label: 'All topics', topics: true }]
+      case 'summary':
+        return [m.data.period === 'today' ? summaryChips[1] : summaryChips[0], ...START_TOPICS.map(articleChip).filter((c): c is Chip => !!c).slice(0, 3), { label: 'All topics', topics: true }]
+      case 'error':
+        return [{ label: m.period === 'today' ? 'Today summary' : 'This month summary', summary: m.period }, { label: 'All topics', topics: true }]
+      case 'topics':
+        return [...summaryChips, ...mine.map((a) => ({ label: a.title, article: a.id }))]
+      default:
+        return startChips()
+    }
+  }
+
+  const content = (m: Bot): ReactNode => {
+    switch (m.kind) {
+      case 'hello':
+        return (
+          <>
+            Hi {firstName}! 👋 Ask me how to do anything in {APP_NAME} — I understand short words and spelling mistakes too.
+          </>
+        )
+      case 'text':
+        return m.text
+      case 'none':
+        return <>I don’t know that one yet. Try other words, or pick a topic below.</>
+      case 'topics':
+        return mine.length ? <>Here’s everything I can help you with:</> : <>There are no guides for the pages you can open yet.</>
+      case 'suggest':
+        return <>Did you mean one of these?</>
+      case 'error':
+        return <>I couldn’t load the summary: {m.text}</>
+      case 'summary':
+        return <SummaryCard data={m.data} at={m.at} onNavigate={onNavigate} />
+      case 'article': {
+        const a = byId.get(m.article)
+        if (!a || !can(profile, a.access)) return <>This guide isn’t available with your current access.</>
+        return <ArticleCard a={a} profile={profile} onNavigate={onNavigate} />
+      }
+    }
+  }
+
+  const last = msgs.length - 1
+  return (
+    <div
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby={titleId}
+      ref={root}
+      className={cn(
+        'no-print fixed inset-x-0 bottom-0 z-40 flex h-[min(88dvh,720px)] flex-col overflow-hidden rounded-t-[28px] border border-card-line bg-surface pb-[env(safe-area-inset-bottom)] shadow-pop',
+        'md:inset-x-auto md:bottom-[84px] md:right-5 md:h-[min(640px,calc(100dvh-112px))] md:w-[400px] md:rounded-[28px] md:pb-0',
+      )}
+    >
+      <header className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-2xl bg-tint text-accent" aria-hidden>
+          <MessageCircleQuestion className="h-5 w-5" />
+        </span>
+        <h2 id={titleId} className="min-w-0 flex-1 truncate text-[16px] font-extrabold tracking-tight">
+          {APP_NAME} Help
+        </h2>
+        <button type="button" onClick={clear} className="grid h-10 w-10 place-items-center rounded-xl text-faint hover:bg-hover hover:text-fg" aria-label="Start over" title="Start over">
+          <RotateCcw className="h-[18px] w-[18px]" />
+        </button>
+        <button type="button" onClick={onClose} className="grid h-10 w-10 place-items-center rounded-xl border border-line text-dim hover:bg-hover hover:text-fg" aria-label="Close help">
+          <X className="h-5 w-5" />
+        </button>
+      </header>
+
+      <div ref={log} role="log" aria-live="polite" aria-label="Conversation" tabIndex={-1} className="relative min-h-0 outline-none flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4">
+        {msgs.map((m, i) =>
+          m.from === 'me' ? (
+            <div key={m.id} data-msg="me">
+              <Bubble me>
+                <span className="sr-only">You: </span>
+                {m.text}
+              </Bubble>
+            </div>
+          ) : (
+            <div key={m.id} data-msg="bot" className="space-y-2.5">
+              <Bubble wide={m.kind === 'article' || m.kind === 'summary'}>{content(m)}</Bubble>
+              {i === last && !busy && (
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Suggestions">
+                  {chipsFor(m).map((c) => (
+                    <button
+                      key={c.label}
+                      type="button"
+                      onClick={() => pick(c)}
+                      className="inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 py-1.5 text-left text-[13px] font-semibold text-fg transition hover:border-accent/50 hover:text-accent"
+                    >
+                      {c.summary && <BarChart3 className="h-4 w-4 shrink-0 text-accent" aria-hidden />}
+                      {c.topics && <LayoutList className="h-4 w-4 shrink-0 text-accent" aria-hidden />}
+                      <span className="min-w-0 break-words">{c.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ),
+        )}
+        {busy && (
+          <Bubble>
+            <span className="inline-flex items-center gap-2 text-dim">
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Adding up your numbers…
+            </span>
+          </Bubble>
+        )}
+      </div>
+
+      <form onSubmit={send} className="flex items-center gap-2 border-t border-line px-3 py-3">
+        <label htmlFor={`${titleId}-q`} className="sr-only">
+          Ask a question
+        </label>
+        <input
+          id={`${titleId}-q`}
+          ref={input}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          maxLength={200}
+          autoComplete="off"
+          enterKeyHint="send"
+          placeholder="Ask anything… e.g. how to make invoice"
+          className="h-11 min-w-0 flex-1 rounded-full border border-line bg-s2 px-4 text-[14px] text-fg outline-none transition placeholder:text-faint focus:border-accent focus:bg-surface focus:ring-4 focus:ring-[var(--ring)]"
+        />
+        <button
+          type="submit"
+          disabled={!text.trim() || busy}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-accent text-accent-fg shadow-[0_8px_18px_color-mix(in_srgb,var(--accent)_30%,transparent)] transition hover:brightness-110 disabled:opacity-50"
+          aria-label="Send"
+        >
+          <SendHorizontal className="h-5 w-5" />
+        </button>
+      </form>
+    </div>
+  )
+}
