@@ -196,3 +196,79 @@ test('Office billing: work done goes to Billing, the quotation becomes a bill an
     if (made) expect((await page.request.delete(`/api/v1/services/${(made as { id: string }).id}`, h)).status()).toBe(204)
   }
 })
+
+test('Ticket panel: chat participants, customer history, a past visit with its chat, and edit / add extra work', async ({ page, problems }) => {
+  void problems
+  test.setTimeout(90_000)
+  const authed = page.waitForRequest((r) => r.url().includes('/api/v1/') && !!r.headers().authorization)
+  await signIn(page, 'admin@demo.local')
+  const authorization = (await authed).headers().authorization
+  const h = { headers: { authorization } }
+  const api = async <T,>(url: string) => (await (await page.request.get(url, h)).json()).data as T
+  let made: { id: string; ticketNo: number } | null = null
+
+  try {
+    // A ticket of its own for a demo customer who has called before (so it has a customer history).
+    const unassigned = await api<{ id: string; product?: string; issueType?: string; customerId: { id: string } }[]>('/api/v1/services?tab=unassigned&limit=50')
+    const repeat = unassigned.find((t) => t.product && t.issueType?.includes(','))
+    expect(repeat, 'the demo has a returning customer with an open ticket').toBeTruthy()
+    const r = await page.request.post('/api/v1/services', { ...h, data: { customerId: repeat!.customerId.id, issueType: 'Camera Issue', product: 'E2E dome camera', description: 'E2E: camera at the gate is blank.' } })
+    expect(r.status()).toBe(201)
+    made = (await r.json()).data as { id: string; ticketNo: number }
+    const job = await api<{ previous: number }>(`/api/v1/services/${made.id}/job`)
+    const earlier = await api<{ id: string; ticketNo: number }[]>(`/api/v1/services/${made.id}/previous`)
+    expect(job.previous).toBeGreaterThan(0)
+
+    await page.goto(`/services?tab=all&q=%23${made.ticketNo}`)
+    await page.getByTestId('ticket-card').filter({ hasText: `#${made.ticketNo}` }).locator('button').first().click()
+    const panel = page.getByRole('dialog', { name: `Ticket #${made.ticketNo}` })
+    await expect(panel.getByText('E2E dome camera')).toBeVisible()
+
+    await test.step('the ticket chat starts with the desk: the participants match the API', async () => {
+      await panel.getByRole('button', { name: 'Chat details' }).click()
+      const chat = (await (await page.request.post('/api/v1/chats/record', { ...h, data: { kind: 'service', id: made!.id } })).json()).data as { members: unknown[] }
+      expect(chat.members.length).toBeGreaterThan(1)
+      await expect(page.getByRole('tab', { name: `Participants (${chat.members.length})` }).or(page.getByRole('button', { name: `Participants (${chat.members.length})` }))).toBeVisible()
+      await page.keyboard.press('Escape')
+    })
+
+    await test.step('customer history is open with every earlier visit; a past visit shows its ratings and chat', async () => {
+      const visits = panel.getByRole('button', { name: /^Open visit #/ })
+      await expect(visits).toHaveCount(job.previous)
+      const details = await Promise.all(earlier.map((v) => api<{ ticketNo: number; chat: { count: number; messages: { text: string }[] } | null; review: unknown }>(`/api/v1/services/${made!.id}/visits/${v.id}`)))
+      const withChat = details.find((d) => d.chat && d.review)
+      expect(withChat, 'a demo visit has a rating and a team chat').toBeTruthy()
+      await panel.getByRole('button', { name: new RegExp(`^Open visit #${withChat!.ticketNo} `) }).click()
+      const visit = page.getByRole('dialog', { name: 'Past visit' })
+      await expect(visit.getByText(`#${withChat!.ticketNo}`, { exact: true })).toBeVisible()
+      await expect(visit.getByLabel(/^company rated \d out of 5$/)).toBeVisible()
+      await visit.getByRole('button', { name: new RegExp(`Ticket chat · ${withChat!.chat!.count} message`) }).click()
+      await expect(visit.getByText(withChat!.chat!.messages[0].text)).toBeVisible()
+      await expect(visit.getByRole('link', { name: 'Open the full service report' })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(visit).toBeHidden()
+    })
+
+    await test.step('edit / add extra work: extra work with no charge, a second issue type and the product, in one save', async () => {
+      await panel.getByRole('button', { name: 'Edit / add extra work' }).click()
+      const edit = page.getByRole('dialog', { name: 'Edit / add extra work' })
+      await edit.getByRole('textbox', { name: 'Extra work' }).fill('E2E: check the parking camera too')
+      await edit.getByRole('button', { name: 'Recording Issue', exact: true }).click()
+      await expect(edit.getByRole('button', { name: 'Recording Issue', exact: true })).toHaveAttribute('aria-pressed', 'true')
+      await edit.getByRole('textbox', { name: 'Product' }).fill('E2E 4 MP dome camera')
+      await edit.getByRole('button', { name: 'Save' }).click()
+      await expect(page.getByText('Extra work added · Details saved')).toBeVisible()
+      await expect(edit).toBeHidden()
+      const t = await api<{ issueType: string; product: string; charges: number; extras: { label: string; amount: number }[] }>(`/api/v1/services/${made!.id}`)
+      expect(t.issueType).toBe('Camera Issue, Recording Issue')
+      expect(t.product).toBe('E2E 4 MP dome camera')
+      expect(t.extras).toEqual([expect.objectContaining({ label: 'E2E: check the parking camera too', amount: 0 })])
+      expect(t.charges).toBe(0)
+      await expect(panel.getByText('E2E 4 MP dome camera')).toBeVisible()
+    })
+  } finally {
+    // Leave the ticket before deleting it, so the open panel does not refetch a ticket that is gone.
+    await page.goto('/services').catch(() => undefined)
+    if (made) expect((await page.request.delete(`/api/v1/services/${(made as { id: string }).id}`, h)).status()).toBe(204)
+  }
+})
