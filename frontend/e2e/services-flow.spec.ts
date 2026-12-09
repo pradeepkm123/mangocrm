@@ -454,3 +454,108 @@ test('A request pops up for the approver the moment it is sent, opens Requests, 
     await tech.dispose()
   }
 })
+
+test('Billing: finished work goes back to Assigned, its work stays under Earlier allocations, and the bill makes the GST invoice', async ({ page, problems }) => {
+  void problems
+  test.setTimeout(90_000)
+  const authed = page.waitForRequest((r) => r.url().includes('/api/v1/') && !!r.headers().authorization)
+  await signIn(page, 'admin@demo.local')
+  const authorization = (await authed).headers().authorization
+  const h = { headers: { authorization } }
+  let made: { id: string; ticketNo: number } | null = null
+  const lines = [{ label: 'Adaptor 12V 2A', qty: 1, unit: 'Nos', rate: 650, gstRate: 18 }, { label: 'Service charges — camera repair', qty: 1, unit: 'Job', rate: 500, gstRate: 18 }]
+
+  try {
+    await test.step('work form: what the engineer was given, used and brought back, with its value', async () => {
+      // Any ticket with material given out; the cells are compared with the API, not hardcoded.
+      type Mat = { id: string; name: string; status: string; issued: number; used: number; returned: number; chargeable: boolean; charged: number }
+      const list = (await (await page.request.get('/api/v1/services?tab=all&period=all&limit=200', h)).json()).data as { id: string; ticketNo: number; materials: Mat[] }[]
+      const t = list.find((s) => s.materials.some((m) => m.status === 'issued'))
+      test.skip(!t, 'No ticket with material given out in this data')
+      await page.goto(`/services?tab=all&period=all&q=%23${t!.ticketNo}`)
+      await page.getByTestId('ticket-card').getByRole('button', { name: new RegExp(`Ticket #${t!.ticketNo}`) }).click()
+      const sheet = page.getByRole('dialog').filter({ hasText: `Ticket #${t!.ticketNo}` })
+      const table = sheet.getByRole('region', { name: 'Materials · work form' }).getByRole('table')
+      for (const col of ['Material', 'Given', 'Used', 'Back', 'Price']) await expect(table.getByRole('columnheader', { name: col })).toBeVisible()
+      const given = t!.materials.filter((m) => m.status === 'issued')
+      const first = given[0]
+      // Quantities as the page writes them (up to 2 decimals, no trailing zeros).
+      const q = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, ''))
+      const row = table.getByRole('row').filter({ hasText: first.name }).first()
+      await expect(row.getByRole('cell').nth(1)).toHaveText(q(first.issued))
+      await expect(row.getByRole('cell').nth(3)).toHaveText(q(first.returned))
+      const value = given.reduce((a, m) => a + (m.chargeable ? m.charged : 0), 0)
+      const total = table.getByRole('row', { name: /Value of material used/ })
+      await expect(total).toContainText(`₹${(value / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`)
+      await page.keyboard.press('Escape')
+    })
+
+    await test.step('a ticket done with office billing and a saved quotation waits in Billing', async () => {
+      made = await newTicket(page.request, authorization, { charges: 500, description: 'E2E: re-allocate from Billing' })
+      // Someone not on another branch's open job, so no "busy" confirmation is needed.
+      const crew = (await (await page.request.get(`/api/v1/services/${made.id}/crew-options`, h)).json()).data as { people: { id: string; elsewhere: unknown[] }[] }
+      const free = crew.people.find((p) => !p.elsewhere.length)
+      expect(free, 'a technician free of other branches').toBeTruthy()
+      expect((await page.request.post(`/api/v1/services/${made.id}/reallocate`, { ...h, data: { technicianId: free!.id } })).status()).toBe(200)
+      expect((await page.request.post(`/api/v1/services/${made.id}/start`, { ...h, data: {} })).status()).toBe(200)
+      expect((await (await page.request.post(`/api/v1/services/${made.id}/done`, { ...h, data: { resolution: 'E2E: adaptor replaced', billing: 'office' } })).json()).data.status).toBe('Awaiting Payment')
+      expect((await page.request.put(`/api/v1/services/${made.id}/quote`, { ...h, data: { lines } })).status()).toBe(200)
+    })
+
+    await test.step('Update ticket sends it back to Assigned for the same person, keeping the work', async () => {
+      await page.goto(`/services?tab=billing&period=all&q=%23${made!.ticketNo}`)
+      await expect(page.getByTestId('ticket-card')).toHaveAttribute('data-stage', 'billing')
+      await page.getByTestId('ticket-card').getByRole('button', { name: new RegExp(`Ticket #${made!.ticketNo}`) }).click()
+      const sheet = page.getByRole('dialog').filter({ hasText: `Ticket #${made!.ticketNo}` })
+      await expect(sheet.getByRole('region', { name: 'Bill & quotation' }).getByText('Waiting for the office bill')).toBeVisible()
+      await expect(sheet.getByRole('region', { name: /^Report book/ })).toBeVisible()
+      const assign = sheet.getByRole('region', { name: 'Assign' })
+      await expect(assign).toContainText('Update ticket moves this ticket back to Assigned, for a new technician or the same one. The current work, amounts and photos are kept under Earlier allocations.')
+      await assign.getByRole('button', { name: 'Update ticket · move to Assigned' }).click()
+      const confirm = page.getByRole('dialog', { name: `Move #${made!.ticketNo} back to Assigned?` })
+      const moved = page.waitForResponse((r) => path(r) === `/api/v1/services/${made!.id}/reallocate` && r.request().method() === 'POST')
+      await confirm.getByRole('button', { name: 'Move to Assigned' }).click()
+      expect((await moved).status()).toBe(200)
+
+      await expect(sheet.getByText('Assigned', { exact: true }).first()).toBeVisible()
+      const earlier = sheet.getByRole('region', { name: 'Earlier allocations (1)' })
+      await expect(earlier).toContainText('Billing')
+      await expect(earlier).toContainText('Work done')
+      await expect(earlier).toContainText('E2E: adaptor replaced')
+      await expect(earlier).toContainText('Office billing')
+      await expect(earlier).toContainText('Quotation · ₹1,150')
+      await expect(sheet.getByRole('region', { name: 'Bill & quotation' }).getByText('Waiting for the office bill')).toHaveCount(0)
+      const timeline = sheet.getByRole('region', { name: 'Timeline & history' })
+      await timeline.getByRole('button', { name: /Timeline & history/ }).click()
+      await expect(timeline.getByText(/^Re-allocated from "Billing" to the same person \(.+\) — .+'s work, amounts and photos kept on the ticket$/)).toBeVisible()
+      await page.keyboard.press('Escape')
+      const t = (await (await page.request.get(`/api/v1/services/${made!.id}/job`, h)).json()).data
+      expect(t.allocations.at(-1)).toMatchObject({ stage: 'billing', billing: 'office', resolution: 'E2E: adaptor replaced', quoteTotal: 115000 })
+    })
+
+    await test.step('done again and billed: the GST invoice is made from the bill lines', async () => {
+      expect((await page.request.post(`/api/v1/services/${made!.id}/start`, { ...h, data: {} })).status()).toBe(200)
+      expect((await page.request.post(`/api/v1/services/${made!.id}/done`, { ...h, data: { resolution: 'E2E: checked again', billing: 'office' } })).status()).toBe(200)
+      const billed = await page.request.post(`/api/v1/services/${made!.id}/bill`, { ...h, data: { lines } })
+      expect(billed.status()).toBe(201)
+      const no = (await billed.json()).data.bill.no as number
+      await page.goto(`/services?tab=payment&period=all&q=%23${made!.ticketNo}`)
+      await page.getByTestId('ticket-card').getByRole('button', { name: new RegExp(`Ticket #${made!.ticketNo}`) }).click()
+      const sheet = page.getByRole('dialog').filter({ hasText: `Ticket #${made!.ticketNo}` })
+      const bill = sheet.getByRole('region', { name: 'Bill & quotation' })
+      await expect(bill.getByText(`Bill #${no}`)).toBeVisible()
+      await expect(bill).toContainText('Uses the lines above (rates treated as including GST), links it to this ticket, and marks it paid when the ticket’s payment is received.')
+      // Once billed, the ticket cannot go back to Assigned: no Update ticket form.
+      await expect(sheet.getByRole('button', { name: /Update ticket/ })).toHaveCount(0)
+      await bill.getByRole('button', { name: 'Make GST invoice from these lines' }).click()
+      const dlg = page.getByRole('dialog', { name: 'GST invoice' })
+      await expect(dlg).toContainText(`A GST invoice from the lines of Bill #${no}`)
+      // Not created here (it would stay in the demo books); the API test covers making it.
+      await dlg.getByRole('button', { name: 'Cancel' }).click()
+      await expect(dlg).toHaveCount(0)
+      await page.keyboard.press('Escape')
+    })
+  } finally {
+    if (made) expect((await page.request.delete(`/api/v1/services/${(made as { id: string }).id}`, { headers: { authorization } })).status()).toBe(204)
+  }
+})
