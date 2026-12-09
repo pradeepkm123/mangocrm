@@ -4,7 +4,7 @@ import * as leads from '../services/lead.service.js';
 import * as customers from '../services/customer.service.js';
 import * as services from '../services/service.service.js';
 import * as billing from '../services/billing.service.js';
-import { inBranch, backdate, before, ago, ymd, DAY_MS, timeline, settleRecordChats } from './demo-kit.js';
+import { inBranch, backdate, before, ago, ymd, DAY_MS, timeline, settleRecordChats, officeHours } from './demo-kit.js';
 import { Chat, ChatMessage } from '../modules/chat/model.js';
 import {
   BASE_PRODUCTS, MORE_PRODUCTS, ORIGINAL_PEOPLE, CITY_BRANCH, stateOf, pincodeOf, PROSPECTS, CUSTOMERS, MALE, FEMALE, SURNAMES, sampleGstin,
@@ -168,7 +168,12 @@ async function seedLeads({ R, tl, tenantId, people, ctxOf, branchId, guard }) {
     else path = [...ORDER.slice(1, 1 + R.int(1, 3)), 'Closed Lost'];
     const age = (Date.now() - s.createdAt.getTime()) / DAY_MS;
     const span = s.stage.startsWith('Closed') ? Math.min(age * 0.9, R.int(6, 30)) : age * R.int(40, 90) / 100;
-    const times = path.map((_, k) => clampPast(s.createdAt.getTime() + ((k + 1) / path.length) * span * DAY_MS));
+    // Stage changes in office hours, in order, at least 20 minutes apart.
+    const times = [];
+    for (const k of path.keys()) {
+      const t = officeHours(s.createdAt.getTime() + ((k + 1) / path.length) * span * DAY_MS).getTime();
+      times.push(clampPast(Math.max(t, (times[k - 1] || s.createdAt).getTime() + 20 * MIN)));
+    }
     const histTimes = [s.createdAt];
     const noteTimes = [s.createdAt];
     let lead = await tl.at(s.createdAt, () => inBranch(tenantId, b, () => leads.create(cctx, {

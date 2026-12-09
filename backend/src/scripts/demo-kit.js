@@ -134,6 +134,106 @@ export function timeline(tenantId, extra = []) {
 }
 
 /**
+ * The same India-time day, moved into office hours (09:30 to 19:30): a moment spread over a span of
+ * days can land at night, and nobody changes a lead's stage at 3 am. Deterministic, never later than now.
+ */
+export function officeHours(t) {
+  const ms = t instanceof Date ? t.getTime() : t;
+  const ist = ms + 330 * 60_000;
+  const dayStart = ist - (((ist % DAY_MS) + DAY_MS) % DAY_MS);
+  const m = Math.floor((ist - dayStart) / 60_000);
+  if (m >= 570 && m <= 1170) return new Date(ms);
+  const moved = dayStart + (570 + (m % 600)) * 60_000 + (ms % 60_000) - 330 * 60_000;
+  return new Date(Math.min(moved, Date.now() - 60_000));
+}
+
+/** Audit entity names (as services write them) → the model the entry is about. */
+const AUDIT_MODEL = {
+  service: 'Service', warrantycase: 'WarrantyCase', payment: 'Payment', lead: 'Lead', customer: 'Customer', billingdoc: 'BillingDoc', billing: 'BillingDoc',
+  materialissue: 'MaterialIssue', fieldcollection: 'FieldCollection', partnerpayment: 'PartnerPayment', project: 'Project', purchase: 'Purchase',
+  leaverequest: 'LeaveRequest', calllog: 'CallLog', fieldday: 'FieldDay', advance: 'Advance', expense: 'Expense', payrollrun: 'PayrollRun',
+};
+// Setting the organization up (branches, accounts, vendors, products, settings) happened before the demo's work.
+const SETUP = new Set(['branch', 'setting', 'product', 'billingaccount', 'servicepartner', 'role', 'leadlist']);
+const SETUP_DAYS = 180;
+// Dates on those records that say when the work happened; the seed back-dates them.
+const WORK_DATES = ['createdAt', 'receivedAt', 'assignedAt', 'startedAt', 'doneAt', 'completedAt', 'closedAt', 'deliveredAt', 'stageChangedAt', 'paidAt', 'endedAt'];
+// Day fields (YYYY-MM-DD, India time) count as late morning of that day; a payroll month as the 1st of the next month.
+const WORK_DAYS = ['receivedOn', 'sentOn', 'backOn', 'deliveredOn', 'closedOn', 'givenOn', 'date', 'paidOn'];
+const dayAt = (s) => (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T11:00:00+05:30`) : null);
+const afterMonth = (m) => {
+  if (typeof m !== 'string' || !/^\d{4}-\d{2}$/.test(m)) return null;
+  const [y, mo] = m.split('-').map(Number);
+  return Date.parse(`${mo === 12 ? y + 1 : y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}-01T10:30:00+05:30`);
+};
+const CREATES = /\.(create|open|add|import|issue)$/;
+const datesOf = (d, before) => (d ? [
+  ...WORK_DATES.map((f) => d[f]).filter((x) => x instanceof Date).map((x) => x.getTime()),
+  ...WORK_DAYS.map((f) => dayAt(d[f])).filter((x) => x != null),
+  ...[afterMonth(d.month)].filter((x) => x != null),
+].filter((x) => x < before) : []);
+
+/**
+ * Audit entries the seed wrote while it ran and did not move itself (see timeline) still carry the
+ * seed's own clock, so a person's history would show a burst of work at the moment the demo was
+ * built. Each is moved to the record it is about: one entry to the record's first date (a create)
+ * or last date (any other change), several in their original order across the record's dates. A
+ * record made "now" falls back to its ticket's dates (material issues, field collections); setting
+ * the organization up moves to its setup day. Anything else keeps the seed's time, like its record.
+ */
+export async function settleAuditTimes(tenantId, since) {
+  const tid = oid(tenantId);
+  const before = since.getTime();
+  const rows = await AuditLog.find({ tenantId: tid, createdAt: { $gte: since } }).sort({ createdAt: 1, _id: 1 }).select('_id action entity entityId').lean();
+  const groups = new Map();
+  const setup = [];
+  for (const r of rows) {
+    const kind = String(r.entity || '').toLowerCase();
+    if (SETUP.has(kind)) { setup.push(r); continue; }
+    const model = AUDIT_MODEL[kind];
+    if (!model || !r.entityId || !mongoose.models[model]) continue;
+    const k = `${model}:${r.entityId}`;
+    if (!groups.has(k)) groups.set(k, { model, id: r.entityId, rows: [] });
+    groups.get(k).rows.push(r);
+  }
+  const byModel = new Map();
+  for (const g of groups.values()) (byModel.get(g.model) || byModel.set(g.model, []).get(g.model)).push(g);
+  const fields = Object.fromEntries([...WORK_DATES, ...WORK_DAYS, 'month', 'serviceId'].map((f) => [f, 1]));
+  const docsOf = async (model, ids) => new Map((await mongoose.models[model].collection.find({ tenantId: tid, _id: { $in: ids.map((x) => oid(String(x))) } }, { projection: fields }).toArray()).map((d) => [String(d._id), d]));
+  const ops = [];
+  const cap = Date.now() - 60_000;
+  const move = (r, t) => { const at = new Date(Math.min(t, cap)); ops.push({ updateOne: { filter: { _id: r._id }, update: { $set: { createdAt: at, updatedAt: at } } } }); };
+  for (const [model, gs] of byModel) {
+    const docs = await docsOf(model, gs.map((g) => g.id));
+    const parents = await docsOf('Service', [...new Set([...docs.values()].map((d) => d.serviceId).filter(Boolean).map(String))]);
+    for (const g of gs) {
+      const d = docs.get(String(g.id));
+      let dates = datesOf(d, before);
+      if (!dates.length && d?.serviceId) dates = datesOf(parents.get(String(d.serviceId)), before);
+      if (!dates.length) continue;
+      const first = Math.min(...dates);
+      const last = Math.min(Math.max(...dates), cap);
+      if (g.rows.length === 1) move(g.rows[0], CREATES.test(g.rows[0].action) ? first : last);
+      else {
+        // In their order, the ones in between in office hours, a minute apart at least.
+        let prev = 0;
+        g.rows.forEach((r, i) => {
+          let t = last > first ? first + ((last - first) * i) / (g.rows.length - 1) : first + i * 60_000;
+          if (i > 0 && i < g.rows.length - 1) t = officeHours(t).getTime();
+          t = Math.max(t, prev + 60_000);
+          prev = t;
+          move(r, t);
+        });
+      }
+    }
+  }
+  const setupDay = localDate('Asia/Kolkata', new Date(before - SETUP_DAYS * 864e5));
+  setup.forEach((r, i) => move(r, Date.parse(`${setupDay}T10:00:00+05:30`) + i * 3 * 60_000));
+  if (ops.length) await AuditLog.collection.bulkWrite(ops, { ordered: false });
+  return ops.length;
+}
+
+/**
  * Recompute StockMove.balance in time order after moves were back-dated (each balance is the
  * product's stock right after that move). Quantities and Product.stock are not changed: the
  * final balance is the same whatever the order.

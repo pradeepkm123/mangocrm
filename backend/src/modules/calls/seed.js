@@ -218,7 +218,12 @@ export async function seed({ tenant, users, ctxFor }) {
     const uctx = await ctxFor(u);
     for (const [k, [status, note]] of updates.entries()) {
       const leadId = list.items[k]?.leadId;
-      if (leadId) await tl.at(ago(Math.max(0, daysAgo - 1 - (k % 2)), 11 + k, 10), () => L.setItem(uctx, list.id, leadId, { status, note }));
+      if (!leadId) continue;
+      const when = ago(Math.max(0, daysAgo - 1 - (k % 2)), 11 + k, 10);
+      const s = new Date();
+      await tl.at(when, () => L.setItem(uctx, list.id, leadId, { status, note }));
+      // The note the list adds to the lead carries the same time.
+      await Lead.collection.updateOne({ tenantId: oid(String(tenantId)), _id: oid(String(leadId)) }, { $set: { 'notes.$[n].at': when } }, { arrayFilters: [{ 'n.at': { $gte: s } }] });
     }
   }
 

@@ -14,7 +14,7 @@ import { modules } from '../modules/index.js';
 import { Branch } from '../modules/branches/index.js';
 import { BRANCHES, STAFF, ORIGINAL_STAFF } from './demo-data.js';
 import { populateCore, EXTRA_SOURCES } from './demo-core.js';
-import { rng } from './demo-kit.js';
+import { rng, settleAuditTimes } from './demo-kit.js';
 import { showcaseLeads } from './demo-leads.js';
 
 const X = { crossTenant: true };
@@ -151,6 +151,13 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
     } catch (err) {
       failures.push({ module: 'lead-showcase', error: err?.message || String(err) });
       logger.error({ err }, 'demo seed: lead showcase failed');
+    }
+    // Activity-log entries still stamped with the seed run move to the dates of their records.
+    try {
+      await settleAuditTimes(tenant._id, new Date(started));
+    } catch (err) {
+      failures.push({ module: 'audit-times', error: err?.message || String(err) });
+      logger.error({ err }, 'demo seed: moving activity-log times failed');
     }
     const ms = Date.now() - started;
     if (failures.length) logger.warn({ failures }, `Demo organization seeded with ${failures.length} failure(s)`);

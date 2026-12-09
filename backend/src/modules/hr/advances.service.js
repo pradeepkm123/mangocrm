@@ -82,7 +82,7 @@ export async function create(ctx, input) {
   });
   const title = advanceTitle(a);
   const whole = perMonth >= a.amount;
-  await audit(ctx, 'advances.create', { entity: 'Advance', entityId: a._id, summary: `Gave ${user.name} a ${title.toLowerCase()} of ${rs(a.amount)} (${whole ? `deducted from ${monthLabel(startMonth)}` : `${rs(perMonth)}/month from ${monthLabel(startMonth)}`})` });
+  await audit(ctx, 'advances.create', { entity: 'Advance', entityId: a._id, summary: `Gave ${user.name} ${/^[aeiou]/i.test(title) ? 'an' : 'a'} ${title.toLowerCase()} of ${rs(a.amount)} (${whole ? `deducted from ${monthLabel(startMonth)}` : `${rs(perMonth)}/month from ${monthLabel(startMonth)}`})` });
 
   // Tell the person what was given and what is left of the month's salary so far.
   const left = await salarySoFar(ctx, user._id, startMonth);

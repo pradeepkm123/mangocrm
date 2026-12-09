@@ -10,7 +10,7 @@ import * as field from '../modules/field/service.js';
 import { WaNumber, WaThread, WaMessage } from '../modules/whatsapp/model.js';
 import { loadSettings, normalizePhone } from '../modules/whatsapp/config.js';
 import { findOrCreateThread, previewOf } from '../modules/whatsapp/common.js';
-import { ago, backdate, before, inBranch, timeline, ymd, DAY_MS } from './demo-kit.js';
+import { ago, backdate, before, inBranch, timeline, ymd, DAY_MS, officeHours } from './demo-kit.js';
 
 /** Open stages where a quotation and a visit make sense. */
 const DEAL_STAGES = ['Contacted', 'Site Visit', 'Quotation', 'Negotiation'];
@@ -91,7 +91,7 @@ export async function showcaseLeads({ tenant, users, ctxFor }) {
         return { productId: String(p._id), name: p.name, hsn: p.hsn, qty, unit: p.unit, unitPrice: p.price, gstRate: p.gstRate, discountPct: 0 };
       });
       if (!items.length) return;
-      const made = before(1 + k * 0.4);
+      const made = officeHours(before(1 + k * 0.4));
       const q = await tl.at(made, () => inBranch(tenantId, lead.branchId, async () => {
         const { customer } = await leads.ensureCustomer(sellerCtx, id);
         return billing.createDoc(sellerCtx, {
