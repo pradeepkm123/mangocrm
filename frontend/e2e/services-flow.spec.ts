@@ -284,3 +284,97 @@ test('Ticket panel: chat participants, customer history, a past visit with its c
     if (made) expect((await page.request.delete(`/api/v1/services/${(made as { id: string }).id}`, h)).status()).toBe(204)
   }
 })
+
+test('Ticket panel: the WhatsApp chat inside the ticket, the customer quick view, edit customer and the ledger', async ({ page, problems }) => {
+  void problems
+  test.setTimeout(90_000)
+  const authed = page.waitForRequest((r) => r.url().includes('/api/v1/') && !!r.headers().authorization)
+  await signIn(page, 'admin@demo.local')
+  const authorization = (await authed).headers().authorization
+  const h = { headers: { authorization } }
+  const api = async <T,>(url: string) => (await (await page.request.get(url, h)).json()).data as T
+  let restore: { id: string; pincode: string } | null = null
+
+  try {
+    // A demo ticket whose customer already has a chat on the ticket's WhatsApp number.
+    type Thread = { id: string; phone: string; numberId: string; sample: boolean }
+    type Ticket = { id: string; ticketNo: number; customerId: { id: string; name: string; phone?: string; whatsapp?: string } }
+    const threads = await api<Thread[]>('/api/v1/whatsapp/threads?tab=all&limit=100')
+    const tickets = await api<Ticket[]>('/api/v1/services?tab=all&period=all&limit=100')
+    let pick: { t: Ticket; thread: Thread } | null = null
+    for (const t of tickets) {
+      const p = (t.customerId.whatsapp || t.customerId.phone || '').replace(/\D/g, '').slice(-10)
+      const mine = threads.filter((x) => x.phone.replace(/\D/g, '').slice(-10) === p)
+      if (!mine.length) continue
+      const job = await api<{ wa: { available: boolean; number: { id: string } | null } }>(`/api/v1/services/${t.id}/job`)
+      const thread = mine.find((x) => x.numberId === job.wa.number?.id)
+      if (thread) { pick = { t, thread }; break }
+    }
+    expect(pick, 'a demo ticket whose customer has a WhatsApp chat').toBeTruthy()
+    const { t, thread } = pick!
+
+    await page.goto(`/services?tab=all&period=all&q=%23${t.ticketNo}`)
+    await page.getByTestId('ticket-card').filter({ hasText: `#${t.ticketNo}` }).locator('button').first().click()
+    const panel = page.getByRole('dialog', { name: `Ticket #${t.ticketNo}` })
+    await expect(panel).toBeVisible()
+
+    await test.step('"Open WhatsApp chat" shows the customer’s chat inside the ticket; a sample number cannot send', async () => {
+      const open = panel.getByRole('button', { name: /Open WhatsApp chat/ })
+      await open.scrollIntoViewIfNeeded()
+      await open.click()
+      await expect(panel.getByRole('link', { name: 'Open in inbox' })).toHaveAttribute('href', `/whatsapp?t=${thread.id}`)
+      if (thread.sample) await expect(panel.getByText(/Demo chat on the sample number/)).toBeVisible()
+    })
+
+    const cust = page.getByRole('dialog', { name: t.customerId.name, exact: true })
+    await test.step('"Customer history" opens the customer quick view on top of the ticket, with the API’s totals', async () => {
+      await panel.getByRole('button', { name: /^Customer history( · \d+)?$/ }).click()
+      await expect(cust).toBeVisible()
+      const full = await api<{ summary: { tickets: number; openTickets: number } }>(`/api/v1/customers/${t.customerId.id}/full`)
+      await expect(cust.getByText(`${full.summary.openTickets} open / ${full.summary.tickets}`)).toBeVisible()
+    })
+
+    await test.step('Edit customer: the title is its own field, GSTIN Fetch checks the number, the pincode saves', async () => {
+      const before = await api<{ name: string; pincode?: string; gstin?: string }>(`/api/v1/customers/${t.customerId.id}`)
+      await cust.getByRole('button', { name: 'Edit', exact: true }).click()
+      const edit = page.getByRole('dialog', { name: 'Edit customer' })
+      const title = before.name.match(/^(Mr|Mrs|Ms|Dr|M\/s)\./i)?.[0]
+      if (title) {
+        await expect(edit.getByLabel('Title')).toHaveValue(title)
+        await expect(edit.getByRole('textbox', { name: 'Name' })).toHaveValue(before.name.slice(title.length).trim())
+      }
+      if (before.gstin) {
+        const res = page.waitForResponse((r) => path(r) === `/api/v1/customers/gstin/${before.gstin}`)
+        await edit.getByRole('button', { name: 'Fetch' }).click()
+        const body = (await (await res).json()).data as { provider: boolean; state: string; legalName?: string }
+        // Without a GST data provider only the check and the state: never a made-up name.
+        await expect(edit.getByText(body.provider ? `Found: ${body.legalName}` : `Valid GSTIN · ${body.state}`, { exact: false })).toBeVisible()
+      }
+      const pin = before.pincode === '600099' ? '600098' : '600099'
+      restore = { id: t.customerId.id, pincode: before.pincode || '' }
+      await edit.getByRole('textbox', { name: 'Pincode' }).fill(pin)
+      const saved = page.waitForResponse((r) => path(r) === `/api/v1/customers/${t.customerId.id}` && r.request().method() === 'PATCH')
+      await edit.getByRole('button', { name: 'Save' }).click()
+      expect((await saved).status()).toBe(200)
+      await expect(edit).toBeHidden()
+      expect(await api<{ pincode: string; name: string }>(`/api/v1/customers/${t.customerId.id}`)).toMatchObject({ pincode: pin, name: before.name })
+    })
+
+    await test.step('Ledger opens on top with the closing balance the API computes', async () => {
+      const l = await api<{ closing: number; opening: number; rows: unknown[] }>(`/api/v1/billing/ledger/customer/${t.customerId.id}`)
+      await cust.getByRole('button', { name: 'Ledger' }).click()
+      const ledger = page.getByRole('dialog', { name: `Ledger · ${t.customerId.name}` })
+      await expect(ledger).toBeVisible()
+      await expect(ledger.getByText(l.closing > 0 ? 'Balance due' : l.closing < 0 ? 'In advance' : 'Nothing due')).toBeVisible()
+      if (l.rows.length || l.opening) {
+        await expect(ledger.getByText('Opening balance')).toBeVisible()
+        await expect(ledger.getByText('Closing balance')).toBeVisible()
+        await expect(ledger.locator('tbody tr')).toHaveCount(l.rows.length + 1)
+      } else await expect(ledger.getByText('No transactions in this period')).toBeVisible()
+      await expect(ledger.getByRole('link', { name: 'Print the ledger' })).toHaveAttribute('href', `/billing/ledger/customer/${t.customerId.id}?print=1`)
+    })
+  } finally {
+    await page.goto('/services').catch(() => undefined)
+    if (restore) expect((await page.request.patch(`/api/v1/customers/${restore.id}`, { ...h, data: { pincode: restore.pincode } })).status()).toBe(200)
+  }
+})
