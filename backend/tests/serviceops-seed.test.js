@@ -32,6 +32,8 @@ describe('service jobs demo seed', () => {
     const moved = jobs.filter((s) => s.allocations?.length);
     expect(moved.length).toBeGreaterThanOrEqual(2);
     expect(moved.some((s) => s.allocations[0].startedAt && s.status === 'In Progress')).toBe(true);
+    // One taken back from Billing: the finished work, its billing and quotation kept with the allocation.
+    expect(moved.some((s) => s.allocations.some((a) => a.stage === 'billing' && a.resolution && a.billing === 'office' && a.quoteTotal > 0 && a.doneAt))).toBe(true);
     expect(moved.some((s) => s.materials.some((m) => m.note === 'Work form at allocation' && m.status === 'issued'))).toBe(true);
     expect(jobs.some((s) => s.materials.some((m) => m.returned > 0))).toBe(true);
 

@@ -156,11 +156,11 @@ describe('re-allocation, customer history and the ticket page', () => {
     const done = await api.post(`${V}/services/${t.id}/reallocate`).set(support.auth).send({ technicianId: tech2.id, confirmBusy: true, note: 'Murugan is on leave' });
     expect(done.status).toBe(200);
     expect(done.body.data.service).toMatchObject({ status: 'Assigned', technicianId: { id: tech2.id }, photos: [] });
-    expect(done.body.data.service.history.at(-1).note).toMatch(/^Re-allocated to .*busy in another branch, confirmed.*on leave/);
+    expect(done.body.data.service.history.at(-1).note).toMatch(/^Re-allocated from "Pending" to .*busy in another branch, confirmed\) — .+'s work, amounts and photos kept on the ticket — Murugan is on leave$/);
 
     const job = (await api.get(`${V}/services/${t.id}/job`).set(support.auth)).body.data;
     expect(job.allocations).toHaveLength(1);
-    expect(job.allocations[0]).toMatchObject({ technicianId: tech.id, status: 'Work Pending', pendingReason: 'Waiting for the customer to buy a new adaptor', byName: expect.any(String) });
+    expect(job.allocations[0]).toMatchObject({ technicianId: tech.id, status: 'Work Pending', stage: 'pending', pendingReason: 'Waiting for the customer to buy a new adaptor', byName: expect.any(String) });
     expect(job.allocations[0].startedAt).toBeTruthy();
     expect(job.allocations[0].photos).toEqual([expect.objectContaining({ stage: 'after', url: expect.stringContaining('/files/') })]);
     expect(job.can).toMatchObject({ reallocate: true, editCustomer: true });

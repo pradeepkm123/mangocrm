@@ -26,11 +26,9 @@ import { ProductPicker, useJobAction, useJobRefresh } from './JobWorkflow'
 import { PastVisitDialog } from './PastVisitDialog'
 import { JobFrame, PhotoGrid, TimeTiles } from './JobBits'
 import {
-  issueList, mapsFor, qty, timeTiles, VISIT_MODE, waLink,
+  canReallocate, issueList, mapsFor, qty, STAGE, timeTiles, VISIT_MODE, waLink,
   type Allocation, type Job, type JobDetail, type PickProduct, type PrevVisit, type VisitMode,
 } from './ops'
-
-const OPEN_WORK: ServiceStatus[] = ['Assigned', 'In Progress', 'Work Pending']
 
 // ---------------- Header chips and actions ----------------
 
@@ -460,10 +458,21 @@ export function WhatsAppSection({ s, job, bare, sectionRef }: { s: Job; job?: Jo
 
 // ---------------- Earlier allocations ----------------
 
-export function AllocationsPanel({ job }: { job?: JobDetail }) {
+/** Earlier crews of the ticket, newest first: how far their work got, amounts, billing and photos. */
+export function AllocationsPanel({ job, bare }: { job?: JobDetail; bare?: boolean }) {
   const [open, setOpen] = useState(true)
   if (!job?.allocations.length) return null
   const list = [...job.allocations].reverse()
+  if (bare)
+    return (
+      <JobFrame bare label={`Earlier allocations (${list.length})`} icon={HistoryIcon} toggle={{ open, onToggle: () => setOpen((o) => !o) }}>
+        {open && (
+          <ol className="space-y-3">
+            {list.map((a) => <AllocationItem key={a.id} a={a} />)}
+          </ol>
+        )}
+      </JobFrame>
+    )
   return (
     <Panel
       title={`Earlier allocations (${list.length})`}
@@ -479,22 +488,39 @@ export function AllocationsPanel({ job }: { job?: JobDetail }) {
 }
 
 function AllocationItem({ a }: { a: Allocation }) {
+  const stage = a.stage ? STAGE[a.stage] : null
+  const finished = !!a.doneAt
   return (
     <li className="rounded-xl border border-line p-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-2">
         <b>{a.technicianName || 'Technician'}{a.helperName ? ` · ${a.helperName}` : ''}</b>
-        <Badge color={SERVICE_COLOR[a.status]}>{a.status}</Badge>
+        <Badge color={stage?.color || SERVICE_COLOR[a.status]}>{stage?.label || a.status}</Badge>
       </div>
       <p className="mt-0.5 text-xs text-faint">Re-allocated by {a.byName || '—'} · {fmtDateTime(a.at)}</p>
-      <dl className="mt-2 grid grid-cols-2 gap-3">
+      <dl className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
         <KV k="Assigned" v={a.assignedAt ? fmtDateTime(a.assignedAt) : null} />
         <KV k="Work started" v={a.startedAt ? fmtDateTime(a.startedAt) : 'Not started'} />
+        {finished && <KV k="Work done" v={`${fmtDateTime(a.doneAt!)}${a.doneByName ? ` · ${a.doneByName}` : ''}`} />}
+        {finished && <KV k="Payment" v={a.billing === 'office' ? 'Office billing' : 'Bill at site'} />}
+        {finished && a.billing === 'office' && <KV k="Bill" v={a.quoteTotal != null ? `Quotation · ${inr(a.quoteTotal)}` : 'Not priced yet'} />}
+        {(!!a.charges || !!a.paid) && <KV k="Amounts then" v={`${inr(a.charges)} charged · ${inr(a.paid)} paid`} />}
       </dl>
+      {a.resolution && (
+        <div className="mt-2 rounded-xl bg-s2 px-3 py-2 text-xs">
+          <p className="font-bold uppercase tracking-wider text-faint">Work done</p>
+          <p className="mt-0.5 whitespace-pre-wrap break-words text-[13px]">{a.resolution}</p>
+        </div>
+      )}
       {a.pendingReason && <p className="mt-2 rounded-xl bg-warn-d px-3 py-1.5 text-xs font-semibold text-warn">Pending: {a.pendingReason}</p>}
       {!!a.photos.length && <div className="mt-2"><PhotoGrid photos={a.photos} /></div>}
     </li>
   )
 }
+
+/** Shown wherever a ticket can be sent back to Assigned. */
+const REALLOCATE_TEXT = 'Update ticket moves this ticket back to Assigned, for a new technician or the same one. The current work, amounts and photos are kept under Earlier allocations.'
+/** Work has started or is done but not billed: re-allocating keeps it as an earlier allocation. */
+const workUnderway = (s: Job, job?: JobDetail) => ['In Progress', 'Work Pending'].includes(s.status) || (s.status === 'Awaiting Payment' && !!job?.awaitingBill)
 
 // ---------------- Re-allocate ----------------
 
@@ -507,7 +533,7 @@ const busyText = (p?: CrewOpt) => (p?.elsewhere.length ? p.elsewhere.map((j) => 
 /** Crew on the ticket, with Re-allocate for the desk. */
 export function CrewPanel({ s, job }: { s: Job; job?: JobDetail }) {
   const [open, setOpen] = useState(false)
-  const canRe = !!job?.can.reallocate && ['New', ...OPEN_WORK].includes(s.status)
+  const canRe = canReallocate(s, job)
   return (
     <Panel title="Crew" actions={canRe && <Button size="sm" variant="secondary" onClick={() => setOpen(true)}><UserCog className="h-4 w-4" /> {s.technicianId ? 'Re-allocate' : 'Allocate'}</Button>}>
       <dl className="grid grid-cols-2 gap-4">
@@ -516,7 +542,7 @@ export function CrewPanel({ s, job }: { s: Job; job?: JobDetail }) {
         <KV k="Assigned" v={job?.assignedAt ? fmtDateTime(job.assignedAt) : null} />
         <KV k="Created by" v={job?.createdByName} />
       </dl>
-      {open && <ReallocateDialog s={s} onClose={() => setOpen(false)} />}
+      {open && <ReallocateDialog s={s} job={job} onClose={() => setOpen(false)} />}
     </Panel>
   )
 }
@@ -527,7 +553,7 @@ export function CrewPanel({ s, job }: { s: Job; job?: JobDetail }) {
  * another branch are marked ⚠ and need a confirmation), an optional note, and the work form (material
  * for the engineer). Returns the form `body` and `submit`, so each place lays out its own button.
  */
-function useAssignForm(s: Job, { inline = false, onDone }: { inline?: boolean; onDone: () => void }) {
+function useAssignForm(s: Job, { inline = false, job, onDone }: { inline?: boolean; job?: JobDetail; onDone: () => void }) {
   const can = useCan()
   const confirm = useConfirm()
   const refresh = useJobRefresh(s.id)
@@ -566,7 +592,17 @@ function useAssignForm(s: Job, { inline = false, onDone }: { inline?: boolean; o
       } else errMsg(e)
     },
   })
+  const underway = workUnderway(s, job)
+  const sameCrew = !!s.technicianId && tech === s.technicianId.id && helper === (s.helperId?.id || '')
   const submit = async () => {
+    if (underway && sameCrew) {
+      const r = await confirm({
+        title: `Move #${s.ticketNo} back to Assigned?`,
+        body: `${s.technicianId?.name} gets the ticket again as new work. Their current work, amounts and photos are kept under Earlier allocations.`,
+        confirm: 'Move to Assigned',
+      })
+      if (!r.ok) return
+    }
     const warn = [byId(tech), byId(helper)].filter((p): p is CrewOpt => !!p && p.elsewhere.length > 0)
     if (warn.length) {
       const r = await confirm({ title: 'Allocate someone from another branch’s job?', body: warn.map((p) => `${p.name} is on an open job of another branch (${busyText(p)}).`).join(' '), confirm: 'Allocate anyway' })
@@ -576,8 +612,9 @@ function useAssignForm(s: Job, { inline = false, onDone }: { inline?: boolean; o
     m.mutate(false)
   }
   const qtyBad = items.some((i) => !(Number(i.qty) > 0))
-  // Inline, the form is always on screen: sending the same crew without a work form would only reset the job.
-  const unchanged = !!s.technicianId && tech === s.technicianId.id && helper === (s.helperId?.id || '') && !items.length
+  // Inline, the form is always on screen: sending the same crew of a job not started, without a work form, changes nothing.
+  // Once work is under way, the same crew is a real choice (the work goes back to Assigned for them).
+  const unchanged = sameCrew && !items.length && !underway
   const label = (p: CrewOpt) => `${p.elsewhere.length ? '⚠ ' : ''}${p.name} — ${p.openJobs} open${p.elsewhere.length ? ` (busy: ${busyText(p)})` : ''}`
   const body = (
     <>
@@ -630,37 +667,40 @@ function useAssignForm(s: Job, { inline = false, onDone }: { inline?: boolean; o
       {newProduct && <NewProductDialog onClose={() => setNewProduct(false)} onCreated={(p) => setPicking(p)} />}
     </>
   )
-  return { body, submit, unchanged, disabled: !tech || qtyBad || (inline && unchanged), loading: m.isPending }
+  return { body, submit, unchanged, underway, disabled: !tech || qtyBad || (inline && unchanged), loading: m.isPending }
 }
 
 /**
  * Assign inline, in the ticket panel: the Re-allocate dialog's form with an "Update ticket" button.
  * Show it only to people who may re-allocate (job.can.reallocate) while the ticket is open.
  */
-export function AssignForm({ s, onDone }: { s: Job; onDone?: () => void }) {
-  const f = useAssignForm(s, { inline: true, onDone: onDone || (() => undefined) })
+export function AssignForm({ s, job, onDone }: { s: Job; job?: JobDetail; onDone?: () => void }) {
+  const f = useAssignForm(s, { inline: true, job, onDone: onDone || (() => undefined) })
   return (
     <div>
-      {['In Progress', 'Work Pending'].includes(s.status) && (
-        <p className="mb-3 rounded-xl bg-s2 px-3 py-2 text-xs text-dim">Work has started. Re-allocating moves the current work — status, start time, pending reason and photos — to Earlier allocations, and the ticket goes back to Assigned.</p>
+      {f.underway && (
+        <div className="mb-3 rounded-xl bg-s2 px-3 py-2 text-xs text-dim">
+          <p className="font-extrabold uppercase tracking-wider text-faint">Re-allocate</p>
+          <p className="mt-0.5">{s.status === 'Awaiting Payment' ? 'Work is done and waiting for the office bill. ' : ''}{REALLOCATE_TEXT}</p>
+        </div>
       )}
       {f.body}
       <Button className="mt-4 w-full" size="lg" disabled={f.disabled} loading={f.loading} onClick={f.submit}>
-        <UserCog className="h-4 w-4" /> Update ticket
+        <UserCog className="h-4 w-4" /> {f.underway ? 'Update ticket · move to Assigned' : 'Update ticket'}
       </Button>
       {f.unchanged && <p className="mt-2 text-center text-xs text-faint">Choose another technician or helper, or add a work form, to update the ticket.</p>}
     </div>
   )
 }
 
-function ReallocateDialog({ s, onClose }: { s: Job; onClose: () => void }) {
-  const f = useAssignForm(s, { onDone: onClose })
+function ReallocateDialog({ s, job, onClose }: { s: Job; job?: JobDetail; onClose: () => void }) {
+  const f = useAssignForm(s, { job, onDone: onClose })
   return (
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
       title={s.technicianId ? `Re-allocate #${s.ticketNo}` : `Allocate #${s.ticketNo}`}
-      description="Give this ticket to another technician, or to the same one again. The current work — status, start time, pending reason and photos — moves to Earlier allocations, and the ticket goes back to Assigned."
+      description={`${s.status === 'Awaiting Payment' ? 'Work is done and waiting for the office bill. ' : ''}${REALLOCATE_TEXT}`}
       className="max-w-xl"
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={f.disabled} loading={f.loading} onClick={f.submit}>Update ticket · move to Assigned</Button></>}
     >

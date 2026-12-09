@@ -13,14 +13,13 @@ import { Badge, Empty, ErrorState, Skeleton } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 import { RecordChat } from '../chat/RecordChat'
 import { BranchChip } from '../settings/Branches'
-import { MaterialsPanel, WorkPanel } from './JobWorkflow'
+import { MaterialsPanel, PhotosPanel, WorkPanel } from './JobWorkflow'
 import { MoneyPanel } from './JobMoney'
 import { BillPanel } from './JobBill'
-import { AssignForm, CustomerCard, CustomerHistory, JobActions, LocationPanel, TimelinePanel, VoicePanel, WhatsAppSection } from './JobSections'
+import { AllocationsPanel, AssignForm, CustomerCard, CustomerHistory, JobActions, LocationPanel, TimelinePanel, VoicePanel, WhatsAppSection } from './JobSections'
 import { JobFrame } from './JobBits'
-import { VISIT_MODE, type Job, type JobDetail } from './ops'
+import { canReallocate, VISIT_MODE, type Job, type JobDetail } from './ops'
 
-const OPEN: Job['status'][] = ['New', 'Assigned', 'In Progress', 'Work Pending']
 const PRIORITY_TONE = { Urgent: 'bad', High: 'warn', Low: 'neutral', Normal: 'neutral' } as const
 
 /**
@@ -139,7 +138,8 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
     onError: errMsg,
   })
 
-  const canAssign = !!job?.can.reallocate && OPEN.includes(s.status)
+  // Open tickets, and finished work still waiting for the office bill (it goes back to Assigned).
+  const canAssign = canReallocate(s, job)
   const waNumber = job?.wa.available ? job.wa.number : null
   const waReady = !!waNumber?.ready && !!(s.customerId.whatsapp || s.customerId.phone)
   const tech = s.technicianId
@@ -150,7 +150,7 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
         <div className="min-w-0 flex-1">
           <p className="kick truncate">Opened {ago(s.createdAt)}</p>
           <D.Title className="truncate text-[22px] font-extrabold leading-tight tracking-tight">Ticket #{s.ticketNo}</D.Title>
-          <D.Description className="sr-only">Ticket quick view: customer, status, ticket chat, WhatsApp, assignment, materials, charges, location, voice messages and timeline.</D.Description>
+          <D.Description className="sr-only">Ticket quick view: customer, status, ticket chat, WhatsApp, assignment, materials, photos and report book, earlier allocations, charges, location, voice messages and timeline.</D.Description>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <Badge color={SERVICE_COLOR[s.status]}>{s.status}</Badge>
             {s.issueType && <Badge className="max-w-full truncate">{s.issueType}</Badge>}
@@ -214,13 +214,15 @@ function TicketPanel({ s, focus, onClose }: { s: Job; focus: 'assign' | null; on
 
               <JobFrame bare label="Assign" icon={UserCog} sectionRef={assignRef}>
                 {canAssign ? (
-                  <AssignForm key={`${tech?.id || ''}:${s.helperId?.id || ''}:${round}`} s={s} onDone={() => setRound((r) => r + 1)} />
+                  <AssignForm key={`${tech?.id || ''}:${s.helperId?.id || ''}:${s.status}:${round}`} s={s} job={job} onDone={() => setRound((r) => r + 1)} />
                 ) : (
                   <Crew s={s} job={job} />
                 )}
               </JobFrame>
 
               <MaterialsPanel s={s} job={job} bare />
+              <PhotosPanel s={s} job={job} bare />
+              <AllocationsPanel job={job} bare />
               <MoneyPanel s={s} job={job} bare />
               <BillPanel s={s} job={job} bare />
               <LocationPanel s={s} job={job} bare />

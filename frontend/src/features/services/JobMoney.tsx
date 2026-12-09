@@ -151,8 +151,9 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
               <span className="inline-flex h-8 items-center gap-1.5 text-xs font-bold text-dim"><Receipt className="h-4 w-4" /> Invoice {s.billDocId.number}</span>
             )
           ) : (
-            job.can.bill && billing && s.status !== 'Cancelled' && s.charges > 0 && !job.awaitingBill && (
-              <Button size="sm" variant="secondary" onClick={() => setDialog('bill')}><FileText className="h-4 w-4" /> {billed ? 'Make GST invoice from these lines' : 'Create work bill'}</Button>
+            // With an office bill, the GST invoice is made from its lines in Bill & quotation.
+            job.can.bill && billing && !billed && s.billing !== 'office' && s.status !== 'Cancelled' && s.charges > 0 && (
+              <Button size="sm" variant="secondary" onClick={() => setDialog('bill')}><FileText className="h-4 w-4" /> Create work bill</Button>
             )
           )}
         </div>
@@ -265,7 +266,7 @@ function CollectDialog({ s, office, onClose }: { s: Job; office: boolean; onClos
   )
 }
 
-function WorkBillDialog({ s, onClose }: { s: Job; onClose: () => void }) {
+export function WorkBillDialog({ s, onClose }: { s: Job; onClose: () => void }) {
   const [gst, setGst] = useState<'yes' | 'no'>('yes')
   const [notes, setNotes] = useState('')
   const [doc, setDoc] = useState<{ id: string; number: string; total: number } | null>(null)

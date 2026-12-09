@@ -69,15 +69,25 @@ export async function crewOptions(ctx, id) {
   };
 }
 
+/** A desk stage's name as the tabs show it ("Pending", "Billing"). */
+const stageName = (key) => desk.TABS.find((t) => t.key === key)?.label || key;
+const lineSum = (lines = []) => lines.reduce((a, l) => a + Math.round((l.qty || 0) * (l.rate || 0)), 0);
+
 /**
  * Hand the ticket to a new (or the same) crew. The current allocation — who had it, its status, when
  * work started, the pending reason, start point and photos — is kept in `allocations`, the ticket goes
  * back to Assigned, and optional material for the engineer is requested (and issued at once when the
  * caller runs the store). Someone already on an open job of another branch needs `confirmBusy`.
+ * Finished work still waiting for the office bill (the Billing stage) can go back too: when and how it
+ * was done and how it was being billed are kept with the allocation; amounts, quotation and the
+ * report number stay on the ticket.
  */
 export async function reallocate(ctx, id, { technicianId, helperId, items = [], confirmBusy, note }) {
   const s = await loadTicket(ctx, id);
-  if (!['New', ...OPEN_WORK].includes(s.status)) throw ApiError.badRequest(`A ticket that is "${s.status}" cannot be re-allocated`);
+  const stage = desk.stageOf(s);
+  if (!['New', ...OPEN_WORK].includes(s.status) && stage !== 'billing') {
+    throw ApiError.badRequest(s.status === 'Awaiting Payment' ? 'The bill is made for this ticket: it can only be re-allocated before the bill' : `A ticket that is "${s.status}" cannot be re-allocated`);
+  }
   const tech = await assertTenantUser(ctx, technicianId, 'Technician');
   const helper = await assertTenantUser(ctx, helperId, 'Helper');
   const custody = s.materials.some((m) => outstanding(m) > 0);
@@ -95,25 +105,40 @@ export async function reallocate(ctx, id, { technicianId, helperId, items = [], 
   for (const it of items) products.push({ p: await assertTenantRef(Product, ctx, it.productId, 'Product'), qty: q3(it.qty) });
 
   const prevTech = sid(s.technicianId), prevHelper = sid(s.helperId);
-  const names = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: [s.technicianId, s.helperId].filter(Boolean) } }).select('name')).map((u) => [String(u._id), u.name]));
+  const names = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: [s.technicianId, s.helperId, s.doneBy].filter(Boolean) } }).select('name')).map((u) => [String(u._id), u.name]));
+  const finished = stage === 'billing';
   if (s.technicianId) {
     s.allocations.push({
       technicianId: s.technicianId, technicianName: names.get(prevTech), helperId: s.helperId || undefined, helperName: names.get(prevHelper),
-      status: s.status, assignedAt: lastAssignedAt(s), startedAt: s.startedAt, pendingReason: s.pendingReason,
+      status: s.status, stage, assignedAt: lastAssignedAt(s), startedAt: s.startedAt, pendingReason: s.pendingReason,
       startLocation: s.startLocation?.lat != null ? s.startLocation.toObject() : undefined, photos: s.photos.map((p) => p.toObject()), charges: s.charges, paid: s.paid,
+      ...(finished ? {
+        doneAt: s.doneAt, doneByName: names.get(sid(s.doneBy)), resolution: s.resolution, billing: s.billing,
+        quoteTotal: s.quote?.lines?.length ? lineSum(s.quote.lines) : undefined,
+      } : {}),
       by: ctx.userId, byName: ctx.userName, at: new Date(),
     });
     s.photos = [];
     s.startedAt = undefined;
     s.startLocation = undefined;
     s.pendingReason = undefined;
+    if (finished) {
+      s.doneAt = undefined;
+      s.doneBy = undefined;
+      s.resolution = undefined;
+    }
   }
   const from = s.status;
   s.technicianId = tech._id;
   s.helperId = helper?._id || null;
   s.status = 'Assigned';
   const crewText = `${tech.name}${helper ? ` · ${helper.name}` : ''}`;
-  s.history.push({ from, to: 'Assigned', by: ctx.userId, byName: ctx.userName, note: `${prevTech ? 'Re-allocated' : 'Allocated'} to ${crewText}${busy.size ? ' (busy in another branch, confirmed)' : ''}${note ? ` — ${note}` : ''}` });
+  const busyText = busy.size ? ' (busy in another branch, confirmed)' : '';
+  const prevName = names.get(prevTech) || 'The earlier crew';
+  const moved = prevTech
+    ? `Re-allocated from "${stageName(stage)}" to ${prevTech === String(tech._id) ? `the same person (${crewText})` : crewText}${busyText} — ${prevName}'s work, amounts and photos kept on the ticket`
+    : `Allocated to ${crewText}${busyText}`;
+  s.history.push({ from, to: 'Assigned', by: ctx.userId, byName: ctx.userName, note: `${moved}${note ? ` — ${note}` : ''}`.slice(0, 1000) });
   const added = [];
   for (const { p, qty } of products) {
     s.materials.push({

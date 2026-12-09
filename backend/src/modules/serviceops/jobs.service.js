@@ -172,9 +172,10 @@ export async function jobDetail(ctx, id) {
     wa,
     report,
     custody: s.materials.filter((m) => outstanding(m) > 0).map((m) => ({ id: String(m._id), name: m.name, qty: outstanding(m), unit: m.unit })),
-    // Office billing: lines to start the quotation from, and whether the bill is still to be made.
+    // Office billing: lines to start the quotation from, and whether finished work waits for the bill
+    // (the Billing stage; work re-opened or re-allocated is not waiting yet).
     quoteSuggest: suggestedLines(s),
-    awaitingBill: awaitingBill(s),
+    awaitingBill: s.status === 'Awaiting Payment' && awaitingBill(s),
     can: {
       crew,
       work: crew || can(ctx, 'services.assign'),

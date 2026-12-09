@@ -384,6 +384,19 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
   await J.done(tech2, officeD, { resolution: 'Loose bell wire on the indoor unit fixed; ring tested.', billing: 'office' });
   await J.makeBill(admin, officeD, { lines: [{ label: 'Service charges — door phone repair', qty: 1, unit: 'Job', rate: 45000, gstRate: 18 }] });
   await J.settle(admin, officeD, { amount: 45000, mode: 'UPI', reference: 'UPI 7781 2290', accountId: accounts.upi });
+  // Taken back from Billing before the bill: the customer called again, so the same engineer goes back.
+  // The finished work, the quotation and the amounts stay on the ticket as an earlier allocation.
+  const officeE = await ticket({ customerId: c(6), kind: 'Service', issueType: 'Camera Issue', description: 'Camera 3 at the back gate shows a flickering picture at night.', charges: 0, scheduledAt: at(-2, '11:30') }, users.tech);
+  await M.issueDirect(admin, officeE, { items: [{ productId: pid('cable'), qty: 6 }] });
+  await J.start(tech, officeE, { lat: 13.0674, lng: 80.2376, accuracy: 11 });
+  await M.usage(tech, officeE, { items: [{ id: await line(officeE), used: 6 }] });
+  await J.done(tech, officeE, { resolution: 'Re-crimped the BNC connector and replaced 6 m of cable; picture steady on the NVR.', billing: 'office' });
+  await J.saveQuote(admin, officeE, { lines: [
+    { label: 'CCTV cable', qty: 6, unit: 'm', rate: 4500, gstRate: 18 },
+    { label: 'Service charges — camera repair', qty: 1, unit: 'Job', rate: 50000, gstRate: 18 },
+  ], notes: 'Connector work covered by the 3-month service warranty.' });
+  await V.reallocate(admin, officeE, { technicianId: t(users.tech), note: 'Customer says the flicker came back after the rain; check the junction box' });
+  await J.start(tech, officeE, { lat: 13.0675, lng: 80.2377, accuracy: 9 });
 
   // Report settings: complaint number, Google review link (a working search link) and the message.
   const Branch = mongoose.models.Branch;

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, CheckCircle2, Circle, Crosshair, Hammer, ListChecks, Package, PackageCheck, PackagePlus, PauseCircle, Pencil, Play, RotateCcw, Search, Undo2, X } from 'lucide-react'
+import { BookOpen, Camera, Check, CheckCircle2, Circle, Crosshair, Hammer, ListChecks, Package, PackageCheck, PackagePlus, PauseCircle, Pencil, Play, RotateCcw, Search, Undo2, X } from 'lucide-react'
 import { del, get, patch, post, qs } from '@/lib/api'
 import { getPosition } from '@/lib/geo'
 import { SERVICE_FLOW, type FileRef, type ServiceStatus } from '@/lib/types'
@@ -256,27 +256,51 @@ function DoneDialog({ open, onOpenChange, s, job }: { open: boolean; onOpenChang
 
 // ---------------- Photos ----------------
 
-export function PhotosPanel({ s, job }: { s: Job; job?: JobDetail }) {
+/**
+ * The current crew's photos: before and after the work, and the Report book (photos of the signed
+ * service report page). Earlier crews' photos stay with their allocation. `bare` lays them out as
+ * two sections of the ticket panel.
+ */
+export function PhotosPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const me = useAuth((st) => st.profile?.user.id)
   const add = useJobAction(s.id, (b: { fileIds: string[]; stage: PhotoStage }) => post(`/services/${s.id}/photos`, b), 'Photos added')
   const remove = useJobAction(s.id, (fileId: string) => del(`/services/${s.id}/photos/${fileId}`), 'Photo removed')
   if (!job) return null
   const canAdd = job.can.work && s.status !== 'Cancelled'
   if (!canAdd && !job.photos.length) return null
+  const title = (stage: PhotoStage) => (stage === 'report' ? 'Report book' : `${STAGE_LABEL[stage]} work`)
+  const group = (stage: PhotoStage, heading = true) => {
+    const list = job.photos.filter((p) => p.stage === stage)
+    return (
+      <div key={stage}>
+        {heading && <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">{title(stage)} · {list.length}</p>}
+        {!list.length && !canAdd ? <p className="text-[13px] text-faint">No photos.</p> : <FileList files={list} onRemove={(f: FileRef) => (list.find((p) => p.id === f.id)?.by === me || job.can.decide) && remove.mutate(f.id)} />}
+        {canAdd && <PhotoPicker className="mt-2" value={[]} onChange={(files) => files.length && add.mutate({ fileIds: files.map((f) => f.id), stage })} purpose="service.photo" max={10} label={stage === 'report' ? 'Report page' : STAGE_LABEL[stage]} />}
+      </div>
+    )
+  }
+  if (bare) {
+    const work = job.photos.filter((p) => p.stage !== 'report').length
+    const report = job.photos.filter((p) => p.stage === 'report').length
+    return (
+      <>
+        {(canAdd || work > 0) && (
+          <JobFrame bare label="Photos" icon={Camera}>
+            <div className="grid gap-4 sm:grid-cols-2">{(['before', 'after'] as const).map((st) => group(st))}</div>
+          </JobFrame>
+        )}
+        {(canAdd || report > 0) && (
+          <JobFrame bare label={`Report book · ${report}`} icon={BookOpen}>
+            <p className="mb-2.5 text-[13px] text-dim">Photos of the service report page, signed at the site.</p>
+            {group('report', false)}
+          </JobFrame>
+        )}
+      </>
+    )
+  }
   return (
     <Panel title="Photos">
-      <div className="grid gap-4 sm:grid-cols-3">
-        {(['before', 'after', 'report'] as const).map((stage) => {
-          const list = job.photos.filter((p) => p.stage === stage)
-          return (
-            <div key={stage}>
-              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">{stage === 'report' ? 'Service report' : `${STAGE_LABEL[stage]} work`} · {list.length}</p>
-              <FileList files={list} onRemove={(f: FileRef) => (list.find((p) => p.id === f.id)?.by === me || job.can.decide) && remove.mutate(f.id)} />
-              {canAdd && <PhotoPicker className="mt-2" value={[]} onChange={(files) => files.length && add.mutate({ fileIds: files.map((f) => f.id), stage })} purpose="service.photo" max={10} label={STAGE_LABEL[stage]} />}
-            </div>
-          )
-        })}
-      </div>
+      <div className="grid gap-4 sm:grid-cols-3">{(['before', 'after', 'report'] as const).map((st) => group(st))}</div>
     </Panel>
   )
 }
@@ -301,13 +325,17 @@ export function MaterialsPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare
   const changedUsage = issued.some((m) => Number(used[m.id]) !== m.used)
   const badUsage = issued.some((m) => !(Number(used[m.id]) >= 0) || Number(used[m.id]) > m.issued - m.returned)
   const anyOut = s.materials.some((m) => outstanding(m) > 0)
+  // The work form: what was given to the crew (a table), then requests still waiting or declined.
+  const given = s.materials.filter((m) => m.status === 'issued')
+  const asked = s.materials.filter((m) => m.status !== 'issued')
+  const value = given.reduce((a, m) => a + (m.chargeable ? m.charged : 0), 0)
   if (!s.materials.length && !(editable && (job.can.request || job.can.issue))) return null
 
   return (
     <JobFrame
       bare={bare}
-      title="Materials"
-      label="Materials"
+      title="Materials · work form"
+      label="Materials · work form"
       icon={Package}
       actions={
         <div className="flex flex-wrap gap-2">
@@ -320,58 +348,109 @@ export function MaterialsPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare
       {!s.materials.length ? (
         <p className="text-[13px] text-faint">No material on this job yet.{job.can.request ? ' Request what you need from the store.' : ''}</p>
       ) : (
-        <ul className="divide-y divide-line">
-          {s.materials.map((m) => {
-            const [label, tone] = m.bought && m.status === 'issued' ? ['Bought on site', 'ok' as const] : LINE_STATUS[m.status]
-            const left = outstanding(m)
-            return (
-              <li key={m.id} className="py-3 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <b className="text-[13.5px]">{m.name}</b>
-                      <Badge tone={tone}>{label}</Badge>
-                      {m.bought && m.status === 'requested' && <Badge>Bought on site</Badge>}
+        <>
+          {given.length > 0 && (
+            <div className="overflow-x-auto rounded-xl border border-line">
+              <table className="w-full min-w-[19rem] text-[13px]">
+                <caption className="sr-only">Work form: material given, used and brought back, with its price</caption>
+                <thead className="bg-s2 text-[10.5px] font-extrabold uppercase tracking-wider text-faint">
+                  <tr>
+                    <th scope="col" className="px-3 py-2 text-left">Material</th>
+                    <th scope="col" className="px-1.5 py-2 text-right">Given</th>
+                    <th scope="col" className="px-1.5 py-2 text-right">Used</th>
+                    <th scope="col" className="px-1.5 py-2 text-right">Back</th>
+                    <th scope="col" className="px-3 py-2 text-right">Price</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line">
+                  {given.map((m) => {
+                    const left = outstanding(m)
+                    const edit = canUse && !m.bought
+                    return (
+                      <tr key={m.id} className="align-top">
+                        <td className="px-3 py-2">
+                          <b className="text-[13px]">{m.name}</b>
+                          <p className="text-[11.5px] text-dim">
+                            {m.bought ? 'Bought on site' : m.unit}
+                            {left ? <span className="font-semibold text-warn"> · {qty(left)} with technician</span> : null}
+                          </p>
+                          {m.note && <p className="text-[11.5px] text-faint">Note: {m.note}</p>}
+                          {m.decisionNote && <p className="text-[11.5px] text-faint">Store: {m.decisionNote}</p>}
+                        </td>
+                        <td className="px-1.5 py-2 text-right tabular-nums">{qty(m.issued)}</td>
+                        <td className="px-1.5 py-1.5 text-right tabular-nums">
+                          {edit ? (
+                            <Input
+                              aria-label={`Used ${m.name} (${m.unit}, up to ${qty(m.issued - m.returned)})`}
+                              inputMode="decimal"
+                              className="ml-auto h-8 w-14 px-1 text-center tabular-nums"
+                              value={used[m.id] ?? ''}
+                              onChange={(e) => setUsed((u) => ({ ...u, [m.id]: e.target.value.replace(/[^0-9.]/g, '') }))}
+                            />
+                          ) : qty(m.used)}
+                        </td>
+                        <td className="px-1.5 py-2 text-right tabular-nums">{qty(m.returned)}</td>
+                        <td className="px-3 py-2 text-right">
+                          <div className="flex items-start justify-end gap-1">
+                            <div>
+                              <p className="font-bold tabular-nums">{m.chargeable ? inr(m.charged) : 'Free'}</p>
+                              {m.chargeable && <p className="text-[11px] text-faint tabular-nums">{inr(m.rate)}/{m.unit}</p>}
+                            </div>
+                            {job.can.price && !['Resolved', 'Cancelled'].includes(s.status) && (
+                              <Button size="icon" variant="ghost" className="-my-1 h-8 w-8" aria-label={`Change price of ${m.name}`} onClick={() => setDialog({ kind: 'price', line: m })}><Pencil className="h-3.5 w-3.5" /></Button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t border-line bg-s2">
+                    <th scope="row" colSpan={4} className="px-3 py-2 text-left text-xs font-bold">Value of material used <span className="font-semibold text-faint">(with GST)</span></th>
+                    <td className="px-3 py-2 text-right font-extrabold tabular-nums">{inr(value)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+          {canUse && issued.length > 0 && (
+            <div className="mt-2 flex items-center justify-end gap-2">
+              {badUsage && <span className="text-xs font-semibold text-bad">Used cannot be more than what you have.</span>}
+              <Button size="sm" disabled={!changedUsage || badUsage} loading={saveUsage.isPending} onClick={() => saveUsage.mutate(undefined)}><Hammer className="h-4 w-4" /> Save usage</Button>
+            </div>
+          )}
+          {asked.length > 0 && (
+            <ul className={cn('divide-y divide-line', given.length > 0 && 'mt-3 border-t border-line pt-1')}>
+              {asked.map((m) => {
+                const [label, tone] = LINE_STATUS[m.status]
+                return (
+                  <li key={m.id} className="flex flex-wrap items-start gap-2 py-3 last:pb-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <b className="text-[13.5px]">{m.name}</b>
+                        <Badge tone={tone}>{label}</Badge>
+                        {m.bought && <Badge>Bought on site</Badge>}
+                      </div>
+                      <p className="mt-0.5 text-xs text-dim">{m.status === 'requested' ? `Asked ${qty(m.requested)} ${m.unit} by ${m.requestedByName || '—'}` : `Asked ${qty(m.requested)} ${m.unit}`}</p>
+                      {m.note && <p className="text-xs text-faint">Note: {m.note}</p>}
+                      {m.decisionNote && <p className="text-xs text-faint">Store: {m.decisionNote}</p>}
                     </div>
-                    <p className="mt-0.5 text-xs text-dim">
-                      {m.status === 'requested' ? `Asked ${qty(m.requested)} ${m.unit} by ${m.requestedByName || '—'}` : m.status === 'rejected' ? `Asked ${qty(m.requested)} ${m.unit}` : `Issued ${qty(m.issued)} · Used ${qty(m.used)} · Returned ${qty(m.returned)}${left ? ` · With technician ${qty(left)}` : ''} ${m.unit}`}
-                      {m.status === 'issued' && ` · ${m.chargeable ? `${inr(m.rate)}/${m.unit} → ${inr(m.charged)}` : 'Free of charge'}`}
-                    </p>
-                    {m.note && <p className="text-xs text-faint">Note: {m.note}</p>}
-                    {m.decisionNote && <p className="text-xs text-faint">Store: {m.decisionNote}</p>}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {m.status === 'requested' && job.can.issue && (
-                      <>
-                        <Button size="sm" onClick={() => setDialog({ kind: 'approve', line: m })}>{m.bought ? 'Accept' : 'Issue'}</Button>
-                        <Button size="sm" variant="secondary" loading={reject.isPending} onClick={async () => { const r = await confirm({ title: `Decline ${m.name}?`, reason: { label: 'Reason (sent to the technician)' }, confirm: 'Decline', danger: true }); if (r.ok) reject.mutate({ mid: m.id, note: r.reason }) }}>Decline</Button>
-                      </>
-                    )}
-                    {m.status === 'requested' && m.requestedBy === me && !job.can.issue && <Button size="sm" variant="ghost" loading={withdraw.isPending} onClick={() => withdraw.mutate(m.id)}>Withdraw</Button>}
-                    {m.status === 'issued' && job.can.price && !['Resolved', 'Cancelled'].includes(s.status) && (
-                      <Button size="icon" variant="ghost" aria-label={`Change price of ${m.name}`} onClick={() => setDialog({ kind: 'price', line: m })}><Pencil className="h-4 w-4" /></Button>
-                    )}
-                  </div>
-                </div>
-                {canUse && m.status === 'issued' && !m.bought && (
-                  <Field label={`Used (${m.unit}, up to ${qty(m.issued - m.returned)})`} className="mt-2 max-w-60">
-                    <div className="flex items-center gap-1.5">
-                      <Button size="icon" variant="secondary" aria-label={`Use less ${m.name}`} onClick={() => setUsed((u) => ({ ...u, [m.id]: String(Math.max(0, Number(u[m.id] || 0) - 1)) }))}>−</Button>
-                      <Input inputMode="decimal" className="text-center tabular-nums" value={used[m.id] ?? ''} onChange={(e) => setUsed((u) => ({ ...u, [m.id]: e.target.value.replace(/[^0-9.]/g, '') }))} />
-                      <Button size="icon" variant="secondary" aria-label={`Use more ${m.name}`} onClick={() => setUsed((u) => ({ ...u, [m.id]: String(Math.min(m.issued - m.returned, Number(u[m.id] || 0) + 1)) }))}>+</Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {m.status === 'requested' && job.can.issue && (
+                        <>
+                          <Button size="sm" onClick={() => setDialog({ kind: 'approve', line: m })}>{m.bought ? 'Accept' : 'Issue'}</Button>
+                          <Button size="sm" variant="secondary" loading={reject.isPending} onClick={async () => { const r = await confirm({ title: `Decline ${m.name}?`, reason: { label: 'Reason (sent to the technician)' }, confirm: 'Decline', danger: true }); if (r.ok) reject.mutate({ mid: m.id, note: r.reason }) }}>Decline</Button>
+                        </>
+                      )}
+                      {m.status === 'requested' && m.requestedBy === me && !job.can.issue && <Button size="sm" variant="ghost" loading={withdraw.isPending} onClick={() => withdraw.mutate(m.id)}>Withdraw</Button>}
                     </div>
-                  </Field>
-                )}
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      {canUse && issued.length > 0 && (
-        <div className="mt-3 flex items-center justify-end gap-2 border-t border-line pt-3">
-          {badUsage && <span className="text-xs font-semibold text-bad">Used cannot be more than what you have.</span>}
-          <Button size="sm" disabled={!changedUsage || badUsage} loading={saveUsage.isPending} onClick={() => saveUsage.mutate(undefined)}><Hammer className="h-4 w-4" /> Save usage</Button>
-        </div>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </>
       )}
       {job.issues.length > 0 && (
         <div className="mt-3 space-y-1.5 border-t border-line pt-3">

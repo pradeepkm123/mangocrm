@@ -89,6 +89,10 @@ export const STAGE: Record<Stage, { label: string; color: string }> = {
   cancelled: { label: 'Cancelled', color: '#8b8a9b' },
 }
 
+/** Who may re-allocate, and when: open tickets, and finished work still waiting for the office bill. */
+export const canReallocate = (s: Job, job?: JobDetail) =>
+  !!job?.can.reallocate && (['New', 'Assigned', 'In Progress', 'Work Pending'].includes(s.status) || (s.status === 'Awaiting Payment' && !!job.awaitingBill))
+
 /** A ticket on the desk's cards (list and pipeline). */
 export type DeskTicket = Job & { stage: Stage; due: number; createdByName: string | null; createdByRole: string | null }
 
@@ -143,11 +147,21 @@ export type Allocation = {
   helperId?: Id
   helperName?: string
   status: ServiceStatus
+  /** The desk stage it was in ("billing" = done, waiting for the office bill). */
+  stage?: Stage
   assignedAt?: string
   startedAt?: string
   pendingReason?: string
   startLocation?: Geo
   photos: JobPhoto[]
+  charges?: number
+  paid?: number
+  /** Finished work taken back from Billing: when and how it was done and how it was being billed. */
+  doneAt?: string
+  doneByName?: string
+  resolution?: string
+  billing?: 'site' | 'office'
+  quoteTotal?: number
   byName?: string
   at: string
 }

@@ -230,6 +230,41 @@ describe('office billing: quotation, bill and payment', () => {
     expect(ok.body.data.status).toBe('Resolved');
   });
 
+  it('re-allocates finished work from Billing back to Assigned and keeps it under Earlier allocations', async () => {
+    const t = await newTicket(org, { technicianId: tech.id, charges: 300 });
+    await finish(org, tech, t.id, { billing: 'office', resolution: 'Replaced the adaptor' });
+    const lines = [{ label: 'Adaptor 12V', qty: 1, rate: 800, gstRate: 18 }];
+    expect((await api.put(`${V}/services/${t.id}/quote`).set(support.auth).send({ lines })).status).toBe(200);
+
+    expect((await api.post(`${V}/services/${t.id}/reallocate`).set(tech.auth).send({ technicianId: tech.id })).status).toBe(403);
+    const r = await api.post(`${V}/services/${t.id}/reallocate`).set(support.auth).send({ technicianId: tech.id, note: 'Camera drops again' });
+    expect(r.status).toBe(200);
+    const s = r.body.data.service;
+    expect(s).toMatchObject({ status: 'Assigned', charges: 30000, quote: { lines: [expect.objectContaining({ label: 'Adaptor 12V', rate: 80000 })] } });
+    expect(s.resolution ?? null).toBeNull();
+    expect(s.doneAt ?? null).toBeNull();
+    expect(s.history.at(-1)).toMatchObject({ from: 'Awaiting Payment', to: 'Assigned' });
+    expect(s.history.at(-1).note).toMatch(/^Re-allocated from "Billing" to the same person \(.+\) — .+'s work, amounts and photos kept on the ticket — Camera drops again$/);
+    expect((await api.get(`${V}/services?tab=billing`).set(org.auth)).body.data.map((x) => x.id)).not.toContain(t.id);
+
+    const job = (await api.get(`${V}/services/${t.id}/job`).set(support.auth)).body.data;
+    expect(job.allocations.at(-1)).toMatchObject({
+      technicianId: tech.id, status: 'Awaiting Payment', stage: 'billing', billing: 'office', resolution: 'Replaced the adaptor',
+      quoteTotal: 80000, charges: 30000, doneByName: expect.any(String),
+    });
+    expect(job.allocations.at(-1).doneAt).toBeTruthy();
+    expect(job.allocations.at(-1).startedAt).toBeTruthy();
+    expect(job.report).toBeNull();
+    expect(job.awaitingBill).toBe(false); // back at work: not waiting for the bill until it is done again
+
+    // The same person works it again; it comes back to Billing, and once billed it cannot go back.
+    expect((await finish(org, tech, t.id, { billing: 'office' })).status).toBe('Awaiting Payment');
+    expect((await api.post(`${V}/services/${t.id}/bill`).set(support.auth).send({ lines })).status).toBe(201);
+    const late = await api.post(`${V}/services/${t.id}/reallocate`).set(support.auth).send({ technicianId: tech.id });
+    expect(late.status).toBe(400);
+    expect(late.body.error.message).toMatch(/bill is made/);
+  });
+
   it('makes the GST invoice from the bill lines', async () => {
     const t = await newTicket(org, { technicianId: tech.id, charges: 100 });
     await finish(org, tech, t.id, { billing: 'office' });

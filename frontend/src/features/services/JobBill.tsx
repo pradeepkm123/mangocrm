@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { FilePlus2, Plus, Printer, ReceiptText, Save, Trash2 } from 'lucide-react'
+import { FilePlus2, FileText, Plus, Printer, Receipt, ReceiptText, Save, Trash2 } from 'lucide-react'
 import { post, put } from '@/lib/api'
 import { fmtDateTime, inr, toRupees } from '@/lib/utils'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Input, Select, Textarea } from '@/components/ui/form'
 import { useConfirm } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/misc'
+import { useAuth, useCan } from '@/store/auth'
 import { useJobAction } from './JobWorkflow'
+import { WorkBillDialog } from './JobMoney'
 import { JobFrame } from './JobBits'
 import { lineAmount, type BillLine, type Job, type JobDetail } from './ops'
 
@@ -31,7 +33,7 @@ export function BillPanel({ s, job, bare }: { s: Job; job: JobDetail; bare?: boo
   if (!(s.billing === 'office' || s.bill?.no || s.quote?.lines?.length)) return null
   return (
     <JobFrame bare={bare} title="Bill & quotation" label="Bill & quotation" icon={ReceiptText}>
-      {s.bill?.no ? <BillView s={s} /> : job.can.quote ? <QuoteEditor s={s} job={job} /> : <QuoteReadOnly s={s} job={job} />}
+      {s.bill?.no ? <BillView s={s} job={job} /> : job.can.quote ? <QuoteEditor s={s} job={job} /> : <QuoteReadOnly s={s} job={job} />}
     </JobFrame>
   )
 }
@@ -63,7 +65,7 @@ function Lines({ lines }: { lines: BillLine[] }) {
   )
 }
 
-function BillView({ s }: { s: Job }) {
+function BillView({ s, job }: { s: Job; job: JobDetail }) {
   const b = s.bill!
   return (
     <div className="space-y-3">
@@ -75,6 +77,38 @@ function BillView({ s }: { s: Job }) {
       <Lines lines={b.lines} />
       <div className="flex justify-between border-t border-line pt-2 text-[13.5px] font-extrabold"><span>Bill total</span><span className="tabular-nums">{inr(b.total, { decimals: true })}</span></div>
       {b.notes && <p className="text-xs text-dim">{b.notes}</p>}
+      <GstInvoice s={s} job={job} />
+    </div>
+  )
+}
+
+/** The GST invoice made from the bill's lines; the ticket's later payments are recorded against it. */
+function GstInvoice({ s, job }: { s: Job; job: JobDetail }) {
+  const can = useCan()
+  const billingOn = useAuth((st) => st.profile?.features.includes('billing') || st.profile?.platformRole === 'superadmin')
+  const [open, setOpen] = useState(false)
+  if (!billingOn) return null
+  const inv = s.billDocId
+  if (!inv && !(job.can.bill && s.status !== 'Cancelled')) return null
+  return (
+    <div className="rounded-xl border border-line bg-s2/50 p-3">
+      <p className="text-[11px] font-extrabold uppercase tracking-wider text-faint">GST invoice</p>
+      {inv ? (
+        <p className="mt-1 flex flex-wrap items-center gap-2 text-[13px]">
+          {can('billing.view') ? (
+            <Link to={`/billing/${inv.id}`} className="inline-flex items-center gap-1.5 font-bold text-accent hover:underline"><Receipt className="h-4 w-4" /> Invoice {inv.number}</Link>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 font-bold"><Receipt className="h-4 w-4" /> Invoice {inv.number}</span>
+          )}
+          <Badge tone={inv.status === 'Paid' ? 'ok' : inv.status === 'Partially Paid' ? 'warn' : 'neutral'}>{inv.status}</Badge>
+        </p>
+      ) : (
+        <>
+          <p className="mt-1 text-xs text-dim">Uses the lines above (rates treated as including GST), links it to this ticket, and marks it paid when the ticket’s payment is received.</p>
+          <Button size="sm" variant="secondary" className="mt-2" onClick={() => setOpen(true)}><FileText className="h-4 w-4" /> Make GST invoice from these lines</Button>
+        </>
+      )}
+      {open && <WorkBillDialog s={s} onClose={() => setOpen(false)} />}
     </div>
   )
 }

@@ -104,6 +104,7 @@ const allocationSchema = new Schema({
   helperId: { type: ObjectId, ref: 'User' },
   helperName: String,
   status: String, // status when it was re-allocated
+  stage: String, // its desk stage then (billing = done, waiting for the office bill)
   assignedAt: Date,
   startedAt: Date,
   pendingReason: String,
@@ -111,6 +112,12 @@ const allocationSchema = new Schema({
   photos: [jobPhotoSchema],
   charges: Number, // ticket amounts at that moment (paise); they stay on the ticket
   paid: Number,
+  // Finished work taken back from the Billing stage: when and how it was done, and how it was being billed.
+  doneAt: Date,
+  doneByName: String,
+  resolution: String,
+  billing: String, // site | office
+  quoteTotal: Number, // the office's saved quotation then (paise), if any
   by: { type: ObjectId, ref: 'User' },
   byName: String,
   at: { type: Date, default: Date.now },
