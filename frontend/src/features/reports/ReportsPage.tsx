@@ -1,77 +1,133 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Download } from 'lucide-react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
+import { Download, Printer } from 'lucide-react'
 import { get, qs } from '@/lib/api'
-import { downloadBlob, inr, inrShort } from '@/lib/utils'
+import { cn, downloadBlob, ymd } from '@/lib/utils'
+import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Select } from '@/components/ui/form'
-import { ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
-import { ColumnChart, HBarChart } from '@/components/charts'
+import { Input, Segmented, Select } from '@/components/ui/form'
+import { ErrorState, PageHeader, SkeletonRows } from '@/components/ui/misc'
+import { PRESETS, csv, presetOf, presetRange, rangeLabel, type Preset } from './format'
+import { Highlights, StaffTable, TeamTiles } from './StaffList'
+import { tableColumns } from './columns'
+import { PersonView } from './PersonView'
+import { HistoryDialog } from './HistoryDialog'
+import SalesPanels from './SalesPanels'
+import type { StaffReport, StaffRow } from './types'
 
-type Rep = {
-  range: { from: string; to: string }
-  funnel: { stage: string; n: number; value: number }[]
-  sources: { source: string; n: number; won: number; value: number; conversion: number }[]
-  lostReasons: { reason: string; n: number }[]
-  aging: { stage: string; avgDays: number; maxDays: number; n: number }[]
-  monthly: { month: string; billed: number; tax: number; paid: number }[]
+const isDay = (s: string | null): s is string => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s)
+
+function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: string }) {
+  return (
+    <button type="button" aria-pressed={on} onClick={onClick} className={cn('h-9 rounded-full border px-3.5 text-[12.5px] font-bold transition', on ? 'border-accent bg-tint text-accent' : 'border-line bg-surface text-dim hover:border-accent/50 hover:text-fg')}>
+      {children}
+    </button>
+  )
 }
-type Perf = { id: string; name: string; newLeads: number; won: number; wonValue: number; conversion: number; jobsResolved: number; tasksDone: number }
 
-const csv = (rows: (string | number)[][]) => rows.map((r) => r.map((c) => (/[",\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : c)).join(',')).join('\r\n')
-const month = (m: string) => new Date(`${m}-15T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' })
-
+/**
+ * Staff report: how much each person did in the dates picked — leads, quotations, invoices, calls,
+ * services, money collected, field visits, travel and attendance — with who is ahead, a Total row,
+ * each person's details and history. Dates, the person and the tab live in the address, so a view can
+ * be shared or reloaded. The sales panels (funnel, sources, aging, billing per month) are the second tab.
+ */
 export default function ReportsPage() {
-  const [range, setRange] = useState('month')
-  const rep = useQuery({ queryKey: ['reports', range], queryFn: () => get<Rep>(`/reports${qs({ range })}`) })
-  const perf = useQuery({ queryKey: ['reports', 'perf', range], queryFn: () => get<Perf[]>(`/reports/performance${qs({ range })}`) })
-  const exportPerf = () => perf.data && downloadBlob(new Blob(['﻿' + csv([['Member', 'New leads', 'Won', 'Won value (INR)', 'Win %', 'Jobs resolved', 'Tasks done'], ...perf.data.map((p) => [p.name, p.newLeads, p.won, p.wonValue / 100, p.conversion, p.jobsResolved, p.tasksDone])])], { type: 'text/csv' }), `staff-report-${range}.csv`)
-  const exportSources = () => rep.data && downloadBlob(new Blob(['﻿' + csv([['Source', 'Leads', 'Won', 'Won value (INR)', 'Conversion %'], ...rep.data.sources.map((s) => [s.source, s.n, s.won, s.value / 100, s.conversion])])], { type: 'text/csv' }), `lead-sources-${range}.csv`)
+  const can = useCan()
+  const [sp, setSp] = useSearchParams()
+  const today = ymd()
+  const def = presetRange('month', today)
+  const from = isDay(sp.get('from')) ? sp.get('from')! : def.from
+  const to = isDay(sp.get('to')) ? sp.get('to')! : def.to
+  const person = sp.get('person') || ''
+  const tab = sp.get('tab') === 'sales' ? 'sales' : 'staff'
+  const preset = presetOf(from, to, today)
+  const [hist, setHist] = useState<StaffRow | null>(null)
+
+  const set = (patch: Record<string, string | null>, push = false) => {
+    const n = new URLSearchParams(sp)
+    for (const [k, v] of Object.entries(patch)) if (v) n.set(k, v); else n.delete(k)
+    setSp(n, { replace: !push })
+  }
+  const pickPreset = (p: Preset) => set(presetRange(p, today))
+  const pickDates = (f: string, t: string) => isDay(f) && isDay(t) && set({ from: f, to: t })
+
+  const rep = useQuery({
+    queryKey: ['staff-report', from, to],
+    queryFn: () => get<StaffReport>(`/staff-report${qs({ from, to })}`),
+    placeholderData: keepPreviousData,
+    enabled: tab === 'staff' && from <= to,
+  })
+  const people = [...(rep.data?.rows || [])].sort((a, b) => a.name.localeCompare(b.name))
+
+  const exportCsv = () => {
+    const d = rep.data
+    if (!d) return
+    const cols = tableColumns(d.columns)
+    const rows = [['Person', 'Role', ...cols.flatMap((c) => c.csvHead)], ...d.rows.map((r) => [r.name, r.role, ...cols.flatMap((c) => c.csv(r))]), ['Total', '', ...cols.flatMap((c) => c.csv(d.totals))]]
+    downloadBlob(new Blob(['﻿' + csv(rows)], { type: 'text/csv' }), `staff-report-${from}-to-${to}.csv`)
+  }
 
   return (
     <div className="page-in">
-      <PageHeader kicker="Team performance" title="Staff report" subtitle={rep.data ? `${rep.data.range.from} to ${rep.data.range.to}` : undefined}
-        actions={<Select className="w-auto" value={range} onChange={(e) => setRange(e.target.value)} aria-label="Period">
-          <option value="week">This week</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option>
-        </Select>} />
-      {rep.error ? <ErrorState error={rep.error} onRetry={rep.refetch} /> : !rep.data ? <SkeletonRows rows={8} /> : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Panel title="Employee performance" className="lg:col-span-2" actions={<Button size="sm" variant="secondary" onClick={exportPerf}><Download className="h-4 w-4" /> CSV</Button>} pad={false}>
-            <div className="overflow-x-auto px-5 pb-4">
-              <table className="w-full min-w-[560px] text-[13px]">
-                <thead><tr className="whitespace-nowrap text-left text-[11px] font-bold uppercase tracking-wider text-faint"><th className="py-2">Member</th><th className="py-2 text-right">New leads</th><th className="py-2 text-right">Won</th><th className="py-2 text-right">Won value</th><th className="py-2 text-right">Win %</th><th className="py-2 text-right">Jobs resolved</th><th className="py-2 text-right">Tasks done</th></tr></thead>
-                <tbody>{perf.data?.map((p) => <tr key={p.id} className="border-t border-line"><td className="py-2 font-semibold">{p.name}</td><td className="py-2 text-right tabular-nums">{p.newLeads}</td><td className="py-2 text-right tabular-nums">{p.won}</td><td className="py-2 text-right tabular-nums">{inr(p.wonValue)}</td><td className="py-2 text-right tabular-nums">{p.conversion}%</td><td className="py-2 text-right tabular-nums">{p.jobsResolved}</td><td className="py-2 text-right tabular-nums">{p.tasksDone}</td></tr>)}</tbody>
-              </table>
+      <PageHeader
+        kicker="Team performance"
+        title="Staff report"
+        subtitle="How much each person did — leads, quotations, calls, services, field visits and attendance."
+        actions={
+          <span className="no-print flex flex-wrap items-center gap-2">
+            <Segmented label="Report" value={tab} onChange={(v) => set({ tab: v === 'sales' ? 'sales' : null })} options={[{ value: 'staff', label: 'Staff' }, { value: 'sales', label: 'Sales & billing' }]} />
+            {tab === 'staff' && can('reports.export') && !person && <Button variant="secondary" onClick={exportCsv} disabled={!rep.data}><Download className="h-4 w-4" /> CSV</Button>}
+            <Button variant="secondary" onClick={() => window.print()}><Printer className="h-4 w-4" /> Print</Button>
+          </span>
+        }
+      />
+
+      {tab === 'sales' ? <SalesPanels /> : (
+        <div className="space-y-4">
+          <div className="no-print flex flex-wrap items-center gap-2 rounded-panel border border-card-line bg-surface p-3 shadow-panel" role="group" aria-label="Dates and staff">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quick dates">
+              {PRESETS.map((p) => <Chip key={p.key} on={preset === p.key} onClick={() => pickPreset(p.key)}>{p.label}</Chip>)}
             </div>
-          </Panel>
-          <Panel title="Invoiced per month (last 12 months)" className="lg:col-span-2">
-            <ColumnChart ariaLabel="Invoiced amount per month" data={rep.data.monthly.map((m) => ({ label: month(m.month), value: m.billed }))} format={inrShort} />
-          </Panel>
-          <Panel title="Sales funnel · leads created in period">
-            <HBarChart ariaLabel="Leads created in the period by current stage" data={['New Enquiry', 'Contacted', 'Site Visit', 'Quotation', 'Negotiation', 'Closed Won', 'Closed Lost'].map((s) => ({ label: s, value: rep.data.funnel.find((f) => f.stage === s)?.n || 0 }))} />
-          </Panel>
-          <Panel title="Win / loss reasons">
-            {rep.data.lostReasons.length ? <HBarChart ariaLabel="Leads lost by reason" data={rep.data.lostReasons.map((l) => ({ label: l.reason, value: l.n }))} /> : <p className="text-[13px] text-faint">No leads lost in this period.</p>}
-          </Panel>
-          <Panel title="Lead source analysis" actions={<Button size="sm" variant="secondary" onClick={exportSources}><Download className="h-4 w-4" /> CSV</Button>} pad={false}>
-            <div className="overflow-x-auto px-5 pb-4">
-              <table className="w-full text-[13px]">
-                <thead><tr className="text-left text-[11px] font-bold uppercase tracking-wider text-faint"><th className="py-2">Source</th><th className="py-2 text-right">Leads</th><th className="py-2 text-right">Won</th><th className="py-2 text-right">Conv.</th><th className="py-2 text-right">Won value</th></tr></thead>
-                <tbody>{rep.data.sources.map((s) => <tr key={s.source} className="border-t border-line"><td className="py-2 font-semibold">{s.source}</td><td className="py-2 text-right tabular-nums">{s.n}</td><td className="py-2 text-right tabular-nums">{s.won}</td><td className="py-2 text-right tabular-nums">{s.conversion}%</td><td className="py-2 text-right tabular-nums">{inr(s.value)}</td></tr>)}</tbody>
-              </table>
-              {!rep.data.sources.length && <p className="py-4 text-[13px] text-faint">No leads in this period.</p>}
+            <span className="mx-1 hidden h-6 w-px bg-line sm:block" aria-hidden />
+            <Select className="h-9 w-auto min-w-[160px]" aria-label="Staff" value={person} onChange={(e) => set({ person: e.target.value || null }, true)}>
+              <option value="">All staff</option>
+              {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {person && !people.some((p) => p.id === person) && <option value={person}>Selected person</option>}
+            </Select>
+            <span className="ml-auto flex flex-wrap items-center gap-1.5">
+              <label className="flex items-center gap-1.5 text-[12px] font-bold text-dim">From
+                <Input type="date" className="h-9 w-auto" value={from} max={to} onChange={(e) => pickDates(e.target.value, to)} />
+              </label>
+              <label className="flex items-center gap-1.5 text-[12px] font-bold text-dim">To
+                <Input type="date" className="h-9 w-auto" value={to} min={from} max={today} onChange={(e) => pickDates(from, e.target.value)} />
+              </label>
+            </span>
+          </div>
+          <p className="hidden text-[13px] font-bold print:block">{rangeLabel(from, to)}</p>
+
+          {person ? (
+            <PersonView id={person} from={from} to={to} onBack={() => set({ person: null }, true)} onHistory={setHist} />
+          ) : from > to ? (
+            <p className="rounded-panel border border-card-line bg-surface p-6 text-[13.5px] text-dim">The start date is after the end date.</p>
+          ) : rep.error ? <ErrorState error={rep.error} onRetry={rep.refetch} /> : !rep.data ? <SkeletonRows rows={8} /> : (
+            <div className={cn('space-y-4 transition-opacity', rep.isPlaceholderData && 'opacity-60')}>
+              <TeamTiles cols={rep.data.columns} t={rep.data.totals} />
+              <Highlights h={rep.data.highlights} onOpen={(id) => set({ person: id }, true)} />
+              <section className="rounded-panel border border-card-line bg-surface shadow-panel print:border-0 print:shadow-none" aria-label="Every person">
+                <div className="flex flex-wrap items-baseline gap-2 px-5 pt-5 md:px-6">
+                  <h2 className="flex-1 text-[17px] font-extrabold tracking-tight">Every person · {rangeLabel(rep.data.range.from, rep.data.range.to)}</h2>
+                  <span className="text-[12px] text-faint">Busiest first</span>
+                </div>
+                <div className="pb-2 pt-3">
+                  <StaffTable data={rep.data} onDetails={(id) => set({ person: id }, true)} onHistory={setHist} />
+                </div>
+              </section>
             </div>
-          </Panel>
-          <Panel title="Deal aging · open leads" pad={false}>
-            <div className="overflow-x-auto px-5 pb-4">
-              <table className="w-full text-[13px]">
-                <thead><tr className="text-left text-[11px] font-bold uppercase tracking-wider text-faint"><th className="py-2">Stage</th><th className="py-2 text-right">Leads</th><th className="py-2 text-right">Avg days in stage</th><th className="py-2 text-right">Oldest</th></tr></thead>
-                <tbody>{rep.data.aging.map((a) => <tr key={a.stage} className="border-t border-line"><td className="py-2 font-semibold">{a.stage}</td><td className="py-2 text-right tabular-nums">{a.n}</td><td className="py-2 text-right tabular-nums">{a.avgDays}</td><td className="py-2 text-right tabular-nums">{a.maxDays}d</td></tr>)}</tbody>
-              </table>
-            </div>
-          </Panel>
+          )}
         </div>
       )}
+      <HistoryDialog row={hist} from={from} to={to} onClose={() => setHist(null)} />
     </div>
   )
 }

@@ -201,6 +201,36 @@ input[type='date']::-webkit-calendar-picker-indicator {
   .no-print {
     display: none !important;
   }
+  /* Print only the open dialog (a person's history), at full length, without its buttons. */
+  body.print-dialog {
+    overflow: visible !important;
+    height: auto !important;
+  }
+  body.print-dialog > *:not([role='dialog']) {
+    display: none !important;
+  }
+  body.print-dialog [role='dialog'] {
+    position: static !important;
+    display: block !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: none !important;
+    transform: none !important;
+    translate: none !important;
+    animation: none !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+  body.print-dialog [role='dialog'] > div {
+    overflow: visible !important;
+    max-height: none !important;
+  }
+  body.print-dialog [role='dialog'] button {
+    display: none !important;
+  }
+  body.print-dialog [role='dialog'] .sticky {
+    position: static !important;
+  }
   body {
     background: #fff;
   }

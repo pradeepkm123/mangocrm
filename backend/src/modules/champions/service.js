@@ -76,15 +76,15 @@ export const CATEGORIES = [
   { key: 'visits', title: 'Most site visits', audience: 'Field', unit: 'count', noun: { one: 'visit', many: 'visits' }, feature: 'field' },
 ];
 
-const ANSWERED = ['incoming', 'outgoing'];
+export const ANSWERED = ['incoming', 'outgoing'];
 const toMap = (rows) => new Map(rows.filter((r) => r._id).map((r) => [String(r._id), r.v]));
 const addInto = (into, rows) => {
   for (const r of rows) if (r._id) into.set(String(r._id), (into.get(String(r._id)) || 0) + r.v);
   return into;
 };
 
-/** userId → value for one category. */
-const TALLY = {
+/** userId → value for one category (the Staff report counts follow-ups and visits the same way). */
+export const TALLY = {
   money: async (t, r) => toMap(await Payment.aggregate([
     { $match: { tenantId: t, deletedAt: null, receivedBy: { $ne: null }, receivedAt: { $gte: r.from, $lt: r.to } } },
     { $group: { _id: '$receivedBy', v: { $sum: '$amount' } } },
