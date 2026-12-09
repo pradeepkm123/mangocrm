@@ -178,7 +178,8 @@ export type LineItem = {
   igst?: number
   total?: number
 }
-export type Totals = { subTotal: number; discount: number; taxable: number; cgst: number; sgst: number; igst: number; roundOff: number; grandTotal: number }
+/** taxable includes other charges (charges, absent on older documents) and the GST includes their tax. */
+export type Totals = { subTotal: number; discount: number; taxable: number; cgst: number; sgst: number; igst: number; charges?: number; roundOff: number; grandTotal: number }
 export type BillingDoc = {
   id: Id
   type: DocType

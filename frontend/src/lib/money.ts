@@ -1,26 +1,47 @@
 import type { LineItem, Totals } from './types'
 
+const split = (tax: number, interState: boolean) => {
+  if (interState) return { cgst: 0, sgst: 0, igst: tax }
+  const cgst = Math.round(tax / 2)
+  return { cgst, sgst: tax - cgst, igst: 0 }
+}
+
+export type ChargesTotals = { amount: number; gstRate: number; cgst: number; sgst: number; igst: number; total: number }
+
 /**
- * Client-side preview of GST totals, mirroring backend/src/utils/money.js.
- * Amounts are integer paise. The server recomputes on save and is the source of truth.
+ * Client-side preview of GST totals, mirroring backend/src/utils/money.js computeTotals exactly.
+ * Amounts are integer paise. Other charges are taxed at the highest GST rate among the lines;
+ * roundOff (default on) rounds the total to the rupee. The server recomputes on save.
  */
-export function previewTotals(items: LineItem[], interState: boolean, extraDiscount = 0): { lines: LineItem[]; totals: Totals } {
+export function previewTotals(
+  items: LineItem[],
+  interState: boolean,
+  extraDiscount = 0,
+  opts: { charges?: number; roundOff?: boolean } = {},
+): { lines: LineItem[]; totals: Totals; charges: ChargesTotals } {
   let subTotal = 0, discount = 0, taxable = 0, cgst = 0, sgst = 0, igst = 0
   const lines = items.map((it) => {
     const gross = Math.round((Number(it.qty) || 0) * (Number(it.unitPrice) || 0))
     const disc = Math.round((gross * (Number(it.discountPct) || 0)) / 100)
     const t = gross - disc
     const tax = Math.round((t * (Number(it.gstRate) || 0)) / 100)
-    const c = interState ? 0 : Math.round(tax / 2)
-    const s = interState ? 0 : tax - c
-    const i = interState ? tax : 0
-    subTotal += gross; discount += disc; taxable += t; cgst += c; sgst += s; igst += i
-    return { ...it, amount: gross, taxable: t, cgst: c, sgst: s, igst: i, total: t + tax }
+    const x = split(tax, interState)
+    subTotal += gross; discount += disc; taxable += t; cgst += x.cgst; sgst += x.sgst; igst += x.igst
+    return { ...it, amount: gross, taxable: t, cgst: x.cgst, sgst: x.sgst, igst: x.igst, total: t + tax }
   })
+  const amount = Math.max(0, Math.round(Number(opts.charges) || 0))
+  const gstRate = amount ? lines.reduce((m, l) => Math.max(m, Number(l.gstRate) || 0), 0) : 0
+  const chargeTax = Math.round((amount * gstRate) / 100)
+  const c = split(chargeTax, interState)
+  taxable += amount; cgst += c.cgst; sgst += c.sgst; igst += c.igst
   const extra = Math.min(Math.round(extraDiscount), taxable + cgst + sgst + igst)
   const before = taxable + cgst + sgst + igst - extra
-  const grandTotal = Math.round(before / 100) * 100
-  return { lines, totals: { subTotal, discount: discount + extra, taxable, cgst, sgst, igst, roundOff: grandTotal - before, grandTotal } }
+  const grandTotal = opts.roundOff === false ? before : Math.round(before / 100) * 100
+  return {
+    lines,
+    charges: { amount, gstRate, ...c, total: amount + chargeTax },
+    totals: { subTotal, discount: discount + extra, taxable, cgst, sgst, igst, charges: amount, roundOff: grandTotal - before, grandTotal },
+  }
 }
 
 const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen']
