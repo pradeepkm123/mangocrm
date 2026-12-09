@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
-import { Service } from '../src/models/index.js';
+import { Service, User } from '../src/models/index.js';
 import { Attendance, LeaveRequest } from '../src/modules/hr/models.js';
 import { localDate } from '../src/services/helpers.js';
 
@@ -143,6 +143,14 @@ describe('service engineers', () => {
     expect(row(free)).toMatchObject({ state: 'free', checkIn: null, lastDone: { ticketNo: doneJob.ticketNo } });
     expect(row(away)).toMatchObject({ state: 'away', leave: { kind: 'leave', half: null } });
     expect(counts).toMatchObject({ free: 1, busy: 2, away: 1, all: 4 });
+    // A profile photo comes back as a signed link; no photo is null.
+    expect(row(busy).photoUrl).toBeNull();
+    const fileId = new User()._id; // any ObjectId: the link is signed from the id
+    await User.updateOne({ tenantId: org.user.tenantId, _id: free.id }, { photoFileId: fileId });
+    const again = (await api.get(`${V}/crew/engineers`).set(org.auth)).body.data.engineers.find((e) => e.id === free.id);
+    expect(again.photoUrl.startsWith(`/api/v1/files/${fileId}/raw?exp=`)).toBe(true);
+    expect(again.photoUrl).toContain('&sig=');
+    await User.updateOne({ tenantId: org.user.tenantId, _id: free.id }, { photoFileId: null });
     // Free engineers come first.
     expect(engineers[0].state).toBe('free');
   });

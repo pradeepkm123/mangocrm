@@ -1,73 +1,96 @@
 import { useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, ArrowLeft, ChevronRight, Phone, UserPlus } from 'lucide-react'
+import { AlertTriangle, CalendarOff, ChevronRight, Loader2, Moon, Phone, UserPlus } from 'lucide-react'
 import { api, post, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
-import { ago, fmtDateTime } from '@/lib/utils'
+import { fmtDateTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
-import { Segmented } from '@/components/ui/form'
-import { Avatar, Badge, Empty, ErrorState, Skeleton } from '@/components/ui/misc'
+import { Avatar, Badge, Empty, ErrorState, Skeleton, StatTabs } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 import { useTicketSheet } from './sheet-store'
 import { STAGE, type DeskTicket, type Engineer } from './ops'
 import { useEngineers } from './use-engineers'
 
 type Group = 'free' | 'busy' | 'away' | 'all'
-const STATUS_LABEL: Record<string, string> = { Assigned: 'Assigned', 'In Progress': 'On-process', 'Work Pending': 'Pending' }
+const STATE_COLOR = { free: '#0f9d8a', busy: 'var(--info)', away: '#8b8a9b' } as const
+const GROUPS: { key: Group; label: string; color: string }[] = [
+  { key: 'free', label: 'Free now', color: STATE_COLOR.free },
+  { key: 'busy', label: 'Busy', color: STATE_COLOR.busy },
+  { key: 'away', label: 'Away today', color: STATE_COLOR.away },
+  { key: 'all', label: 'All engineers', color: 'var(--accent)' },
+]
+/** What an open job means for the engineer holding it. */
+const JOB_LABEL: Record<string, string> = { Assigned: 'Work not started', 'In Progress': 'On-process', 'Work Pending': 'Work pending' }
 const time = (d: string) => new Date(d).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' })
+
+/** Tickets waiting for an engineer (the desk's "Not assigned" list), shared by the count and the picker. */
+const useNotAssigned = (enabled: boolean) =>
+  useQuery({
+    queryKey: ['services', 'list', { tab: 'unassigned', picker: true }],
+    queryFn: () => api<Page<DeskTicket>>(`/services${qs({ tab: 'unassigned', limit: 50 })}`),
+    placeholderData: keepPreviousData,
+    enabled,
+  })
 
 /**
  * Service engineers right now: who is free, busy (with their open jobs) or away today, when they
- * checked in, and the last job they finished. "Assign" picks one of the not-assigned tickets for
- * that engineer, with a warning when they already have open jobs.
+ * checked in, and the last job they finished. "Assign" opens the not-assigned tickets on top; a tap
+ * on a ticket gives it to that engineer, with a warning when they already have open jobs.
  */
 export function EngineersDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const [group, setGroup] = useState<Group>('free')
   const [assignTo, setAssignTo] = useState<Engineer | null>(null)
   const q = useEngineers(open)
+  const waiting = useNotAssigned(open)
   const close = (o: boolean) => { onOpenChange(o); if (!o) setAssignTo(null) }
   const c = q.data?.counts
   const rows = (q.data?.engineers || []).filter((e) => group === 'all' || e.state === group)
+  const n = waiting.data?.meta.total
   return (
     <Dialog
       open={open}
       onOpenChange={close}
-      className="max-w-2xl"
-      title={assignTo ? `Assign to ${assignTo.name}` : 'Service engineers'}
-      description={assignTo ? 'Not assigned tickets' : q.data?.attendance === false ? 'Free and busy right now. Turn on attendance to see check-in times.' : 'Who is free right now, who is busy and who is away today.'}
-    >
-      {assignTo ? (
-        <AssignPicker engineer={assignTo} onBack={() => setAssignTo(null)} onDone={() => setAssignTo(null)} />
-      ) : (
+      className="max-w-3xl"
+      title="Service engineers"
+      description={
         <>
-          <Segmented<Group>
-            className="mb-4 flex w-full flex-wrap [&>button]:flex-1"
-            value={group}
-            onChange={setGroup}
-            options={[
-              { value: 'free', label: <>Free now <b className="tabular-nums">{c?.free ?? '·'}</b></> },
-              { value: 'busy', label: <>Busy <b className="tabular-nums">{c?.busy ?? '·'}</b></> },
-              { value: 'away', label: <>Away today <b className="tabular-nums">{c?.away ?? '·'}</b></> },
-              { value: 'all', label: <>All engineers <b className="tabular-nums">{c?.all ?? '·'}</b></> },
-            ]}
-          />
-          {q.error ? (
-            <ErrorState error={q.error} onRetry={q.refetch} />
-          ) : q.isLoading ? (
-            <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
-          ) : !rows.length ? (
-            <Empty title={group === 'free' ? 'Nobody is free right now' : group === 'away' ? 'Nobody is away today' : group === 'busy' ? 'Nobody is busy' : 'No service engineers yet'}>
-              {group === 'free' ? 'Everyone has open jobs or is away. Check the Busy list for the lightest load.' : group === 'all' ? 'People with a technician role appear here.' : null}
-            </Empty>
-          ) : (
-            <ul className="space-y-2.5" aria-label="Engineers">
-              {rows.map((e) => <EngineerRow key={e.id} e={e} attendance={q.data?.attendance ?? false} onAssign={() => setAssignTo(e)} onOpenJob={(id) => { close(false); useTicketSheet.getState().open(id) }} />)}
-            </ul>
-          )}
+          <b className="text-fg">Free</b> = no job assigned right now (Assigned / On-process / Pending).{' '}
+          {n == null ? null : n > 0 ? (
+            <><b className="text-bad">{n} ticket{n === 1 ? '' : 's'} not assigned</b> — tap Assign on a free engineer.</>
+          ) : 'Every ticket has an engineer.'}
+          {q.data?.attendance === false && ' Check-in times show when attendance is on.'}
         </>
+      }
+    >
+      <StatTabs
+        items={GROUPS.map((g) => ({ ...g, value: c?.[g.key] ?? '·' }))}
+        active={group}
+        onSelect={(k) => setGroup(k as Group)}
+      />
+      {q.error ? (
+        <ErrorState error={q.error} onRetry={q.refetch} />
+      ) : q.isLoading ? (
+        <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
+      ) : !rows.length ? (
+        <Empty title={group === 'free' ? 'Nobody is free right now' : group === 'away' ? 'Nobody is away today' : group === 'busy' ? 'Nobody is busy' : 'No service engineers yet'}>
+          {group === 'free' ? 'Everyone has open jobs or is away. Check the Busy list for the lightest load.' : group === 'all' ? 'People with a technician role appear here.' : null}
+        </Empty>
+      ) : (
+        <ul className="space-y-2.5" aria-label="Engineers">
+          {rows.map((e) => (
+            <EngineerRow
+              key={e.id}
+              e={e}
+              attendance={q.data?.attendance ?? false}
+              onAssign={() => setAssignTo(e)}
+              onOpenJob={(id) => { close(false); useTicketSheet.getState().open(id) }}
+            />
+          ))}
+        </ul>
       )}
+      <AssignPicker engineer={assignTo} onClose={() => setAssignTo(null)} />
     </Dialog>
   )
 }
@@ -76,21 +99,31 @@ function EngineerRow({ e, attendance, onAssign, onOpenJob }: { e: Engineer; atte
   const state = e.state === 'free'
     ? <Badge tone="ok">Free</Badge>
     : e.state === 'busy'
-      ? <Badge tone="warn">Busy · {e.jobs.length} job{e.jobs.length === 1 ? '' : 's'}</Badge>
+      ? <Badge tone="info">Busy · {e.jobs.length} job{e.jobs.length === 1 ? '' : 's'}</Badge>
       : <Badge>{e.leave?.kind === 'weekoff' ? 'Week-off' : e.leave?.half ? `On leave (${e.leave.half} half)` : 'On leave'}</Badge>
-  const last = e.lastDone ? `last job done ${ago(e.lastDone.at)} (#${e.lastDone.ticketNo})` : 'no job finished yet'
-  const presence = !attendance
-    ? last.charAt(0).toUpperCase() + last.slice(1)
-    : e.checkIn
-      ? `Checked in ${time(e.checkIn)}${e.checkOut ? ` · out ${time(e.checkOut)}` : ''}`
-      : e.state === 'away' ? last.charAt(0).toUpperCase() + last.slice(1) : `Not checked in yet · ${last}`
+  const last = e.lastDone ? `last job done ${fmtDateTime(e.lastDone.at)}` : null
+  const presence = e.state === 'away'
+    ? { icon: <CalendarOff className="h-3.5 w-3.5 text-faint" />, text: [e.leave?.kind === 'weekoff' ? 'Week-off today' : 'On leave today', last].filter(Boolean).join(' · ') }
+    : !attendance
+      ? { icon: null, text: last ? last.charAt(0).toUpperCase() + last.slice(1) : 'No job finished yet' }
+      : e.checkIn
+        ? {
+            icon: <span className={`h-2 w-2 rounded-full ${e.checkOut ? 'bg-faint' : 'bg-ok'}`} />,
+            text: `Checked in ${time(e.checkIn)}${e.checkOut ? ` · out ${time(e.checkOut)}` : ''}`,
+          }
+        : { icon: <Moon className="h-3.5 w-3.5 text-faint" />, text: ['Not checked in yet', last].filter(Boolean).join(' · ') }
   return (
-    <li className="rounded-2xl border border-line bg-surface p-3.5" data-testid="engineer-row" data-state={e.state}>
+    <li
+      className="rounded-2xl border border-line bg-surface p-3.5"
+      style={{ borderLeft: `3px solid ${STATE_COLOR[e.state]}` }}
+      data-testid="engineer-row"
+      data-state={e.state}
+    >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <Avatar name={e.name} />
+        <Avatar name={e.name} src={e.photoUrl} />
         <div className="min-w-[10rem] flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1"><b>{e.name}</b>{state}</p>
-          <p className="text-xs text-dim">{presence}</p>
+          <p className="flex items-center gap-1.5 text-xs text-dim">{presence.icon}{presence.text}</p>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {e.phone && (
@@ -98,7 +131,9 @@ function EngineerRow({ e, attendance, onAssign, onOpenJob }: { e: Engineer; atte
               <Phone className="h-4 w-4" />
             </a>
           )}
-          <Button size="sm" variant={e.state === 'free' ? 'primary' : 'secondary'} onClick={onAssign}><UserPlus className="h-4 w-4" /> Assign</Button>
+          <Button size="sm" variant={e.state === 'free' ? 'primary' : 'secondary'} onClick={onAssign} aria-label={`Assign a ticket to ${e.name}`}>
+            <UserPlus className="h-4 w-4" /> Assign
+          </Button>
         </div>
       </div>
       {!!e.jobs.length && (
@@ -108,11 +143,13 @@ function EngineerRow({ e, attendance, onAssign, onOpenJob }: { e: Engineer; atte
               key={`${j.id}-${j.role}`}
               type="button"
               onClick={() => onOpenJob(j.id)}
+              title={j.role === 'helper' ? (j.partner ? `Helping ${j.partner}` : 'Helper') : j.partner ? `With ${j.partner} (helper)` : undefined}
+              aria-label={`Open ticket #${j.ticketNo}`}
               className="inline-flex max-w-full items-center gap-1 rounded-lg bg-s2 px-2 py-1 text-left text-[11.5px] font-bold text-dim hover:bg-hover hover:text-fg"
             >
               <span className="text-fg">#{j.ticketNo}</span>
-              <span>· {STATUS_LABEL[j.status] || j.status}</span>
-              {j.role === 'helper' ? <span>· helping {j.partner || ''}</span> : j.partner ? <span>· with {j.partner}</span> : null}
+              <span>· {JOB_LABEL[j.status] || j.status}</span>
+              {j.role === 'helper' && <span>· helper</span>}
               {j.customer && <span className="truncate">· {j.customer}</span>}
               <ChevronRight className="h-3 w-3 shrink-0" />
             </button>
@@ -123,58 +160,80 @@ function EngineerRow({ e, attendance, onAssign, onOpenJob }: { e: Engineer; atte
   )
 }
 
-function AssignPicker({ engineer, onBack, onDone }: { engineer: Engineer; onBack: () => void; onDone: () => void }) {
+/** The not-assigned tickets, on top of the engineers: a tap assigns that ticket to the engineer. */
+function AssignPicker({ engineer, onClose }: { engineer: Engineer | null; onClose: () => void }) {
   const qc = useQueryClient()
-  const q = useQuery({
-    queryKey: ['services', 'list', { tab: 'unassigned', picker: true }],
-    queryFn: () => api<Page<DeskTicket>>(`/services${qs({ tab: 'unassigned', limit: 50 })}`),
-    placeholderData: keepPreviousData,
-  })
+  const q = useNotAssigned(!!engineer)
   const assign = useMutation({
-    mutationFn: (id: string) => post(`/services/${id}/assign`, { technicianId: engineer.id }),
-    onSuccess: (_d, id) => {
-      const t = q.data?.data.find((x) => x.id === id)
-      toast.success(`#${t?.ticketNo ?? ''} assigned to ${engineer.name}`)
+    mutationFn: (t: DeskTicket) => post(`/services/${t.id}/assign`, { technicianId: engineer!.id }),
+    onSuccess: (_d, t) => {
+      toast.success(`#${t.ticketNo} assigned to ${engineer?.name}`)
       qc.invalidateQueries({ queryKey: ['services'] })
-      qc.invalidateQueries({ queryKey: ['service', id] })
-      onDone()
+      qc.invalidateQueries({ queryKey: ['service', t.id] })
+      onClose()
     },
     onError: (e) => toast.error(errMsg(e)),
   })
   const rows = q.data?.data || []
   return (
-    <div className="space-y-3">
-      <button type="button" onClick={onBack} className="inline-flex items-center gap-1 text-xs font-bold text-accent hover:underline"><ArrowLeft className="h-3.5 w-3.5" /> All engineers</button>
-      {engineer.jobs.length > 0 && (
-        <p className="flex items-start gap-2 rounded-2xl border border-warn/30 bg-warn-d px-3.5 py-2.5 text-[13px] text-warn" role="status">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {engineer.name} already has {engineer.jobs.length} open job{engineer.jobs.length === 1 ? '' : 's'}.
-        </p>
+    <Dialog
+      open={!!engineer}
+      onOpenChange={(o) => { if (!o && !assign.isPending) onClose() }}
+      className="max-w-xl"
+      title="Not assigned tickets"
+      description={engineer ? `Assign to ${engineer.name} — tap a ticket.` : undefined}
+    >
+      {engineer && (
+        <div className="space-y-2.5">
+          {engineer.jobs.length > 0 && (
+            <p className="flex items-start gap-2 rounded-2xl border border-warn/30 bg-warn-d px-3.5 py-2.5 text-[13px] font-bold text-warn" role="status">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {engineer.name} already has {engineer.jobs.length} open job{engineer.jobs.length === 1 ? '' : 's'}.
+            </p>
+          )}
+          {engineer.state === 'away' && (
+            <p className="flex items-start gap-2 rounded-2xl border border-bad/30 bg-bad-d px-3.5 py-2.5 text-[13px] font-bold text-bad" role="status">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {engineer.name} is away today.
+            </p>
+          )}
+          {q.error ? (
+            <ErrorState error={q.error} onRetry={q.refetch} />
+          ) : q.isLoading ? (
+            <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-16 rounded-2xl" />)}</div>
+          ) : !rows.length ? (
+            <Empty title="No tickets waiting">Every ticket has an engineer.</Empty>
+          ) : (
+            <ul className="space-y-2" aria-label="Not assigned tickets">
+              {rows.map((t) => {
+                const where = t.address || t.customerId?.city || t.customerId?.address
+                const busy = assign.isPending && assign.variables?.id === t.id
+                return (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      disabled={assign.isPending}
+                      onClick={() => assign.mutate(t)}
+                      aria-label={`Assign #${t.ticketNo} to ${engineer.name}`}
+                      className="flex w-full items-center gap-3 rounded-2xl border border-line bg-surface p-3 text-left transition hover:border-accent/40 hover:bg-hover disabled:opacity-60"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-x-1.5 text-[13.5px]">
+                          <b>#{t.ticketNo}</b>
+                          <b className="truncate">· {t.customerId?.name}</b>
+                          {t.kind === 'Job' && <Badge tone="info">Job</Badge>}
+                        </span>
+                        <span className="block truncate text-xs text-dim">
+                          {[t.issueType, where, t.stage === 'new' ? 'New ticket' : STAGE[t.stage].label].filter(Boolean).join(' · ')}
+                        </span>
+                      </span>
+                      {busy ? <Loader2 className="h-4 w-4 shrink-0 animate-spin text-accent" /> : <ChevronRight className="h-4 w-4 shrink-0 text-faint" />}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+        </div>
       )}
-      {engineer.state === 'away' && (
-        <p className="flex items-start gap-2 rounded-2xl border border-bad/30 bg-bad-d px-3.5 py-2.5 text-[13px] text-bad" role="status">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {engineer.name} is away today.
-        </p>
-      )}
-      {q.error ? (
-        <ErrorState error={q.error} onRetry={q.refetch} />
-      ) : q.isLoading ? (
-        <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-16 rounded-2xl" />)}</div>
-      ) : !rows.length ? (
-        <Empty title="No tickets waiting">Every ticket has a technician.</Empty>
-      ) : (
-        <ul className="space-y-2" aria-label="Not assigned tickets">
-          {rows.map((t) => (
-            <li key={t.id} className="flex items-center gap-3 rounded-2xl border border-line bg-surface p-3">
-              <div className="min-w-0 flex-1">
-                <p className="flex flex-wrap items-center gap-x-2 text-[13.5px]"><b>#{t.ticketNo}</b><b className="truncate">{t.customerId?.name}</b>{t.kind === 'Job' && <Badge tone="info">Job</Badge>}</p>
-                <p className="truncate text-xs text-dim">{[t.issueType, t.description].filter(Boolean).join(' · ') || STAGE[t.stage].label}</p>
-                <p className="text-[11px] text-faint">Opened {fmtDateTime(t.createdAt)}{t.scheduledAt ? ` · visit ${fmtDateTime(t.scheduledAt)}` : ''}</p>
-              </div>
-              <Button size="sm" loading={assign.isPending && assign.variables === t.id} disabled={assign.isPending} onClick={() => assign.mutate(t.id)}>Assign</Button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    </Dialog>
   )
 }

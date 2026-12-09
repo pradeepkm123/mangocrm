@@ -95,7 +95,7 @@ export type DeskTicket = Job & { stage: Stage; due: number; createdByName: strin
 /** Service engineers right now (GET /crew/engineers). */
 export type EngineerJob = { id: Id; ticketNo: number; kind: string; status: ServiceStatus; issueType: string | null; customer: string | null; role: 'tech' | 'helper'; partner: string | null; scheduledAt: string | null }
 export type Engineer = {
-  id: Id; name: string; phone: string | null; role: string | null; state: 'free' | 'busy' | 'away'
+  id: Id; name: string; phone: string | null; role: string | null; photoUrl?: string | null; state: 'free' | 'busy' | 'away'
   jobs: EngineerJob[]; checkIn: string | null; checkOut: string | null
   leave: { kind: 'leave' | 'weekoff'; half: 'first' | 'second' | null } | null
   lastDone: { at: string; ticketNo: number } | null

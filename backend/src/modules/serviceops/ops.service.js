@@ -85,10 +85,11 @@ export function monthRange(month) {
  */
 export async function crewPeople(ctx) {
   const crew = await desk.technicians(ctx);
-  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: crew.map((c) => c.id) } }).populate({ path: 'roleId', select: 'permissions' }).select('roleId branchId');
+  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: crew.map((c) => c.id) } }).populate({ path: 'roleId', select: 'permissions' }).select('roleId branchId photoFileId');
   const dispatchers = new Set(users.filter((u) => u.roleId?.permissions?.includes('services.assign')).map((u) => String(u._id)));
   const homeBranch = new Map(users.map((u) => [String(u._id), u.branchId ? String(u.branchId) : null]));
-  return { crew, dispatchers, oid: users.map((u) => u._id), homeBranch };
+  const photo = new Map(users.map((u) => [String(u._id), u.photoUrl || null]));
+  return { crew, dispatchers, oid: users.map((u) => u._id), homeBranch, photo };
 }
 
 /**
@@ -98,7 +99,7 @@ export async function crewPeople(ctx) {
  * approved leave or week-off today. Dispatchers only appear while they hold an open job.
  */
 export async function engineers(ctx) {
-  const { crew, dispatchers, oid } = await crewPeople(ctx);
+  const { crew, dispatchers, oid, photo } = await crewPeople(ctx);
   const today = localDate();
   const attendanceOn = hasFeature(ctx, 'attendance');
   const OPEN = ['Assigned', 'In Progress', 'Work Pending'];
@@ -144,7 +145,7 @@ export async function engineers(ctx) {
       const a = punch.get(c.id);
       const state = l ? 'away' : open.length ? 'busy' : 'free';
       return {
-        id: c.id, name: c.name, phone: c.phone || null, role: c.role || null, state,
+        id: c.id, name: c.name, phone: c.phone || null, role: c.role || null, photoUrl: photo.get(c.id) || null, state,
         jobs: open,
         checkIn: a?.checkIn?.at || null, checkOut: a?.checkOut?.at || null,
         leave: l ? { kind: l.kind, half: l.half || null } : null,
