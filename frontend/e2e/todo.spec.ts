@@ -1,10 +1,10 @@
-import { test, expect, signIn } from './fixtures'
+import { test, expect, signIn, openTodo } from './fixtures'
 
 test.describe('to-do extras', () => {
   test('write a day note with a checklist, then tick it from the card', async ({ page, problems }) => {
     void problems
     await signIn(page, 'admin@demo.local')
-    await page.goto('/todo')
+    await openTodo(page)
     await page.getByRole('button', { name: 'New note' }).click()
     const dialog = page.getByRole('dialog')
     const title = `E2E note ${Date.now()}`
@@ -25,8 +25,8 @@ test.describe('to-do extras', () => {
   test('typed reminder is parsed, checked and saved as a to-do', async ({ page, problems }) => {
     void problems
     await signIn(page, 'admin@demo.local')
-    await page.goto('/todo')
-    await page.getByRole('button', { name: 'Speak a reminder' }).click()
+    await openTodo(page)
+    await page.getByRole('button', { name: 'Say a reminder' }).click()
     const dialog = page.getByRole('dialog')
     const what = `call auditor ${Date.now() % 100000}`
     await dialog.getByLabel('Reminder').fill(`tomorrow at 11:15 am ${what}`)
@@ -39,5 +39,37 @@ test.describe('to-do extras', () => {
     const tomorrow = await page.evaluate(() => new Date(Date.now() + 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
     await page.goto(`/todo?date=${tomorrow}`)
     await expect(page.getByText(new RegExp(what, 'i'))).toBeVisible()
+  })
+
+  test('a to-do from an earlier day shows under Overdue and moves to today from its menu', async ({ page, problems }) => {
+    void problems
+    await signIn(page, 'admin@demo.local')
+    await openTodo(page)
+    const title = `E2E overdue ${Date.now() % 100000}`
+    const twoDaysAgo = await page.evaluate(() => new Date(Date.now() - 2 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
+    await page.getByRole('button', { name: 'Add task' }).first().click()
+    const form = page.getByRole('dialog')
+    await form.getByLabel('Task').fill(title)
+    await form.getByLabel('Date').fill(twoDaysAgo)
+    await form.getByRole('button', { name: /Save/ }).click()
+    await expect(form).toBeHidden()
+    const overdue = page.getByRole('region', { name: 'Overdue' })
+    await expect(overdue.getByText(title)).toBeVisible()
+    await overdue.getByRole('button', { name: `More for "${title}"` }).click()
+    await page.getByRole('menuitem', { name: 'Move to today' }).click()
+    await expect(page.getByRole('region', { name: 'Tasks' }).getByText(title)).toBeVisible()
+  })
+
+  test('champions open from the chip and switch periods', async ({ page, problems }) => {
+    void problems
+    await signIn(page, 'admin@demo.local')
+    await openTodo(page)
+    await page.getByRole('button', { name: 'Champions' }).click()
+    const dialog = page.getByRole('dialog', { name: 'Yesterday’s champions' })
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('radio', { name: 'This month' }).click()
+    await expect(page.getByRole('dialog', { name: 'This month’s champions' })).toBeVisible()
+    await page.getByRole('button', { name: 'Great!' }).click()
+    await expect(page.getByRole('dialog')).toBeHidden()
   })
 })

@@ -1,4 +1,4 @@
-import { test, expect, signIn } from './fixtures'
+import { test, expect, signIn, openTodo } from './fixtures'
 
 test.describe('admin', () => {
   test.beforeEach(async ({ page }) => signIn(page, 'admin@demo.local'))
@@ -19,7 +19,8 @@ test.describe('admin', () => {
       ['/profile', /Profile/],
     ]
     for (const [path, heading] of pages) {
-      await page.goto(path)
+      if (path === '/todo') await openTodo(page) // closes yesterday's champions, which open on arrival
+      else await page.goto(path)
       await expect(page.getByRole('heading', { level: 1 }).first()).toHaveText(heading)
     }
     expect(problems).toEqual([])
