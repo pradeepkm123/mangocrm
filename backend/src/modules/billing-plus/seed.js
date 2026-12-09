@@ -179,6 +179,32 @@ export async function seed({ users, ctxFor }) {
     await inBranch(tenantId, c5.branchId, () => step(ago(1, 10, 30), () => billing.createDoc(ctx, { type: 'credit_note', customerId: String(c5._id), againstDocId: String(inv._id), date: ago(1, 10, 30), issue: true, items: [{ productId: String(P['CAM-D2']._id), name: cam.name, hsn: cam.hsn, qty: 1, unit: cam.unit, unitPrice: cam.unitPrice, gstRate: cam.gstRate }], notes: `Against invoice ${inv.number}: one camera returned (damaged in transit)` })));
     const ch = await inBranch(tenantId, c4.branchId, () => step(ago(1, 12), () => billing.createDoc(ctx, { type: 'challan', customerId: String(c4._id), date: ago(1, 12), issue: true, items: [line(P['NVR-8'], 1, P['NVR-8'].price)], notes: 'Demo unit for site trial' })));
     await tl.at(ago(1, 16), () => billing.setDelivery(ctx, ch._id, { vehicle: 'TN 09 AB 1234', driver: 'Ramesh', driverPhone: '9840000009', deliveredTo: 'Site supervisor', deliveredAt: ago(1, 16) }));
+
+    // Documents from the quotation editor: reference, other charges, a bill of supply and a draft.
+    // They print the default bank account (HDFC Current A/c) chosen automatically.
+    const [c3, c6, c7, c8] = [custs[3], custs[6] || custs[0], custs[7] || custs[1], custs[8] || custs[2]];
+    const validFor = (days) => new Date(Date.now() + days * DAY);
+    await inBranch(tenantId, c6.branchId, () => step(ago(4, 12), () => billing.createDoc(ctx, {
+      type: 'quotation', saveAs: 'final', customerId: String(c6._id), date: ago(4, 12), validUntil: validFor(11), reference: 'Enquiry EQ-2291 · site survey done',
+      items: [line(P['CAM-D2'], 6, P['CAM-D2'].price), line(P['NVR-8'], 1, P['NVR-8'].price)],
+      otherCharges: { label: 'Delivery & packing', amount: R(800) }, notes: 'Includes cabling up to 90 m per camera.',
+    })));
+    await inBranch(tenantId, c7.branchId, () => step(ago(3, 15), () => billing.createDoc(ctx, {
+      type: 'quotation', taxMode: 'bos', saveAs: 'final', customerId: String(c7._id), date: ago(3, 15), validUntil: validFor(27), reference: 'AMC renewal 2027',
+      items: [
+        { name: 'Annual maintenance visit (quarterly)', qty: 4, unit: 'Visit', unitPrice: R(1500), gstRate: 0, hsn: '998719' },
+        { name: 'Camera lens and housing cleaning', qty: 16, unit: 'Nos', unitPrice: R(100), gstRate: 0, hsn: '998719' },
+      ],
+      notes: 'Bill of supply: no GST is charged on this quotation.',
+    })));
+    await inBranch(tenantId, c8.branchId, () => step(ago(1, 11), () => billing.createDoc(ctx, {
+      type: 'quotation', saveAs: 'draft', customerId: String(c8._id), date: ago(1, 11), reference: 'Draft · waiting for floor plan',
+      items: [line(P['CAM-D2'], 4, P['CAM-D2'].price)], otherCharges: { label: 'Installation travel', amount: R(500) },
+    })));
+    await inBranch(tenantId, c3.branchId, () => step(ago(1, 15), () => billing.createDoc(ctx, {
+      type: 'invoice', saveAs: 'final', customerId: String(c3._id), date: ago(1, 15), reference: 'PO 7781',
+      items: [line(P['CAM-D2'], 2, P['CAM-D2'].price)], otherCharges: { label: 'Delivery', amount: R(350) }, roundOff: false,
+    })));
     await BillingProfile.create({ ...t, customerId: custs[0]._id, creditLimit: R(50000), creditDays: 15 });
     await BillingProfile.create({ ...t, customerId: custs[1]._id, openingBalance: R(8500), creditDays: 30 });
   }
