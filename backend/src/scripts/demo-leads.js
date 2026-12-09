@@ -17,6 +17,8 @@ const DEAL_STAGES = ['Contacted', 'Site Visit', 'Quotation', 'Negotiation'];
 const nameOf = (l) => [l.firstName, l.lastName].filter(Boolean).join(' ');
 /** Follow-ups of the showcased leads: overdue, due today, upcoming. */
 const FOLLOW_UPS = [-1, 0, 3];
+/** Follow-ups (days from today) of the leads handed to the admin: overdue, then due today. */
+const ADMIN_FOLLOW_UPS = [-6, -4, -2, -1, 0, 0];
 
 /** Quotation lines for what the lead asked about: [sku, qty]. */
 function linesFor(interest = '') {
@@ -146,6 +148,20 @@ export async function showcaseLeads({ tenant, users, ctxFor }) {
       ]);
     });
   }
+
+  // The admin handles a few deals too, so their own To-do list ("My list") has lead follow-ups:
+  // open leads of other sales staff (not the two original sales logins, not the showcased three)
+  // are handed to the admin, with follow-ups overdue and due today.
+  await part('admin follow-ups', { leadNo: '-' }, async () => {
+    const handOver = await Lead.find({
+      tenantId, stage: { $in: [...DEAL_STAGES, 'New Enquiry'] }, _id: { $nin: picked.map((l) => l._id) },
+      assigneeId: { $nin: [null, users.admin._id, ...sellers] },
+    }).sort({ followUp: 1, leadNo: 1 }).limit(ADMIN_FOLLOW_UPS.length);
+    for (const [k, lead] of handOver.entries()) {
+      await leads.update(admin, String(lead._id), { assigneeId: String(users.admin._id) });
+      await Lead.updateOne({ tenantId, _id: lead._id }, { $set: { followUp: ymd(ADMIN_FOLLOW_UPS[k]) } });
+    }
+  });
   await tl.apply();
   return problems;
 }
