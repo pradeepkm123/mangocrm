@@ -559,3 +559,110 @@ test('Billing: finished work goes back to Assigned, its work stays under Earlier
     if (made) expect((await page.request.delete(`/api/v1/services/${(made as { id: string }).id}`, { headers: { authorization } })).status()).toBe(204)
   }
 })
+
+test('Payment: a paid ticket shows its discount, payments, service report and stock; unbilled work waiting for payment goes back to Assigned', async ({ page, problems }) => {
+  void problems
+  test.setTimeout(90_000)
+  const authed = page.waitForRequest((r) => r.url().includes('/api/v1/') && !!r.headers().authorization)
+  await signIn(page, 'admin@demo.local')
+  const authorization = (await authed).headers().authorization
+  const h = { headers: { authorization } }
+  const rupees = (p: number) => `₹${(p / 100).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`
+  const fact = (sheet: ReturnType<Page['getByRole']>, name: string) => sheet.getByTestId('ticket-facts').locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd[1]')
+  let made: { id: string; ticketNo: number } | null = null
+
+  try {
+    await test.step('a resolved ticket: payment fact, approved discount, the account each payment went into, the report with ratings, stock', async () => {
+      type Mat = { productId?: string | null; name: string; status: string; bought: boolean }
+      type Svc = {
+        id: string; ticketNo: number; charges: number; discount: number; paid: number; materials: Mat[]
+        discountRequest?: { status: string; approvedAmount: number; decidedByName?: string }
+        review?: { rating: number; engineerRating?: number }
+        payments?: { mode: string; amount: number; accountId?: { name: string } | string | null }[]
+      }
+      const list = (await (await page.request.get('/api/v1/services?tab=resolved&period=all&limit=200', h)).json()).data as Svc[]
+      const pick = list.find((s) => s.discountRequest?.status === 'approved' && s.review?.rating)
+      test.skip(!pick, 'No resolved ticket with an approved discount and a rating in this data')
+      const t = (await (await page.request.get(`/api/v1/services/${pick!.id}`, h)).json()).data as Svc
+      const job = (await (await page.request.get(`/api/v1/services/${t.id}/job`, h)).json()).data as { report: { no: number } | null; signature: unknown; stock?: Record<string, number> }
+
+      await page.goto(`/services?tab=all&period=all&q=%23${t.ticketNo}`)
+      await page.getByTestId('ticket-card').getByRole('button', { name: new RegExp(`Ticket #${t.ticketNo}`) }).click()
+      const sheet = page.getByRole('dialog').filter({ hasText: `Ticket #${t.ticketNo}` })
+      const modes = [...new Set((t.payments || []).map((p) => p.mode))].join(', ')
+      await expect(fact(sheet, 'Payment')).toHaveText(`Paid${modes ? ` · ${modes}` : ''}`)
+
+      const charges = sheet.getByRole('region', { name: 'Charges' })
+      const dr = t.discountRequest!
+      await expect(charges.getByTestId('discount-approved')).toContainText(`Discount ${rupees(dr.approvedAmount)} approved by ${dr.decidedByName}`)
+      await expect(charges.getByTestId('discount-approved')).toContainText(`Total ${rupees(t.charges - t.discount)}, paid ${rupees(t.paid)}`)
+      const named = (t.payments || []).find((p) => p.accountId && typeof p.accountId === 'object')
+      if (named) await expect(charges.getByRole('listitem').filter({ hasText: rupees(named.amount) }).first()).toContainText((named.accountId as { name: string }).name)
+
+      const report = sheet.getByRole('region', { name: 'Service report' })
+      if (job.report) {
+        const link = report.getByRole('link', { name: `Service report #${job.report.no} ${job.signature ? '(signed)' : '(not signed)'}` })
+        await expect(link).toHaveAttribute('href', /^\/r\//)
+      }
+      const rv = t.review!
+      await expect(report.getByTestId('report-rating')).toContainText(`Company ${rv.rating}/5${rv.engineerRating ? ` · Engineer ${rv.engineerRating}/5` : ''}`)
+
+      // The store's stock of each product on the work form, as the API reports it.
+      const stocked = t.materials.find((m) => m.status === 'issued' && !m.bought && m.productId && job.stock?.[m.productId] != null)
+      if (stocked) {
+        const q = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, ''))
+        const row = sheet.getByRole('region', { name: 'Materials · work form' }).getByRole('row').filter({ hasText: stocked.name }).first()
+        await expect(row).toContainText(`stock ${q(job.stock![stocked.productId!])}`)
+      }
+      await page.keyboard.press('Escape')
+    })
+
+    await test.step('work done on site billing waits in Payment, with what is due and its service report', async () => {
+      made = await newTicket(page.request, authorization, { charges: 1200, description: 'E2E: re-allocate from Payment' })
+      const crew = (await (await page.request.get(`/api/v1/services/${made.id}/crew-options`, h)).json()).data as { people: { id: string; elsewhere: unknown[] }[] }
+      const free = crew.people.find((p) => !p.elsewhere.length)
+      expect(free, 'a technician free of other branches').toBeTruthy()
+      expect((await page.request.post(`/api/v1/services/${made.id}/reallocate`, { ...h, data: { technicianId: free!.id } })).status()).toBe(200)
+      expect((await page.request.post(`/api/v1/services/${made.id}/start`, { ...h, data: {} })).status()).toBe(200)
+      expect((await (await page.request.post(`/api/v1/services/${made.id}/done`, { ...h, data: { resolution: 'E2E: hard disk changed' } })).json()).data.status).toBe('Awaiting Payment')
+      const job = (await (await page.request.get(`/api/v1/services/${made.id}/job`, h)).json()).data as { report: { no: number } | null }
+
+      await page.goto(`/services?tab=payment&period=all&q=%23${made.ticketNo}`)
+      await expect(page.getByTestId('ticket-card')).toHaveAttribute('data-stage', 'payment')
+      await page.getByTestId('ticket-card').getByRole('button', { name: new RegExp(`Ticket #${made.ticketNo}`) }).click()
+      const sheet = page.getByRole('dialog').filter({ hasText: `Ticket #${made.ticketNo}` })
+      await expect(fact(sheet, 'Payment')).toHaveText('₹1,200 due')
+      const report = sheet.getByRole('region', { name: 'Service report' })
+      await expect(report.getByRole('link', { name: `Service report #${job.report!.no} (not signed)` })).toBeVisible()
+      await expect(report.getByRole('link', { name: 'WhatsApp' })).toHaveAttribute('href', /^https:\/\/wa\.me\/\d+\?text=/)
+      await expect(report.getByRole('button', { name: 'Customer signature' })).toBeVisible()
+      await expect(report.getByRole('button', { name: 'Customer rating' })).toBeVisible()
+    })
+
+    await test.step('Update ticket moves it back to Assigned, keeping the finished work under Earlier allocations', async () => {
+      const sheet = page.getByRole('dialog').filter({ hasText: `Ticket #${made!.ticketNo}` })
+      const assign = sheet.getByRole('region', { name: 'Assign' })
+      await expect(assign).toContainText('Work is done and waiting for payment. Update ticket moves this ticket back to Assigned')
+      await assign.getByRole('button', { name: 'Update ticket · move to Assigned' }).click()
+      const confirm = page.getByRole('dialog', { name: `Move #${made!.ticketNo} back to Assigned?` })
+      const moved = page.waitForResponse((r) => path(r) === `/api/v1/services/${made!.id}/reallocate` && r.request().method() === 'POST')
+      await confirm.getByRole('button', { name: 'Move to Assigned' }).click()
+      expect((await moved).status()).toBe(200)
+
+      const earlier = sheet.getByRole('region', { name: 'Earlier allocations (1)' })
+      await expect(earlier).toContainText('Payment')
+      await expect(earlier).toContainText('E2E: hard disk changed')
+      await expect(fact(sheet, 'Payment')).toHaveCount(0) // back at work: nothing to pay yet
+      const timeline = sheet.getByRole('region', { name: 'Timeline & history' })
+      await timeline.getByRole('button', { name: /Timeline & history/ }).click()
+      await expect(timeline.getByText(/^Re-allocated from "Payment" to the same person \(.+\) — .+'s work, amounts and photos kept on the ticket$/)).toBeVisible()
+      // Closed before the ticket is deleted, so the panel does not ask for it again.
+      await sheet.getByRole('button', { name: 'Close', exact: true }).first().click()
+      await expect(sheet).toHaveCount(0)
+      const t = (await (await page.request.get(`/api/v1/services/${made!.id}/job`, h)).json()).data
+      expect(t.allocations.at(-1)).toMatchObject({ stage: 'payment', billing: 'site', resolution: 'E2E: hard disk changed', charges: 120000 })
+    })
+  } finally {
+    if (made) expect((await page.request.delete(`/api/v1/services/${(made as { id: string }).id}`, { headers: { authorization } })).status()).toBe(204)
+  }
+})
