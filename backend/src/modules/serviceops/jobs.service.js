@@ -144,7 +144,7 @@ export async function jobDetail(ctx, id) {
     can(ctx, 'warranty.view') ? WarrantyCase.find({ tenantId: ctx.tenantId, $or: [{ serviceId: s._id }, { convertedServiceId: s._id }] }).select('caseNo item status partnerId serviceId').populate({ path: 'partnerId', select: 'name' }) : [],
     FieldCollection.find({ tenantId: ctx.tenantId, serviceId: s._id }).populate({ path: 'userId', select: 'name' }),
     Service.countDocuments({ tenantId: ctx.tenantId, customerId: s.customerId, _id: { $ne: s._id } }).setOptions({ allBranches: true }),
-    s.createdBy ? User.findOne({ tenantId: ctx.tenantId, _id: s.createdBy }).select('name') : null,
+    s.createdBy ? User.findOne({ tenantId: ctx.tenantId, _id: s.createdBy }).select('name title roleId').populate({ path: 'roleId', select: 'name' }) : null,
     voiceList(ctx, s),
     customerLocation(ctx, s),
     waFor(ctx, s),
@@ -163,6 +163,8 @@ export async function jobDetail(ctx, id) {
     collections,
     previous,
     createdByName: creator?.name || null,
+    // As chat shows people: their job title, else their role.
+    createdByRole: creator?.title || creator?.roleId?.name || null,
     assignedAt: lastAssignedAt(s),
     allocations: s.allocations.map((a) => ({ ...a.toJSON(), photos: a.photos.map(photoOf(byId)).filter(Boolean) })),
     voice,
