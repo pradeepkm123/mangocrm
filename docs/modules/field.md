@@ -31,6 +31,7 @@ Module `field` (backend `backend/src/modules/field`, frontend `frontend/src/feat
 | GET | `/field/team?date` | `field.view_team` |
 | GET | `/field/report?from&to` · `/field/report/export` | `field.view_team` |
 | GET | `/field/plans` | `field.use` or `field.view_team` |
+| GET | `/field/for/:kind/:id` (kind `lead` or `customer`: its planned and done visits, people in the caller's field scope only; the record must be visible) | `field.use` or `field.view_team` |
 | POST/PATCH/DELETE | `/field/plans(/:id)` | `field.view_team` |
 
 Team access follows the role scope (`all` / `team` / `own`): another person's data returns 403 if they are outside the caller's team, 404 if they are not in the organization.

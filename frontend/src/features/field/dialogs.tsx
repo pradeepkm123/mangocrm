@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ApiError, post, put } from '@/lib/api'
+import { ApiError, get, post, put } from '@/lib/api'
+import { MapPin } from 'lucide-react'
 import type { FileRef } from '@/lib/types'
-import { addDays, inr, ymd } from '@/lib/utils'
-import { useCan } from '@/store/auth'
+import { addDays, cn, inr, ymd } from '@/lib/utils'
+import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
@@ -316,31 +317,53 @@ export function SettingsDialog({ open, onOpenChange, settings }: Open & { settin
   )
 }
 
-/** Plan a visit for a field person. With `target` the customer / lead is fixed (e.g. planned from the lead page). */
+/**
+ * Assign a visit to a field person (they see it in their day, check in from it and are notified).
+ * The person list shows how many visits each already has planned on the chosen date. With `target`
+ * the customer / lead is fixed (e.g. from a lead).
+ */
 export function PlanDialog({ open, onOpenChange, meta, defaultUser, target }: Open & { meta: FieldMeta; defaultUser?: string; target?: Target }) {
+  const me = useAuth((s) => s.profile?.user.id)
   const [userId, setUserId] = useState('')
   const [date, setDate] = useState(ymd())
   const [picked, setPicked] = useState<Picked>(null)
   const [note, setNote] = useState('')
   const refresh = useRefresh()
   useEffect(() => { if (open) { setUserId(defaultUser || ''); setDate(ymd()); setPicked(null); setNote('') } }, [open, defaultUser])
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= ymd()
+  const planned = useQuery({ queryKey: ['field', 'plans', date, 'planned'], queryFn: () => get<Plan[]>(`/field/plans?date=${date}&status=planned`), enabled: open && valid, staleTime: 30_000 })
+  const count = (id: string) => (planned.data || []).filter((p) => p.user.id === id).length
+  const self = !!userId && userId === me
   const m = useMutation({
     mutationFn: () => post<Plan>('/field/plans', { userId, date, note: note.trim() || undefined, target: target ? { kind: target.kind, id: target.id } : picked?.mode === 'existing' ? { kind: picked.target.kind, id: picked.target.id } : undefined }),
-    onSuccess: (p) => { toast.success(`Visit planned for ${p.user.name ?? 'them'} — they have been notified`); refresh(); onOpenChange(false) },
+    onSuccess: (p) => { toast.success(p.user.id === me ? 'Visit planned for you' : `Visit assigned to ${p.user.name ?? 'them'} — they have been notified`); refresh(); onOpenChange(false) },
     onError: errMsg,
   })
+  const today = ymd()
+  const quick: [string, string][] = [['Today', today], ['Tomorrow', addDays(today, 1)]]
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="Plan a visit" description="The person sees it in their day and checks in from it."
-      footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!userId || (!target && picked?.mode !== 'existing')} onClick={() => m.mutate()}>Plan visit</Button></>}>
+    <Dialog open={open} onOpenChange={onOpenChange} title={<span className="flex items-center gap-2"><MapPin className="h-5 w-5 text-accent" aria-hidden /> Assign field visit</span>} description="They see it in their day, check in from it and get a notification."
+      footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!userId || !valid || (!target && picked?.mode !== 'existing')} onClick={() => m.mutate()}>{self ? 'Plan visit' : 'Assign & notify'}</Button></>}>
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Field person" hint={meta.staff.length ? undefined : 'Nobody in your team uses field visits yet.'}>
-            <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
-              <option value="">Choose…</option>
-              {meta.staff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.title ? ` · ${s.title}` : ''}</option>)}
-            </Select>
-          </Field>
-          <Field label="Date"><Input type="date" value={date} min={ymd()} onChange={(e) => setDate(e.target.value)} /></Field>
+        <Field label="Field sales person" hint={meta.staff.length ? undefined : 'Nobody in your team uses field visits yet.'}>
+          <Select value={userId} onChange={(e) => setUserId(e.target.value)}>
+            <option value="">Choose…</option>
+            {meta.staff.map((s) => {
+              const n = count(s.id)
+              return <option key={s.id} value={s.id}>{s.id === me ? `${s.name} (you)` : s.name}{s.title ? ` · ${s.title}` : ''}{planned.data ? ` · ${n} planned` : ''}</option>
+            })}
+          </Select>
+        </Field>
+        <div>
+          <Field label="Date"><Input type="date" value={date} min={today} onChange={(e) => setDate(e.target.value)} /></Field>
+          <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Quick dates">
+            {quick.map(([label, d]) => (
+              <button key={label} type="button" onClick={() => setDate(d)} aria-pressed={date === d}
+                className={cn('h-8 rounded-[10px] border px-3 text-xs font-bold transition', date === d ? 'border-accent bg-tint text-accent' : 'border-line bg-surface text-dim hover:text-fg')}>
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
         {target ? (
           <div className="rounded-xl border border-line bg-s2 px-3 py-2">
@@ -350,7 +373,7 @@ export function PlanDialog({ open, onOpenChange, meta, defaultUser, target }: Op
         ) : (
           <Field label="Customer or lead"><TargetPicker value={picked} onChange={setPicked} /></Field>
         )}
-        <Field label="Note for the visit (optional)"><Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="e.g. Collect the signed quotation" /></Field>
+        <Field label={<>Note for them <span className="font-semibold text-faint">(optional)</span></>}><Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="e.g. Show the camera demo, meet the owner after 11 am" className="min-h-16" /></Field>
       </div>
     </Dialog>
   )

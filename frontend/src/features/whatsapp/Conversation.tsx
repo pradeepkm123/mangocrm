@@ -1,13 +1,14 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Pop from '@radix-ui/react-popover'
 import { toast } from 'sonner'
 import {
   AlertCircle, ArrowLeft, Check, CheckCheck, Clock, Download, FileText, Loader2, Lock, MapPin, Paperclip, RefreshCw, Reply, Send, Tag, UserPlus, Users, X, Zap, LayoutTemplate, Ban,
-  MoreHorizontal, Smile, MailWarning, ExternalLink, CircleCheck, RotateCcw,
+  MoreHorizontal, Smile, MailWarning, ExternalLink, CircleCheck, RotateCcw, Phone, Wrench, Inbox,
 } from 'lucide-react'
 import { ApiError, get, patch, post, qs } from '@/lib/api'
+import type { Customer } from '@/lib/types'
 import { uploadFile, uploadPhoto, fmtBytes } from '@/lib/files'
 import type { FileRef } from '@/lib/types'
 import { cn, fmtDateTime } from '@/lib/utils'
@@ -19,11 +20,14 @@ import { Menu, MenuCheck, MenuContent, MenuItem, MenuLabel, MenuSep, MenuTrigger
 import { Tip } from '@/components/ui/tooltip'
 import { VoiceRecorder } from '@/components/media'
 import { useAuth } from '@/store/auth'
+import { allowed } from '@/components/layout/nav'
 import { errMsg } from '../shared'
 import {
   contactName, dayKey, dayLabel, fillTemplate, fmtPhone, numberName, timeOnly, useLabels, useQuickReplies, withName,
   type Person, type Template, type TemplateList, type Thread, type ThreadPage, type WaMsg, type WaStatus,
 } from './api'
+
+const ServiceForm = lazy(() => import('../services/ServiceForm').then((m) => ({ default: m.ServiceForm })))
 
 const MEDIA_ACCEPT = 'image/jpeg,image/png,video/mp4,audio/mpeg,audio/ogg,audio/aac,audio/mp4,application/pdf,.docx,.xlsx,.csv,.txt'
 /** Voice-note formats WhatsApp accepts (OGG must be Opus), in order of preference. WebM is not accepted. */
@@ -44,7 +48,12 @@ function useNow(ms = 60_000) {
   return now
 }
 
-export function Conversation({ id, status, onBack, onSetup }: { id: string; status: WaStatus; onBack: () => void; onSetup?: () => void }) {
+/**
+ * One WhatsApp chat: header (window, assignment, labels, close), messages and the composer.
+ * `embedded` is the compact version inside a lead panel: no back button and no "mark as unread"
+ * (which leaves the chat), plus a link to the chat in the inbox.
+ */
+export function Conversation({ id, status, onBack, onSetup, embedded = false }: { id: string; status: WaStatus; onBack: () => void; onSetup?: () => void; embedded?: boolean }) {
   const qc = useQueryClient()
   const page = useQuery({ queryKey: ['whatsapp', 'thread', id], queryFn: () => get<ThreadPage>(`/whatsapp/threads/${id}`) })
   const [older, setOlder] = useState<WaMsg[]>([])
@@ -105,7 +114,7 @@ export function Conversation({ id, status, onBack, onSetup }: { id: string; stat
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <ThreadHeader thread={thread} status={status} onBack={onBack} onChanged={refresh} />
+      <ThreadHeader thread={thread} status={status} onBack={onBack} onChanged={refresh} embedded={embedded} />
       <ThreadBanners thread={thread} status={status} onSetup={onSetup} />
       <div ref={scroller} className="scrollbar-thin min-h-0 flex-1 space-y-2 overflow-y-auto bg-bg/60 px-3 py-4 md:px-5" aria-live="polite">
         {hasMore && (
@@ -151,8 +160,23 @@ export function Conversation({ id, status, onBack, onSetup }: { id: string; stat
   )
 }
 
-function ThreadHeader({ thread, status, onBack, onChanged }: { thread: Thread; status: WaStatus; onBack: () => void; onChanged: () => void }) {
+function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread: Thread; status: WaStatus; onBack: () => void; onChanged: () => void; embedded?: boolean }) {
   const me = useAuth((s) => s.profile?.user.id)
+  // "New service ticket for this number": services.create on a plan with the service desk.
+  const canTicket = useAuth((s) => allowed(s.profile, { perm: 'services.create', feature: 'service' }))
+  const [ticket, setTicket] = useState(false)
+  const [ticketCustomer, setTicketCustomer] = useState<Customer | null>(null)
+  const openTicket = async () => {
+    // A chat linked to a customer opens the form with that customer; otherwise with a new customer for this number.
+    if (thread.customer) {
+      try {
+        setTicketCustomer(await get<Customer>(`/customers/${thread.customer.id}`))
+      } catch {
+        setTicketCustomer(null)
+      }
+    } else setTicketCustomer(null)
+    setTicket(true)
+  }
   const labels = useLabels()
   const [peopleOn, setPeopleOn] = useState(false)
   const people = useQuery({
@@ -184,9 +208,11 @@ function ThreadHeader({ thread, status, onBack, onChanged }: { thread: Thread; s
   return (
     <div className="border-b border-line px-3 py-3 md:px-5">
       <div className="flex items-center gap-3">
-        <Button variant="ghost" size="icon" className="md:hidden" onClick={onBack} aria-label="Back to chats">
-          <ArrowLeft className="h-5 w-5" />
-        </Button>
+        {!embedded && (
+          <Button variant="ghost" size="icon" className="md:hidden" onClick={onBack} aria-label="Back to chats">
+            <ArrowLeft className="h-5 w-5" />
+          </Button>
+        )}
         <Avatar name={thread.title} />
         <div className="min-w-0 flex-1">
           <b className="block truncate text-[15px]">{thread.title}</b>
@@ -207,9 +233,23 @@ function ThreadHeader({ thread, status, onBack, onChanged }: { thread: Thread; s
             </Button>
           </MenuTrigger>
           <MenuContent>
-            <MenuItem onSelect={() => markUnread.mutate()} disabled={markUnread.isPending}>
-              <MailWarning className="h-4 w-4 text-faint" /> Mark as unread
+            {embedded ? (
+              <MenuItem onSelect={() => navigate(`/whatsapp?t=${thread.id}`)}>
+                <Inbox className="h-4 w-4 text-faint" /> Open in WhatsApp inbox
+              </MenuItem>
+            ) : (
+              <MenuItem onSelect={() => markUnread.mutate()} disabled={markUnread.isPending}>
+                <MailWarning className="h-4 w-4 text-faint" /> Mark as unread
+              </MenuItem>
+            )}
+            <MenuItem onSelect={() => { window.location.href = `tel:+${thread.phone}` }}>
+              <Phone className="h-4 w-4 text-faint" /> Call {fmtPhone(thread.phone)}
             </MenuItem>
+            {canTicket && (
+              <MenuItem onSelect={openTicket}>
+                <Wrench className="h-4 w-4 text-faint" /> New service ticket for this number
+              </MenuItem>
+            )}
             {status.can.send && (
               <MenuItem onSelect={toggleStatus}>
                 {thread.status === 'open' ? <CircleCheck className="h-4 w-4 text-faint" /> : <RotateCcw className="h-4 w-4 text-faint" />}
@@ -306,6 +346,11 @@ function ThreadHeader({ thread, status, onBack, onChanged }: { thread: Thread; s
         )}
       </div>
       {leadOpen && <LeadFromChat thread={thread} onClose={() => setLeadOpen(false)} onDone={onChanged} />}
+      {ticket && (
+        <Suspense fallback={null}>
+          <ServiceForm open={ticket} onOpenChange={setTicket} customer={ticketCustomer} draft={{ name: contactName(thread) || undefined, phone: `+${thread.phone}` }} />
+        </Suspense>
+      )}
     </div>
   )
 }

@@ -30,6 +30,7 @@ export const exportReport = async (req, res) => {
 };
 
 export const plans = async (req, res) => ok(res, await S.listPlans(req.ctx, query(req)));
+export const forTarget = async (req, res) => ok(res, await S.forTarget(req.ctx, { kind: req.params.kind, id: req.params.id }));
 export const createPlan = async (req, res) => ok(res, await S.createPlan(req.ctx, req.body), undefined, 201);
 export const updatePlan = async (req, res) => ok(res, await S.updatePlan(req.ctx, req.params.id, req.body));
 export const removePlan = async (req, res) => { await S.removePlan(req.ctx, req.params.id); res.status(204).end(); };

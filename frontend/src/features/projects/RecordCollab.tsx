@@ -6,7 +6,7 @@ import { get, post } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/dialog'
 import { Badge, Panel } from '@/components/ui/misc'
 import { errMsg } from '../shared'
@@ -15,13 +15,16 @@ import { PROJECT_COLOR, projectKeys, type ForRecord } from './api'
 
 type Kind = 'lead' | 'service'
 
-function ProjectLink({ kind, id }: { kind: Kind; id: string }) {
+/**
+ * The project made from a lead or ticket, and "create it" (asks first, then opens the project).
+ * The link query runs only when `enabled` (the viewer has projects.view and the leads feature).
+ */
+export function useRecordProject(kind: Kind, id: string, enabled = true) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const confirm = useConfirm()
-  const can = useCan()
   const what = kind === 'lead' ? 'lead' : 'ticket'
-  const q = useQuery({ queryKey: projectKeys.forRecord(kind, id), queryFn: () => get<ForRecord>(`/projects/for/${kind}/${id}`), retry: false })
+  const q = useQuery({ queryKey: projectKeys.forRecord(kind, id), queryFn: () => get<ForRecord>(`/projects/for/${kind}/${id}`), retry: false, enabled })
   const create = useMutation({
     mutationFn: () => post<{ project: { id: string; projectNo: number }; existed: boolean }>(`/projects/for/${kind}/${id}`, {}),
     onSuccess: (r) => {
@@ -31,6 +34,39 @@ function ProjectLink({ kind, id }: { kind: Kind; id: string }) {
     },
     onError: errMsg,
   })
+  const start = async () =>
+    (await confirm({ title: `Create a project from this ${what}?`, body: `The customer, contact and site details are copied, and the ${what} is linked to it. You can edit everything afterwards.`, confirm: 'Create project' })).ok && create.mutate()
+  return { q, create, start, what }
+}
+
+/**
+ * "Convert to project" for a lead's action bar: opens the linked project when there is one, else
+ * creates it (projects.create). Renders nothing for people who cannot use projects.
+ */
+export function ConvertToProject({ kind, id, className }: { kind: Kind; id: string; className?: string }) {
+  const profile = useAuth((s) => s.profile)
+  const may = allowed(profile, { perm: 'projects.view', feature: 'leads' })
+  const can = useCan()
+  const { q, create, start } = useRecordProject(kind, id, may)
+  if (!may || q.error || !q.data || q.data.hidden) return null
+  const p = q.data.project
+  if (p)
+    return (
+      <Link to={`/projects/${p.id}`} className={cn(buttonClass({ variant: 'secondary' }), className)}>
+        <FolderKanban className="h-4 w-4" /> Project #{p.projectNo}
+      </Link>
+    )
+  if (!can('projects.create')) return null
+  return (
+    <Button variant="secondary" className={className} loading={create.isPending} onClick={start}>
+      <FolderPlus className="h-4 w-4" /> {kind === 'lead' ? 'Convert to project' : 'Create project'}
+    </Button>
+  )
+}
+
+function ProjectLink({ kind, id }: { kind: Kind; id: string }) {
+  const can = useCan()
+  const { q, create, start, what } = useRecordProject(kind, id)
   if (q.error || !q.data) return null
   const p = q.data.project
   return (
@@ -50,11 +86,7 @@ function ProjectLink({ kind, id }: { kind: Kind; id: string }) {
             {kind === 'lead' ? 'Won the deal? Track the installation as a project with a team, tasks, files and money.' : 'Bigger than a single visit? Run it as a project with a team, tasks and files.'}
           </p>
           {can('projects.create') ? (
-            <Button
-              size="sm"
-              loading={create.isPending}
-              onClick={async () => (await confirm({ title: `Create a project from this ${what}?`, body: `The customer, contact and site details are copied, and the ${what} is linked to it. You can edit everything afterwards.`, confirm: 'Create project' })).ok && create.mutate()}
-            >
+            <Button size="sm" loading={create.isPending} onClick={start}>
               <FolderPlus className="h-4 w-4" /> {kind === 'lead' ? 'Convert to project' : 'Create project'}
             </Button>
           ) : (
@@ -77,7 +109,7 @@ export function RecordCollab({ kind, id, className }: { kind: Kind; id: string; 
   if (!chat && !projects) return null
   return (
     <div className={cn('mt-4 grid gap-4', chat && projects && 'lg:grid-cols-3', className)}>
-      {chat && <RecordChat kind={kind} id={id} className={projects ? 'lg:col-span-2' : undefined} />}
+      {chat && <RecordChat kind={kind} id={id} details className={projects ? 'lg:col-span-2' : undefined} />}
       {projects && <div><ProjectLink kind={kind} id={id} /></div>}
     </div>
   )

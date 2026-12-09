@@ -15,6 +15,7 @@ import { Branch } from '../modules/branches/index.js';
 import { BRANCHES, STAFF, ORIGINAL_STAFF } from './demo-data.js';
 import { populateCore, EXTRA_SOURCES } from './demo-core.js';
 import { rng } from './demo-kit.js';
+import { showcaseLeads } from './demo-leads.js';
 
 const X = { crossTenant: true };
 
@@ -132,6 +133,16 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
         failures.push({ module: m.key, error: err?.message || String(err) });
         logger.error({ err, module: m.key }, 'module demo seed failed');
       }
+    }
+    // Leads that show everything the lead panel has (chat, quotation, visits), built on the module data.
+    try {
+      for (const error of await showcaseLeads({ tenant, users, ctxFor })) {
+        failures.push({ module: 'lead-showcase', error });
+        logger.error({ module: 'lead-showcase', error }, 'demo seed: a lead showcase part failed');
+      }
+    } catch (err) {
+      failures.push({ module: 'lead-showcase', error: err?.message || String(err) });
+      logger.error({ err }, 'demo seed: lead showcase failed');
     }
     const ms = Date.now() - started;
     if (failures.length) logger.warn({ failures }, `Demo organization seeded with ${failures.length} failure(s)`);

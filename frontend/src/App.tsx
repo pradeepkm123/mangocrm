@@ -9,6 +9,7 @@ import { Empty } from '@/components/ui/misc'
 import { useSession } from '@/features/auth/session'
 import { LoginPage, RegisterPage, ForgotPage, ResetPage, AcceptInvitePage, VerifyEmailPage } from '@/features/auth/AuthPages'
 import { HelpButton } from '@/features/help/HelpButton'
+import { LeadSheetHost } from '@/features/leads/LeadSheetHost'
 
 const DashboardPage = lazy(() => import('@/features/dashboard/DashboardPage'))
 const LeadsPage = lazy(() => import('@/features/leads/LeadsPage'))
@@ -144,6 +145,8 @@ export default function App() {
           <Route path="*" element={<Empty title="Page not found">The page you’re looking for doesn’t exist.</Empty>} />
         </Route>
       </Routes>
+      {/* Lead quick view, opened from any page with useLeadSheet.getState().open(id). */}
+      {profile && <LeadSheetHost />}
     </Suspense>
   )
 }

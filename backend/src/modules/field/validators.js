@@ -60,6 +60,8 @@ export const settings = z.object({
 });
 
 export const planCreate = z.object({ userId: id, date: ymd, target, note: optStr(500) });
+/** GET /field/for/:kind/:id — a customer's or lead's visits. */
+export const forTarget = target;
 export const planUpdate = z.object({ date: ymd.optional(), note: optStr(500), status: z.enum(['cancelled']).optional(), cancelReason: optStr(300) });
 
 export const q = {

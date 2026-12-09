@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Download, Kanban, List, Plus, Search, Trash2, Upload, UserPlus, X } from 'lucide-react'
@@ -15,13 +15,14 @@ import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { errMsg, usePeople } from '../shared'
 import { LeadForm } from './LeadForm'
 import { LeadBoard } from './LeadBoard'
+import { useLeadSheet } from './sheet-store'
 
 type Stats = { stages: Record<LeadStage, { n: number; value: number }>; total: number; followUpsDue: number }
 const PRI = { Hot: 'bad', Warm: 'warn', Cold: 'info' } as const
 
 export default function LeadsPage() {
   const [sp, setSp] = useSearchParams()
-  const navigate = useNavigate()
+  const openLead = useLeadSheet((s) => s.open)
   const qc = useQueryClient()
   const can = useCan()
   const confirm = useConfirm()
@@ -230,7 +231,7 @@ export default function LeadsPage() {
               rows={list.data?.data}
               columns={columns}
               loading={list.isLoading}
-              onRowClick={(l) => navigate(`/leads/${l.id}`)}
+              onRowClick={(l) => openLead(l.id)}
               selectable={can('leads.edit')}
               selected={selected}
               onSelectedChange={setSelected}

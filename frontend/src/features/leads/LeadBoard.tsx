@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { DndContext, DragOverlay, PointerSensor, KeyboardSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core'
 import { toast } from 'sonner'
@@ -10,6 +9,7 @@ import { cn, inrShort, fmtYmd, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { useConfirm } from '@/components/ui/dialog'
 import { Badge, Avatar } from '@/components/ui/misc'
+import { useLeadSheet } from './sheet-store'
 
 const PRI = { Hot: 'bad', Warm: 'warn', Cold: 'info' } as const
 
@@ -40,10 +40,10 @@ function Card({ lead, dragging }: { lead: Lead; dragging?: boolean }) {
 }
 
 function Draggable({ lead, disabled }: { lead: Lead; disabled: boolean }) {
-  const navigate = useNavigate()
+  const openLead = useLeadSheet((s) => s.open)
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: lead.id, data: { lead }, disabled })
   return (
-    <div ref={setNodeRef} {...attributes} {...listeners} onClick={() => navigate(`/leads/${lead.id}`)} className={cn('cursor-grab touch-none active:cursor-grabbing', isDragging && 'opacity-30')} aria-roledescription="Draggable lead">
+    <div ref={setNodeRef} {...attributes} {...listeners} onClick={() => openLead(lead.id)} className={cn('cursor-grab touch-none active:cursor-grabbing', isDragging && 'opacity-30')} aria-roledescription="Draggable lead">
       <Card lead={lead} />
     </div>
   )

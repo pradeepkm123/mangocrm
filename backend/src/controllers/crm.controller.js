@@ -24,6 +24,10 @@ export const lead = {
   remove: async (req, res) => { await leads.remove(req.ctx, req.params.id); res.status(204).end(); },
   bulk: async (req, res) => ok(res, await leads.bulk(req.ctx, req.body)),
   convert: async (req, res) => ok(res, await leads.convert(req.ctx, req.params.id, req.body)),
+  customer: async (req, res) => {
+    const r = await leads.ensureCustomer(req.ctx, req.params.id);
+    return ok(res, r.customer, undefined, r.created ? 201 : 200);
+  },
   duplicates: async (req, res) => ok(res, await leads.findDuplicates(req.ctx, { phone: req.query.phone, email: req.query.email, excludeId: req.query.excludeId })),
   exportCsv: async (req, res) => csv(res, 'leads', await leads.exportCsv(req.ctx, req.valid.query)),
   importCsv: async (req, res) => {

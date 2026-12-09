@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType, type FormEvent } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Pop from '@radix-ui/react-popover'
 import { toast } from 'sonner'
@@ -16,6 +16,7 @@ import { Menu, MenuContent, MenuItem, MenuSep, MenuTrigger } from '@/components/
 import { Avatar, Badge, ErrorState, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { errMsg, usePeople } from '../shared'
 import { TaskForm } from './TaskForm'
+import { useLeadSheet } from '../leads/sheet-store'
 import { DayNotes, type DayNotesHandle } from './Notes'
 import { SpeakReminder } from './SpeakReminder'
 import { VoiceMessage } from './VoiceMessage'
@@ -168,7 +169,6 @@ function DatePicker({ date, today, onGo }: { date: string; today: string; onGo: 
 
 export default function TodoPage() {
   const [sp, setSp] = useSearchParams()
-  const navigate = useNavigate()
   const today = ymd()
   const date = sp.get('date') || today
   const say = sp.get('say') === '1'
@@ -188,7 +188,8 @@ export default function TodoPage() {
   const seeLeads = allowed(profile, { perm: 'leads.view', feature: 'leads' })
 
   /** Opens a lead from a follow-up card. Today it goes to the lead's page; the lead side panel will hook in here. */
-  const openLead = (id: string) => navigate(`/leads/${id}`)
+  // Follow-ups open in the lead side panel (mounted once in App.tsx); the panel links to the full page.
+  const openLead = (id: string) => useLeadSheet.getState().open(id)
 
   // "/?say=1" and the app icon's "Say a reminder" shortcut land here (see App.tsx and the PWA manifest).
   useEffect(() => {

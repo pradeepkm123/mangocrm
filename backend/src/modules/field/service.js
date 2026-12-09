@@ -657,6 +657,26 @@ export async function listPlans(ctx, { date, from, to, userId, status }) {
   return items.map((p) => planJson(p));
 }
 
+/**
+ * Planned and done visits at one customer or lead (the lead panel), newest first: the record must be
+ * visible to the caller, and only visits of people in their field scope are listed.
+ */
+export async function forTarget(ctx, { kind, id }) {
+  const t = await resolveTarget(ctx, { kind, id });
+  const ids = teamScope(ctx);
+  const f = { tenantId: ctx.tenantId, 'target.kind': kind, 'target.id': t.id, ...(ids ? { userId: { $in: ids } } : {}) };
+  const [plans, visits] = await Promise.all([
+    FieldPlan.find(f).sort({ date: -1, createdAt: -1 }).limit(50).populate([{ path: 'userId', select: 'name' }, { path: 'createdBy', select: 'name' }]),
+    FieldVisit.find(f).sort({ 'checkIn.at': -1 }).limit(50).populate({ path: 'userId', select: 'name' }),
+  ]);
+  const files = new Map((await loadFiles(ctx, visits.flatMap((v) => [...v.checkInPhotoIds, ...v.checkOutPhotoIds]))).map((x) => [x.id, x]));
+  const userOf = (u) => (u?.name ? { id: String(u._id), name: u.name } : { id: String(u?._id || u) });
+  return {
+    plans: plans.map((p) => planJson(p, { asOf: localDate() })),
+    visits: visits.map((v) => ({ ...visitJson(v, files), user: userOf(v.userId) })),
+  };
+}
+
 export async function createPlan(ctx, { userId, date, target, note }) {
   if (date < localDate()) throw ApiError.badRequest('Plan visits for today or a later date');
   const u = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(userId), status: 'active' }).select('name roleId');

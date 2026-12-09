@@ -44,10 +44,12 @@ export const number = { create: z.object(numberBase), update: z.object(numberBas
 export const threadList = z.object({
   numberId: id.optional(), tab: z.enum(['new', 'open', 'mine', 'unassigned', 'closed', 'all']).optional(), q: optStr(80),
   labelId: id.optional(), assigneeId: z.union([id, z.literal('none')]).optional(), unread: z.enum(['1', 'true']).optional(),
+  // A lead's chats: linked to the lead, or with this phone number (either matches when both are given).
+  leadId: id.optional(), phone: optStr(24),
   page: z.coerce.number().optional(), limit: z.coerce.number().optional(),
 });
 export const threadGet = z.object({ before: id.optional(), after: id.optional(), limit: z.coerce.number().optional() });
-export const threadStart = z.object({ numberId: id, phone: z.string().trim().min(6).max(24), name: optStr(120) });
+export const threadStart = z.object({ numberId: id, phone: z.string().trim().min(6).max(24), name: optStr(120), leadId: optId });
 export const threadUpdate = z.object({
   status: z.enum(['open', 'closed']).optional(),
   labelIds: z.array(id).max(20).optional(),

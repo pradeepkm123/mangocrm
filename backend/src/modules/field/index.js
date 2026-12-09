@@ -50,6 +50,7 @@ export default {
     r.get('/field/report/export', TEAM, validate({ query: V.q.report }), C.exportReport);
 
     r.get('/field/plans', SEE, validate({ query: V.q.plans }), C.plans);
+    r.get('/field/for/:kind/:id', SEE, validate({ params: V.forTarget }), C.forTarget);
     r.post('/field/plans', TEAM, validate({ body: V.planCreate }), C.createPlan);
     r.patch('/field/plans/:id', TEAM, validate({ body: V.planUpdate }), C.updatePlan);
     r.delete('/field/plans/:id', TEAM, C.removePlan);

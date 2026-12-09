@@ -29,12 +29,12 @@ This table is a map. The OpenAPI spec at `/api/v1/openapi.json` is the complete,
 | Me | `PATCH /users/me` |
 | Dashboard & reports | `GET /dashboard?range=today\|yesterday\|week\|month\|quarter\|year\|custom&from&to` · `GET /reports?range` · `GET /reports/performance?range` |
 | Search & notifications | `GET /search?q` · `GET /notifications` · `POST /notifications/read` · `POST /notifications/:id/read` |
-| Leads | `GET /leads` (q, stage, priority, assigneeId, source, due, sort, page, view=board) · `GET /leads/stats` · `GET /leads/duplicates` · `GET /leads/export` · `POST /leads/import` (multipart CSV) · `POST /leads/bulk` · `POST /leads` · `GET\|PATCH\|DELETE /leads/:id` · `POST /leads/:id/stage` · `/notes` · `/convert` |
+| Leads | `GET /leads` (q, stage, priority, assigneeId, source, due, sort, page, view=board) · `GET /leads/stats` · `GET /leads/duplicates` · `GET /leads/export` · `POST /leads/import` (multipart CSV) · `POST /leads/bulk` · `POST /leads` · `GET\|PATCH\|DELETE /leads/:id` · `POST /leads/:id/stage` · `/notes` · `/convert` · `/customer` (find or create the lead's customer by phone/email without changing its stage; `leads.edit` + `customers.create`) |
 | Customers | `GET /customers` · `/customers/pick` · `/customers/export` · `POST /customers` · `GET /customers/:id` · `/customers/:id/full` (360° view) · `PATCH\|DELETE /customers/:id` · `POST /customers/:id/merge` · `/notes` |
 | Services | `GET /services` (tab, q, technicianId) · `/services/counts` · `/services/tabs` · `/services/technicians` · `POST /services` · `GET\|PATCH\|DELETE /services/:id` · `POST /services/:id/assign` · `/status` · `/notes` |
 | Tasks | `GET /tasks?date&userId` · `GET /tasks/days?from&to` · `POST /tasks` · `PATCH\|DELETE /tasks/:id` |
 | Products | `GET\|POST /products` · `PATCH\|DELETE /products/:id` |
-| Billing | `GET /billing/docs` (type, status, q, page) · `/billing/counts` · `/billing/export` · `POST /billing/docs` · `GET\|PATCH\|DELETE /billing/docs/:id` · `POST /billing/docs/:id/status` · `/convert` |
+| Billing | `GET /billing/docs` (type, status, customerId, leadId, q, page) · `/billing/counts` · `/billing/export` · `POST /billing/docs` · `GET\|PATCH\|DELETE /billing/docs/:id` · `POST /billing/docs/:id/status` · `/convert` |
 | Payments | `GET /payments?from&to&mode&page` (returns `meta.byMode`) · `POST /payments` · `DELETE /payments/:id` |
 | Team & roles | `GET /users/people` · `GET\|POST /users` · `PATCH\|DELETE /users/:id` · `POST /users/:id/reset-password` · `/resend-invite` · `GET\|POST /roles` · `PUT\|DELETE /roles/:id` |
 | Settings & audit | `GET\|PATCH /settings/organization` · `GET /audit-logs?q&entity&page` |

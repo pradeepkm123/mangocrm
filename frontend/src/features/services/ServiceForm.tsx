@@ -29,7 +29,11 @@ const schema = z.object({
 type F = z.infer<typeof schema>
 type Tech = { id: string; name: string; role: string; openJobs: number }
 
-export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service', customer: initialCustomer }: { open: boolean; onOpenChange: (o: boolean) => void; kind?: 'Service' | 'Job'; customer?: Customer | null }) {
+/**
+ * New service / job. `customer` preselects a customer; without one, `draft` (e.g. a WhatsApp chat's
+ * name and number) starts the "new customer" form filled in.
+ */
+export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service', customer: initialCustomer, draft }: { open: boolean; onOpenChange: (o: boolean) => void; kind?: 'Service' | 'Job'; customer?: Customer | null; draft?: { name?: string; phone?: string } }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const can = useCan()
@@ -47,10 +51,11 @@ export function ServiceForm({ open, onOpenChange, kind: initialKind = 'Service',
   useEffect(() => {
     if (open) {
       form.reset()
-      cform.reset()
+      const fromDraft = !initialCustomer && !!draft
+      cform.reset(fromDraft ? { ...cform.formState.defaultValues, name: draft.name || '', phone: draft.phone || '', whatsapp: draft.phone || '' } : undefined)
       setBranch('')
       setCustomer(initialCustomer || null)
-      setMode('pick')
+      setMode(fromDraft ? 'new' : 'pick')
       setKind(initialKind)
       setCustErr('')
     }
