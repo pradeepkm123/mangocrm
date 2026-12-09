@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type Ref } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -14,7 +14,7 @@ import { allowed } from '@/components/layout/nav'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
-import { Badge, KV, Panel } from '@/components/ui/misc'
+import { Avatar, Badge, KV, Panel } from '@/components/ui/misc'
 import { VoiceRecorder } from '@/components/media'
 import { errMsg, useOrgSettings } from '../shared'
 import { BranchChip } from '../settings/Branches'
@@ -23,7 +23,7 @@ import { useWaStatus, numberName } from '../whatsapp/api'
 import { Conversation } from '../whatsapp/Conversation'
 import { ProductPicker, useJobAction, useJobRefresh } from './JobWorkflow'
 import { PastVisitDialog } from './PastVisitDialog'
-import { PhotoGrid, TimeTiles } from './JobBits'
+import { JobFrame, PhotoGrid, TimeTiles } from './JobBits'
 import {
   mapsFor, qty, timeTiles, VISIT_MODE, waLink,
   type Allocation, type Job, type JobDetail, type PickProduct, type PrevVisit, type VisitMode,
@@ -49,8 +49,8 @@ export function JobChips({ s }: { s: Job }) {
   )
 }
 
-/** Cancel job, edit / add extra work, make a project, delete — each only for those allowed. */
-export function JobActions({ s, job, onDelete }: { s: Job; job?: JobDetail; onDelete: () => void }) {
+/** Cancel job, edit / add extra work, make a project, delete — each only for those allowed. `compact`: square delete button (ticket panel footer). */
+export function JobActions({ s, job, onDelete, compact }: { s: Job; job?: JobDetail; onDelete: () => void; compact?: boolean }) {
   const can = useCan()
   const confirm = useConfirm()
   const [editing, setEditing] = useState(false)
@@ -74,7 +74,7 @@ export function JobActions({ s, job, onDelete }: { s: Job; job?: JobDetail; onDe
         </Button>
       )}
       {job?.can.remove && (
-        <Button variant="ghost" aria-label="Delete ticket" onClick={async () => (await confirm({ title: `Delete ticket #${s.ticketNo}?`, body: 'Tickets with payments or issued material cannot be deleted — cancel them instead.', confirm: 'Delete', danger: true })).ok && onDelete()}>
+        <Button variant="ghost" size={compact ? 'icon' : undefined} aria-label="Delete ticket" onClick={async () => (await confirm({ title: `Delete ticket #${s.ticketNo}?`, body: 'Tickets with payments or issued material cannot be deleted — cancel them instead.', confirm: 'Delete', danger: true })).ok && onDelete()}>
           <Trash2 className="h-4 w-4" />
         </Button>
       )}
@@ -179,11 +179,63 @@ function EditJobDialog({ s, job, onClose }: { s: Job; job?: JobDetail; onClose: 
 
 // ---------------- Customer ----------------
 
-export function CustomerCard({ s, job }: { s: Job; job?: JobDetail }) {
+/**
+ * The ticket's customer: name, who created the ticket, area, Call and Chat, "Edit name / phone" and the
+ * customer history. `compact` is the ticket panel's version: a tinted card without the phone / visit
+ * facts (the panel lists those itself). There `onHistory` opens the panel's customer history, and
+ * `onChat` (given when the ticket's WhatsApp number is ready) goes to the in-app WhatsApp chat
+ * instead of the click-to-chat link.
+ */
+export function CustomerCard({ s, job, compact, onHistory, onChat }: { s: Job; job?: JobDetail; compact?: boolean; onHistory?: () => void; onChat?: () => void }) {
   const [editing, setEditing] = useState(false)
   const c = s.customerId
   const area = c.city || c.address || s.address
   const wa = waLink(c.whatsapp || c.phone, `Hello ${c.name}, this is regarding your ${s.kind.toLowerCase()} #${s.ticketNo}.`)
+  if (compact) {
+    const round = 'grid h-10 w-10 shrink-0 place-items-center rounded-full border border-line bg-surface text-accent transition-colors hover:bg-hover'
+    const link = 'inline-flex min-h-9 items-center gap-1.5 text-[13px] font-bold text-accent hover:underline'
+    return (
+      <section aria-label="Customer" className="rounded-2xl bg-s2 p-4">
+        <div className="flex items-start gap-3">
+          <Avatar name={c.name} />
+          <div className="min-w-0 flex-1">
+            <Link to={`/customers/${c.id}`} className="block truncate text-[16px] font-extrabold leading-snug hover:text-accent">{c.name}</Link>
+            {c.company && <p className="truncate text-[13px] text-dim">{c.company}</p>}
+            {job?.createdByName && (
+              <p className="mt-0.5 text-xs text-dim">
+                Created by <b className="font-bold text-fg">{job.createdByName}</b>{job.createdByRole ? ` · ${job.createdByRole}` : ''}
+              </p>
+            )}
+            {area && (
+              <p className="mt-0.5 flex items-start gap-1 text-[13px] text-dim">
+                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" aria-hidden />
+                <span className="min-w-0 break-words">{area}</span>
+              </p>
+            )}
+          </div>
+          <div className="flex shrink-0 gap-1.5">
+            {c.phone && <a href={`tel:${c.phone}`} className={round} aria-label={`Call ${c.name}`} title="Call"><Phone className="h-4 w-4" /></a>}
+            {onChat ? (
+              <button type="button" onClick={onChat} className={round} aria-label={`Chat with ${c.name} on WhatsApp`} title="Chat on WhatsApp"><MessageCircle className="h-4 w-4" /></button>
+            ) : (
+              wa && <a href={wa} target="_blank" rel="noreferrer" className={round} aria-label={`Chat with ${c.name} on WhatsApp`} title="Chat on WhatsApp"><MessageCircle className="h-4 w-4" /></a>
+            )}
+          </div>
+        </div>
+        {(job?.can.editCustomer || (!!job?.previous && onHistory)) && (
+          <div className="mt-1.5 flex flex-wrap gap-x-4 sm:pl-[52px]">
+            {job?.can.editCustomer && <button type="button" className={link} onClick={() => setEditing(true)}><Pencil className="h-3.5 w-3.5" aria-hidden /> Edit name / phone</button>}
+            {!!job?.previous && onHistory && (
+              <button type="button" className={link} onClick={onHistory}>
+                <HistoryIcon className="h-3.5 w-3.5" aria-hidden /> Customer history · {job.previous}
+              </button>
+            )}
+          </div>
+        )}
+        {editing && <EditCustomerDialog s={s} onClose={() => setEditing(false)} />}
+      </section>
+    )
+  }
   return (
     <Panel
       title="Customer"
@@ -239,8 +291,11 @@ function EditCustomerDialog({ s, onClose }: { s: Job; onClose: () => void }) {
 
 // ---------------- WhatsApp ----------------
 
-/** The ticket's WhatsApp chat from the branch's service number, or why there is none. */
-export function WhatsAppSection({ s, job }: { s: Job; job?: JobDetail }) {
+/**
+ * The ticket's WhatsApp chat from the branch's service number, or why there is none (never a pretend
+ * chat when WhatsApp is not connected). `bare`: inside the ticket panel, with `sectionRef` to scroll to.
+ */
+export function WhatsAppSection({ s, job, bare, sectionRef }: { s: Job; job?: JobDetail; bare?: boolean; sectionRef?: Ref<HTMLElement> }) {
   const can = useCan()
   const status = useWaStatus()
   const [threadId, setThreadId] = useState<string | null>(null)
@@ -258,25 +313,40 @@ export function WhatsAppSection({ s, job }: { s: Job; job?: JobDetail }) {
   })
   if (!job || !job.wa.available) return null
   const n = job.wa.number
+  const note = bare ? 'rounded-2xl border border-dashed border-line px-4 py-4 text-[13px] text-dim' : 'text-[13px] text-dim'
   return (
-    <Panel title={<span className="flex items-center gap-2"><MessageCircle className="h-4 w-4 text-ok" /> WhatsApp</span>} actions={threadId && <Link to={`/whatsapp?t=${threadId}`} className={buttonClass({ variant: 'ghost', size: 'sm' })}><ExternalLink className="h-4 w-4" /> Open in inbox</Link>}>
+    <JobFrame
+      bare={bare}
+      sectionRef={sectionRef}
+      title={<span className="flex items-center gap-2"><MessageCircle className="h-4 w-4 text-ok" /> WhatsApp</span>}
+      label="WhatsApp"
+      icon={MessageCircle}
+      iconClass="text-ok"
+      actions={threadId && <Link to={`/whatsapp?t=${threadId}`} className={buttonClass({ variant: 'ghost', size: 'sm' })}><ExternalLink className="h-4 w-4" /> Open in inbox</Link>}
+    >
       {!n ? (
-        <p className="text-[13px] text-dim">WhatsApp isn’t connected: there is no WhatsApp number for service yet.{can('whatsapp.manage') && <> <Link to="/whatsapp" className="font-bold text-accent">Set it up</Link></>}</p>
+        <p className={note}>WhatsApp isn’t connected: there is no WhatsApp number for service yet.{can('whatsapp.manage') && <> <Link to="/whatsapp" className="font-bold text-accent">Set it up</Link></>}</p>
       ) : !n.ready ? (
-        <p className="text-[13px] text-dim">WhatsApp isn’t connected for <b>{numberName(n)}</b>, so messages cannot be sent or received from here.{can('whatsapp.manage') && <> <Link to="/whatsapp" className="font-bold text-accent">Connect it</Link></>}</p>
+        <p className={note}>WhatsApp isn’t connected for <b>{numberName(n)}</b>, so messages cannot be sent or received from here.{can('whatsapp.manage') && <> <Link to="/whatsapp" className="font-bold text-accent">Connect it</Link></>}</p>
       ) : !phone ? (
-        <p className="text-[13px] text-dim">Add the customer’s phone number to chat on WhatsApp.</p>
+        <p className={note}>Add the customer’s phone number to chat on WhatsApp.</p>
       ) : threadId && status.data ? (
-        <div className="-mx-5 -mb-5 flex h-[30rem] flex-col border-t border-line md:-mx-6 md:-mb-6">
-          <Conversation id={threadId} status={status.data} onBack={() => setThreadId(null)} />
-        </div>
+        bare ? (
+          <div className="flex h-[30rem] flex-col overflow-hidden rounded-2xl border border-line bg-surface">
+            <Conversation id={threadId} status={status.data} embedded onBack={() => setThreadId(null)} />
+          </div>
+        ) : (
+          <div className="-mx-5 -mb-5 flex h-[30rem] flex-col border-t border-line md:-mx-6 md:-mb-6">
+            <Conversation id={threadId} status={status.data} onBack={() => setThreadId(null)} />
+          </div>
+        )
       ) : (
-        <div className="flex flex-wrap items-center gap-3">
+        <div className={bare ? 'flex flex-wrap items-center gap-3 rounded-2xl border border-dashed border-line px-4 py-3' : 'flex flex-wrap items-center gap-3'}>
           <p className="min-w-0 flex-1 text-[13px] text-dim">Chat with {s.customerId.name} from <b>{numberName(n)}</b>.</p>
-          <Button size="sm" loading={open.isPending} onClick={() => open.mutate(n.id)}><MessageCircle className="h-4 w-4" /> {can('whatsapp.send') ? 'Open or start chat' : 'Open chat'}</Button>
+          <Button size={bare ? 'md' : 'sm'} loading={open.isPending} onClick={() => open.mutate(n.id)}><MessageCircle className="h-4 w-4" /> {can('whatsapp.send') ? 'Open or start chat' : 'Open chat'}</Button>
         </div>
       )}
-    </Panel>
+    </JobFrame>
   )
 }
 
@@ -343,7 +413,13 @@ export function CrewPanel({ s, job }: { s: Job; job?: JobDetail }) {
   )
 }
 
-function ReallocateDialog({ s, onClose }: { s: Job; onClose: () => void }) {
+/**
+ * The allocate / re-allocate form, shared by the Re-allocate dialog of the ticket page and the inline
+ * Assign section of the ticket panel (AssignForm): technician and helper (people on an open job of
+ * another branch are marked ⚠ and need a confirmation), an optional note, and the work form (material
+ * for the engineer). Returns the form `body` and `submit`, so each place lays out its own button.
+ */
+function useAssignForm(s: Job, { inline = false, onDone }: { inline?: boolean; onDone: () => void }) {
   const can = useCan()
   const confirm = useConfirm()
   const refresh = useJobRefresh(s.id)
@@ -372,7 +448,7 @@ function ReallocateDialog({ s, onClose }: { s: Job; onClose: () => void }) {
       const { added, issued } = r.materials
       toast.success(added ? `Ticket moved to Assigned · ${issued} item(s) issued${added > issued ? `, ${added - issued} waiting for the store` : ''}` : 'Ticket moved to Assigned')
       refresh()
-      onClose()
+      onDone()
     },
     onError: async (e) => {
       const busy = e instanceof ApiError && e.status === 409 ? (e.details?.busy as { name: string; jobs: { ticketNo: number; branch: string }[] }[] | undefined) : undefined
@@ -392,16 +468,11 @@ function ReallocateDialog({ s, onClose }: { s: Job; onClose: () => void }) {
     m.mutate(false)
   }
   const qtyBad = items.some((i) => !(Number(i.qty) > 0))
+  // Inline, the form is always on screen: sending the same crew without a work form would only reset the job.
+  const unchanged = !!s.technicianId && tech === s.technicianId.id && helper === (s.helperId?.id || '') && !items.length
   const label = (p: CrewOpt) => `${p.elsewhere.length ? '⚠ ' : ''}${p.name} — ${p.openJobs} open${p.elsewhere.length ? ` (busy: ${busyText(p)})` : ''}`
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title={s.technicianId ? `Re-allocate #${s.ticketNo}` : `Allocate #${s.ticketNo}`}
-      description="Give this ticket to another technician, or to the same one again. The current work — status, start time, pending reason and photos — moves to Earlier allocations, and the ticket goes back to Assigned."
-      className="max-w-xl"
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!tech || qtyBad} loading={m.isPending} onClick={submit}>Update ticket · move to Assigned</Button></>}
-    >
+  const body = (
+    <>
       <div className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Technician" hint={busyText(byId(tech)) ? <span className="inline-flex items-center gap-1 text-warn"><AlertTriangle className="h-3.5 w-3.5" /> On {busyText(byId(tech))}</span> : 'Sorted by open jobs'}>
@@ -410,19 +481,22 @@ function ReallocateDialog({ s, onClose }: { s: Job; onClose: () => void }) {
               {people.map((p) => <option key={p.id} value={p.id}>{label(p)}</option>)}
             </Select>
           </Field>
-          <Field label="Helper" hint={busyText(byId(helper)) ? <span className="inline-flex items-center gap-1 text-warn"><AlertTriangle className="h-3.5 w-3.5" /> On {busyText(byId(helper))}</span> : undefined}>
+          <Field label={inline ? 'Helper (optional)' : 'Helper'} hint={busyText(byId(helper)) ? <span className="inline-flex items-center gap-1 text-warn"><AlertTriangle className="h-3.5 w-3.5" /> On {busyText(byId(helper))}</span> : undefined}>
             <Select value={helper} onChange={(e) => setHelper(e.target.value)} disabled={!tech}>
               <option value="">None</option>
               {people.filter((p) => p.id !== tech).map((p) => <option key={p.id} value={p.id}>{label(p)}</option>)}
             </Select>
           </Field>
         </div>
-        <Field label="Note (optional)"><Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder="Why it is being re-allocated" /></Field>
+        {inline && people.some((p) => p.elsewhere.length > 0) && (
+          <p className="-mt-1 text-xs text-dim">⚠ = already on another branch’s open job. You can still allocate them — you’ll be asked to confirm.</p>
+        )}
+        <Field label="Note (optional)"><Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder={inline && !s.technicianId ? 'Anything the technician should know' : 'Why it is being re-allocated'} /></Field>
         <div className="rounded-2xl border border-line">
-          <button type="button" className="flex w-full items-center gap-2 px-4 py-3 text-left text-[13.5px] font-bold" onClick={() => setFormOpen((o) => !o)} aria-expanded={formOpen}>
-            <PackagePlus className="h-4 w-4 text-accent" />
+          <button type="button" className={`flex w-full items-center gap-2 px-4 py-3 text-left text-[13.5px] font-bold${inline ? ' min-h-12' : ''}`} onClick={() => setFormOpen((o) => !o)} aria-expanded={formOpen}>
+            <PackagePlus className="h-4 w-4 shrink-0 text-accent" />
             <span className="flex-1">Work form — materials for the engineer (optional){items.length ? ` · ${items.length}` : ''}</span>
-            {formOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            {formOpen ? <ChevronUp className="h-4 w-4 shrink-0" /> : <ChevronDown className="h-4 w-4 shrink-0" />}
           </button>
           {formOpen && (
             <div className="space-y-3 border-t border-line p-4">
@@ -446,6 +520,43 @@ function ReallocateDialog({ s, onClose }: { s: Job; onClose: () => void }) {
         </div>
       </div>
       {newProduct && <NewProductDialog onClose={() => setNewProduct(false)} onCreated={(p) => setPicking(p)} />}
+    </>
+  )
+  return { body, submit, unchanged, disabled: !tech || qtyBad || (inline && unchanged), loading: m.isPending }
+}
+
+/**
+ * Assign inline, in the ticket panel: the Re-allocate dialog's form with an "Update ticket" button.
+ * Show it only to people who may re-allocate (job.can.reallocate) while the ticket is open.
+ */
+export function AssignForm({ s, onDone }: { s: Job; onDone?: () => void }) {
+  const f = useAssignForm(s, { inline: true, onDone: onDone || (() => undefined) })
+  return (
+    <div>
+      {['In Progress', 'Work Pending'].includes(s.status) && (
+        <p className="mb-3 rounded-xl bg-s2 px-3 py-2 text-xs text-dim">Work has started. Re-allocating moves the current work — status, start time, pending reason and photos — to Earlier allocations, and the ticket goes back to Assigned.</p>
+      )}
+      {f.body}
+      <Button className="mt-4 w-full" size="lg" disabled={f.disabled} loading={f.loading} onClick={f.submit}>
+        <UserCog className="h-4 w-4" /> Update ticket
+      </Button>
+      {f.unchanged && <p className="mt-2 text-center text-xs text-faint">Choose another technician or helper, or add a work form, to update the ticket.</p>}
+    </div>
+  )
+}
+
+function ReallocateDialog({ s, onClose }: { s: Job; onClose: () => void }) {
+  const f = useAssignForm(s, { onDone: onClose })
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={s.technicianId ? `Re-allocate #${s.ticketNo}` : `Allocate #${s.ticketNo}`}
+      description="Give this ticket to another technician, or to the same one again. The current work — status, start time, pending reason and photos — moves to Earlier allocations, and the ticket goes back to Assigned."
+      className="max-w-xl"
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={f.disabled} loading={f.loading} onClick={f.submit}>Update ticket · move to Assigned</Button></>}
+    >
+      {f.body}
     </Dialog>
   )
 }
@@ -479,12 +590,18 @@ function NewProductDialog({ onClose, onCreated }: { onClose: () => void; onCreat
 
 // ---------------- Location ----------------
 
-export function LocationPanel({ s, job }: { s: Job; job?: JobDetail }) {
+export function LocationPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const loc = job?.location
   const site = s.address || s.customerId.address
   const maps = mapsFor(loc, site)
   return (
-    <Panel title={<span className="flex items-center gap-2"><MapPin className="h-4 w-4 text-accent" /> Location</span>} actions={maps && <a href={maps} target="_blank" rel="noreferrer" className={buttonClass({ variant: 'secondary', size: 'sm' })}><Navigation className="h-4 w-4" /> Open in Maps</a>}>
+    <JobFrame
+      bare={bare}
+      title={<span className="flex items-center gap-2"><MapPin className="h-4 w-4 text-accent" /> Location</span>}
+      label="Location"
+      icon={MapPin}
+      actions={maps && <a href={maps} target="_blank" rel="noreferrer" className={buttonClass({ variant: 'secondary', size: 'sm' })}><Navigation className="h-4 w-4" /> Open in Maps</a>}
+    >
       {loc ? (
         <>
           <iframe
@@ -504,43 +621,55 @@ export function LocationPanel({ s, job }: { s: Job; job?: JobDetail }) {
         <p className="text-[13px] text-dim">{site ? <>{site}<br /></> : null}<span className="text-xs text-faint">No map pin yet. It is saved from the technician’s GPS when work starts on site.</span></p>
       )}
       {site && loc && <p className="mt-1 text-xs text-faint">{site}</p>}
-    </Panel>
+    </JobFrame>
   )
 }
 
 // ---------------- Customer history ----------------
 
-export function CustomerHistory({ s, job }: { s: Job; job?: JobDetail }) {
+/**
+ * The customer's earlier tickets; each opens its visit. `bare`: inside the ticket panel, where it is
+ * closed until `open` (the panel opens it from the customer card) and `sectionRef` is the scroll target.
+ */
+export function CustomerHistory({ s, job, bare, open = true, onToggle, sectionRef }: { s: Job; job?: JobDetail; bare?: boolean; open?: boolean; onToggle?: () => void; sectionRef?: Ref<HTMLElement> }) {
   const [visit, setVisit] = useState<string | null>(null)
   const n = job?.previous || 0
-  const q = useQuery({ queryKey: ['service', s.id, 'previous'], queryFn: () => get<PrevVisit[]>(`/services/${s.id}/previous`), enabled: n > 0 })
+  const q = useQuery({ queryKey: ['service', s.id, 'previous'], queryFn: () => get<PrevVisit[]>(`/services/${s.id}/previous`), enabled: n > 0 && (!bare || open) })
   if (!n) return null
+  const list = q.isLoading ? (
+    <p className="text-[13px] text-faint">Loading…</p>
+  ) : (
+    <ol className="relative space-y-3 border-l-2 border-line pl-4">
+      {q.data?.map((p) => (
+        <li key={p.id}>
+          <span className="absolute -left-[7px] mt-3 h-3 w-3 rounded-full border-2 border-surface" style={{ background: SERVICE_COLOR[p.status] }} />
+          <button type="button" onClick={() => setVisit(p.id)} className="block w-full rounded-xl border border-line p-3 text-left text-[13px] hover:bg-hover">
+            <div className="flex flex-wrap items-center gap-2">
+              <b>#{p.ticketNo}</b>
+              <span className="text-dim">{p.issueType || p.kind}</span>
+              <Badge color={SERVICE_COLOR[p.status]}>{p.status}</Badge>
+              <span className="ml-auto text-xs text-faint">{fmtDate(p.createdAt)}</span>
+            </div>
+            {(p.resolution || p.description) && <p className="mt-1 line-clamp-2 text-dim">{p.resolution || p.description}</p>}
+            <p className="mt-1 text-xs text-faint">
+              {[p.technician && `${p.technician}${p.helper ? ` · ${p.helper}` : ''}`, p.branch, VISIT_MODE[p.visitMode], p.photos ? `${p.photos} photo${p.photos > 1 ? 's' : ''}` : '', `${inr(p.total)} · paid ${inr(p.paid)}`, p.rating ? `★ ${p.rating}` : ''].filter(Boolean).join(' · ')}
+            </p>
+          </button>
+        </li>
+      ))}
+    </ol>
+  )
+  if (bare)
+    return (
+      <JobFrame bare label="Customer history" icon={HistoryIcon} sectionRef={sectionRef} toggle={{ open, onToggle: onToggle || (() => undefined), extra: `· ${n} earlier service${n > 1 ? 's' : ''}` }}>
+        {open && list}
+        {visit && <PastVisitDialog serviceId={s.id} visitId={visit} onClose={() => setVisit(null)} />}
+      </JobFrame>
+    )
   return (
     <section id="customer-history" className="scroll-mt-4">
       <Panel title={`Customer history · ${n} earlier service${n > 1 ? 's' : ''}`}>
-        {q.isLoading ? (
-          <p className="text-[13px] text-faint">Loading…</p>
-        ) : (
-          <ol className="relative space-y-3 border-l-2 border-line pl-4">
-            {q.data?.map((p) => (
-              <li key={p.id}>
-                <span className="absolute -left-[7px] mt-3 h-3 w-3 rounded-full border-2 border-surface" style={{ background: SERVICE_COLOR[p.status] }} />
-                <button type="button" onClick={() => setVisit(p.id)} className="block w-full rounded-xl border border-line p-3 text-left text-[13px] hover:bg-hover">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <b>#{p.ticketNo}</b>
-                    <span className="text-dim">{p.issueType || p.kind}</span>
-                    <Badge color={SERVICE_COLOR[p.status]}>{p.status}</Badge>
-                    <span className="ml-auto text-xs text-faint">{fmtDate(p.createdAt)}</span>
-                  </div>
-                  {(p.resolution || p.description) && <p className="mt-1 line-clamp-2 text-dim">{p.resolution || p.description}</p>}
-                  <p className="mt-1 text-xs text-faint">
-                    {[p.technician && `${p.technician}${p.helper ? ` · ${p.helper}` : ''}`, p.branch, VISIT_MODE[p.visitMode], p.photos ? `${p.photos} photo${p.photos > 1 ? 's' : ''}` : '', `${inr(p.total)} · paid ${inr(p.paid)}`, p.rating ? `★ ${p.rating}` : ''].filter(Boolean).join(' · ')}
-                  </p>
-                </button>
-              </li>
-            ))}
-          </ol>
-        )}
+        {list}
       </Panel>
       {visit && <PastVisitDialog serviceId={s.id} visitId={visit} onClose={() => setVisit(null)} />}
     </section>
@@ -551,7 +680,7 @@ export function CustomerHistory({ s, job }: { s: Job; job?: JobDetail }) {
 
 const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`
 
-export function VoicePanel({ s, job }: { s: Job; job?: JobDetail }) {
+export function VoicePanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const me = useAuth((st) => st.profile?.user.id)
   const add = useJobAction(s.id, (b: { fileId: string; seconds: number }) => post(`/services/${s.id}/voice`, b), 'Voice message added')
   const remove = useJobAction(s.id, (fileId: string) => del(`/services/${s.id}/voice/${fileId}`), 'Voice message removed')
@@ -559,8 +688,11 @@ export function VoicePanel({ s, job }: { s: Job; job?: JobDetail }) {
   const canAdd = job.can.voice && s.status !== 'Cancelled'
   if (!canAdd && !job.voice.length) return null
   return (
-    <Panel
+    <JobFrame
+      bare={bare}
       title={<span className="flex items-center gap-2"><Mic className="h-4 w-4 text-accent" /> Voice messages</span>}
+      label="Voice messages"
+      icon={Mic}
       actions={canAdd && <VoiceRecorder purpose="service.voice" maxSeconds={300} label="Record (up to 5 min)" onRecorded={(f, { seconds }) => add.mutate({ fileId: f.id, seconds })} />}
     >
       {job.voice.length ? (
@@ -580,34 +712,47 @@ export function VoicePanel({ s, job }: { s: Job; job?: JobDetail }) {
       ) : (
         <p className="text-[13px] text-faint">No voice messages yet. Record one for the crew or the desk.</p>
       )}
-    </Panel>
+    </JobFrame>
   )
 }
 
 // ---------------- Timeline & history ----------------
 
-export function TimelinePanel({ s, job }: { s: Job; job?: JobDetail }) {
+/** Time tiles and every status change and note. `bare`: inside the ticket panel, one section closed until opened. */
+export function TimelinePanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const [open, setOpen] = useState(false)
   const tiles = timeTiles({ created: s.createdAt, assigned: job?.assignedAt || null, started: s.startedAt || null, finished: s.doneAt || null, resolved: s.status === 'Resolved' ? s.completedAt || null : null })
   const events = [...(s.history || [])].reverse()
+  const list = (
+    <ol className="relative mt-4 space-y-3 border-l-2 border-line pl-4">
+      {events.map((h, i) => (
+        <li key={i} className="text-[13px]">
+          <span className="absolute -left-[7px] mt-1 h-3 w-3 rounded-full border-2 border-surface" style={{ background: h.from === h.to ? 'var(--border)' : SERVICE_COLOR[h.to as ServiceStatus] || 'var(--accent)' }} />
+          {h.from !== h.to && <b>{h.from ? `${h.from} → ${h.to}` : h.to}</b>}
+          {h.note && <p className={h.from === h.to ? '' : 'text-dim'}>{h.note}</p>}
+          <p className="text-xs text-faint">{h.byName} · {fmtDateTime(h.at)}</p>
+        </li>
+      ))}
+    </ol>
+  )
+  if (bare)
+    return (
+      <JobFrame bare label="Timeline & history" icon={HistoryIcon} toggle={{ open, onToggle: () => setOpen((o) => !o), extra: `· ${events.length} event${events.length === 1 ? '' : 's'}` }}>
+        {open && (
+          <>
+            <TimeTiles tiles={tiles} />
+            {list}
+          </>
+        )}
+      </JobFrame>
+    )
   return (
     <Panel
       title="Timeline & history"
       actions={<Button size="sm" variant="ghost" onClick={() => setOpen((o) => !o)} aria-expanded={open}>{open ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />} {open ? 'Hide events' : `All events (${events.length})`}</Button>}
     >
       <TimeTiles tiles={tiles} />
-      {open && (
-        <ol className="relative mt-4 space-y-3 border-l-2 border-line pl-4">
-          {events.map((h, i) => (
-            <li key={i} className="text-[13px]">
-              <span className="absolute -left-[7px] mt-1 h-3 w-3 rounded-full border-2 border-surface" style={{ background: h.from === h.to ? 'var(--border)' : SERVICE_COLOR[h.to as ServiceStatus] || 'var(--accent)' }} />
-              {h.from !== h.to && <b>{h.from ? `${h.from} → ${h.to}` : h.to}</b>}
-              {h.note && <p className={h.from === h.to ? '' : 'text-dim'}>{h.note}</p>}
-              <p className="text-xs text-faint">{h.byName} · {fmtDateTime(h.at)}</p>
-            </li>
-          ))}
-        </ol>
-      )}
+      {open && list}
     </Panel>
   )
 }

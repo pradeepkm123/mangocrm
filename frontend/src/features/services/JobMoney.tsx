@@ -7,8 +7,9 @@ import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
-import { Badge, Panel } from '@/components/ui/misc'
+import { Badge } from '@/components/ui/misc'
 import { useJobAction } from './JobWorkflow'
+import { JobFrame } from './JobBits'
 import { ReceivedInto } from './AccountPick'
 import { PAY_MODES, due as dueOf, type Job, type JobDetail } from './ops'
 
@@ -16,8 +17,8 @@ const clean = (v: string) => v.replace(/[^0-9.]/g, '')
 const valid = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0
 const paise = (v: string) => Math.round(Number(v || 0) * 100)
 
-/** Charges breakdown, extras, discount request/decision, collection and the work bill. */
-export function MoneyPanel({ s, job }: { s: Job; job?: JobDetail }) {
+/** Charges breakdown, extras, discount request/decision, collection and the work bill. `bare`: inside the ticket panel. */
+export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const can = useCan()
   const me = useAuth((st) => st.profile?.user.id)
   const billing = useAuth((st) => st.profile?.features.includes('billing') || st.profile?.platformRole === 'superadmin')
@@ -37,7 +38,7 @@ export function MoneyPanel({ s, job }: { s: Job; job?: JobDetail }) {
     </div>
   )
   return (
-    <Panel title="Charges">
+    <JobFrame bare={bare} title="Charges" label="Charges" icon={IndianRupee}>
       <dl className="space-y-2 text-[13.5px]">
         <div className="flex items-center justify-between gap-2">
           <dt className="text-dim">Service charge</dt>
@@ -124,7 +125,7 @@ export function MoneyPanel({ s, job }: { s: Job; job?: JobDetail }) {
       {dialog === 'decide' && <DecideDialog s={s} onClose={() => setDialog(null)} />}
       {dialog === 'collect' && <CollectDialog s={s} office={can('payments.create')} onClose={() => setDialog(null)} />}
       {dialog === 'bill' && <WorkBillDialog s={s} onClose={() => setDialog(null)} />}
-    </Panel>
+    </JobFrame>
   )
 }
 

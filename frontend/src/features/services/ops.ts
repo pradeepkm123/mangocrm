@@ -129,6 +129,8 @@ export type JobDetail = {
   collections: { id: Id; paymentId: Id; amount: number; mode: string; status: 'with_collector' | 'confirmed'; userId?: { id: Id; name: string }; confirmedByName?: string; createdAt: string }[]
   previous: number
   createdByName: string | null
+  /** Job title (else role name) of the person who created the ticket. */
+  createdByRole?: string | null
   assignedAt: string | null
   allocations: Allocation[]
   voice: VoiceNote[]

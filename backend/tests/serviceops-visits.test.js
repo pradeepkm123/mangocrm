@@ -231,6 +231,20 @@ describe('re-allocation, customer history and the ticket page', () => {
     expect((await api.get(`${V}/services/${t.id}/job`).set(support.auth)).body.data.voice).toHaveLength(1);
     expect((await api.delete(`${V}/services/${t.id}/voice/${f.body.data.id}`).set(tech.auth)).body.data).toEqual([]);
   });
+
+  it('names who created the ticket and their role, for the ticket panel', async () => {
+    const t = (await api.post(`${V}/services`).set(support.auth).send({ customerId: (await customer(org)).id, issueType: 'Repair' })).body.data;
+    const job = await api.get(`${V}/services/${t.id}/job`).set(org.auth);
+    expect(job.status).toBe(200);
+    expect(job.body.data).toMatchObject({ createdByName: expect.stringMatching(/^support_executive /), createdByRole: 'Support Executive' });
+    // A job title, when the person has one, is shown instead of the role (as in chat).
+    const desk = await addMember(org, 'support_executive', { title: 'Service desk lead' });
+    const t2 = (await api.post(`${V}/services`).set(desk.auth).send({ customerId: (await customer(org)).id, issueType: 'Repair' })).body.data;
+    expect((await api.get(`${V}/services/${t2.id}/job`).set(support.auth)).body.data.createdByRole).toBe('Service desk lead');
+    // Another organisation cannot read the ticket, so not its creator either.
+    const other = await bigOrg('Elsewhere');
+    expect((await api.get(`${V}/services/${t.id}/job`).set(other.auth)).status).toBe(404);
+  });
 });
 
 describe('service report: settings, public link and review', () => {
