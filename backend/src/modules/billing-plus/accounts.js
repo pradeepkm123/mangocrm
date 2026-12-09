@@ -38,13 +38,16 @@ export async function listAccounts(ctx) {
     const f = flows.get(String(a._id)) || { in: 0, out: 0 };
     return { ...a.toJSON(), in: f.in, out: f.out, balance: (a.openingBalance || 0) + f.in - f.out };
   });
-  const unassigned = await Payment.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, accountId: null } }, { $group: { _id: null, t: { $sum: '$amount' }, n: { $sum: 1 } } }]);
+  // Money saved without an account is not in any balance: customer payments (in), vendor payments and expenses (out).
+  const none = { $match: { tenantId: ctx.tenantId, deletedAt: null, accountId: null } };
+  const g = (f) => ({ $group: { _id: null, t: { $sum: f }, n: { $sum: 1 } } });
+  const [unassigned, uv, ux] = await Promise.all([Payment.aggregate([none, g('$amount')]), VendorPayment.aggregate([none, g('$amount')]), Expense.aggregate([none, g('$total')])]);
   return {
     accounts: data,
     total: data.filter((a) => a.active).reduce((s, a) => s + a.balance, 0),
     cash: data.filter((a) => a.active && a.kind === 'cash').reduce((s, a) => s + a.balance, 0),
     bank: data.filter((a) => a.active && a.kind === 'bank').reduce((s, a) => s + a.balance, 0),
-    unassigned: { amount: unassigned[0]?.t || 0, n: unassigned[0]?.n || 0 },
+    unassigned: { amount: unassigned[0]?.t || 0, n: unassigned[0]?.n || 0, out: (uv[0]?.t || 0) + (ux[0]?.t || 0), nOut: (uv[0]?.n || 0) + (ux[0]?.n || 0) },
   };
 }
 

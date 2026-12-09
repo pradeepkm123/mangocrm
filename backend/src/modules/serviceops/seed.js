@@ -140,9 +140,11 @@ export async function seed({ tenant, users, ctxFor }) {
     await M.decide(admin, String(issue._id), { action: 'deduct', deductions: [{ userId: t(users.tech2), amount: 9000 }, { userId: t(users.tech), amount: 5000 }], note: 'Split 60/40 between technician and helper.' });
   }
   const eFresh = await Service.findOne({ tenantId: tenant._id, _id: e });
-  if (due(eFresh) > 0) await J.settle(tech2, e, { amount: due(eFresh), mode: 'Cash', accountId: accounts.field });
+  const ePaid = due(eFresh) > 0 ? await J.settle(tech2, e, { amount: due(eFresh), mode: 'Cash', accountId: accounts.field }) : null;
   await R.approveReview(admin, e, { approve: true });
   await Service.updateOne({ tenantId: tenant._id, _id: e }, { $set: { startedAt: at(-2, '12:10'), doneAt: at(-2, '14:05'), completedAt: at(-2, '14:20') } });
+  // The cash was collected when the job finished, not when the demo was loaded.
+  if (ePaid?.payment?._id) await Payment.updateOne({ tenantId: tenant._id, _id: ePaid.payment._id }, { $set: { receivedAt: at(-2, '14:15') } });
 
   // tech2@ — in progress with a partial UPI collection (already confirmed by accounts) and an upcoming job
   const g = await ticket({ customerId: c(5), kind: 'Job', issueType: 'Commissioning', description: 'Configure remote viewing on customer phones and set recording schedule.', charges: 250000, scheduledAt: at(0, '14:30') }, users.tech2);

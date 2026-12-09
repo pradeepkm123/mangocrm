@@ -7,12 +7,26 @@ import { Field, Textarea } from './form'
 
 type DialogProps = { open: boolean; onOpenChange: (o: boolean) => void; title: ReactNode; description?: ReactNode; children: ReactNode; footer?: ReactNode; className?: string }
 
+/**
+ * A field with autoFocus is focused by React while the dialog mounts. Inside another open panel (the
+ * ticket, invoice or customer quick views) that panel's focus trap takes focus back first, and Radix then
+ * focuses the dialog's first button (Close). Form fields mark themselves with data-autofocus
+ * (ui/form.tsx), so focus that field once this dialog's own trap is active.
+ */
+const focusMarked = (e: Event) => {
+  const el = (e.currentTarget as HTMLElement).querySelector<HTMLElement>('[data-autofocus]')
+  if (!el) return
+  e.preventDefault()
+  el.focus()
+}
+
 export function Dialog({ open, onOpenChange, title, description, children, footer, className }: DialogProps) {
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
         <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.35)] backdrop-blur-[3px] data-[state=open]:animate-in" />
         <D.Content
+          onOpenAutoFocus={focusMarked}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-[28px] border border-card-line bg-surface shadow-pop outline-none',
             className,

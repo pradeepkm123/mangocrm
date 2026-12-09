@@ -7,6 +7,7 @@ const base =
 /** Set by <Field> so the controls inside it are named by its label and described by its hint/error. */
 const FieldCtx = createContext<{ labelId?: string; descId?: string; invalid?: boolean } | null>(null)
 type A11y = Pick<InputHTMLAttributes<HTMLInputElement>, 'id' | 'aria-label' | 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'>
+// data-autofocus marks the field asked to take focus, so a Dialog opened inside another panel can still focus it (see ui/dialog.tsx).
 function useFieldProps(p: A11y): A11y {
   const f = useContext(FieldCtx)
   if (!f) return {}
@@ -19,17 +20,17 @@ function useFieldProps(p: A11y): A11y {
 }
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(({ className, ...p }, ref) => (
-  <input ref={ref} className={cn(base, 'h-10', className)} {...p} {...useFieldProps(p)} />
+  <input ref={ref} className={cn(base, 'h-10', className)} {...p} {...useFieldProps(p)} data-autofocus={p.autoFocus || undefined} />
 ))
 Input.displayName = 'Input'
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(({ className, ...p }, ref) => (
-  <textarea ref={ref} className={cn(base, 'min-h-20 py-2 leading-relaxed', className)} {...p} {...useFieldProps(p)} />
+  <textarea ref={ref} className={cn(base, 'min-h-20 py-2 leading-relaxed', className)} {...p} {...useFieldProps(p)} data-autofocus={p.autoFocus || undefined} />
 ))
 Textarea.displayName = 'Textarea'
 
 export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement>>(({ className, children, ...p }, ref) => (
-  <select ref={ref} className={cn(base, 'h-10 pr-8 cursor-pointer', className)} {...p} {...useFieldProps(p)}>
+  <select ref={ref} className={cn(base, 'h-10 pr-8 cursor-pointer', className)} {...p} {...useFieldProps(p)} data-autofocus={p.autoFocus || undefined}>
     {children}
   </select>
 ))

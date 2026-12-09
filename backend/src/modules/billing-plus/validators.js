@@ -61,6 +61,13 @@ export const account = {
   }).refine((v) => v.kind !== 'contra' || (v.toAccountId && v.toAccountId !== v.accountId), { message: 'Choose a different account to transfer to', path: ['toAccountId'] }),
 };
 
+// Money timeline (all money in / out across accounts) and filing an item that has no account
+export const timelineQuery = z.object({
+  from: ymd.optional(), to: ymd.optional(), accountId: z.union([id, z.literal('none')]).optional(), dir: z.enum(['all', 'in', 'out']).optional(),
+  q: optStr(100), page: z.coerce.number().int().min(1).max(10000).optional(), limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+export const fileAccount = z.object({ accountId: id });
+
 export const inventory = {
   list: z.object({ q: optStr(100), stock: z.enum(['in', 'low', 'out']).optional(), category: optStr(80), brand: optStr(80) }),
   adjust: z.object({

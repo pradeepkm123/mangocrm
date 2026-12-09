@@ -7,6 +7,7 @@ import * as parties from './parties.js';
 import * as purchases from './purchases.js';
 import * as expenses from './expenses.js';
 import * as accounts from './accounts.js';
+import * as money from './money.js';
 import * as inventory from './inventory.js';
 import * as reports from './reports.js';
 import * as overview from './overview.js';
@@ -103,6 +104,9 @@ export const C = {
   statement: async (req, res) => ok(res, await accounts.statement(req.ctx, req.params.id, q(req))),
   addEntry: async (req, res) => ok(res, await accounts.addEntry(req.ctx, req.body), undefined, 201),
   removeEntry: async (req, res) => { await accounts.removeEntry(req.ctx, req.params.id); noContent(res); },
+  timeline: async (req, res) => sent(res, await money.timeline(req.ctx, q(req))),
+  timelineCsv: async (req, res) => { const r = await money.timelineCsv(req.ctx, q(req)); csvOut(res, r.name, r.csv); },
+  fileAccount: async (req, res) => ok(res, await money.setAccount(req.ctx, req.params.source, req.params.id, req.body.accountId)),
 
   // inventory
   inventory: async (req, res) => ok(res, await inventory.inventory(req.ctx, q(req))),

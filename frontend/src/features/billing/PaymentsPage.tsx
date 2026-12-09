@@ -9,19 +9,24 @@ import { DataTable, type Column } from '@/components/ui/data-table'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel } from '@/components/ui/misc'
 import { useAuth } from '@/store/auth'
 import { CollectionsPanel } from '../services/CollectionsPanel'
+import { MoneyTimeline } from './MoneyTimeline'
 
 type R = Page<Payment> & { meta: Page<Payment>['meta'] & { byMode: { _id: string; total: number; n: number }[] } }
 const ref = <T,>(v: unknown) => (v && typeof v === 'object' ? (v as T) : null)
 
 export default function PaymentsPage() {
   const [sp, setSp] = useSearchParams()
-  const service = useAuth((s) => !!s.profile && (s.profile.platformRole === 'superadmin' || s.profile.features.includes('service')))
-  const tab = service && sp.get('tab') === 'collections' ? 'collections' : 'received'
+  const has = (f: string) => (s: ReturnType<typeof useAuth.getState>) => !!s.profile && (s.profile.platformRole === 'superadmin' || s.profile.features.includes(f))
+  const service = useAuth(has('service'))
+  // With GST billing on, Payments opens on balances per account and every rupee in and out; otherwise on payments received.
+  const billing = useAuth(has('billing'))
+  const main = billing ? 'timeline' : 'received'
+  const tab = service && sp.get('tab') === 'collections' ? 'collections' : main
   const tabs = service && (
     <Segmented
       value={tab}
       onChange={(v) => setSp(v === 'collections' ? { tab: v } : {}, { replace: true })}
-      options={[{ value: 'received', label: 'Payments received' }, { value: 'collections', label: 'Service collections' }]}
+      options={[{ value: main, label: billing ? 'Accounts & timeline' : 'Payments received' }, { value: 'collections', label: 'Service collections' }]}
     />
   )
   if (tab === 'collections')
@@ -31,7 +36,7 @@ export default function PaymentsPage() {
         <CollectionsPanel />
       </div>
     )
-  return <Received tabs={tabs} />
+  return billing ? <MoneyTimeline tabs={tabs} /> : <Received tabs={tabs} />
 }
 
 const isDay = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v))

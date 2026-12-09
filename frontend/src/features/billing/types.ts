@@ -159,7 +159,7 @@ export type Account = {
   out?: number
   balance?: number
 }
-export type AccountsList = { accounts: Account[]; total: number; cash: number; bank: number; unassigned: { amount: number; n: number } }
+export type AccountsList = { accounts: Account[]; total: number; cash: number; bank: number; unassigned: { amount: number; n: number; out?: number; nOut?: number } }
 export type StatementRow = { id: Id; source: string; date: string; kind: string; party?: string; ref: string; refId: Id | null; note: string; in: number; out: number; balance: number }
 export type Statement = { account: Account; from: string; to: string; opening: number; rows: StatementRow[]; closing: number; totals: { in: number; out: number } }
 

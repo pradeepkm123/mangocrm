@@ -71,9 +71,16 @@ export default function AccountsPage() {
             <Stat label="Cash" value={money(data.cash)} />
             <Stat label="Bank" value={money(data.bank)} />
           </div>
-          {data.unassigned.n > 0 && (
+          {data.unassigned.n + (data.unassigned.nOut || 0) > 0 && (
             <p className="rounded-2xl border border-line bg-s2 px-4 py-3 text-[13px] text-dim">
-              {data.unassigned.n} payment{data.unassigned.n === 1 ? '' : 's'} received ({money(data.unassigned.amount)}) are not linked to any account, so they are not in these balances. New payments go to the default account for their mode.
+              {[
+                data.unassigned.n > 0 && `${data.unassigned.n} payment${data.unassigned.n === 1 ? '' : 's'} received (${money(data.unassigned.amount)})`,
+                (data.unassigned.nOut || 0) > 0 && `${data.unassigned.nOut} payment${data.unassigned.nOut === 1 ? '' : 's'} out (${money(data.unassigned.out)})`,
+              ].filter(Boolean).join(' and ')}{' '}
+              {data.unassigned.n + (data.unassigned.nOut || 0) === 1 ? 'is' : 'are'} not linked to any account, so {data.unassigned.n + (data.unassigned.nOut || 0) === 1 ? 'it is' : 'they are'} not in these balances. New payments go to the default account for their mode.{' '}
+              <Link className="font-bold text-accent hover:underline" to="/payments?account=none">
+                Choose their account →
+              </Link>
             </p>
           )}
           <Panel pad={false}>
@@ -202,14 +209,14 @@ function AccountForm({ account, open, onOpenChange }: { account: Account | null;
 
 const ENTRY_TITLE = { receipt: 'Money in', payment: 'Money out', contra: 'Transfer between accounts' }
 
-function EntryDialog({ kind, accounts, onOpenChange }: { kind: 'receipt' | 'payment' | 'contra' | null; accounts: Account[]; onOpenChange: (o: boolean) => void }) {
+export function EntryDialog({ kind, accounts, onOpenChange }: { kind: 'receipt' | 'payment' | 'contra' | null; accounts: Account[]; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
   const [v, setV] = useState({ accountId: '', toAccountId: '', amount: '', date: ymd(), party: '', note: '' })
   useEffect(() => {
     if (kind) setV({ accountId: accounts[0]?.id || '', toAccountId: accounts[1]?.id || '', amount: '', date: ymd(), party: '', note: '' })
   }, [kind]) // eslint-disable-line react-hooks/exhaustive-deps
   const m = useMutation({
-    mutationFn: () => post('/billing/account-entries', { kind, accountId: v.accountId, toAccountId: kind === 'contra' ? v.toAccountId : undefined, amount: Number(v.amount), date: isoOf(v.date), party: v.party || undefined, note: v.note || undefined }),
+    mutationFn: () => post('/billing/account-entries', { kind, accountId: v.accountId, toAccountId: kind === 'contra' ? v.toAccountId : undefined, amount: Number(v.amount), date: v.date === ymd() ? new Date().toISOString() : isoOf(v.date), party: v.party || undefined, note: v.note || undefined }),
     onSuccess: () => {
       toast.success('Entry recorded')
       refreshBilling(qc)

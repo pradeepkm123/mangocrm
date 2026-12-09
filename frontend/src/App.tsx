@@ -11,6 +11,8 @@ import { LoginPage, RegisterPage, ForgotPage, ResetPage, AcceptInvitePage, Verif
 import { HelpButton } from '@/features/help/HelpButton'
 import { LeadSheetHost } from '@/features/leads/LeadSheetHost'
 import { TicketSheetHost } from '@/features/services/TicketSheetHost'
+import { DocSheetHost } from '@/features/billing/DocSheetHost'
+import { CustomerSheetHost } from '@/features/customers/CustomerSheetHost'
 
 const DashboardPage = lazy(() => import('@/features/dashboard/DashboardPage'))
 const LeadsPage = lazy(() => import('@/features/leads/LeadsPage'))
@@ -150,6 +152,9 @@ export default function App() {
       {profile && <LeadSheetHost />}
       {/* Service ticket quick view: useTicketSheet.getState().open(id), or open(id, 'assign'). */}
       {profile && <TicketSheetHost />}
+      {/* Billing document and customer quick views: useDocSheet / useCustomerSheet .getState().open(id). */}
+      {profile && <DocSheetHost />}
+      {profile && <CustomerSheetHost />}
     </Suspense>
   )
 }

@@ -119,8 +119,12 @@ export async function seed({ users, ctxFor }) {
   // Cash and bank accounts; earlier demo payments are posted to them by mode.
   const cash = await step(ago(100, 9), () => createAccount(ctx, { name: 'Cash in hand', kind: 'cash', openingBalance: R(15000), isDefault: true }));
   const bank = await step(ago(100, 9, 5), () => createAccount(ctx, { name: 'HDFC Current A/c', kind: 'bank', bankName: 'HDFC Bank', accountNo: '50200012345678', ifsc: 'HDFC0001234', openingBalance: R(250000), isDefault: true }));
-  await Payment.updateMany({ ...t, accountId: null, mode: 'Cash' }, { $set: { accountId: cash._id } });
-  await Payment.updateMany({ ...t, accountId: null, mode: { $ne: 'Cash' } }, { $set: { accountId: bank._id } });
+  // One recent UPI/bank payment is left without an account, as happens when a payment was recorded before the
+  // accounts were set up: it shows under "No account chosen" on Payments, where someone can file it with "Set account".
+  const unfiled = await Payment.findOne({ ...t, accountId: null, mode: { $ne: 'Cash' }, receivedAt: { $lt: new Date(Date.now() - DAY) } }).sort({ receivedAt: -1 }).select('_id');
+  const notUnfiled = unfiled ? { _id: { $ne: unfiled._id } } : {};
+  await Payment.updateMany({ ...t, ...notUnfiled, accountId: null, mode: 'Cash' }, { $set: { accountId: cash._id } });
+  await Payment.updateMany({ ...t, ...notUnfiled, accountId: null, mode: { $ne: 'Cash' } }, { $set: { accountId: bank._id } });
 
   // Stock on the original demo goods (services stay untracked).
   const goods = {

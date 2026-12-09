@@ -99,6 +99,12 @@ export default {
     r.get('/billing/accounts/:id/statement', P('accounts.view'), validate({ query: V.range }), C.statement);
     r.post('/billing/account-entries', P('accounts.manage'), validate({ body: V.account.entry }), C.addEntry);
     r.delete('/billing/account-entries/:id', P('accounts.manage'), C.removeEntry);
+    // Money timeline: everything in and out across accounts; each kind follows its own view permission (see money.js).
+    const seeMoney = anyOf('payments.view', 'accounts.view', 'purchases.view', 'expenses.view');
+    r.get('/billing/timeline', seeMoney, validate({ query: V.timelineQuery }), C.timeline);
+    r.get('/billing/timeline/export', seeMoney, validate({ query: V.timelineQuery }), C.timelineCsv);
+    // File a payment / vendor payment / expense saved without an account (permission checked per kind).
+    r.patch('/billing/timeline/:source/:id/account', anyOf('payments.create', 'purchases.edit', 'expenses.edit', 'accounts.manage'), validate({ body: V.fileAccount }), C.fileAccount);
 
     // Inventory
     r.get('/billing/inventory', P('inventory.view'), validate({ query: V.inventory.list }), C.inventory);
