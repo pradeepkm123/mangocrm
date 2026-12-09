@@ -1,5 +1,5 @@
-import { test, expect, signIn } from './fixtures'
-import type { APIRequestContext, Page, Response } from '@playwright/test'
+import { test, expect, signIn, PASSWORD } from './fixtures'
+import { request as http, type APIRequestContext, type Page, type Response } from '@playwright/test'
 
 /**
  * Service Flow: status cards, list and pipeline, the engineers pop-up and the office billing stage.
@@ -297,7 +297,7 @@ test('Ticket panel: the WhatsApp chat inside the ticket, the customer quick view
 
   try {
     // A demo ticket whose customer already has a chat on the ticket's WhatsApp number.
-    type Thread = { id: string; phone: string; numberId: string; sample: boolean }
+    type Thread = { id: string; phone: string; numberId: string; sample: boolean; customer: { id: string; name?: string } | null }
     type Ticket = { id: string; ticketNo: number; customerId: { id: string; name: string; phone?: string; whatsapp?: string } }
     const threads = await api<Thread[]>('/api/v1/whatsapp/threads?tab=all&limit=100')
     const tickets = await api<Ticket[]>('/api/v1/services?tab=all&period=all&limit=100')
@@ -324,6 +324,26 @@ test('Ticket panel: the WhatsApp chat inside the ticket, the customer quick view
       await open.click()
       await expect(panel.getByRole('link', { name: 'Open in inbox' })).toHaveAttribute('href', `/whatsapp?t=${thread.id}`)
       if (thread.sample) await expect(panel.getByText(/Demo chat on the sample number/)).toBeVisible()
+    })
+
+    await test.step('Contact details: their number, the reply window, and Call / Customer history from there', async () => {
+      await panel.getByRole('button', { name: 'More chat actions' }).click()
+      await page.getByRole('menuitem', { name: 'Contact details' }).click()
+      const contact = page.getByRole('dialog').filter({ hasText: 'WhatsApp contact' })
+      await expect(contact.getByText(`+${thread.phone}`, { exact: true })).toBeVisible()
+      if (thread.sample) await expect(contact.getByText('Sample number (demo data): nothing is sent')).toBeVisible()
+      await expect(contact.getByRole('link', { name: `Call +${thread.phone}` })).toHaveAttribute('href', `tel:+${thread.phone}`)
+      if (thread.customer) {
+        await contact.getByRole('button', { name: /^Customer history/ }).click()
+        await expect(contact).toBeHidden()
+        const quick = page.getByRole('dialog', { name: thread.customer.name || t.customerId.name, exact: true })
+        await expect(quick).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(quick).toBeHidden()
+      } else {
+        await page.keyboard.press('Escape')
+        await expect(contact).toBeHidden()
+      }
     })
 
     const cust = page.getByRole('dialog', { name: t.customerId.name, exact: true })
@@ -376,5 +396,61 @@ test('Ticket panel: the WhatsApp chat inside the ticket, the customer quick view
   } finally {
     await page.goto('/services').catch(() => undefined)
     if (restore) expect((await page.request.patch(`/api/v1/customers/${restore.id}`, { ...h, data: { pincode: restore.pincode } })).status()).toBe(200)
+  }
+})
+
+test('A request pops up for the approver the moment it is sent, opens Requests, and the tab counts what waits', async ({ page, problems }) => {
+  void problems
+  test.setTimeout(90_000)
+  // The app's realtime socket must be up before the request is sent.
+  const connected = new Promise<void>((resolve) => {
+    page.on('websocket', (w) => {
+      if (w.url().includes('/socket.io')) w.on('framereceived', (f) => { if (String(f.payload).startsWith('40')) resolve() })
+    })
+  })
+  const authed = page.waitForRequest((r) => r.url().includes('/api/v1/') && !!r.headers().authorization)
+  await signIn(page, 'admin@demo.local')
+  const h = { headers: { authorization: (await authed).headers().authorization } }
+  await connected
+
+  // The technician applies from a session of their own.
+  const tech = await http.newContext({ baseURL: test.info().project.use.baseURL, extraHTTPHeaders: { 'X-Requested-With': 'crm' } })
+  let made: { id: string } | null = null
+  try {
+    const login = (await (await tech.post('/api/v1/auth/login', { data: { email: 'tech@demo.local', password: PASSWORD } })).json()).data as { accessToken: string; user: { name: string } }
+    const th = { headers: { authorization: `Bearer ${login.accessToken}` } }
+    const reason = `Family function ${Date.now()}`
+    for (let d = 20; !made && d < 45; d++) {
+      const day = new Date(Date.now() + d * 864e5)
+      if ([0, 6].includes(day.getDay())) continue
+      const ymd = day.toISOString().slice(0, 10)
+      const r = await tech.post('/api/v1/leave', { ...th, data: { kind: 'leave', leaveType: 'Casual Leave', from: ymd, to: ymd, reason } })
+      if (r.status() === 201) made = (await r.json()).data
+    }
+    expect(made, 'the technician can apply for a day of leave').toBeTruthy()
+
+    const title = `Casual Leave request from ${login.user.name}`
+    const pop = page.getByRole('dialog', { name: title })
+    await test.step('it pops up for the admin with who, what, when and why', async () => {
+      await expect(pop).toBeVisible()
+      await expect(pop.getByText('New request')).toBeVisible()
+      await expect(pop.getByText(reason, { exact: false })).toBeVisible()
+    })
+
+    await test.step('"Open requests" opens Attendance → Requests, counted, with the request waiting', async () => {
+      await pop.getByRole('button', { name: 'Open requests' }).click()
+      await expect(pop).toBeHidden()
+      await expect(page).toHaveURL(/\/attendance\?tab=requests$/)
+      const waiting = (await (await page.request.get('/api/v1/leave?scope=team&status=waiting', h)).json()).data as { id: string }[]
+      expect(waiting.map((w) => w.id)).toContain(made!.id)
+      await expect(page.getByRole('tab', { name: `Requests (${waiting.length})` })).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByText(reason).first()).toBeVisible() // under Waiting (and this month’s list)
+      // Opened from the pop-up, so it is read in the bell as well.
+      const items = (await (await page.request.get('/api/v1/notifications', h)).json()).data.items as { title: string; body?: string; readAt?: string | null }[]
+      expect(items.find((n) => n.title === title && n.body?.includes(reason))?.readAt).toBeTruthy()
+    })
+  } finally {
+    if (made) expect((await page.request.delete(`/api/v1/leave/${made.id}`, h)).status()).toBe(204)
+    await tech.dispose()
   }
 })
