@@ -10,7 +10,7 @@ import * as field from '../modules/field/service.js';
 import { WaNumber, WaThread, WaMessage } from '../modules/whatsapp/model.js';
 import { loadSettings, normalizePhone } from '../modules/whatsapp/config.js';
 import { findOrCreateThread, previewOf } from '../modules/whatsapp/common.js';
-import { backdate, before, inBranch, timeline, ymd, DAY_MS } from './demo-kit.js';
+import { ago, backdate, before, inBranch, timeline, ymd, DAY_MS } from './demo-kit.js';
 
 /** Open stages where a quotation and a visit make sense. */
 const DEAL_STAGES = ['Contacted', 'Site Visit', 'Quotation', 'Negotiation'];
@@ -113,7 +113,7 @@ export async function showcaseLeads({ tenant, users, ctxFor }) {
           'Got the quotation by email, thanks. Can you do the installation this month?',
           'Please call me after 4 pm today.',
         ];
-        const times = [before(1.2 + k * 0.1), before(0.3), before(0.05)];
+        const times = [ago(2, 11, 5 + k * 7), ago(1, 17, 40 + k), before(0.05)];
         const msgs = await WaMessage.insertMany(texts.map((body, i) => ({
           tenantId, threadId: thread._id, numberId: number._id, direction: 'in', type: 'text', body, status: 'received', at: times[i], sample: true, createdAt: times[i], updatedAt: times[i],
         })), { timestamps: false });

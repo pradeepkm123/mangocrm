@@ -120,7 +120,8 @@ export function ContactBar({ lead, onWhatsApp }: { lead: Lead; onWhatsApp?: () =
   if (!phone && !lead.email) return <p className="rounded-2xl bg-s2 px-4 py-3 text-[13px] text-dim">No phone number or email on this lead yet.</p>
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-s2 px-4 py-3">
-      <span className="min-w-0 flex-1">
+      {/* The number keeps its width; on narrow screens the buttons wrap below it. */}
+      <span className="min-w-36 flex-1">
         <b className="block truncate text-[15px] tabular-nums tracking-wide">{phone || lead.email}</b>
         {phone && lead.whatsapp && lead.whatsapp !== lead.phone && <span className="block truncate text-xs text-dim">WhatsApp {lead.whatsapp}</span>}
       </span>
