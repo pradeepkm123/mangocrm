@@ -11,7 +11,7 @@ test.describe('admin', () => {
       ['/customers', /Customers/],
       ['/services', /Service/],
       ['/billing', /Billing|Quotations|Invoices/],
-      ['/payments', /Payments received/],
+      ['/payments', /Accounts & timeline|Payments received/], // timeline with GST billing on, the payments list without
       ['/team', /Team/],
       ['/reports', /Staff report/],
       ['/settings', /Settings/],

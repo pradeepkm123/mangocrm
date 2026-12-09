@@ -49,12 +49,13 @@ test('graphs open the matching lists, and a to-do is rescheduled from the dashbo
     for (const i of [...new Set([0, months.length - 1])]) {
       const t = months[i]
       if (i > 0) await openDashboard(page)
-      const list = page.waitForResponse((r) => r.url().includes('/api/v1/payments?') && r.url().includes(`from=${t.month}-01`) && r.ok())
+      // Payments opens on Accounts & timeline; its customer-payment totals for the month match the bar.
+      const list = page.waitForResponse((r) => r.url().includes('/api/v1/billing/timeline?') && r.url().includes(`from=${t.month}-01`) && r.ok())
       await bars.nth(i).click({ force: true })
       await expect(page).toHaveURL(`/payments?from=${t.month}-01&to=${monthEnd(t.month)}`)
-      const meta = (await (await list).json()).meta as { total: number; byMode: { total: number }[] }
-      expect(meta.total, `${t.month}: payments listed`).toBe(t.n)
-      expect(meta.byMode.reduce((a, m) => a + m.total, 0), `${t.month}: amount listed`).toBe(t.total)
+      const meta = (await (await list).json()).meta as { totals: { customerPayments: { n: number; amount: number } } }
+      expect(meta.totals.customerPayments.n, `${t.month}: payments listed`).toBe(t.n)
+      expect(meta.totals.customerPayments.amount, `${t.month}: amount listed`).toBe(t.total)
       await expect(page.getByLabel('From', { exact: true })).toHaveValue(`${t.month}-01`)
       await expect(page.getByLabel('To', { exact: true })).toHaveValue(monthEnd(t.month))
     }
