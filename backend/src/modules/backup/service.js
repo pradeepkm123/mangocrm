@@ -1,4 +1,3 @@
-import { once } from 'node:events';
 import mongoose from 'mongoose';
 import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
 import { Tenant, FileObject, User } from '../../models/index.js';
@@ -88,14 +87,25 @@ export async function streamBackup(ctx, res, { files = false } = {}) {
     res.setHeader('Content-Disposition', `attachment; filename="${tenant.slug}-backup-${localDate()}${files ? '-with-files' : ''}.zip"`);
     res.setHeader('Cache-Control', 'no-store');
 
-    let pressure = false;
     let failed = null;
     const zip = new Zip((err, chunk, final) => {
       if (err) { failed = err; return; }
-      if (!res.write(chunk)) pressure = true;
+      if (!res.destroyed) res.write(chunk);
       if (final) res.end();
     });
-    const drain = async () => { if (pressure && !res.destroyed) { await once(res, 'drain'); pressure = false; } };
+    // Wait while the socket's buffer is full. Asked at wait time (not remembered from an earlier
+    // write), because the buffer can drain while a table is being read, and a 'drain' that already
+    // fired never fires again. A client that goes away ends the wait and stops the backup.
+    const drain = async () => {
+      if (res.destroyed) throw new Error('Backup download closed by the client');
+      if (!res.writableNeedDrain) return;
+      await new Promise((resolve) => {
+        const done = () => { res.off('drain', done); res.off('close', done); resolve(); };
+        res.on('drain', done);
+        res.on('close', done);
+      });
+      if (res.destroyed) throw new Error('Backup download closed by the client');
+    };
     const addText = (name, text) => { const f = new ZipDeflate(name, { level: 6 }); zip.add(f); f.push(strToU8(text), true); };
 
     addText('README.txt', README(tenant, at, files));

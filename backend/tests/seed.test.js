@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import mongoose from 'mongoose';
-import { useTestApp, api } from './helpers.js';
+import http from 'node:http';
+import { useTestApp, api, app } from './helpers.js';
 
 useTestApp();
 
@@ -212,4 +213,32 @@ describe('demo seed', () => {
     expect(y.categories.find((c) => c.key === 'money').rows.length).toBeGreaterThanOrEqual(2);
     expect(y.categories.find((c) => c.key === 'services').rows.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('downloads the whole backup over a real socket, and a download cut short does not block the next one', async () => {
+    const res = await api.get('/api/v1/backup/download').set(auth).buffer(true)
+      .parse((r, cb) => { const b = []; r.on('data', (x) => b.push(x)); r.on('end', () => cb(null, Buffer.concat(b))); });
+    expect(res.status).toBe(200);
+    expect(res.body.subarray(0, 2).toString()).toBe('PK');
+    expect(res.body.length).toBeGreaterThan(100_000);
+
+    // Start one and hang up after the first bytes: the server stops and frees the backup for the next.
+    const server = app.listen(0);
+    try {
+      await new Promise((resolve, reject) => {
+        const req = http.get({ port: server.address().port, path: '/api/v1/backup/download', headers: auth }, (r) => {
+          r.once('data', () => { req.destroy(); resolve(); });
+        });
+        req.on('error', (e) => (e.code === 'ECONNRESET' ? resolve() : reject(e)));
+      });
+      let again;
+      for (let i = 0; i < 50; i += 1) {
+        again = await api.get('/api/v1/backup/download').set(auth).buffer(true).parse((r, cb) => { const b = []; r.on('data', (x) => b.push(x)); r.on('end', () => cb(null, Buffer.concat(b))); });
+        if (again.status !== 429) break;
+        await new Promise((ok) => setTimeout(ok, 100));
+      }
+      expect(again.status).toBe(200);
+    } finally {
+      server.close();
+    }
+  }, 60_000);
 });
