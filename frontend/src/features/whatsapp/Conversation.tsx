@@ -23,9 +23,11 @@ import { useAuth } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
 import { errMsg } from '../shared'
 import { useCustomerSheet } from '../customers/customer-sheet-store'
+import { HandlersDialog } from './Handlers'
+import { TemplateSend } from './TemplateSend'
 import {
-  contactName, dayKey, dayLabel, fillTemplate, fmtPhone, numberName, timeOnly, useLabels, useQuickReplies, withName,
-  type Person, type Template, type TemplateList, type Thread, type ThreadPage, type WaMsg, type WaStatus,
+  contactName, dayKey, dayLabel, fmtPhone, handlersOf, numberName, timeOnly, useLabels, useQuickReplies, withName,
+  type Thread, type ThreadPage, type WaMsg, type WaStatus,
 } from './api'
 
 const ServiceForm = lazy(() => import('../services/ServiceForm').then((m) => ({ default: m.ServiceForm })))
@@ -179,13 +181,7 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
     setTicket(true)
   }
   const labels = useLabels()
-  const [peopleOn, setPeopleOn] = useState(false)
-  const people = useQuery({
-    queryKey: ['whatsapp', 'people', thread.numberId],
-    queryFn: () => get<Person[]>(`/whatsapp/people${qs({ numberId: thread.numberId })}`),
-    enabled: peopleOn && status.can.manage,
-    staleTime: 60_000,
-  })
+  const [handlersOpen, setHandlersOpen] = useState(false)
   const [leadOpen, setLeadOpen] = useState(false)
   const [contact, setContact] = useState(false)
   const update = useMutation({
@@ -203,6 +199,7 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
     },
     onError: errMsg,
   })
+  const handlers = handlersOf(thread)
   const mine = thread.assignee?.id === me
   const tLabels = (labels.data || []).filter((l) => thread.labelIds.includes(l.id))
   const toggleStatus = () => update.mutate({ status: thread.status === 'open' ? 'closed' : 'open' })
@@ -297,33 +294,11 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
         ))}
         <span className="flex-1" />
         {status.can.send && (
-          <Menu onOpenChange={(o) => o && setPeopleOn(true)}>
-            <MenuTrigger asChild>
-              <Button size="sm" variant="ghost">
-                <Users className="h-4 w-4" /> {thread.assignee ? (mine ? 'You' : thread.assignee.name || 'Assigned') : 'Unassigned'}
-              </Button>
-            </MenuTrigger>
-            <MenuContent>
-              <MenuLabel>Assign chat</MenuLabel>
-              {!mine && <MenuItem onSelect={() => update.mutate({ assigneeId: me })}>Assign to me</MenuItem>}
-              {thread.assignee && (status.can.manage || mine) && <MenuItem onSelect={() => update.mutate({ assigneeId: null })}>Unassign</MenuItem>}
-              {status.can.manage && (
-                <>
-                  <MenuSep />
-                  {people.isLoading && <p className="px-3 py-2 text-xs text-faint">Loading people…</p>}
-                  {people.data
-                    ?.filter((p) => p.id !== me)
-                    .map((p) => (
-                      <MenuItem key={p.id} onSelect={() => update.mutate({ assigneeId: p.id })} disabled={p.id === thread.assignee?.id}>
-                        {p.name}
-                        {p.role && <span className="text-xs text-faint">{p.role}</span>}
-                      </MenuItem>
-                    ))}
-                  {people.data && people.data.filter((p) => p.id !== me).length === 0 && <p className="px-3 py-2 text-xs text-faint">Nobody else can see this number.</p>}
-                </>
-              )}
-            </MenuContent>
-          </Menu>
+          <Button size="sm" variant="ghost" onClick={() => setHandlersOpen(true)} aria-label={`Who handles this chat: ${handlers.length ? handlers.map((h) => h.name || 'Someone').join(', ') : 'nobody'}`}>
+            <Users className="h-4 w-4" />
+            {thread.assignee ? (mine ? 'You' : thread.assignee.name || 'Assigned') : 'Unassigned'}
+            {handlers.length > 1 && <span className="rounded-md bg-tint px-1 text-[11px] text-accent">+{handlers.length - 1}</span>}
+          </Button>
         )}
         {status.can.send && (
           <Menu>
@@ -360,6 +335,17 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
         onLead={status.can.leads && !thread.lead ? () => setLeadOpen(true) : undefined}
         onTicket={canTicket ? openTicket : undefined}
       />
+      {status.can.send && handlersOpen && (
+        <HandlersDialog
+          thread={thread}
+          visibility={status.chatVisibility}
+          manage={status.can.manage}
+          open={handlersOpen}
+          onOpenChange={setHandlersOpen}
+          onSaved={onChanged}
+          onLeft={onBack}
+        />
+      )}
       {leadOpen && <LeadFromChat thread={thread} onClose={() => setLeadOpen(false)} onDone={onChanged} />}
       {ticket && (
         <Suspense fallback={null}>
@@ -380,11 +366,13 @@ function ContactDialog({ thread, open, onOpenChange, onLead, onTicket }: { threa
   const seeCustomer = useAuth((s) => allowed(s.profile, { perm: 'customers.view' }))
   const now = useNow()
   const windowLeft = thread.windowOpen && thread.windowEndsAt ? new Date(thread.windowEndsAt).getTime() - now : 0
+  const hoursLeft = Math.floor(windowLeft / 3600e3)
   const reply = thread.sample
     ? 'Sample number (demo data): nothing is sent'
     : windowLeft > 0
-      ? `Open until ${fmtDateTime(thread.windowEndsAt!)}`
+      ? `Open · ${hoursLeft >= 1 ? `${hoursLeft}h` : `${Math.max(1, Math.ceil(windowLeft / 60e3))}m`} left (until ${fmtDateTime(thread.windowEndsAt!)})`
       : 'Closed: templates only'
+  const handled = handlersOf(thread).map((h, i) => `${h.name || 'Someone'}${i === 0 ? ' (main)' : ''}`)
   // Each action closes the details first, so what it opens is on top.
   const go = (fn: () => void) => () => {
     onOpenChange(false)
@@ -399,7 +387,7 @@ function ContactDialog({ thread, open, onOpenChange, onLead, onTicket }: { threa
         <Fact k="Profile name" v={thread.name || 'Not shared'} />
         <Fact k="Reply window" v={reply} />
         <Fact k="Last message from them" v={thread.lastInboundAt ? fmtDateTime(thread.lastInboundAt) : 'None yet'} />
-        <Fact k="Assigned to" v={thread.assignee?.name || 'Nobody'} />
+        <Fact k="Handled by" v={handled.length ? handled.join(', ') : 'Nobody'} />
       </dl>
       <div className="mt-5 space-y-2">
         {onLead && (
@@ -520,6 +508,13 @@ function MediaBody({ m, onFetch, fetching }: { m: WaMsg; onFetch: () => void; fe
         <MapPin className="h-4 w-4" /> {m.location.name || m.location.address || 'Shared location'}
       </a>
     )
+  // A template sent with a photo at the top.
+  if (m.type === 'template')
+    return f && /^image\//.test(f.mime) ? (
+      <a href={f.url} target="_blank" rel="noreferrer" className="mb-1.5 block">
+        <img src={f.url} alt={f.name} loading="lazy" className="max-h-72 w-full max-w-xs rounded-xl object-cover" />
+      </a>
+    ) : null
   if (!['image', 'video', 'audio', 'document', 'sticker'].includes(m.type)) return null
   if (!f) {
     if (m.direction !== 'in') return null
@@ -814,113 +809,6 @@ function EmojiPicker({ disabled, onPick, onDone }: { disabled?: boolean; onPick:
         </Pop.Content>
       </Pop.Portal>
     </Pop.Root>
-  )
-}
-
-/** Pick an approved template of this number's account, fill the blanks, preview and send. */
-export function TemplateSend({ thread, onClose, onSent }: { thread: Thread; onClose: () => void; onSent: () => void }) {
-  const list = useQuery({
-    queryKey: ['whatsapp', 'templates', { numberId: thread.numberId, status: 'approved' }],
-    queryFn: () => get<TemplateList>(`/whatsapp/templates${qs({ numberId: thread.numberId, status: 'approved' })}`),
-  })
-  const [tid, setTid] = useState('')
-  const [head, setHead] = useState<string[]>([])
-  const [body, setBody] = useState<string[]>([])
-  const tpl: Template | undefined = list.data?.items.find((t) => t.id === tid)
-  const choose = (id: string) => {
-    const t = list.data?.items.find((x) => x.id === id)
-    setTid(id)
-    setHead(Array.from({ length: t?.headerParamCount || 0 }, () => ''))
-    setBody(Array.from({ length: t?.paramCount || 0 }, (_, i) => (i === 0 && thread.name ? thread.name.split(' ')[0] : '')))
-  }
-  const mediaHeader = !!tpl?.header?.format && tpl.header.format !== 'TEXT'
-  const ready = tpl && !mediaHeader && head.every((v) => v.trim()) && body.every((v) => v.trim())
-  const send = useMutation({
-    mutationFn: () => post(`/whatsapp/threads/${thread.id}/messages`, { template: { templateId: tid, params: body, headerParams: head } }),
-    onSuccess: () => {
-      toast.success('Template sent')
-      onClose()
-    },
-    onError: errMsg,
-    onSettled: onSent,
-  })
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      title="Send a template"
-      description="Approved templates can be sent at any time, also outside the 24-hour window."
-      footer={
-        <>
-          <Button variant="secondary" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button disabled={!ready} loading={send.isPending} onClick={() => send.mutate()}>
-            <Send className="h-4 w-4" /> Send template
-          </Button>
-        </>
-      }
-    >
-      {list.isLoading ? (
-        <SkeletonRows rows={2} />
-      ) : list.error ? (
-        <ErrorState error={list.error} onRetry={() => list.refetch()} />
-      ) : !list.data?.items.length ? (
-        <Empty title="No approved templates">Create a template on the WhatsApp Templates page and wait for Meta to approve it.</Empty>
-      ) : (
-        <div className="space-y-3">
-          <Field label="Template">
-            <Select value={tid} onChange={(e) => choose(e.target.value)}>
-              <option value="">Choose a template…</option>
-              {list.data.items.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.language}) · {t.category.toLowerCase()}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {mediaHeader && <p className="rounded-xl bg-warn-d px-3 py-2 text-xs text-warn">This template has a photo, video or document header. Sending those from the CRM is not supported yet.</p>}
-          {tpl && !mediaHeader && (
-            <>
-              {head.map((v, i) => (
-                <Field key={`h${i}`} label={`Header blank {{${i + 1}}}`} hint={tpl.header?.example ? `Example: ${tpl.header.example}` : undefined}>
-                  <Input value={v} maxLength={60} onChange={(e) => setHead((a) => a.map((x, j) => (j === i ? e.target.value : x)))} />
-                </Field>
-              ))}
-              {body.map((v, i) => (
-                <Field key={`b${i}`} label={`Blank {{${i + 1}}}`} hint={tpl.examples?.[i] ? `Example: ${tpl.examples[i]}` : undefined}>
-                  <Input value={v} maxLength={1000} onChange={(e) => setBody((a) => a.map((x, j) => (j === i ? e.target.value : x)))} />
-                </Field>
-              ))}
-              <TemplatePreview tpl={tpl} head={head} body={body} />
-            </>
-          )}
-        </div>
-      )}
-    </Dialog>
-  )
-}
-
-export function TemplatePreview({ tpl, head = [], body = [], label = 'Preview' }: { tpl: Pick<Template, 'header' | 'body' | 'footer' | 'buttons'>; head?: string[]; body?: string[]; label?: string }) {
-  return (
-    <div className="rounded-2xl bg-s2 p-3">
-      <div className="mb-1 text-[11px] font-bold uppercase tracking-wider text-faint">{label}</div>
-      <div className="max-w-sm rounded-2xl rounded-bl-md border border-line bg-surface px-3 py-2 text-[13.5px] shadow-panel">
-        {tpl.header?.text && <b className="mb-1 block">{fillTemplate(tpl.header.text, head)}</b>}
-        {tpl.header?.format && tpl.header.format !== 'TEXT' && <p className="mb-1 text-xs text-faint">[{tpl.header.format.toLowerCase()} header]</p>}
-        <p className="whitespace-pre-wrap break-words">{fillTemplate(tpl.body, body)}</p>
-        {tpl.footer && <p className="mt-1 text-[11.5px] text-faint">{tpl.footer}</p>}
-        {!!tpl.buttons?.length && (
-          <div className="mt-2 space-y-1 border-t border-line pt-2">
-            {tpl.buttons.map((b, i) => (
-              <div key={i} className="text-center text-xs font-bold text-info">
-                {b.text}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
   )
 }
 

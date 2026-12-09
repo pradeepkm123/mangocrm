@@ -70,7 +70,10 @@ export type Thread = {
   title: string
   lead: { id: string; leadNo?: number; name?: string; stage?: string } | null
   customer: { id: string; name?: string } | null
+  /** The main person handling the chat. */
   assignee: { id: string; name?: string } | null
+  /** Others handling it with the main person (they see the chat too). */
+  helpers?: { id: string; name?: string }[]
   labelIds: string[]
   status: 'open' | 'closed'
   unread: number
@@ -125,7 +128,9 @@ export type Template = {
   category: 'MARKETING' | 'UTILITY' | 'AUTHENTICATION'
   status: TplStatus
   reason?: string
-  header?: { format?: string; text?: string; example?: string }
+  /** format TEXT (heading) or IMAGE (photo; fileId = the photo kept in the CRM, headerFile below). */
+  header?: { format?: string; text?: string; example?: string; fileId?: string }
+  headerFile?: FileRef | null
   body: string
   footer?: string
   buttons: TplButton[]
@@ -140,7 +145,10 @@ export type Template = {
   sent?: number
 }
 export type TemplateList = { items: Template[]; counts: Partial<Record<TplStatus, number>>; syncErrors: { wabaId?: string; error: string }[] }
-export type Person = { id: string; name: string; role?: string }
+/** Someone who can see a number's chats; manages / scope / managerId tell who would see a chat. */
+export type Person = { id: string; name: string; role?: string; manages?: boolean; scope?: 'all' | 'team' | 'own'; managerId?: string | null }
+/** Everyone handling a chat, main person first. */
+export const handlersOf = (t: Pick<Thread, 'assignee' | 'helpers'>) => [...(t.assignee ? [t.assignee] : []), ...(t.helpers || [])]
 
 /** This month's CRM limits for paid messages (from WhatsApp settings) and what is used, counted by the server. */
 export type LimitPart = { limit: number; sent: number; reserved: number; left: number }

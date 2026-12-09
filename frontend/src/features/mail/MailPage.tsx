@@ -440,8 +440,10 @@ function MailboxSettings({ s }: { s: MailStatus }) {
         <Field label="Signature (added under every email)">
           <Textarea value={f.signature} onChange={(e) => setF({ ...f, signature: e.target.value })} maxLength={2000} />
         </Field>
-        <Checkbox checked={f.readInbox} onChange={(v) => setF({ ...f, readInbox: v })} label="Read my inbox here (IMAP)" />
-        {f.readInbox && <Checkbox checked={f.saveToSent} onChange={(v) => setF({ ...f, saveToSent: v })} label="Put a copy of emails sent from the CRM in my Sent folder" />}
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          <Checkbox checked={f.readInbox} onChange={(v) => setF({ ...f, readInbox: v })} label="Read my inbox here (IMAP)" />
+          {f.readInbox && <Checkbox checked={f.saveToSent} onChange={(v) => setF({ ...f, saveToSent: v })} label="Put a copy of emails sent from the CRM in my Sent folder" />}
+        </div>
         <div className="rounded-2xl border border-line">
           <button type="button" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced} aria-controls="mail-advanced" className="flex w-full items-center gap-2 rounded-2xl px-4 py-3 text-left text-[13px] font-bold hover:bg-hover">
             <ChevronDown className={cn('h-4 w-4 shrink-0 text-faint transition-transform', advanced && 'rotate-180')} />

@@ -34,6 +34,12 @@
   --warn-d: #fff2d9;
   --info: #3b6fe0;
   --info-d: #e5edff;
+  /* One-hue ordinal ramp for charts (1 = strongest), validated against this surface; plus a neutral. */
+  --ramp-1: #302c96;
+  --ramp-2: #5552dd;
+  --ramp-3: #7f7cee;
+  --ramp-4: #a6a4f3;
+  --ramp-wait: #cfd0de;
   --sb: #6261ec; /* the icon rail */
   --sb-text: rgba(255, 255, 255, 0.82);
   --shadow: 0 1px 2px rgba(23, 23, 60, 0.03), 0 10px 30px rgba(76, 74, 180, 0.06);
@@ -78,6 +84,11 @@
   --warn-d: rgba(255, 193, 90, 0.14);
   --info: #7fb0ff;
   --info-d: rgba(127, 176, 255, 0.15);
+  --ramp-1: #cfcefc;
+  --ramp-2: #9d9bf5;
+  --ramp-3: #7471ea;
+  --ramp-4: #5754c8;
+  --ramp-wait: #3a3c62;
   --sb: #4b49c9;
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);

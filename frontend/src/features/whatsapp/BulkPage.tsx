@@ -1,23 +1,30 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Ban, Download, Megaphone, Play, Plus, Settings2, Square, Trash2, Upload, Users, X } from 'lucide-react'
+import { Ban, Download, Megaphone, MessageCircle, Play, Plus, Settings2, Square, Trash2, Upload, Users, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { api, del, download, get, post, qs } from '@/lib/api'
 import { uploadFile } from '@/lib/files'
-import { LEAD_STAGES, type Page } from '@/lib/types'
+import { LEAD_STAGES, type FileRef, type Page } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 import { useCan } from '@/store/auth'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, StatTabs } from '@/components/ui/misc'
 import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
 import { errMsg, useOrgSettings, usePeople } from '../shared'
 import { asCsv, fmtPhone, numberName, shortDay, useLimits, useWaStatus, withName, type LimitPart, type Template, type TemplateList } from './api'
-import { TemplatePreview } from './Conversation'
+import { PhotoField, TemplatePreview } from './TemplateSend'
+import { ResultsChart } from './CampaignResults'
 import { TemplateEditor } from './TemplatesPage'
 import { SetupSheet } from './Setup'
 
-type Stats = { total: number; queued: number; sent: number; delivered: number; read: number; replied: number; noReply: number; readNoReply: number; failed: number; skipped: number; addedToLeads: number; alreadyLeads: number }
+type Stats = {
+  total: number; queued: number; sent: number; delivered: number; read: number; replied: number; noReply: number; readNoReply: number
+  /** With replied and readNoReply: the sent messages split without overlap (results chart). */
+  deliveredNoRead: number; sentNoReceipt: number
+  failed: number; skipped: number; addedToLeads: number; alreadyLeads: number
+}
 type Mapping = { kind: 'field' | 'text'; field?: string; text?: string; fallback?: string }
 type Source = 'leads' | 'customers' | 'csv' | 'paste' | 'campaign'
 type Audience = {
@@ -61,8 +68,13 @@ type Campaign = {
   stats: Stats
 }
 type CampaignList = { items: Campaign[]; counts: { all: number; scheduled: number; sending: number; sent: number; stopped: number; month: number }; totals: Stats; optOuts: number }
-type Recipient = { id: string; phone: string; name?: string; status: string; msgStatus?: string; error?: string; sentAt?: string; deliveredAt?: string; readAt?: string; repliedAt?: string; wasLead?: boolean; addedLeadId?: string }
-type Detail = { campaign: Campaign; stats: Stats; recipients: Page<Recipient> }
+type Recipient = {
+  id: string; phone: string; name?: string; status: string; msgStatus?: string; error?: string; sentAt?: string; deliveredAt?: string; readAt?: string; repliedAt?: string
+  wasLead?: boolean; addedLeadId?: string
+  /** Their chat on the campaign's number, when this user may open it. */
+  threadId?: string | null
+}
+type Detail = { campaign: Campaign & { headerFile?: FileRef | null }; stats: Stats; recipients: Page<Recipient> }
 type Preview = {
   total: number
   duplicates: number
@@ -290,18 +302,16 @@ function CampaignCard({ c, onOpen }: { c: Campaign; onOpen: () => void }) {
   )
 }
 
-const RESULTS = [
-  { key: 'all', label: 'Everyone', stat: 'total' },
-  { key: 'delivered', label: 'Delivered', stat: 'delivered' },
-  { key: 'read', label: 'Read', stat: 'read' },
-  { key: 'replied', label: 'Replied', stat: 'replied' },
-  { key: 'noreply', label: 'Did not reply', stat: 'noReply' },
-  { key: 'readnoreply', label: 'Read, no reply', stat: 'readNoReply' },
-  { key: 'failed', label: 'Failed', stat: 'failed' },
-  { key: 'skipped', label: 'Skipped', stat: 'skipped' },
-  { key: 'queued', label: 'Waiting', stat: 'queued' },
-  { key: 'added', label: 'Added to leads', stat: 'addedToLeads' },
-] as const
+/** People filters in a campaign; `always` ones show even at 0, the others only when someone is in them. */
+const RESULTS: { key: string; label: string; n: (s: Stats) => number; always?: boolean }[] = [
+  { key: 'all', label: 'All', n: (s) => s.total, always: true },
+  { key: 'replied', label: 'Replied', n: (s) => s.replied, always: true },
+  { key: 'read', label: 'Read', n: (s) => s.read, always: true },
+  { key: 'noreply', label: 'No reply', n: (s) => s.noReply, always: true },
+  { key: 'failedskipped', label: 'Failed / skipped', n: (s) => s.failed + s.skipped, always: true },
+  { key: 'queued', label: 'Waiting', n: (s) => s.queued },
+  { key: 'added', label: 'Added to leads', n: (s) => s.addedToLeads },
+]
 
 function CampaignSheet({ id, onClose, onFollowUp }: { id: string; onClose: () => void; onFollowUp: (campaignId: string, who: string) => void }) {
   const qc = useQueryClient()
@@ -386,23 +396,26 @@ function CampaignSheet({ id, onClose, onFollowUp }: { id: string; onClose: () =>
             </span>
           </div>
           {c.lastError && c.status === 'stopped' && <p className="rounded-xl bg-bad-d px-3 py-2 text-xs text-bad">Stopped automatically: {c.lastError}</p>}
-          {c.kind === 'text' && c.text && <TemplatePreview tpl={{ body: c.text, buttons: [] }} label="Message ({name} = first name)" />}
-          <Panel>
-            <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <Panel title="Results">
+            <ResultsChart stats={s} />
+            <dl className="mt-4 grid grid-cols-2 gap-4 border-t border-line pt-4 sm:grid-cols-4">
               <KV k="Sent" v={`${s.sent} of ${s.total - s.skipped}`} />
               <KV k="Delivered" v={`${s.delivered} · ${pct(s.delivered, s.sent)}`} />
               <KV k="Read" v={`${s.read} · ${pct(s.read, s.sent)}`} />
               <KV k="Replied" v={`${s.replied} · ${pct(s.replied, s.sent)}`} />
-              <KV k="Did not reply" v={s.noReply} />
-              <KV k="Read, no reply" v={s.readNoReply} />
-              <KV k="Failed" v={s.failed} />
-              <KV k="Skipped" v={s.skipped} />
               <KV k="Added to leads" v={s.addedToLeads} />
               <KV k="Already leads" v={s.alreadyLeads} />
-              <KV k="Waiting" v={s.queued} />
             </dl>
             <p className="mt-3 text-[11.5px] text-faint">Delivered and read come from WhatsApp’s receipts; people who turned off read receipts never show as read.</p>
           </Panel>
+          {c.kind === 'text' && c.text && <TemplatePreview tpl={{ body: c.text, buttons: [] }} label="Message ({name} = first name)" />}
+          {c.kind !== 'text' && c.template && (
+            <TemplatePreview
+              tpl={{ header: c.headerFile ? { format: 'IMAGE' } : c.template.header ? { format: 'TEXT', text: c.template.header } : undefined, body: c.template.body, footer: c.template.footer, buttons: [] }}
+              photoUrl={c.headerFile?.url}
+              label={`Message · ${c.template.name} (blanks filled per person)`}
+            />
+          )}
           {['sent', 'stopped'].includes(c.status) && (s.noReply > 0 || s.failed > 0) && (
             <div className="flex flex-wrap gap-2">
               {s.noReply > 0 && (
@@ -422,21 +435,24 @@ function CampaignSheet({ id, onClose, onFollowUp }: { id: string; onClose: () =>
               )}
             </div>
           )}
-          <Field label="Show" className="max-w-xs">
-            <Select
-              value={result}
-              onChange={(e) => {
-                setResult(e.target.value)
-                setPage(1)
-              }}
-            >
-              {RESULTS.map((r) => (
-                <option key={r.key} value={r.key}>
-                  {r.label} ({s[r.stat]})
-                </option>
-              ))}
-            </Select>
-          </Field>
+          <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5" role="tablist" aria-label="Show people">
+            {RESULTS.filter((r) => r.always || r.n(s) > 0 || r.key === result).map((r) => (
+              <button
+                key={r.key}
+                type="button"
+                role="tab"
+                aria-selected={result === r.key}
+                onClick={() => {
+                  setResult(r.key)
+                  setPage(1)
+                }}
+                className={cn('shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-bold text-dim hover:bg-hover', result === r.key && 'bg-tint text-accent')}
+              >
+                {r.label}
+                <span className="ml-1 text-faint">{r.n(s)}</span>
+              </button>
+            ))}
+          </div>
           <div className="overflow-x-auto rounded-xl border border-line bg-surface">
             <table className="w-full min-w-[560px] text-[13px]">
               <thead className="bg-s2 text-left text-[11px] uppercase tracking-wider text-faint">
@@ -445,6 +461,7 @@ function CampaignSheet({ id, onClose, onFollowUp }: { id: string; onClose: () =>
                   <th className="px-3 py-2">Status</th>
                   <th className="px-3 py-2">Read</th>
                   <th className="px-3 py-2">Replied</th>
+                  <th className="px-3 py-2"><span className="sr-only">Chat</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -463,11 +480,18 @@ function CampaignSheet({ id, onClose, onFollowUp }: { id: string; onClose: () =>
                     </td>
                     <td className="px-3 py-2 text-xs text-dim">{r.readAt ? fmtDateTime(r.readAt) : '—'}</td>
                     <td className="px-3 py-2 text-xs text-dim">{r.repliedAt ? fmtDateTime(r.repliedAt) : '—'}</td>
+                    <td className="px-3 py-2 text-right">
+                      {r.threadId && (
+                        <Link to={`/whatsapp?t=${r.threadId}`} className={buttonClass({ size: 'sm', variant: 'secondary' })} aria-label={`Chat with ${r.name || fmtPhone(r.phone)}`}>
+                          <MessageCircle className="h-3.5 w-3.5" /> Chat
+                        </Link>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            {!q.data!.recipients.data.length && <Empty title="Nobody in this group" />}
+            {!q.data!.recipients.data.length && <Empty title="Nobody here." />}
           </div>
           <Pagination page={q.data!.recipients.meta.page} pages={q.data!.recipients.meta.pages} total={q.data!.recipients.meta.total} onPage={setPage} />
         </div>
@@ -517,6 +541,7 @@ function NewCampaign({ initial, configured, onClose, onCreated }: { initial: Par
   const [testPhone, setTestPhone] = useState('')
   const [uploading, setUploading] = useState(false)
   const [newTpl, setNewTpl] = useState(false)
+  const [photo, setPhoto] = useState<FileRef | null>(null)
   const campaigns = useQuery({ queryKey: ['whatsapp', 'campaigns', {}], queryFn: () => get<CampaignList>('/whatsapp/campaigns'), enabled: audience.source === 'campaign' })
   const tpls = useQuery({
     queryKey: ['whatsapp', 'templates', { numberId, status: 'approved' }],
@@ -528,13 +553,17 @@ function NewCampaign({ initial, configured, onClose, onCreated }: { initial: Par
   const chooseTpl = (id: string) => {
     const t = tpls.data?.items.find((x) => x.id === id)
     setTemplateId(id)
+    setPhoto(t?.headerFile || null)
     const n = t ? t.headerParamCount + t.paramCount : 0
     setMapping(Array.from({ length: n }, (_, i) => (i === (t?.headerParamCount || 0) ? { kind: 'field', field: 'firstName', fallback: 'there' } : { kind: 'text', text: '' })))
   }
   const setAud = (p: Partial<Audience>) => setAudience((a) => ({ ...a, ...p }))
-  const mediaHeader = !!tpl?.header?.format && tpl.header.format !== 'TEXT'
+  const mediaHeader = !!tpl?.header?.format && !['TEXT', 'IMAGE'].includes(tpl.header.format)
+  const isPhoto = tpl?.header?.format === 'IMAGE'
+  // Another photo than the template's own goes with the campaign.
+  const photoPick = isPhoto && photo && photo.id !== tpl?.headerFile?.id ? { headerFileId: photo.id } : {}
   const mappingOk = mapping.length === blanks && mapping.every((m) => (m.kind === 'text' ? !!m.text?.trim() : !!m.field))
-  const messageOk = kind === 'text' ? !!text.trim() : !!tpl && !mediaHeader && mappingOk
+  const messageOk = kind === 'text' ? !!text.trim() : !!tpl && !mediaHeader && (!isPhoto || !!photo) && mappingOk
   const audienceOk =
     audience.source === 'paste' ? !!audience.pasted?.trim() || !!audience.csvFileId : audience.source === 'csv' ? !!audience.csvFileId : audience.source === 'campaign' ? !!audience.campaignId : true
 
@@ -545,9 +574,11 @@ function NewCampaign({ initial, configured, onClose, onCreated }: { initial: Par
       kind,
       // The "People who" select shows "Did not reply" until changed; send what it shows.
       audience: audience.source === 'campaign' ? { ...audience, who: audience.who || 'no_reply' } : audience,
-      ...(kind === 'text' ? { text: text.trim() || undefined } : { templateId: tpl?.id, mapping: tpl && mappingOk ? mapping : [] }),
+      ...(kind === 'text'
+        ? { text: text.trim() || undefined }
+        : { templateId: tpl?.id, mapping: tpl && mappingOk ? mapping : [], ...(isPhoto && photo && photo.id !== tpl?.headerFile?.id ? { headerFileId: photo.id } : {}) }),
     }),
-    [numberId, kind, audience, text, tpl, mappingOk, mapping],
+    [numberId, kind, audience, text, tpl, mappingOk, mapping, isPhoto, photo],
   )
   const bodyKey = JSON.stringify(body)
   const [debounced, setDebounced] = useState(bodyKey)
@@ -575,7 +606,7 @@ function NewCampaign({ initial, configured, onClose, onCreated }: { initial: Par
 
   const test = useMutation({
     mutationFn: () =>
-      post<{ status: string }>('/whatsapp/campaigns/test', kind === 'text' ? { numberId, text: text.trim(), phone: testPhone } : { numberId, templateId, phone: testPhone, params: first?.vars || [] }),
+      post<{ status: string }>('/whatsapp/campaigns/test', kind === 'text' ? { numberId, text: text.trim(), phone: testPhone } : { numberId, templateId, phone: testPhone, params: first?.vars || [], ...photoPick }),
     onSuccess: () => toast.success('Test accepted by WhatsApp — check the phone'),
     onError: errMsg,
   })
@@ -805,7 +836,14 @@ function NewCampaign({ initial, configured, onClose, onCreated }: { initial: Par
                   — it can be used here once Meta approves it.
                 </p>
               )}
-              {mediaHeader && <p className="rounded-xl bg-warn-d px-3 py-2 text-xs text-warn">This template has a photo, video or document header, which cannot be sent from the CRM yet. Choose another template.</p>}
+              {mediaHeader && <p className="rounded-xl bg-warn-d px-3 py-2 text-xs text-warn">This template has a video, document or location header, which cannot be sent from the CRM yet. Choose another template.</p>}
+              {isPhoto && (
+                <PhotoField
+                  value={photo}
+                  onChange={setPhoto}
+                  hint={tpl?.headerFile ? 'Everyone gets the template’s own photo unless you change it. It is uploaded to WhatsApp once for the whole campaign.' : 'This template’s photo is not stored in the CRM. Choose the photo everyone gets.'}
+                />
+              )}
             </>
           ) : (
             <Field label="Message" hint="{name} becomes each person’s first name.">
@@ -865,6 +903,7 @@ function NewCampaign({ initial, configured, onClose, onCreated }: { initial: Par
               })}
               <TemplatePreview
                 tpl={tpl}
+                photoUrl={photo?.url}
                 label="How the first person sees it"
                 head={firstVars ? firstVars.slice(0, tpl.headerParamCount) : tpl.header?.example ? [tpl.header.example] : []}
                 body={firstVars ? firstVars.slice(tpl.headerParamCount) : tpl.examples}

@@ -5,12 +5,13 @@ import { Pencil, Plus, RefreshCw, Send, Trash2 } from 'lucide-react'
 import { get, post, put, del, qs } from '@/lib/api'
 import { fmtDateTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Select, Textarea } from '@/components/ui/form'
+import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, ErrorState, PageHeader, Panel, SkeletonRows, StatTabs } from '@/components/ui/misc'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
 import { TPL_LABEL, TPL_TONE, numberName, useWaStatus, type Template, type TemplateList, type TplButton, type WaNumber } from './api'
-import { TemplatePreview } from './Conversation'
+import { PhotoField, TemplatePreview } from './TemplateSend'
+import type { FileRef } from '@/lib/types'
 
 const FILTERS = [
   { key: 'all', label: 'All' },
@@ -101,10 +102,9 @@ export default function TemplatesPage() {
       {status.data && !status.data.configured && (
         <p className="mb-3 rounded-panel border border-warn/30 bg-warn-d px-4 py-3 text-[13px] text-warn">WhatsApp is not connected. You can write drafts now and send them to Meta for approval once the connection is set up.</p>
       )}
-      <p className="mb-4 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12.5px] text-dim">
-        <Badge tone={TPL_TONE.DRAFT}>Draft</Badge> = not sent to Meta yet ·
-        <Badge tone={TPL_TONE.PENDING}>Pending</Badge> = Meta is checking (minutes to a few hours, you get a notification) ·
-        <Badge tone={TPL_TONE.APPROVED}>Approved</Badge> templates can be sent. Every template message is paid by Meta; Marketing costs more than Utility.
+      <p className="mb-4 text-[12.5px] leading-6 text-dim">
+        <Badge tone={TPL_TONE.DRAFT}>Draft</Badge> not sent to Meta yet · <Badge tone={TPL_TONE.PENDING}>Pending</Badge> Meta is checking (minutes to a few hours, you get a
+        notification) · <Badge tone={TPL_TONE.APPROVED}>Approved</Badge> can be sent. Every template message is paid by Meta; Marketing costs more than Utility.
       </p>
       <StatTabs active={filter} onSelect={setFilter} items={FILTERS.map((f) => ({ key: f.key, label: f.label, value: countOf('statuses' in f ? f.statuses : undefined) }))} />
       {numbers.length > 1 && (
@@ -131,7 +131,19 @@ export default function TemplatesPage() {
           {auth.length > 0 && <div className="mt-4">{section('Authentication templates', auth)}</div>}
         </>
       )}
-      {edit && <TemplateEditor t={edit.t} initialCategory={edit.category} numbers={numbers} defaultNumberId={numberId} connected={!!status.data?.configured} onClose={() => setEdit(null)} onSaved={done} />}
+      {edit && (
+        <TemplateEditor
+          t={edit.t}
+          initialCategory={edit.category}
+          numbers={numbers}
+          defaultNumberId={numberId}
+          connected={!!status.data?.configured}
+          readyMade={items.filter((t) => t.readyMade)}
+          takenNames={items.map((t) => t.name)}
+          onClose={() => setEdit(null)}
+          onSaved={done}
+        />
+      )}
     </div>
   )
 }
@@ -199,7 +211,7 @@ function TemplateCard({ t, canEdit, onEdit, onDelete }: { t: Template; canEdit: 
         {t.submittedAt && ` · sent for approval ${fmtDateTime(t.submittedAt)}`}
       </p>
       {t.reason && <p className="mb-2 rounded-lg bg-bad-d px-2 py-1 text-xs text-bad">Meta: {t.reason}</p>}
-      <TemplatePreview tpl={t} body={t.examples} head={t.header?.example ? [t.header.example] : []} />
+      <TemplatePreview tpl={t} body={t.examples} head={t.header?.example ? [t.header.example] : []} photoUrl={t.headerFile?.url} />
       {canEdit && (
         <div className="mt-3 flex flex-wrap gap-1.5">
           {draft && (
@@ -217,7 +229,24 @@ function TemplateCard({ t, canEdit, onEdit, onDelete }: { t: Template; canEdit: 
   )
 }
 
-type Form = { name: string; language: string; category: Template['category']; headerText: string; headerExample: string; body: string; examples: string[]; footer: string; buttons: TplButton[]; numberId: string }
+type Top = 'NONE' | 'TEXT' | 'IMAGE'
+type Form = {
+  name: string; language: string; category: Template['category']; top: Top; headerText: string; headerExample: string; photo: FileRef | null
+  body: string; examples: string[]; footer: string; buttons: TplButton[]; numberId: string
+}
+const TOP_OPTIONS: { value: Top; label: string }[] = [
+  { value: 'NONE', label: 'None' },
+  { value: 'TEXT', label: 'Heading' },
+  { value: 'IMAGE', label: 'Photo' },
+]
+const topOf = (t: Template | null): Top => (t?.header?.format === 'IMAGE' ? 'IMAGE' : t?.header?.text ? 'TEXT' : 'NONE')
+/** base, base_2, base_3… — the first name not used yet. */
+const freeName = (base: string, taken: string[]) => {
+  for (let i = 1; ; i++) {
+    const n = i === 1 ? base : `${base}_${i}`
+    if (!taken.includes(n)) return n
+  }
+}
 
 const blanks = (s: string) => new Set((s.match(/\{\{(\d+)\}\}/g) || []).map((m) => m)).size
 
@@ -226,7 +255,7 @@ const blanks = (s: string) => new Set((s.match(/\{\{(\d+)\}\}/g) || []).map((m) 
  * saved, or saved and sent to Meta for approval ("Edit & send for approval").
  */
 export function TemplateEditor({
-  t, numbers, connected, onClose, onSaved, initialCategory, defaultNumberId,
+  t, numbers, connected, onClose, onSaved, initialCategory, defaultNumberId, readyMade = [], takenNames = [],
 }: {
   t: Template | null
   numbers: WaNumber[]
@@ -235,11 +264,17 @@ export function TemplateEditor({
   onSaved: () => void
   initialCategory?: Category
   defaultNumberId?: string
+  /** Ready-made templates a new one can start from. */
+  readyMade?: Template[]
+  /** Names already used, so a copy of a ready-made one gets a free name. */
+  takenNames?: string[]
 }) {
   const [f, setF] = useState<Form>({
     name: t?.name || '',
     language: t?.language || 'en',
     category: t?.category || initialCategory || 'UTILITY',
+    top: topOf(t),
+    photo: t?.headerFile || null,
     headerText: t?.header?.text || '',
     headerExample: t?.header?.example || '',
     body: t?.body || '',
@@ -250,12 +285,15 @@ export function TemplateEditor({
   })
   const n = blanks(f.body)
   const examples = Array.from({ length: n }, (_, i) => f.examples[i] || '')
+  const heading = f.top === 'TEXT' ? f.headerText : ''
   const fields = {
     name: f.name,
     language: f.language,
     category: f.category,
-    headerText: f.headerText || undefined,
-    headerExample: f.headerText && blanks(f.headerText) ? f.headerExample : undefined,
+    headerFormat: f.top,
+    headerText: heading || undefined,
+    headerExample: heading && blanks(heading) ? f.headerExample : undefined,
+    headerFileId: f.top === 'IMAGE' ? f.photo?.id : undefined,
     body: f.body,
     examples,
     footer: f.footer || undefined,
@@ -279,7 +317,23 @@ export function TemplateEditor({
   })
   const addBlank = () => setF({ ...f, body: `${f.body}{{${n + 1}}}` })
   const setBtn = (i: number, b: Partial<TplButton>) => setF({ ...f, buttons: f.buttons.map((x, j) => (j === i ? ({ ...x, ...b } as TplButton) : x)) })
-  const valid = /^[a-z0-9_]+$/.test(f.name) && f.body.trim() && examples.every((e) => e.trim())
+  const valid = /^[a-z0-9_]+$/.test(f.name) && f.body.trim() && examples.every((e) => e.trim()) && (f.top !== 'IMAGE' || !!f.photo) && (f.top !== 'TEXT' || !!f.headerText.trim())
+  // A new template can start from a ready-made one of the same type: its wording, blanks and buttons.
+  const starters = t ? [] : readyMade.filter((r) => r.category === f.category)
+  const startFrom = (r: Template) =>
+    setF({
+      ...f,
+      name: freeName(r.name, takenNames),
+      language: r.language,
+      top: topOf(r),
+      photo: r.headerFile || null,
+      headerText: r.header?.text || '',
+      headerExample: r.header?.example || '',
+      body: r.body,
+      examples: r.examples,
+      footer: r.footer || '',
+      buttons: r.buttons,
+    })
   const draft = !t || t.status === 'DRAFT'
 
   return (
@@ -307,6 +361,18 @@ export function TemplateEditor({
     >
       <div className="grid gap-5 md:grid-cols-[1fr_280px]">
         <div className="space-y-3">
+          {starters.length > 0 && (
+            <div>
+              <p className="mb-1.5 text-xs font-bold text-dim">Start from a ready-made one</p>
+              <div className="flex flex-wrap gap-1.5" aria-label="Ready-made templates">
+                {starters.map((r) => (
+                  <button key={r.id} type="button" onClick={() => startFrom(r)} className="rounded-full border border-line px-3 py-1 font-mono text-[12px] font-semibold text-dim hover:border-accent hover:bg-tint hover:text-accent">
+                    {r.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Name" hint="a-z, 0-9 and _" className="sm:col-span-3">
               <Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_') })} maxLength={512} placeholder="order_update" disabled={!!t && t.status !== 'DRAFT'} />
@@ -326,10 +392,16 @@ export function TemplateEditor({
               </Select>
             </Field>
           </div>
-          <Field label="Header (optional)" hint="Text only. One blank {{1}} allowed.">
-            <Input value={f.headerText} onChange={(e) => setF({ ...f, headerText: e.target.value })} maxLength={60} />
+          <Field label="Top of the message">
+            <Segmented value={f.top} onChange={(top) => setF({ ...f, top })} options={TOP_OPTIONS} label="Top of the message" />
           </Field>
-          {blanks(f.headerText) > 0 && (
+          {f.top === 'TEXT' && (
+            <Field label="Heading" hint="Up to 60 letters. One blank {{1}} allowed.">
+              <Input value={f.headerText} onChange={(e) => setF({ ...f, headerText: e.target.value })} maxLength={60} />
+            </Field>
+          )}
+          {f.top === 'IMAGE' && <PhotoField value={f.photo} onChange={(photo) => setF({ ...f, photo })} label="Photo" hint="JPG or PNG, up to 5 MB. Meta reviews it with the text; the same photo is sent with each message." />}
+          {f.top === 'TEXT' && blanks(f.headerText) > 0 && (
             <Field label="Header example">
               <Input value={f.headerExample} onChange={(e) => setF({ ...f, headerExample: e.target.value })} maxLength={60} />
             </Field>
@@ -395,7 +467,12 @@ export function TemplateEditor({
           )}
         </div>
         <div className="md:sticky md:top-0 md:self-start">
-          <TemplatePreview tpl={{ header: f.headerText ? { format: 'TEXT', text: f.headerText } : undefined, body: f.body || 'Your message…', footer: f.footer, buttons: f.buttons }} head={[f.headerExample]} body={examples} />
+          <TemplatePreview
+            tpl={{ header: f.top === 'IMAGE' ? { format: 'IMAGE' } : heading ? { format: 'TEXT', text: heading } : undefined, body: f.body || 'Your message…', footer: f.footer, buttons: f.buttons }}
+            head={[f.headerExample]}
+            body={examples}
+            photoUrl={f.photo?.url}
+          />
         </div>
       </div>
     </Dialog>
