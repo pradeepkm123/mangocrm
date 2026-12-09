@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
 import * as D from '@radix-ui/react-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -204,7 +204,18 @@ export function NoteEditor({ open, onOpenChange, note, day, onBack }: { open: bo
     onOpenChange(false)
   }
 
-  const caretTo = (p: number) => requestAnimationFrame(() => { body.current?.focus(); body.current?.setSelectionRange(p, p) })
+  // The caret moves in the same commit as the text it belongs to (a layout effect, not a later
+  // animation frame), so a key typed straight after Checklist / Enter can't land before it.
+  const caret = useRef<number | null>(null)
+  const [caretTick, setCaretTick] = useState(0)
+  const caretTo = (p: number) => { caret.current = p; setCaretTick((n) => n + 1) }
+  useLayoutEffect(() => {
+    const p = caret.current
+    if (p == null) return
+    caret.current = null
+    body.current?.focus()
+    body.current?.setSelectionRange(p, p)
+  }, [caretTick])
   /** Checklist button: turn the caret's line into a ☐ item, or back into plain text. */
   const toggleChecklist = () => {
     const text = v.body
@@ -351,7 +362,7 @@ export function NoteEditor({ open, onOpenChange, note, day, onBack }: { open: bo
           </div>
 
           <div className="flex items-center justify-between border-t border-line px-3 py-2">
-            <button type="button" onClick={toggleChecklist} className={cn(barBtn, 'text-accent')} aria-label="Checklist" title="Checklist — tap a box to tick it">
+            <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={toggleChecklist} className={cn(barBtn, 'text-accent')} aria-label="Checklist" title="Checklist — tap a box to tick it">
               <ListChecks className="h-5 w-5" />
             </button>
             <button type="button" onClick={remove} disabled={!cur} className={cn(barBtn, 'text-bad')} aria-label="Delete note" title="Delete note">
