@@ -311,6 +311,22 @@ function techsOf(people, code) {
     MDU: { techs: [people.karuppasamy], helpers: [] },
   }[code];
 }
+/**
+ * Approximate town centres. Some demo tickets were booked with a Google Maps link a little way from
+ * the customer's town centre (no random draws, so the rest of the demo stays the same).
+ */
+const CITY_AT = {
+  Chennai: [13.0827, 80.2707], Bengaluru: [12.9716, 77.5946], Vellore: [12.9165, 79.1325], Hosur: [12.7409, 77.8253], Hyderabad: [17.385, 78.4867],
+  Coimbatore: [11.0168, 76.9558], Salem: [11.6643, 78.146], Erode: [11.341, 77.7172], Kochi: [9.9312, 76.2673], Tiruppur: [11.1085, 77.3411],
+  Pollachi: [10.6609, 77.0048], Mettupalayam: [11.299, 76.9346], Ooty: [11.4102, 76.695], Palakkad: [10.7867, 76.6548],
+  Madurai: [9.9252, 78.1198], Trichy: [10.7905, 78.7047], Dindigul: [10.3624, 77.9695], Tirunelveli: [8.7139, 77.7567], Sivakasi: [9.4533, 77.8024],
+  Karaikudi: [10.0731, 78.7732], Virudhunagar: [9.568, 77.9624], Rameswaram: [9.2876, 79.3129], Theni: [10.0104, 77.4768],
+};
+const BRANCH_AT = { CHN: CITY_AT.Chennai, CBE: CITY_AT.Coimbatore, MDU: CITY_AT.Madurai };
+const demoMapUrl = (city, code, i) => {
+  const [lat, lng] = CITY_AT[city] || BRANCH_AT[code];
+  return `https://www.google.com/maps?q=${(lat + ((i * 37) % 41 - 20) / 1000).toFixed(4)},${(lng + ((i * 53) % 43 - 21) / 1000).toFixed(4)}`;
+};
 const deskOf = (people, code, i) => ({ CHN: i % 2 ? people.nandhini : people.support, CBE: people.suresh, MDU: people.meenakshi }[code]);
 
 async function seedTickets({ R, tl, tenantId, people, ctxOf, branchId, custRows, guard }) {
@@ -334,10 +350,13 @@ async function seedTickets({ R, tl, tenantId, people, ctxOf, branchId, custRows,
     const age = (Date.now() - t0.getTime()) / DAY_MS;
     const step = (frac) => clampPast(t0.getTime() + Math.min(age * frac, frac * 4) * DAY_MS);
     const times = { created: t0 };
-    const hist = [t0];
+    const mapUrl = i % 4 === 1 ? demoMapUrl(cust.doc.city, cust.code, i) : undefined;
+    // With a map link the ticket starts with two entries (created, location pinned), both at t0.
+    const hist = mapUrl ? [t0, t0] : [t0];
     let s = await tl.at(t0, () => inBranch(tenantId, b, () => services.create(desk, {
       customerId: String(cust.doc._id), kind: issueType === 'Installation' ? 'Job' : 'Service', issueType, description: desc,
       priority: R.weighted([['Normal', 55], ['High', 25], ['Urgent', 8], ['Low', 12]]), charges, address: cust.doc.address,
+      ...(mapUrl ? { mapUrl } : {}),
     })));
     const go = async (when, fn) => { const r = await tl.at(when, fn); hist.push(when); return r; };
     if (status === 'Cancelled') {
@@ -374,6 +393,7 @@ async function seedTickets({ R, tl, tenantId, people, ctxOf, branchId, custRows,
     const last = hist[hist.length - 1];
     await backdate(Service, tenantId, [[s._id, {
       createdAt: t0, updatedAt: last, history, ...(s.startedAt ? { startedAt: times.started } : {}), ...(s.completedAt ? { completedAt: times.done } : {}),
+      ...(s.siteLocation?.source === 'link' ? { 'siteLocation.at': t0 } : {}),
       ...(s.closedAt ? { closedAt: s.status === 'Resolved' ? times.done : last } : {}),
     }]]);
     rows.push({ id: s._id, status: s.status, code: cust.code, customerId: cust.doc._id, createdAt: t0 });

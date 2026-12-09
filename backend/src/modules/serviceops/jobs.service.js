@@ -32,7 +32,7 @@ function card(ctx, s) {
   return {
     id: o.id, ticketNo: o.ticketNo, kind: o.kind, status: o.status, priority: o.priority, issueType: o.issueType, description: o.description,
     scheduledAt: o.scheduledAt, startedAt: o.startedAt, doneAt: o.doneAt, createdAt: o.createdAt, address: o.address,
-    customer: o.customerId, technician: o.technicianId, helper: o.helperId, siteLocation: o.siteLocation,
+    customer: o.customerId, technician: o.technicianId, helper: o.helperId, siteLocation: o.siteLocation, mapUrl: o.mapUrl,
     role: String(s.technicianId?._id || s.technicianId) === String(ctx.userId) ? 'tech' : 'helper',
     charges: o.charges, discount: o.discount, paid: o.paid, due: due(s), pendingReason: o.pendingReason,
     discountPending: o.discountRequest?.status === 'pending',

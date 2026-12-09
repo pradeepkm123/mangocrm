@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, Ban, Check, ChevronDown, FileDown, FileMinus, FileOutput, IndianRupee, Pencil, Printer, Send, Stamp, Trash2, Truck, X } from 'lucide-react'
+import { ArrowLeft, Ban, Check, ChevronDown, Copy, FileDown, FileMinus, FileOutput, IndianRupee, Pencil, Printer, Send, Stamp, Trash2, Truck, X } from 'lucide-react'
 import { del, get, post } from '@/lib/api'
 import { DOC_LABEL, type DocType } from '@/lib/types'
 import { fmtDate, fmtDateTime } from '@/lib/utils'
@@ -167,6 +167,11 @@ export default function DocView() {
           {can('billing.create') && d.type === 'invoice' && !['Cancelled', 'Draft'].includes(d.status) && credited < d.totals.grandTotal && (
             <Button variant="secondary" onClick={() => navigate(`/billing/new?type=credit_note&against=${d.id}`)}>
               <FileMinus className="h-4 w-4" /> Credit note
+            </Button>
+          )}
+          {can('billing.create') && d.type !== 'credit_note' && (
+            <Button variant="secondary" onClick={() => navigate(`/billing/new?type=${d.type}&copy=${d.id}`)}>
+              <Copy className="h-4 w-4" /> Duplicate
             </Button>
           )}
           {can('billing.edit') && hasDelivery && d.status !== 'Cancelled' && (

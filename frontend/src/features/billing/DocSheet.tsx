@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import * as D from '@radix-ui/react-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Ban, BookOpen, ExternalLink, FileDown, FileMinus, FileText, IndianRupee, Link2, MoreHorizontal, Package, Pencil, Phone, Printer, SearchX, Truck, X, type LucideIcon } from 'lucide-react'
+import { Ban, BookOpen, Copy, ExternalLink, FileDown, FileMinus, FileText, IndianRupee, Link2, MoreHorizontal, Package, Pencil, Phone, Printer, SearchX, Truck, X, type LucideIcon } from 'lucide-react'
 import { ApiError, get, post } from '@/lib/api'
 import { DOC_LABEL, type DocType } from '@/lib/types'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
@@ -145,6 +145,7 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
   const canPay = can('payments.create') && d.type === 'invoice' && d.balance > 0 && !['Cancelled', 'Draft'].includes(d.status)
   const canCredit = can('billing.create') && d.type === 'invoice' && !['Cancelled', 'Draft'].includes(d.status) && credited < d.totals.grandTotal
   const canDeliver = can('billing.edit') && hasDelivery && d.status !== 'Cancelled'
+  const canCopy = can('billing.create') && d.type !== 'credit_note'
   const canCancel = can('billing.edit') && !closed && d.amountPaid === 0
 
   /** The customer quick view; when it is already open (under this panel), going back to it is closing this one. */
@@ -207,6 +208,11 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
                   <MenuItem onSelect={() => openPdf(`/billing/docs/${d.id}/pdf?template=thermal`)}>
                     <Printer className="h-4 w-4" /> Thermal print
                   </MenuItem>
+                  {canCopy && (
+                    <MenuItem onSelect={() => navigate(`/billing/new?type=${d.type}&copy=${d.id}`)}>
+                      <Copy className="h-4 w-4" /> Duplicate
+                    </MenuItem>
+                  )}
                   {canCredit && (
                     <MenuItem onSelect={() => navigate(`/billing/new?type=credit_note&against=${d.id}`)}>
                       <FileMinus className="h-4 w-4" /> Credit note

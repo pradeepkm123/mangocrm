@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isMapsLink } from '../utils/maps.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES, ALL_PERMISSIONS } from '../config/permissions.js';
 
 const id = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id');
@@ -119,6 +120,7 @@ export const service = {
     issueType: optStr(300), product: optStr(200), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
     technicianId: optId, helperId: optId, scheduledAt: z.coerce.date().optional(), address: optStr(500), charges: rupees.optional(), branchId: optId,
     visitMode: z.enum(['onsite', 'carry_in', 'remote']).optional(),
+    mapUrl: z.string().trim().max(500).refine(isMapsLink, 'Paste a Google Maps link (https://maps.google.com/… or https://maps.app.goo.gl/…)').optional().or(z.literal('').transform(() => undefined)),
   }).refine((v) => v.customerId || v.customer, { message: 'Choose or create a customer', path: ['customerId'] }),
   update: z.object({
     issueType: optStr(300), product: z.string().trim().max(200).optional(), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),

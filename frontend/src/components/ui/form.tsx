@@ -61,9 +61,9 @@ export function Field({ label, error, hint, children, className, htmlFor }: { la
 }
 
 /** Segmented control (reference uses these for priority and view switches). */
-export function Segmented<T extends string>({ value, onChange, options, className }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode }[]; className?: string }) {
+export function Segmented<T extends string>({ value, onChange, options, className, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode }[]; className?: string; /** The group's accessible name. */ label?: string }) {
   return (
-    <div className={cn('inline-flex rounded-xl border border-line bg-s2 p-1', className)} role="radiogroup">
+    <div className={cn('inline-flex rounded-xl border border-line bg-s2 p-1', className)} role="radiogroup" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}

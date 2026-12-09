@@ -39,8 +39,15 @@ export async function list(ctx, q) {
 
 export async function picker(ctx, q) {
   const rx = q ? new RegExp(escapeRegex(q), 'i') : null;
-  return Customer.find({ tenantId: ctx.tenantId, ...(rx ? { $or: [{ name: rx }, { phone: rx }, { company: rx }, { address: rx }, { city: rx }] } : {}) })
-    .sort({ updatedAt: -1 }).limit(15).select('name company phone email gstin address city state');
+  const items = await Customer.find({ tenantId: ctx.tenantId, ...(rx ? { $or: [{ name: rx }, { phone: rx }, { company: rx }, { address: rx }, { city: rx }] } : {}) })
+    .sort({ updatedAt: -1 }).limit(30).select('name company phone email gstin address city state branchId createdAt');
+  // Each customer's ticket count (and how many are open), for the new-ticket form's customer list.
+  const counts = await Service.aggregate([
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, customerId: { $in: items.map((c) => c._id) } } },
+    { $group: { _id: '$customerId', n: { $sum: 1 }, open: { $sum: { $cond: [{ $in: ['$status', ['Resolved', 'Cancelled']] }, 0, 1] } } } },
+  ]);
+  const by = new Map(counts.map((t) => [String(t._id), t]));
+  return items.map((c) => ({ ...c.toJSON(), tickets: by.get(String(c._id))?.n || 0, openTickets: by.get(String(c._id))?.open || 0 }));
 }
 
 export async function get(ctx, id) { return findScoped(Customer, ctx, id); }

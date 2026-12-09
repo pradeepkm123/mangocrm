@@ -191,9 +191,13 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
                   </p>
                 )}
                 {c.gstin && <p className="text-xs text-dim">GSTIN {c.gstin}</p>}
+                <p className="text-xs text-faint">Customer since {fmtDate(c.createdAt)}</p>
               </div>
             ) : (
-              <p className="text-[13px] text-dim">No phone number or address on this customer yet.</p>
+              <>
+                <p className="text-[13px] text-dim">No phone number or address on this customer yet.</p>
+                <p className="mt-1 text-xs text-faint">Customer since {fmtDate(c.createdAt)}</p>
+              </>
             )}
             {(c.phone || wa || c.address || c.city) && (
               <div className="mt-3 flex flex-wrap gap-1.5">
@@ -246,15 +250,16 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
             </div>
           )}
 
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
-            <Fact k="Customer since" v={fmtDate(c.createdAt)} />
-            {seeServices && <Fact k="Tickets" v={`${data.summary.openTickets} open / ${data.summary.tickets}`} />}
-            {seePaid && <Fact k="Paid" v={rs(data.summary.paid)} className="text-ok" />}
-            {can('billing.view') && <Fact k="Outstanding" v={rs(outstanding)} className={outstanding > 0 ? 'text-bad' : undefined} />}
-          </dl>
+          {(seeServices || seePaid || can('billing.view')) && (
+            <dl className="grid grid-cols-3 gap-2" data-testid="customer-tiles">
+              {seeServices && <Tile k="Tickets" v={data.summary.tickets ? `${data.summary.tickets} · ${data.summary.openTickets} open` : 'None yet'} />}
+              {seePaid && <Tile k="Paid" v={rs(data.summary.paid)} className="text-ok" />}
+              {can('billing.view') && <Tile k="Outstanding" v={rs(outstanding)} className={outstanding > 0 ? 'text-bad' : undefined} />}
+            </dl>
+          )}
 
           {can('billing.view') && (
-            <Section icon={FileText} label="Bills & quotations" extra={outstanding > 0 && <span className="normal-case tracking-normal text-bad">· {rs(outstanding)} due</span>}>
+            <Section icon={FileText} label="Bills & quotations" count={data.docs.length} extra={outstanding > 0 && <span className="normal-case tracking-normal text-bad">· {rs(outstanding)} due</span>}>
               <ShowMore items={data.docs} empty="No bills or quotations yet.">
                 {(d) => {
                   const inner = (
@@ -285,7 +290,7 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
           )}
 
           {seePaid && (
-            <Section icon={IndianRupee} label="Payments received">
+            <Section icon={IndianRupee} label="Payments received" count={data.payments.length}>
               <ShowMore items={data.payments} empty="No payments received yet.">
                 {(p) => {
                   const forWhat = paidFor(p)
@@ -305,7 +310,7 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
           )}
 
           {seeServices && (
-            <Section icon={Wrench} label="Services & jobs">
+            <Section icon={Wrench} label="Services & jobs" count={data.services.length}>
               <ShowMore items={data.services} empty="No service tickets yet.">
                 {(s) => (
                   <button type="button" onClick={() => openTicket(s.id)} className={cn(row, 'hover:border-accent/50')}>
@@ -336,11 +341,12 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
 
 const row = 'flex w-full items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-left'
 
-function Section({ icon: Icon, label, extra, children }: { icon: LucideIcon; label: string; extra?: ReactNode; children: ReactNode }) {
+function Section({ icon: Icon, label, count, extra, children }: { icon: LucideIcon; label: string; count?: number; extra?: ReactNode; children: ReactNode }) {
   return (
     <section aria-label={label} className="border-t border-line pt-5">
       <h3 className="mb-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] font-extrabold uppercase tracking-wider text-faint">
         <Icon className="h-4 w-4 shrink-0 text-accent" aria-hidden /> {label}
+        {count != null && <span className="tabular-nums">· {count}</span>}
         {extra}
       </h3>
       {children}
@@ -348,11 +354,12 @@ function Section({ icon: Icon, label, extra, children }: { icon: LucideIcon; lab
   )
 }
 
-function Fact({ k, v, className }: { k: string; v: ReactNode; className?: string }) {
+/** A total in a tinted tile: tickets, paid, outstanding. */
+function Tile({ k, v, className }: { k: string; v: ReactNode; className?: string }) {
   return (
-    <div className="min-w-0">
-      <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">{k}</dt>
-      <dd className={cn('mt-0.5 break-words text-[14px] font-bold tabular-nums', className)}>{v}</dd>
+    <div className="min-w-0 rounded-2xl bg-s2 px-3 py-2.5 sm:px-4 sm:py-3">
+      <dt className="truncate text-[10.5px] font-bold uppercase tracking-wider text-faint sm:text-[11px]">{k}</dt>
+      <dd className={cn('mt-0.5 break-words text-[14px] font-extrabold tabular-nums sm:text-[16px]', className)}>{v}</dd>
     </div>
   )
 }

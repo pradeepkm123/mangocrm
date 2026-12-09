@@ -744,7 +744,7 @@ function NewProductDialog({ onClose, onCreated }: { onClose: () => void; onCreat
 export function LocationPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: boolean }) {
   const loc = job?.location
   const site = s.address || s.customerId.address
-  const maps = mapsFor(loc, site)
+  const maps = mapsFor(loc, site, s.mapUrl)
   return (
     <JobFrame
       bare={bare}
@@ -764,10 +764,16 @@ export function LocationPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?
           />
           <p className="mt-2 text-xs text-dim">
             Updated {loc.at ? fmtDateTime(loc.at) : '—'}{loc.byName ? ` by ${loc.byName}` : ''}
-            {loc.source === 'work_start' ? ' · from the technician’s GPS at work start' : ''}
+            {loc.source === 'work_start' ? ' · from the technician’s GPS at work start' : loc.source === 'link' ? ' · from the Google Maps link given at booking' : ''}
             {loc.fromTicketNo ? ` · pinned on ticket #${loc.fromTicketNo}` : ''}
           </p>
         </>
+      ) : s.mapUrl ? (
+        <p className="text-[13px] text-dim">
+          The customer’s Google Maps link was given at booking:{' '}
+          <a href={s.mapUrl} target="_blank" rel="noreferrer" className="break-all font-bold text-accent hover:underline">{s.mapUrl}</a>
+          . The map pin is saved from the technician’s GPS when work starts.
+        </p>
       ) : site ? (
         <>
           {/* No pin yet: the map of the address as written, until the technician's GPS pins the site. */}

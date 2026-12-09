@@ -48,11 +48,14 @@ function DocEditor() {
   const settings = useBillingSettings()
   const editing = !!id
   const againstParam = !editing ? sp.get('against') : null
-  const customerParam = !editing && !againstParam ? sp.get('customer') : null
+  // "Duplicate" (the document quick view's More menu): a new document with a copy of another's customer, lines and terms.
+  const copyParam = !editing && !againstParam ? sp.get('copy') : null
+  const customerParam = !editing && !againstParam && !copyParam ? sp.get('customer') : null
   const leadParam = !editing ? sp.get('lead') : null
 
   const existing = useQuery({ queryKey: ['doc', id], queryFn: () => get<BDoc>(`/billing/docs/${id}`), enabled: editing })
   const against = useQuery({ queryKey: ['doc', againstParam], queryFn: () => get<BDoc>(`/billing/docs/${againstParam}`), enabled: !!againstParam })
+  const copyOf = useQuery({ queryKey: ['doc', copyParam], queryFn: () => get<BDoc>(`/billing/docs/${copyParam}`), enabled: !!copyParam })
   const preCustomer = useQuery({ queryKey: ['customer-lite', customerParam], queryFn: () => get<Customer>(`/customers/${customerParam}`), enabled: !!customerParam })
   const lead = useQuery({ queryKey: ['lead', leadParam], queryFn: () => get<Lead>(`/leads/${leadParam}`), enabled: !!leadParam && can('leads.view'), retry: false })
   const banks = useQuery({ queryKey: ['billing', 'doc-banks'], queryFn: () => get<DocBank[]>('/billing/doc-banks'), staleTime: 60_000 })
@@ -85,6 +88,16 @@ function DocEditor() {
         load({ type: 'credit_note', taxMode: d.taxMode || 'gst', customer: { id: d.customerId, ...d.customerSnapshot } as Customer, rows: rowsFromDoc(d), againstId: d.id, interOverride: d.interState, notes: `Against invoice ${d.number}` }),
       )
   }, [against.data]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const d = copyOf.data
+    // Today's date, its own number and the default bank; no due date, reference, lead or credit-note link from the original.
+    if (d && d.type !== 'credit_note') {
+      once('copy', () => {
+        const { bankId: _b, ...copy } = formFromDoc(d)
+        load({ ...copy, date: blankForm(d.type).date, due: '', reference: '', leadId: '', againstId: '' })
+      })
+    }
+  }, [copyOf.data]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const c = preCustomer.data
     if (c) once('customer', () => load({ customer: c }))
@@ -136,7 +149,7 @@ function DocEditor() {
   })
 
   const { leave } = useLeaveGuard(dirty, (proceed) => setAsk(() => proceed))
-  const backTo = editing ? `/billing/${id}` : againstParam ? `/billing/${againstParam}` : `/billing?tab=${type}`
+  const backTo = editing ? `/billing/${id}` : againstParam ? `/billing/${againstParam}` : copyParam ? `/billing/${copyParam}` : `/billing?tab=${type}`
   const goBack = () => leave(() => ((window.history.state?.idx ?? 0) > 0 ? navigate(-1) : navigate(backTo)))
 
   async function submit(saveAs: 'final' | 'draft', then: 'view' | 'print' | (() => void)) {
@@ -210,6 +223,7 @@ function DocEditor() {
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-[22px] font-extrabold tracking-tight sm:text-[26px]">{editing ? `Edit ${name}` : `Create ${name}`}</h1>
           <p className="truncate text-[13px] text-dim">{tenant?.name}</p>
+          {copyOf.data && <p className="truncate text-xs font-bold text-accent">Copy of {copyOf.data.number} · saved as a new {name}</p>}
           {number && <p className="truncate text-xs font-bold tabular-nums text-dim sm:hidden">No. {number}</p>}
         </div>
         {number && (

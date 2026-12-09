@@ -202,6 +202,7 @@ const serviceSchema = new Schema({
   visitMode: { type: String, enum: ['onsite', 'carry_in', 'remote'], default: 'onsite' },
   startLocation: geoSchema, // where the technician was when work started
   siteLocation: geoSchema, // customer site pin
+  mapUrl: { type: String, trim: true, maxlength: 500 }, // the Google Maps link given when the ticket was booked
   photos: [jobPhotoSchema],
   allocations: [allocationSchema], // earlier allocations, oldest first
   voiceNotes: [{ _id: false, fileId: { type: ObjectId, ref: 'FileObject' }, seconds: Number, by: { type: ObjectId, ref: 'User' }, byName: String, at: { type: Date, default: Date.now } }],

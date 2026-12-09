@@ -59,6 +59,8 @@ export type Job = Service & {
   completedAt?: string
   startLocation?: Geo
   siteLocation?: Geo
+  /** The Google Maps link given when the ticket was booked. */
+  mapUrl?: string
   materials: JobMaterial[]
   extras: ExtraCharge[]
   discountRequest?: DiscountRequest
@@ -282,6 +284,7 @@ export type JobCard = {
   technician?: Ref
   helper?: Ref
   siteLocation?: Geo
+  mapUrl?: string
   role: 'tech' | 'helper'
   due: number
   pendingReason?: string
@@ -323,9 +326,9 @@ export const waLink = (phone: string | undefined | null, text: string) => {
   const p = intlPhone(phone)
   return p ? `https://wa.me/${p}?text=${encodeURIComponent(text)}` : ''
 }
-/** Directions to the pinned site, or a search for the address. */
-export const mapsFor = (loc?: Geo | null, address?: string | null) =>
-  loc?.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}` : address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` : ''
+/** Directions to the pinned site, else the ticket's Google Maps link, else a search for the address. */
+export const mapsFor = (loc?: Geo | null, address?: string | null, mapUrl?: string | null) =>
+  loc?.lat != null ? `https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}` : mapUrl || (address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` : '')
 
 /** Plain-text job report for WhatsApp click-to-chat (with the customer's report link when there is one). */
 export function jobReport(s: Job, org?: string, reportUrl?: string) {

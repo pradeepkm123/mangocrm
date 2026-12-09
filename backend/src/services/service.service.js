@@ -12,6 +12,7 @@ import { notify } from './notification.service.js';
 import * as customers from './customer.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
+import { coordsFromMapsLink } from '../utils/maps.js';
 import { recordPeopleChanged } from '../modules/chat/service.js';
 
 // Technicians (scope "own") see tickets where they are technician or helper.
@@ -242,9 +243,13 @@ export async function create(ctx, input) {
   const ticketNo = await nextSeq(ctx.tenantId, 'service');
   const status = tech ? 'Assigned' : 'New';
   const { customer: _c, ...rest } = input;
+  // A Google Maps link with coordinates in it pins the site; a short share link is kept as a link only.
+  const pin = coordsFromMapsLink(input.mapUrl);
+  const history = [{ to: status, by: ctx.userId, byName: ctx.userName, note: `${input.kind || 'Service'} created` }];
+  if (pin) history.push({ from: status, to: status, by: ctx.userId, byName: ctx.userName, note: 'Customer location pinned from the Google Maps link' });
   const s = await Service.create({
-    ...rest, customerId, tenantId: ctx.tenantId, ticketNo, status, createdBy: ctx.userId,
-    history: [{ to: status, by: ctx.userId, byName: ctx.userName, note: `${input.kind || 'Service'} created` }],
+    ...rest, customerId, tenantId: ctx.tenantId, ticketNo, status, createdBy: ctx.userId, history,
+    ...(pin ? { siteLocation: { ...pin, at: new Date(), by: ctx.userId, byName: ctx.userName, source: 'link' } } : {}),
   });
   await audit(ctx, 'service.create', { entity: 'Service', entityId: s._id, summary: `Created ${s.kind.toLowerCase()} #${ticketNo}` });
   if (tech) await notify(ctx.tenantId, tech._id, { type: 'service.assigned', title: `New job #${ticketNo} assigned to you`, body: s.issueType, link: `/services/${s._id}` });

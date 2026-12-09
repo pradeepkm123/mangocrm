@@ -312,7 +312,7 @@ export const ARTICLES: Article[] = [
     steps: [
       'Open **Services** and tap **New service** or **New job** — or **Create new → New service ticket** at the top.',
       'Pick the customer, or tap **+ New customer**.',
-      'Fill **Issue type**, **Priority**, **Visit mode** and **Description**. Add **Visit date & time** and **Site address**.',
+      'Pick the customer from **Existing customer** (each shows its ticket count), or fill **New customer**. Tap one or more **Issue type** chips, choose the **Visit** (On site, Carry-in or Remote) and write the **Request details**. Add **Visit date & time**, the **Visit address** and, if you have it, the customer’s **Google Maps link**.',
       { text: 'Choose a **Technician** now, or **Assign later**.', access: { perm: 'services.assign' } },
       'Tap **Create service**. Follow it in tabs such as **Not assigned**, **On-process** and **Awaiting payment**.',
     ],

@@ -14,7 +14,7 @@ export function JobCard({ job }: { job: Card }) {
   const c = job.customer
   const open = !CLOSED.includes(job.status)
   const address = job.address || [c.address, c.city].filter(Boolean).join(', ')
-  const maps = mapsFor(job.siteLocation, address)
+  const maps = mapsFor(job.siteLocation, address, job.mapUrl)
   const wa = waLink(c.whatsapp || c.phone, `Hello ${c.name}, this is regarding your ${job.kind.toLowerCase()} #${job.ticketNo}.`)
   return (
     <article className="flex flex-col rounded-panel border border-card-line bg-surface p-4 shadow-panel">
