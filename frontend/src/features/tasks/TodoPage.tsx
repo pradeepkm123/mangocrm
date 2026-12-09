@@ -9,7 +9,7 @@ import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
 import { addDays, cn, fmtYmd, greet, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/dialog'
 import { Field, Input, Select } from '@/components/ui/form'
 import { Menu, MenuContent, MenuItem, MenuSep, MenuTrigger } from '@/components/ui/menu'
@@ -294,7 +294,7 @@ export default function TodoPage() {
     { key: 'voice', label: 'Voice', n: voiceItems.length, target: 'todo-voice' },
     { key: 'tasks', label: 'Tasks', n: taskItems.length, target: 'todo-tasks' },
     ...(seeLeads ? [{ key: 'leads', label: 'Leads', n: leads.length, target: 'todo-leads' }] : []),
-    { key: 'overdue', label: 'Overdue', n: overdue.length, target: 'todo-overdue', bad: true },
+    ...(date === today ? [{ key: 'overdue', label: 'Overdue', n: overdue.length, target: 'todo-overdue', bad: true }] : []),
   ]
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
@@ -368,6 +368,13 @@ export default function TodoPage() {
         <DatePicker date={date} today={today} onGo={goTo} />
       </div>
 
+      {date !== today && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-[18px] bg-tint px-4 py-2.5">
+          <b className="min-w-0 truncate text-[14px]">{longDate(date)}</b>
+          <Button size="sm" variant="secondary" onClick={() => goTo(today)}>Back to today</Button>
+        </div>
+      )}
+
       {actions.length > 0 && (
         <div className={cn('mb-4 grid gap-2 sm:gap-3 lg:max-w-[920px]', actions.length === 3 ? 'grid-cols-3' : actions.length === 2 ? 'grid-cols-2' : 'grid-cols-1')}>
           {actions.map((a) => {
@@ -401,7 +408,7 @@ export default function TodoPage() {
         <SkeletonRows />
       ) : (
         <>
-          <div className={cn('mb-6 grid gap-2 sm:gap-3', tiles.length === 4 ? 'grid-cols-2 md:grid-cols-4' : 'grid-cols-3')}>
+          <div className={cn('mb-6 grid gap-2 sm:gap-3', tiles.length === 4 ? 'grid-cols-2 md:grid-cols-4' : tiles.length === 3 ? 'grid-cols-3' : 'grid-cols-2')}>
             {tiles.map((t) => (
               <button
                 key={t.key}
@@ -439,7 +446,7 @@ export default function TodoPage() {
               )}
             </TodoSection>
 
-            <TodoSection id="todo-tasks" title="Tasks">
+            <TodoSection id="todo-tasks" title="Tasks" aside={taskItems.length ? `${taskItems.filter((t) => t.done).length}/${taskItems.length} done` : undefined}>
               {taskItems.length ? (
                 <ul className="space-y-2">{taskItems.map((t) => row(t))}</ul>
               ) : (
@@ -461,7 +468,12 @@ export default function TodoPage() {
                     {leads.map((l) => <LeadCard key={l.id} l={l} today={today} onOpen={() => openLead(l.id)} />)}
                   </ul>
                 ) : (
-                  <EmptyRow icon={<Target className="h-5 w-5" />} title="No lead follow-ups due" hint={date === today ? 'Leads with a follow-up date today or earlier show here.' : 'Leads with a follow-up on this day show here.'} />
+                  <EmptyRow
+                    icon={<Target className="h-5 w-5" />}
+                    title="No follow-ups due"
+                    hint="Set a follow-up date on a lead and it shows up here."
+                    action={<Link to="/leads" className={buttonClass({ variant: 'secondary', size: 'sm' })}>Open leads</Link>}
+                  />
                 )}
               </TodoSection>
             )}
