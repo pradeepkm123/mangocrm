@@ -525,7 +525,7 @@ export async function finance(ctx, id) {
     : [];
   const total = (list) => list.reduce((a, d) => a + (d.totals?.grandTotal || 0), 0);
   const quotes = docs.filter((d) => d.type === 'quotation' && !['Rejected', 'Cancelled'].includes(d.status));
-  const invoices = docs.filter((d) => d.type === 'invoice' && d.status !== 'Cancelled');
+  const invoices = docs.filter((d) => d.type === 'invoice' && !['Cancelled', 'Draft'].includes(d.status));
   const credits = docs.filter((d) => d.type === 'credit_note' && d.status !== 'Cancelled');
   const invoicedTickets = new Set(invoices.filter((d) => d.serviceId).map((d) => sid(d.serviceId)));
   const tickets = p.serviceIds.length ? await Service.find({ tenantId: ctx.tenantId, _id: { $in: p.serviceIds }, status: { $ne: 'Cancelled' } }).select('charges discount paid') : [];

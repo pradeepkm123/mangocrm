@@ -32,6 +32,17 @@ export const allowedReports = (ctx) => REPORTS.filter((r) => r.perms.every((p) =
 const SALES = (ctx, b) => ({ tenantId: ctx.tenantId, deletedAt: null, type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: b.from, $lt: b.to } });
 const SIGN = { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] };
 const sum = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+
+/** Other charges (delivery, packing…) by GST rate and document type: taxable value and tax, like lines. */
+const chargesByRate = (ctx, b) => BillingDoc.aggregate([
+  { $match: { ...SALES(ctx, b), 'otherCharges.amount': { $gt: 0 } } },
+  {
+    $group: {
+      _id: { r: { $ifNull: ['$otherCharges.gstRate', 0] }, t: '$type' },
+      taxable: { $sum: '$otherCharges.amount' }, cgst: { $sum: '$otherCharges.cgst' }, sgst: { $sum: '$otherCharges.sgst' }, igst: { $sum: '$otherCharges.igst' },
+    },
+  },
+]);
 const totalsOf = (rows, keys) => Object.fromEntries(keys.map((k) => [k, sum(rows, k)]));
 const M = (key, label) => ({ key, label, type: 'money' });
 const T = (key, label) => ({ key, label, type: 'text' });
@@ -61,7 +72,7 @@ async function lineCosts(ctx, b) {
 
 const builders = {
   async sales(ctx, b) {
-    const docs = await BillingDoc.find({ tenantId: ctx.tenantId, type: 'invoice', status: { $ne: 'Cancelled' }, date: { $gte: b.from, $lt: b.to } }).sort({ date: 1, seq: 1 }).select('-items');
+    const docs = await BillingDoc.find({ tenantId: ctx.tenantId, type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: b.from, $lt: b.to } }).sort({ date: 1, seq: 1 }).select('-items');
     const rows = docs.map((d) => ({
       id: String(d._id), link: `/billing/${d._id}`, date: ymdOf(d.date), number: d.number, customer: d.customerSnapshot?.name, gstin: d.customerSnapshot?.gstin || '',
       taxable: d.totals.taxable, cgst: d.totals.cgst, sgst: d.totals.sgst, igst: d.totals.igst, total: d.totals.grandTotal, paid: d.amountPaid, balance: d.balance, status: d.status,
@@ -73,10 +84,19 @@ const builders = {
   },
 
   async gst_sales(ctx, b) {
-    const g = await BillingDoc.aggregate([
-      { $match: SALES(ctx, b) }, { $unwind: '$items' },
-      { $group: { _id: { r: '$items.gstRate', t: '$type' }, taxable: { $sum: '$items.taxable' }, cgst: { $sum: '$items.cgst' }, sgst: { $sum: '$items.sgst' }, igst: { $sum: '$items.igst' } } },
+    const [g, charges] = await Promise.all([
+      BillingDoc.aggregate([
+        { $match: SALES(ctx, b) }, { $unwind: '$items' },
+        { $group: { _id: { r: '$items.gstRate', t: '$type' }, taxable: { $sum: '$items.taxable' }, cgst: { $sum: '$items.cgst' }, sgst: { $sum: '$items.sgst' }, igst: { $sum: '$items.igst' } } },
+      ]),
+      chargesByRate(ctx, b),
     ]);
+    // Other charges are taxed at the principal supply's rate, so they add to that rate's row.
+    for (const c of charges) {
+      const hit = g.find((x) => x._id.r === c._id.r && x._id.t === c._id.t);
+      if (hit) for (const k of ['taxable', 'cgst', 'sgst', 'igst']) hit[k] += c[k] || 0;
+      else g.push(c);
+    }
     const rates = [...new Set(g.map((x) => x._id.r))].sort((x, y) => x - y);
     const pick = (r, t) => g.find((x) => x._id.r === r && x._id.t === t) || { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
     const rows = rates.map((r) => {
@@ -103,6 +123,16 @@ const builders = {
       { $sort: { '_id.h': 1, '_id.r': 1 } },
     ]);
     const rows = g.map((x) => ({ hsn: x._id.h || '(none)', description: x.name, unit: x.unit || 'Nos', rate: `${x._id.r}%`, qty: x.qty, taxable: x.taxable, cgst: x.cgst, sgst: x.sgst, igst: x.igst, total: x.taxable + x.cgst + x.sgst + x.igst }));
+    const byRate = new Map();
+    for (const c of await chargesByRate(ctx, b)) {
+      const r = byRate.get(c._id.r) || { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+      const sign = c._id.t === 'credit_note' ? -1 : 1;
+      for (const k of ['taxable', 'cgst', 'sgst', 'igst']) r[k] += sign * (c[k] || 0);
+      byRate.set(c._id.r, r);
+    }
+    for (const [rate, x] of [...byRate].sort((p, q) => p[0] - q[0])) {
+      rows.push({ hsn: '(other charges)', description: 'Other charges (delivery, packing…)', unit: '', rate: `${rate}%`, qty: 0, ...x, total: x.taxable + x.cgst + x.sgst + x.igst });
+    }
     return {
       columns: [T('hsn', 'HSN / SAC'), T('description', 'Description'), T('unit', 'UQC'), T('rate', 'Rate'), N('qty', 'Qty'), M('taxable', 'Taxable'), M('cgst', 'CGST'), M('sgst', 'SGST'), M('igst', 'IGST'), M('total', 'Total')],
       rows, totals: totalsOf(rows, ['qty', 'taxable', 'cgst', 'sgst', 'igst', 'total']),

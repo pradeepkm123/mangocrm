@@ -27,7 +27,8 @@ export function docStockPlan(doc) {
   const active = !doc.deletedAt && doc.stockMode !== 'none';
   switch (doc.type) {
     case 'invoice':
-      return { kind: 'sale', want: active && doc.status !== 'Cancelled' ? linesEffect(doc.items, -1) : new Map() };
+      // Draft invoices (saved as draft) take nothing out until they are issued.
+      return { kind: 'sale', want: active && !['Cancelled', 'Draft'].includes(doc.status) ? linesEffect(doc.items, -1) : new Map() };
     case 'challan':
       return { kind: 'sale', want: active && ['Issued', 'Sent', 'Converted'].includes(doc.status) ? linesEffect(doc.items, -1) : new Map() };
     case 'credit_note':

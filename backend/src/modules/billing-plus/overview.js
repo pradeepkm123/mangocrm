@@ -33,7 +33,7 @@ export async function overview(ctx) {
   if (can(ctx, 'billing.view')) {
     const now = new Date();
     jobs.push(Promise.all([
-      BillingDoc.aggregate([{ $match: { ...t, type: 'invoice', status: { $ne: 'Cancelled' }, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
+      BillingDoc.aggregate([{ $match: { ...t, type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
       Payment.aggregate([{ $match: { ...t, receivedAt: { $gte: month.from, $lt: month.to } } }, { $group: { _id: '$mode', v: { $sum: '$amount' }, n: { $sum: 1 } } }, { $sort: { v: -1 } }]),
       BillingDoc.aggregate([
         { $match: { ...t, ...OPEN } },
@@ -94,7 +94,7 @@ export async function insights(ctx, q) {
   const sales = { $match: { ...t, type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: b.from, $lt: b.to } } };
   const SIGN = { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] };
   const sumIn = (from, to) => Promise.all([
-    BillingDoc.aggregate([{ $match: { ...t, type: 'invoice', status: { $ne: 'Cancelled' }, date: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
+    BillingDoc.aggregate([{ $match: { ...t, type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
     Payment.aggregate([{ $match: { ...t, receivedAt: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$amount' } } }]),
     can(ctx, 'purchases.view') ? Purchase.aggregate([{ $match: { ...t, status: { $ne: 'Cancelled' }, date: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' } } }]) : [],
     can(ctx, 'expenses.view') ? Expense.aggregate([{ $match: { ...t, date: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$total' } } }]) : [],

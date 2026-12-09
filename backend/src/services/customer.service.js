@@ -59,7 +59,7 @@ export async function full(ctx, id) {
   // Activity timeline: audit entries for the customer and every related ticket / document / lead.
   const relatedIds = [c._id, ...services.map((x) => x._id), ...docs.map((x) => x._id), ...leads.map((x) => x._id)];
   const timeline = await AuditLog.find({ tenantId: ctx.tenantId, entityId: { $in: relatedIds } }).sort({ createdAt: -1 }).limit(100);
-  const invoices = docs.filter((d) => d.type === 'invoice' && !['Cancelled'].includes(d.status));
+  const invoices = docs.filter((d) => d.type === 'invoice' && !['Cancelled', 'Draft'].includes(d.status));
   const billed = invoices.reduce((a, d) => a + (d.totals?.grandTotal || 0), 0);
   const paid = payments.reduce((a, p) => a + p.amount, 0);
   const outstanding = invoices.reduce((a, d) => a + Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0)), 0);
