@@ -121,7 +121,7 @@ async function attendanceSummary(ctx, see, r, month) {
   if (see.myAttendance) {
     if (month) {
       parts.push(attendance.register(ctx, { month: r.today.slice(0, 7) }).then(({ summary: s }) => {
-        a.me = { present: s.present, absent: s.absent, leave: s.leave, late: s.late, workingDays: s.elapsedWorking, hours: s.hours };
+        a.me = { present: s.present, absent: s.absent, leave: s.leave, lateDays: s.late, workingDays: s.elapsedWorking, hours: s.hours };
       }));
     } else {
       parts.push(attendance.today(ctx).then((d) => {
