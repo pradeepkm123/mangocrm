@@ -45,6 +45,7 @@ test.describe('admin', () => {
     // A new lead opens straight away; it is also findable from the list
     await expect(page).toHaveURL(/\/leads\/[a-f0-9]{24}$/)
     await expect(page.getByRole('heading', { level: 1 })).toContainText(name)
+    const lead = new URL(page.url()).pathname
     await page.getByPlaceholder(/Add a note/).fill('Customer asked for a call back on Monday')
     await page.getByRole('button', { name: 'Add', exact: true }).click()
     await expect(page.getByText('Customer asked for a call back on Monday')).toBeVisible()
@@ -52,6 +53,11 @@ test.describe('admin', () => {
     await page.getByPlaceholder(/Search name/).fill(name)
     await expect(page.getByRole('row', { name: new RegExp(name) })).toBeVisible()
     await expect(page.locator('tbody tr')).toHaveCount(1)
+    // Archive it again so the demo data is left as it was.
+    await page.goto(lead)
+    await page.getByRole('button', { name: 'Archive lead' }).click()
+    await page.getByRole('button', { name: 'Archive', exact: true }).click()
+    await expect(page).toHaveURL(/\/leads$/)
   })
 
   test('deep links survive a full reload', async ({ page }) => {

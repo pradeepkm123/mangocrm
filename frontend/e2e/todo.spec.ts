@@ -1,4 +1,13 @@
 import { test, expect, signIn, openTodo } from './fixtures'
+import type { Page } from '@playwright/test'
+
+/** Deletes a to-do from its "…" menu, so tests leave the demo data as they found it. */
+async function deleteTask(page: Page, title: RegExp) {
+  await page.getByRole('button', { name: new RegExp(`^More for ".*${title.source}`, title.flags) }).click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.getByText(title)).toHaveCount(0)
+}
 
 test.describe('to-do extras', () => {
   test('write a day note with a checklist, then tick it from the card', async ({ page, problems }) => {
@@ -20,6 +29,12 @@ test.describe('to-do extras', () => {
     await expect(box).toBeChecked()
     await page.reload()
     await expect(page.locator('li', { hasText: title }).getByRole('checkbox', { name: /Buy cables/ })).toBeChecked()
+    await expect(page.locator('li', { hasText: title })).toContainText('1/1 done')
+    // The whole card opens the note; deleting it there leaves the demo data as it was.
+    await page.getByRole('button', { name: `Open note: ${title}` }).click({ position: { x: 24, y: 16 } }) // the title row
+    await page.getByRole('dialog').getByRole('button', { name: 'Delete note' }).click()
+    await page.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(page.locator('li', { hasText: title })).toHaveCount(0)
   })
 
   test('typed reminder is parsed, checked and saved as a to-do', async ({ page, problems }) => {
@@ -39,6 +54,7 @@ test.describe('to-do extras', () => {
     const tomorrow = await page.evaluate(() => new Date(Date.now() + 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
     await page.goto(`/todo?date=${tomorrow}`)
     await expect(page.getByText(new RegExp(what, 'i'))).toBeVisible()
+    await deleteTask(page, new RegExp(what, 'i'))
   })
 
   test('a to-do from an earlier day shows under Overdue and moves to today from its menu', async ({ page, problems }) => {
@@ -58,6 +74,7 @@ test.describe('to-do extras', () => {
     await overdue.getByRole('button', { name: `More for "${title}"` }).click()
     await page.getByRole('menuitem', { name: 'Move to today' }).click()
     await expect(page.getByRole('region', { name: 'Tasks' }).getByText(title)).toBeVisible()
+    await deleteTask(page, new RegExp(title))
   })
 
   test('champions open from the chip and switch periods', async ({ page, problems }) => {

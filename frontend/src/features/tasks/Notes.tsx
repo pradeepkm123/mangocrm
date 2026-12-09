@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Bell, CalendarDays, ChevronLeft, ChevronRight, ListChecks, NotebookPen, Pin, Search, SquarePen, Trash2, UserRound } from 'lucide-react'
 import { api, get, patch, post, qs } from '@/lib/api'
-import { cn, fmtYmd, ymd } from '@/lib/utils'
+import { ago, cn, fmtYmd, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Sheet, useConfirm } from '@/components/ui/dialog'
@@ -46,17 +46,33 @@ const hm12 = (t: string) => {
 /** Start of the line the caret is on. */
 const lineStart = (text: string, pos: number) => (pos <= 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1)
 
-/** Note body with tappable checklist lines (☐ / ☑). */
-function NoteBody({ note, onToggle, clamp }: { note: Note; onToggle?: (body: string) => void; clamp?: boolean }) {
-  const lines = note.body.split('\n')
+const isCheck = (l: string) => l.startsWith(CHECK_OPEN.trim()) || l.startsWith(CHECK_DONE.trim())
+const isDone = (l: string) => l.startsWith(CHECK_DONE.trim())
+/** Lines a card shows before "+ N more". */
+const CARD_LINES = 6
+
+/**
+ * A note's body: plain lines and tappable checklist lines (☐ / ☑). On a card (`lines`) it shows the
+ * first few lines and how many more there are; ticking a box saves the whole body through `onToggle`.
+ */
+function NoteBody({ body, onToggle, from = 0, lines: max }: { body: string; onToggle?: (body: string) => void; from?: number; lines?: number }) {
+  const lines = body.split('\n')
+  // Drop blank lines at the start (after a first line used as the card title) and at the end.
+  let start = from
+  while (start < lines.length && !lines[start].trim()) start++
+  let end = lines.length
+  while (end > start && !lines[end - 1].trim()) end--
+  const shownEnd = max ? Math.min(end, start + max) : end
+  const more = end - shownEnd
   return (
-    <div className={cn('space-y-0.5 text-[13px] text-dim', clamp && 'max-h-28 overflow-hidden')}>
-      {lines.map((l, i) => {
-        const open = l.startsWith(CHECK_OPEN.trim()), done = l.startsWith(CHECK_DONE.trim())
-        if (!open && !done) return l ? <p key={i} className="whitespace-pre-wrap break-words">{l}</p> : <br key={i} />
+    <div className="mt-1.5 space-y-1 text-[13px] leading-snug text-dim">
+      {lines.slice(start, shownEnd).map((l, k) => {
+        const i = start + k
+        if (!isCheck(l)) return l.trim() ? <p key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{l}</p> : <div key={i} className="h-2" aria-hidden />
+        const done = isDone(l)
         const text = l.slice(1).trimStart()
         return (
-          <label key={i} className="flex cursor-pointer items-start gap-2">
+          <label key={i} className={cn('pointer-events-auto relative z-10 -mx-1.5 flex w-fit max-w-[calc(100%+0.75rem)] items-start gap-2 rounded-lg px-1.5 py-0.5', onToggle && 'cursor-pointer hover:bg-hover')}>
             <input
               type="checkbox"
               checked={done}
@@ -66,12 +82,13 @@ function NoteBody({ note, onToggle, clamp }: { note: Note; onToggle?: (body: str
                 next[i] = (done ? CHECK_OPEN : CHECK_DONE) + text
                 onToggle?.(next.join('\n'))
               }}
-              className="mt-0.5 h-4 w-4 accent-[var(--accent)]"
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
             />
-            <span className={cn(done && 'line-through opacity-60')}>{text}</span>
+            <span className={cn('[overflow-wrap:anywhere]', done ? 'text-faint line-through' : 'text-fg')}>{text || '\u00a0'}</span>
           </label>
         )
       })}
+      {more > 0 && <p className="text-[12px] font-bold text-faint">+ {more} more line{more === 1 ? '' : 's'}</p>}
     </div>
   )
 }
@@ -350,8 +367,14 @@ export function NoteEditor({ open, onOpenChange, note, day, onBack }: { open: bo
   )
 }
 
+/**
+ * A note as a card that fits its content: title (or the first line), up to six lines of the body
+ * with tappable checklist boxes, then checklist progress, reminder time, who it is for and when it
+ * was last edited. The whole card opens the note; the boxes tick without opening it.
+ */
 function NoteCard({ note, onOpen, showOwner }: { note: Note; onOpen: () => void; showOwner?: boolean }) {
   const qc = useQueryClient()
+  const me = useAuth((s) => s.profile?.user)
   // Optimistic: the tick shows at once; it rolls back if the save fails.
   const [draft, setDraft] = useState<string | null>(null)
   const toggle = useMutation({
@@ -360,20 +383,42 @@ function NoteCard({ note, onOpen, showOwner }: { note: Note; onOpen: () => void;
     onError: (e) => { setDraft(null); errMsg(e) },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['notes'] }).then(() => setDraft(null)),
   })
-  const shown = draft == null ? note : { ...note, body: draft }
+  const body = draft ?? note.body
+  const lines = body.split('\n')
+  const first = lines.findIndex((l) => l.trim())
+  // No title: a first plain line becomes the title (as in a notes app); a checklist stays in the body.
+  const titleFromBody = !note.title.trim() && first >= 0 && !isCheck(lines[first])
+  const title = note.title.trim() || (titleFromBody ? lines[first].trim() : first >= 0 ? 'Checklist' : 'Empty note')
+  const checks = lines.filter(isCheck)
+  const done = checks.filter(isDone).length
+  const owner = nameOf(note.userId)
+  const author = typeof note.createdBy === 'object' && note.createdBy ? note.createdBy : null
+  const fromOther = author && author.id !== idOf(note.userId) && author.id !== me?.id
   return (
-    <li className="min-w-0 rounded-[18px] border border-card-line bg-surface px-4 py-3 shadow-panel">
-      <button className="mb-1 flex w-full items-center gap-1.5 text-left" onClick={onOpen}>
-        {note.pinned && <Pin className="h-3.5 w-3.5 shrink-0 text-accent" aria-label="Pinned" />}
-        <b className="min-w-0 flex-1 truncate">{note.title || note.body.split('\n')[0].replace(/^[☐☑]\s*/, '') || 'Untitled'}</b>
-        {note.time && (
-          <span className="flex shrink-0 items-center gap-1 text-xs text-faint" title="Reminder">
-            <Bell className="h-3 w-3" /> {hm12(note.time)}
-          </span>
-        )}
-        {showOwner && <span className="shrink-0 text-xs text-faint">{nameOf(note.userId)}</span>}
-      </button>
-      {shown.body && <NoteBody note={shown} clamp onToggle={(b) => toggle.mutate(b)} />}
+    <li className="group relative rounded-[18px] border border-card-line bg-surface shadow-panel transition hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-pop has-[:focus-visible]:border-accent/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/25">
+      <button type="button" onClick={onOpen} aria-label={`Open note: ${title}`} className="absolute inset-0 rounded-[18px] outline-none" />
+      <div className="pointer-events-none relative px-4 pb-3 pt-3.5">
+        <div className="flex items-start gap-1.5">
+          {note.pinned && <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 fill-current text-accent" aria-label="Pinned" />}
+          <b className={cn('min-w-0 flex-1 text-[14.5px] font-extrabold leading-snug [overflow-wrap:anywhere]', !note.title.trim() && !titleFromBody && 'text-dim')}>{title}</b>
+        </div>
+        {first >= 0 && <NoteBody body={body} from={titleFromBody ? first + 1 : 0} lines={CARD_LINES} onToggle={(b) => toggle.mutate(b)} />}
+        <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11.5px] text-faint">
+          {checks.length > 0 && (
+            <span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold', done === checks.length ? 'bg-ok-d text-ok' : 'bg-tint text-accent')}>
+              <ListChecks className="h-3 w-3" aria-hidden /> {done}/{checks.length} done
+            </span>
+          )}
+          {note.time && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-s2 px-2 py-0.5 font-bold text-dim" title="Reminder">
+              <Bell className="h-3 w-3" aria-hidden /> {hm12(note.time)}
+            </span>
+          )}
+          {showOwner && owner && <span className="inline-flex items-center gap-1"><UserRound className="h-3 w-3" aria-hidden /> {owner}</span>}
+          {!showOwner && fromOther && <span>from {author.name}</span>}
+          <span className="ml-auto whitespace-nowrap">Edited {ago(note.updatedAt)}</span>
+        </div>
+      </div>
     </li>
   )
 }
@@ -408,8 +453,17 @@ export function DayNotes({ date, ref }: { date: string; ref?: Ref<DayNotesHandle
       ) : notes.data.items.length === 0 ? (
         <EmptyRow icon={<NotebookPen className="h-5 w-5" />} title="Write a note for this day" hint="Jot anything down — lists, ideas, things to remember." onClick={() => setEditor({ open: true, note: null })} />
       ) : (
-        <ul className="grid gap-2 md:grid-cols-2">
+        <ul className="columns-1 gap-3 sm:columns-2 xl:columns-3 [&>li]:mb-3 [&>li]:break-inside-avoid">
           {notes.data.items.map((n) => <NoteCard key={n.id} note={n} onOpen={() => setEditor({ open: true, note: n })} />)}
+          <li>
+            <button
+              type="button"
+              onClick={() => setEditor({ open: true, note: null })}
+              className="flex w-full items-center gap-2 rounded-[18px] border border-dashed border-line px-4 py-3 text-[13px] font-bold text-accent transition hover:border-accent/50 hover:bg-tint"
+            >
+              <SquarePen className="h-4 w-4" aria-hidden /> Add another note
+            </button>
+          </li>
         </ul>
       )}
       <NoteEditor open={editor.open} onOpenChange={(o) => setEditor({ open: o })} note={editor.note} day={date} onBack={() => setAll(true)} />

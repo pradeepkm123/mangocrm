@@ -111,7 +111,14 @@ export async function seed({ tenant, users = {} }) {
 
   // ---- Notes ----
   const notes = [];
-  const note = (owner, author, offset, title, body, extra = {}) => owner && notes.push({ tenantId, userId: owner, createdBy: author || owner, day: addDays(today, offset), title, body, pinned: !!extra.pinned, time: extra.time || null, remindedAt: extra.time && offset < 0 ? new Date() : null });
+  // Each note was written some hours ago (a day's note on or before that day), so cards show
+  // "Edited 3h ago" or "2d ago" rather than all being edited at the moment the demo was loaded.
+  const HOUR = 3600e3;
+  const note = (owner, author, offset, title, body, extra = {}) => {
+    if (!owner) return;
+    const at = new Date(Date.now() - ((offset < 0 ? -offset * 24 : 0) + 2 + (notes.length % 5) * 3) * HOUR);
+    notes.push({ tenantId, userId: owner, createdBy: author || owner, day: addDays(today, offset), title, body, pinned: !!extra.pinned, time: extra.time || null, remindedAt: extra.time && offset < 0 ? new Date() : null, createdAt: at, updatedAt: at });
+  };
   note(id(users.admin), null, 0, 'Monthly targets', '☐ Close 4 AMC renewals\n☑ Review technician workload\n☐ Follow up on pending invoices\n☐ Approve December payroll', { pinned: true });
   note(id(users.admin), null, 0, 'Vendor call', 'Ask about the new 4MP dome camera price and stock. Need 40 units before the 20th.');
   note(id(users.admin), null, 1, 'GST filing', 'Send the sales register to the auditor and confirm the GSTR-1 date.', { time: '11:00' });
@@ -129,6 +136,6 @@ export async function seed({ tenant, users = {} }) {
   const nisha = await User.findOne({ tenantId, email: 'marketing@demo.local' }).select('_id');
   note(nisha?._id, null, 0, 'Campaign ideas', '☐ School safety week offer\n☐ Diwali AMC discount\n☑ Customer video testimonials', { pinned: true });
   note(nisha?._id, id(users.manager), 1, 'WhatsApp campaign', 'Send the AMC offer to last year’s customers using the bulk WhatsApp template.', { time: '10:30' });
-  if (notes.length) await Note.insertMany(notes);
+  if (notes.length) await Note.insertMany(notes, { timestamps: false });
   return { tasks: rows.length, notes: notes.length };
 }
