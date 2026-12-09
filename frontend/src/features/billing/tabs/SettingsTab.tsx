@@ -25,7 +25,7 @@ const TEMPLATES: { value: Template; label: string; hint: string }[] = [
   { value: 'modern', label: 'Modern', hint: 'A4 with a colour header band' },
   { value: 'thermal', label: 'Thermal', hint: '3-inch (80 mm) receipt printers' },
 ]
-type Form = Omit<BillingSettings, 'logo' | 'signature' | 'expenseCategories'>
+type Form = Omit<BillingSettings, 'logo' | 'signature' | 'seal' | 'expenseCategories'>
 
 /** Print template, branding, bank & UPI details, default terms, credit control and stock rules. */
 export default function SettingsTab() {
@@ -34,13 +34,15 @@ export default function SettingsTab() {
   const [v, setV] = useState<Form | null>(null)
   const [logo, setLogo] = useState<FileRef[]>([])
   const [sign, setSign] = useState<FileRef[]>([])
+  const [seal, setSeal] = useState<FileRef[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
   useEffect(() => {
     if (!s.data) return
-    const { logo: l, signature: g, expenseCategories: _c, ...rest } = s.data // eslint-disable-line @typescript-eslint/no-unused-vars
+    const { logo: l, signature: g, seal: sl, expenseCategories: _c, ...rest } = s.data // eslint-disable-line @typescript-eslint/no-unused-vars
     setV(rest)
     setLogo(l ? [l] : [])
     setSign(g ? [g] : [])
+    setSeal(sl ? [sl] : [])
   }, [s.data])
   const save = useMutation({
     mutationFn: () =>
@@ -51,6 +53,7 @@ export default function SettingsTab() {
         terms: v!.terms,
         logoId: logo[0]?.id || null,
         signatureId: sign[0]?.id || null,
+        sealId: seal[0]?.id || null,
         signName: v!.signName,
         template: v!.template,
         color: v!.color,
@@ -85,14 +88,18 @@ export default function SettingsTab() {
                 <Input className="w-32" value={v.color} maxLength={7} onChange={(e) => setV({ ...v, color: e.target.value })} aria-label="Accent colour hex code" />
               </div>
             </Field>
+            <Field label="Logo" error={errors.logoId} hint="PNG or JPG, shown on documents">
+              <PhotoPicker value={logo} onChange={setLogo} purpose="billing.logo" max={1} camera={false} label="Upload logo" />
+            </Field>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Logo" error={errors.logoId} hint="PNG or JPG, shown on documents">
-                <PhotoPicker value={logo} onChange={setLogo} purpose="billing.logo" max={1} camera={false} label="Upload logo" />
-              </Field>
               <Field label="Signature" error={errors.signatureId} hint="Printed above “Authorised signatory”">
                 <PhotoPicker value={sign} onChange={setSign} purpose="billing.signature" max={1} camera={false} label="Upload" />
               </Field>
+              <Field label="Round seal" error={errors.sealId} hint="Company stamp printed beside the signature. A square PNG with a clear background looks best.">
+                <PhotoPicker value={seal} onChange={setSeal} purpose="billing.seal" max={1} camera={false} label="Upload seal" />
+              </Field>
             </div>
+            <p className="-mt-2 text-xs text-faint">Each document can hide the seal and signature with “Show round seal & signature” in the editor.</p>
             <Field label="Signatory name" error={errors.signName}>
               <Input value={v.signName} maxLength={80} onChange={(e) => setV({ ...v, signName: e.target.value })} />
             </Field>
@@ -142,12 +149,15 @@ export default function SettingsTab() {
           )
         }
       >
-        {!v.banks.length && <p className="text-[13px] text-dim">No bank details yet. The first account you add is printed on invoices.</p>}
+        <p className="-mt-2 mb-3 text-xs text-faint">
+          Documents print the bank account chosen in the editor (your default bank account under Billing → Accounts, unless another is picked). The first account here is printed on older documents that have no account chosen; its holder name and branch are also added to the chosen account when the account numbers match.
+        </p>
+        {!v.banks.length && <p className="text-[13px] text-dim">No bank details yet.</p>}
         <div className="space-y-4">
           {v.banks.map((b, i) => (
             <div key={i} className="rounded-2xl border border-line p-4">
               <div className="mb-3 flex items-center gap-2">
-                <b className="flex-1 text-[13px]">{i === 0 ? 'Printed on documents' : `Account ${i + 1}`}</b>
+                <b className="flex-1 text-[13px]">{i === 0 ? 'Printed on older documents' : `Account ${i + 1}`}</b>
                 <Button size="icon" variant="ghost" aria-label={`Remove bank account ${i + 1}`} onClick={() => setV({ ...v, banks: v.banks.filter((_, j) => j !== i) })}>
                   <Trash2 className="h-4 w-4" />
                 </Button>
