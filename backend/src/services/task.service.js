@@ -1,7 +1,7 @@
 import { Task, Lead, Customer, Service } from '../models/index.js';
 import { OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
-import { can, scopeFilter, assertId } from '../middleware/auth.js';
+import { can, hasFeature, scopeFilter, assertId } from '../middleware/auth.js';
 import { findScoped, assertTenantUser, localDate } from './helpers.js';
 import { audit } from './audit.service.js';
 import { notify } from './notification.service.js';
@@ -21,18 +21,28 @@ async function resolveRelated(ctx, related) {
   return { kind: related.kind, id: d._id, label };
 }
 
-/** Day view: tasks for the date + lead follow-ups due that date (and overdue when viewing today). */
+/**
+ * Day view: tasks for the date + lead follow-ups due that date. Viewing today, both also carry what
+ * is overdue: open tasks from earlier days (the To-do page lists them under "Overdue") and leads
+ * whose follow-up date has passed. Leads come with their interest and the assignee's name, only
+ * with leads.view and the plan's leads feature, and within the caller's lead scope; on another
+ * person's list ("Whose list", tasks.assign) they are that person's leads.
+ */
 export async function day(ctx, { date, userId }) {
   const today = localDate();
   const d = date || today;
   let who = scopeFilter(ctx, SCOPE);
-  if (userId && can(ctx, 'tasks.assign')) who = { assigneeId: assertId(userId) };
+  const other = userId && can(ctx, 'tasks.assign') ? assertId(userId) : null;
+  if (other) who = { assigneeId: other };
   const dateFilter = d === today ? { $or: [{ date: d }, { date: { $lt: d }, done: false }] } : { date: d };
+  const leadScope = scopeFilter(ctx, ['assigneeId', 'ownerId']);
   const [items, leads] = await Promise.all([
-    Task.find({ tenantId: ctx.tenantId, ...who, ...dateFilter }).sort({ done: 1, time: 1, createdAt: 1 }).populate([{ path: 'assigneeId', select: 'name' }, { path: 'createdBy', select: 'name' }]),
-    can(ctx, 'leads.view')
-      ? Lead.find({ tenantId: ctx.tenantId, ...scopeFilter(ctx, ['assigneeId', 'ownerId']), stage: { $in: OPEN_LEAD_STAGES }, followUp: d === today ? { $lte: d } : d })
-        .sort({ followUp: 1 }).limit(100).select('leadNo firstName lastName phone stage followUp priority company')
+    // $and: the scope and the date filter are both $or clauses; spreading them would drop the scope.
+    Task.find({ tenantId: ctx.tenantId, $and: [who, dateFilter] }).sort({ done: 1, time: 1, createdAt: 1 }).populate([{ path: 'assigneeId', select: 'name' }, { path: 'createdBy', select: 'name' }]),
+    can(ctx, 'leads.view') && hasFeature(ctx, 'leads')
+      ? Lead.find({ tenantId: ctx.tenantId, ...(other ? { $and: [leadScope, { assigneeId: other }] } : leadScope), stage: { $in: OPEN_LEAD_STAGES }, followUp: d === today ? { $lte: d } : d })
+        .sort({ followUp: 1 }).limit(100).select('leadNo title firstName lastName phone stage followUp priority company interest assigneeId')
+        .populate({ path: 'assigneeId', select: 'name' })
       : [],
   ]);
   return { date: d, today, items, leads };
