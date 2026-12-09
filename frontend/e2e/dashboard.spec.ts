@@ -11,7 +11,7 @@ type Desk = {
   month: string
   tiles: Record<string, number>
   openNow: { status: string; n: number }[]
-  latest: { id: string; ticketNo: number }[]
+  latest: { id: string; ticketNo: number; technician?: string | null }[]
   collected?: { today: number; payments: number; customers: number }
   paymentsToday?: { customer: { name: string } | null }[]
   crew?: { month: string; rows: Crew[] }
@@ -92,6 +92,45 @@ test.describe('dashboard service desk', () => {
     await section.getByRole('button', { name: 'Previous month' }).click()
     expect((await (await reload).json()).data.crew.month).toBe(prev)
     await expect(section.getByRole('button', { name: 'Next month' })).toBeEnabled()
+  })
+
+  test("tickets open in the quick-view panel from the latest cards and from a technician's jobs", async ({ page, problems }) => {
+    void problems
+    await signIn(page, 'admin@demo.local')
+    const { desk, section } = await openDesk(page)
+
+    // A latest-ticket card opens the panel over the dashboard; closing it stays on the dashboard.
+    const first = desk.latest[0]
+    await section.getByRole('button', { name: `Details of ticket #${first.ticketNo}` }).click()
+    const panel = page.getByRole('dialog', { name: `Ticket #${first.ticketNo}` })
+    await expect(panel).toBeVisible()
+    await expect(panel.getByRole('link', { name: 'Open full page' })).toHaveAttribute('href', `/services/${first.id}`)
+    await expect(panel.getByRole('region', { name: 'Ticket chat' })).toBeVisible()
+    await panel.getByRole('button', { name: 'Close' }).first().click()
+    await expect(panel).toBeHidden()
+    await expect(page).toHaveURL(/\/dashboard$/)
+
+    // "Unassigned · tap to assign" opens the panel with the Assign section in view.
+    const unassigned = desk.latest.find((t) => !t.technician)
+    if (unassigned) {
+      await section.getByRole('button', { name: 'Unassigned · tap to assign' }).first().click()
+      const p2 = page.getByRole('dialog', { name: /^Ticket #\d+$/ })
+      const assign = p2.getByRole('region', { name: 'Assign' })
+      await expect(assign).toBeInViewport()
+      await expect(assign.getByLabel('Technician', { exact: true })).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(p2).toBeHidden()
+    } else test.info().annotations.push({ type: 'note', description: 'no unassigned ticket among the latest five' })
+
+    // A job in a technician's pop-up opens the same panel, and the pop-up closes.
+    const busiest = [...desk.crew!.rows].sort((a, b) => b.openAsTech + b.openAsHelper - (a.openAsTech + a.openAsHelper))[0]
+    const member = page.waitForResponse((r) => r.url().includes(`/api/v1/dashboard/service-desk/crew/${busiest.id}`) && r.ok())
+    await section.getByRole('table').filter({ hasText: 'As technician' }).getByRole('button', { name: new RegExp(`^${busiest.name}`) }).click()
+    const job = ((await (await member).json()).data.openJobs as { ticketNo: number }[])[0]
+    const crew = page.getByRole('dialog', { name: new RegExp(busiest.name) })
+    await crew.getByRole('button', { name: new RegExp(`^#${job.ticketNo} · `) }).click()
+    await expect(crew).toBeHidden()
+    await expect(page.getByRole('dialog', { name: `Ticket #${job.ticketNo}` })).toBeVisible()
   })
 
   test('a technician gets the desk without money or crew, and cannot open the crew view', async ({ page, problems }) => {
