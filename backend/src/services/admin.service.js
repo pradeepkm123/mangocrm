@@ -50,7 +50,7 @@ export async function reports(ctx, q) {
       { $group: { _id: '$stage', avgDays: { $avg: '$days' }, maxDays: { $max: '$days' }, n: { $sum: 1 } } },
     ]),
     BillingDoc.aggregate([
-      { $match: { ...m, type: 'invoice', status: { $ne: 'Cancelled' }, date: { $gte: months.from } } },
+      { $match: { ...m, type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: months.from } } },
       { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$date', timezone: 'Asia/Kolkata' } }, billed: { $sum: '$totals.grandTotal' }, tax: { $sum: { $add: ['$totals.cgst', '$totals.sgst', '$totals.igst'] } }, paid: { $sum: '$amountPaid' } } },
       { $sort: { _id: 1 } },
     ]),

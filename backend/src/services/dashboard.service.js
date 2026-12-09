@@ -70,7 +70,7 @@ export async function overview(ctx, q, { sections } = {}) {
     jobs.push(Promise.all([
       Payment.aggregate([{ $match: { ...m, receivedAt: { $gte: r.from, $lt: r.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
       Payment.aggregate([{ $match: { ...m, receivedAt: { $gte: dayStart.from, $lt: dayStart.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
-      BillingDoc.aggregate([{ $match: { ...m, ...branchMatch(), type: 'invoice', status: { $ne: 'Cancelled' }, date: { $gte: r.from, $lt: r.to } } }, { $group: { _id: null, billed: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
+      BillingDoc.aggregate([{ $match: { ...m, ...branchMatch(), type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: r.from, $lt: r.to } } }, { $group: { _id: null, billed: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
       BillingDoc.aggregate([{ $match: { ...m, ...branchMatch(), type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } } }, { $group: { _id: null, due: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 }, overdue: { $sum: { $cond: [{ $lt: ['$dueDate', new Date()] }, { $subtract: ['$totals.grandTotal', '$amountPaid'] }, 0] } } } }]),
       // 12-month revenue trend (payments received), IST months
       Payment.aggregate([

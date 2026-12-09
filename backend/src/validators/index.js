@@ -153,7 +153,20 @@ export const billing = {
     stockMode: z.enum(['auto', 'none']).optional(),
     // Credit note: the invoice it is raised against.
     againstDocId: optId,
+    // 'bos' = bill of supply (no GST, own number series). Fixed once created; a credit note
+    // against an invoice always follows the invoice.
+    taxMode: z.enum(['gst', 'bos']).optional(),
+    reference: optStr(120), // PO number, sales person…
+    // Other charges (delivery, packing…) in rupees; null removes them.
+    otherCharges: z.object({ label: optStr(60), amount: rupees }).nullable().optional(),
+    roundOff: z.boolean().optional(), // round the total to the rupee (default on)
+    bankAccountId: optId, // bank account printed on the document; null = none; omitted = default bank account
+    showSeal: z.boolean().optional(), // print the round seal and signature (default on)
+    // 'draft' keeps (or saves) a Draft; 'final' gives the type's saved status: quotation and
+    // proforma Sent, invoice Unpaid, challan and credit note Issued. Omitted = as before.
+    saveAs: z.enum(['draft', 'final']).optional(),
   }),
+  nextNumber: z.object({ type: z.enum(DOC_TYPES), taxMode: z.enum(['gst', 'bos']).optional(), date: ymd.optional() }),
   status: z.object({ status: z.enum(['Sent', 'Issued', 'Approved', 'Rejected', 'Cancelled']) }),
   delivery: z.object({
     vehicle: optStr(40), driver: optStr(80), driverPhone: optPhone, deliveredTo: optStr(120), deliveredAt: z.coerce.date().optional().nullable(), note: optStr(500),
@@ -161,7 +174,7 @@ export const billing = {
   }),
   convert: z.object({ to: z.enum(['invoice', 'proforma', 'challan']) }),
 };
-billing.update = billing.create.omit({ type: true, againstDocId: true, issue: true }).partial();
+billing.update = billing.create.omit({ type: true, againstDocId: true, issue: true, taxMode: true }).partial();
 
 export const payment = {
   create: z.object({

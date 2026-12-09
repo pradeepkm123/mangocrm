@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowLeft, Ban, Check, ChevronDown, FileDown, FileMinus, FileOutput, IndianRupee, Pencil, Printer, Send, Stamp, Trash2, Truck, X } from 'lucide-react'
@@ -37,6 +37,30 @@ export default function DocView() {
   const [template, setTemplate] = useState<Template | null>(null)
   useEffect(() => setTemplate(null), [id])
   const tpl: Template = template || print.data?.template || 'classic'
+  // "Save and print" in the editor opens the document with ?print=1: print once it is ready, then drop the flag.
+  const [sp, setSp] = useSearchParams()
+  const printed = useRef(false)
+  const printTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const wantPrint = sp.get('print') === '1'
+  useEffect(
+    () => () => {
+      clearTimeout(printTimer.current)
+      printed.current = false
+    },
+    [],
+  )
+  useEffect(() => {
+    if (!wantPrint || printed.current || !d || !print.data) return
+    printed.current = true
+    printTimer.current = setTimeout(() => window.print(), 400) // let the logo, seal and QR images load
+    setSp(
+      (p) => {
+        p.delete('print')
+        return p
+      },
+      { replace: true },
+    )
+  }, [wantPrint, d, print.data, setSp])
   const refresh = () => refreshBilling(qc)
   const status = useMutation({
     mutationFn: (s: string) => post(`/billing/docs/${id}/status`, { status: s }),
@@ -91,6 +115,7 @@ export default function DocView() {
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <h1 className="mr-2 text-[26px] font-extrabold tracking-tight">{d.number}</h1>
           <Badge tone={statusTone(d.status)}>{d.status}</Badge>
+          {d.taxMode === 'bos' && <Badge tone="info">Bill of supply</Badge>}
           {d.stockMode === 'none' && <Badge>No stock movement</Badge>}
           <span className="flex-1" />
           {can('billing.edit') && editable && (
@@ -98,7 +123,7 @@ export default function DocView() {
               <Pencil className="h-4 w-4" /> Edit
             </Button>
           )}
-          {can('billing.edit') && (d.type === 'challan' || d.type === 'credit_note') && d.status === 'Draft' && (
+          {can('billing.edit') && (d.type === 'challan' || d.type === 'credit_note' || d.type === 'invoice') && d.status === 'Draft' && (
             <Button onClick={() => status.mutate('Issued')} loading={status.isPending && status.variables === 'Issued'}>
               <Stamp className="h-4 w-4" /> Issue
             </Button>
@@ -134,12 +159,12 @@ export default function DocView() {
               </MenuContent>
             </Menu>
           )}
-          {can('payments.create') && d.type === 'invoice' && d.balance > 0 && d.status !== 'Cancelled' && (
+          {can('payments.create') && d.type === 'invoice' && d.balance > 0 && !['Cancelled', 'Draft'].includes(d.status) && (
             <Button onClick={() => setPay(true)}>
               <IndianRupee className="h-4 w-4" /> Record payment
             </Button>
           )}
-          {can('billing.create') && d.type === 'invoice' && d.status !== 'Cancelled' && credited < d.totals.grandTotal && (
+          {can('billing.create') && d.type === 'invoice' && !['Cancelled', 'Draft'].includes(d.status) && credited < d.totals.grandTotal && (
             <Button variant="secondary" onClick={() => navigate(`/billing/new?type=credit_note&against=${d.id}`)}>
               <FileMinus className="h-4 w-4" /> Credit note
             </Button>

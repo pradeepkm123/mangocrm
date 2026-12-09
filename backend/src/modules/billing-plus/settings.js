@@ -14,6 +14,7 @@ export const DEFAULTS = {
   terms: {}, // per document type: invoice, quotation, proforma, challan, credit_note, purchase
   logoId: null,
   signatureId: null,
+  sealId: null, // round company seal, printed next to the signature when a document asks for it
   signName: '',
   template: 'classic',
   color: '#1f6f5c',
@@ -27,18 +28,19 @@ export async function getBillingSettings(ctx) {
   return { ...s, credit: { ...DEFAULTS.credit, ...(s.credit || {}) }, terms: s.terms || {} };
 }
 
-/** Settings plus signed logo / signature URLs for screens and print views. */
+/** Settings plus signed logo / signature / seal URLs for screens and print views. */
 export async function getBillingSettingsPublic(ctx) {
   const s = await getBillingSettings(ctx);
   const [logo] = s.logoId ? await loadFiles(ctx, [s.logoId]) : [];
   const [signature] = s.signatureId ? await loadFiles(ctx, [s.signatureId]) : [];
-  return { ...s, logo: logo || null, signature: signature || null };
+  const [seal] = s.sealId ? await loadFiles(ctx, [s.sealId]) : [];
+  return { ...s, sealId: s.sealId || null, logo: logo || null, signature: signature || null, seal: seal || null };
 }
 
 export async function saveBillingSettings(ctx, input) {
   const prev = await getBillingSettings(ctx);
   const next = { ...input };
-  for (const [k, purpose] of [['logoId', 'billing.logo'], ['signatureId', 'billing.signature']]) {
+  for (const [k, purpose] of [['logoId', 'billing.logo'], ['signatureId', 'billing.signature'], ['sealId', 'billing.seal']]) {
     if (input[k] && String(input[k]) !== String(prev[k] || '')) {
       await assertFiles(ctx, [input[k]], { purpose, ownOnly: false });
       await linkFiles(ctx, [input[k]], { kind: 'BillingSettings', id: ctx.tenantId });

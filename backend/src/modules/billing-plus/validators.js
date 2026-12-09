@@ -84,7 +84,7 @@ export const settings = z.object({
   upiId: z.string().trim().regex(/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/, 'Enter a UPI ID like name@bank').optional().or(z.literal('')),
   upiName: optStr(80).or(z.literal('')),
   terms: z.partialRecord(z.enum(['invoice', 'quotation', 'proforma', 'challan', 'credit_note', 'purchase']), z.string().max(4000)).optional(),
-  logoId: optId, signatureId: optId, signName: optStr(80).or(z.literal('')),
+  logoId: optId, signatureId: optId, sealId: optId, signName: optStr(80).or(z.literal('')),
   template: z.enum(['classic', 'modern', 'thermal']).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1f6f5c').optional(),
   allowNegativeStock: z.boolean().optional(),

@@ -1,6 +1,6 @@
 import { ok, ApiError } from '../../utils/errors.js';
 import { can } from '../../middleware/auth.js';
-import { setDelivery } from '../../services/billing.service.js';
+import { nextNumber, setDelivery } from '../../services/billing.service.js';
 import { BillingDoc } from '../../models/index.js';
 import { findScoped } from '../../services/helpers.js';
 import * as parties from './parties.js';
@@ -42,6 +42,10 @@ export const C = {
     pdfOut(res, d.number, await pdf.renderPdf(req.ctx, req.params.id, { template: q(req).template }), req.query.download === '1');
   },
   printData: async (req, res) => ok(res, await pdf.printData(req.ctx, req.params.id)),
+  nextNumber: async (req, res) => ok(res, await nextNumber(req.ctx, q(req))),
+  // Bank accounts a document can print (last 4 digits only; the print view shows the full number).
+  docBanks: async (req, res) => ok(res, (await BillingAccount.find({ tenantId: req.ctx.tenantId, kind: 'bank', active: true }).sort({ isDefault: -1, name: 1 }).select('name bankName accountNo isDefault'))
+    .map((a) => ({ id: String(a._id), name: a.name, bankName: a.bankName || '', last4: String(a.accountNo || '').slice(-4), isDefault: !!a.isDefault }))),
   delivery: async (req, res) => ok(res, await setDelivery(req.ctx, req.params.id, req.body)),
 
   // credit control
