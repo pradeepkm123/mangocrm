@@ -91,12 +91,19 @@ test('Service Flow: cards from the API, list and pipeline, search, engineers and
     })
 
     await test.step('the engineers pop-up groups people and assigns a not-assigned ticket', async () => {
+      const waiting = (await (await page.request.get('/api/v1/services?tab=unassigned&limit=1', { headers: { authorization } })).json()).meta.total as number
       // The pop-up shows the board the page already loaded (the "Free engineers" card's number).
       await card(page, 'Free engineers').click()
       const dialog = page.getByRole('dialog', { name: 'Service engineers' })
       await expect(dialog).toBeVisible()
-      await expect(dialog.getByRole('radio', { name: `Free now ${board.counts.free}` })).toBeChecked()
-      await dialog.getByRole('radio', { name: /All engineers/ }).click()
+      const tile = (label: string) => dialog.locator('.stat-tab').filter({ has: page.locator('small', { hasText: new RegExp(`^${label}$`) }) })
+      await expect(tile('Free now')).toHaveAttribute('data-on', 'true')
+      for (const [label, key] of [['Free now', 'free'], ['Busy', 'busy'], ['Away today', 'away'], ['All engineers', 'all']] as const) {
+        await expect(tile(label).locator('b')).toHaveText(String(board.counts[key]))
+      }
+      await expect(dialog.getByText(`${waiting} ticket${waiting === 1 ? '' : 's'} not assigned`)).toBeVisible()
+      await expect(dialog.getByTestId('engineer-row')).toHaveCount(board.counts.free)
+      await tile('All engineers').click()
       await expect(dialog.getByTestId('engineer-row')).toHaveCount(board.counts.all)
       for (const st of ['free', 'busy', 'away'] as const) {
         await expect(dialog.locator(`[data-testid="engineer-row"][data-state="${st}"]`)).toHaveCount(board.counts[st])
@@ -104,15 +111,20 @@ test('Service Flow: cards from the API, list and pipeline, search, engineers and
       // Assign to the least busy engineer who is not away; a busy one gets the open-jobs warning.
       const who = board.engineers.find((e) => e.state === 'free') || board.engineers.find((e) => e.state === 'busy')!
       const row = dialog.getByTestId('engineer-row').filter({ hasText: who.name })
-      await row.getByRole('button', { name: 'Assign' }).click()
-      const picker = page.getByRole('dialog', { name: `Assign to ${who.name}` })
+      await row.getByRole('button', { name: `Assign a ticket to ${who.name}` }).click()
+      const picker = page.getByRole('dialog', { name: 'Not assigned tickets' })
       await expect(picker).toBeVisible()
+      await expect(picker).toContainText(`Assign to ${who.name}`)
       if (who.jobs.length) await expect(picker.getByRole('status')).toContainText(`already has ${who.jobs.length} open job`)
-      const item = picker.getByRole('listitem').filter({ hasText: `#${made!.ticketNo}` })
+      await expect(picker.getByRole('listitem')).toHaveCount(Math.min(waiting, 50))
       const assigned = page.waitForResponse((r) => path(r) === `/api/v1/services/${made!.id}/assign` && r.request().method() === 'POST')
-      await item.getByRole('button', { name: 'Assign' }).click()
+      await picker.getByRole('button', { name: `Assign #${made!.ticketNo} to ${who.name}` }).click()
       expect((await assigned).status()).toBe(200)
       await expect(page.getByText(`#${made!.ticketNo} assigned to ${who.name}`)).toBeVisible()
+      // The picker closes and the engineer's row now carries the ticket.
+      await expect(picker).toBeHidden()
+      await expect(row.getByRole('button', { name: `Open ticket #${made!.ticketNo}` })).toBeVisible()
+      await expect(row).toHaveAttribute('data-state', 'busy')
       const t = (await (await page.request.get(`/api/v1/services/${made!.id}`, { headers: { authorization } })).json()).data
       expect(t.technicianId.id).toBe(who.id)
       expect(t.status).toBe('Assigned')
