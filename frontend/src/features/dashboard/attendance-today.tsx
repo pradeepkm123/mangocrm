@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, Clock3 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Clock3, Hourglass } from 'lucide-react'
 import { get, qs } from '@/lib/api'
 import { cn, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Avatar, ErrorState, Panel, Skeleton } from '@/components/ui/misc'
-import type { BoardPerson, BoardRes } from '../hr/types'
-import { CODE, LATE, SLOT, Stat, WAITING, dayLabel, t12 } from '../hr/ui'
+import type { BoardPerson, BoardRes, LeaveReq } from '../hr/types'
+import { CODE, LATE, RequestCard, SLOT, Stat, WAITING, dayLabel, t12 } from '../hr/ui'
 
 /** Dashboard card for managers: who is in, on leave, on permission or not in yet today. */
 export function AttendanceToday() {
@@ -59,6 +59,7 @@ function TodayCard({ approver }: { approver: boolean }) {
                 render={(p) => p.day.permissions.map((x) => `${x.slot ? (x.slot === 'morning' ? 'Morning' : 'Evening') : x.company ? 'Given' : ''} ${x.from || x.to ? `${t12(x.from)}–${t12(x.to)}` : ''}`.trim()).join(', ')}
               />
             </div>
+            {approver && <WaitingForYou />}
             <div className="mt-3 space-y-2">
               <Fold title={`Not checked in yet · ${of('notIn', 'absent').length}`}>
                 {of('notIn', 'absent').length ? (
@@ -94,6 +95,36 @@ function TodayCard({ approver }: { approver: boolean }) {
         )}
       </Panel>
     </section>
+  )
+}
+
+const WAITING_SHOWN = 3
+const WAITING_PARAMS = { scope: 'team', status: 'waiting' }
+
+/**
+ * Leave, permission, week-off and attendance (site) requests waiting for this approver, with
+ * Approve / Reject on each card. Shows the first few and links to the full list; hidden when
+ * nothing is waiting. Same query as Attendance → Requests, so deciding here refreshes both.
+ */
+function WaitingForYou() {
+  const q = useQuery({ queryKey: ['attendance', 'leave', 'team', WAITING_PARAMS], queryFn: () => get<LeaveReq[]>(`/leave${qs(WAITING_PARAMS)}`), refetchInterval: 60_000 })
+  const items = q.data || []
+  if (q.error) return <div className="mt-4"><ErrorState error={q.error} onRetry={q.refetch} /></div>
+  if (!items.length) return null
+  return (
+    <div className="mt-4">
+      <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide" style={{ color: WAITING }}>
+        <Hourglass className="h-3.5 w-3.5" aria-hidden /> Waiting for your approval · {items.length}
+      </h4>
+      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+        {items.slice(0, WAITING_SHOWN).map((r) => <RequestCard key={r.id} r={r} showPerson />)}
+      </div>
+      {items.length > WAITING_SHOWN && (
+        <Link to="/attendance?tab=requests" className="mt-2 inline-flex items-center gap-0.5 text-xs font-bold text-accent hover:underline">
+          All {items.length} requests <ChevronRight className="h-3.5 w-3.5" />
+        </Link>
+      )}
+    </div>
   )
 }
 

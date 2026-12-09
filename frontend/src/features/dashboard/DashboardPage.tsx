@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, ClipboardList, Hammer, IndianRupee, PhoneCall, Target, TrendingUp, Trophy, Wallet, Wrench } from 'lucide-react'
+import { AlertTriangle, IndianRupee, PhoneCall, Target, TrendingUp, Trophy, Wallet } from 'lucide-react'
 import { get, qs } from '@/lib/api'
 import { cn, inr, inrShort, ago, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/form'
 import { ColumnChart, HBarChart } from '@/components/charts'
 import type { AuditEntry } from '@/lib/types'
 import { AttendanceToday } from './attendance-today'
+import { ServiceDesk } from './service-desk'
 import { AddCard, AssignmentsPanel, Hero, NextMeeting, NotificationsPanel, PromoCard, RingCard, Shortcuts, TodayTasks, WeekCalendar } from './widgets'
 
 type Dash = {
@@ -69,6 +70,9 @@ export default function DashboardPage() {
     ? [`You have ${data.tasks.pending} open to-do${data.tasks.pending === 1 ? '' : 's'}`, data.leads ? `${data.leads.followUpsToday} lead follow-up${data.leads.followUpsToday === 1 ? '' : 's'} today` : null, data.services ? `${data.services.unassigned} job${data.services.unassigned === 1 ? '' : 's'} waiting for a technician` : null].filter(Boolean).join(' · ') + '.'
     : `Everything at ${profile?.tenant.name} in one place.`
   const jobsPct = data?.services?.created ? (data.services.resolved / data.services.created) * 100 : 0
+  // Recent activity fills what is left of the last row of the three-column chart grid.
+  const used = data ? (data.revenue ? 2 : 0) + (data.leads ? 2 : 0) + (data.performance ? 2 : 0) : 0
+  const activitySpan = ['lg:col-span-3', 'lg:col-span-2', ''][used % 3]
 
   return (
     <div className="page-in">
@@ -99,6 +103,8 @@ export default function DashboardPage() {
           {data && <NextMeeting meetings={data.tasks.todayMeetings} />}
         </div>
       </section>
+
+      <ServiceDesk />
 
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -141,16 +147,6 @@ export default function DashboardPage() {
               <Kpi icon={<AlertTriangle className="h-5 w-5" />} tone="bad" label="Outstanding" value={inrShort(data.revenue.outstanding)} sub={`${inr(data.revenue.overdue)} overdue · ${data.revenue.unpaidInvoices} unpaid`} to="/billing?tab=invoice&status=Unpaid" />
             </div>
           )}
-          {data.services && (
-            <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-              <Kpi icon={<Wrench className="h-5 w-5" />} tone="info" label="New tickets" value={data.services.created} sub={rangeLabel} to="/services" />
-              <Kpi icon={<AlertTriangle className="h-5 w-5" />} tone="bad" label="Not assigned" value={data.services.unassigned} to="/services?tab=unassigned" />
-              <Kpi icon={<ClipboardList className="h-5 w-5" />} tone="info" label="Work not started" value={data.services.assigned} to="/services?tab=assigned" />
-              <Kpi icon={<Hammer className="h-5 w-5" />} tone="warn" label="On-process" value={data.services.inProgress + data.services.pending} sub={`${data.services.pending} pending`} to="/services?tab=in_progress" />
-              <Kpi icon={<Wallet className="h-5 w-5" />} tone="warn" label="Awaiting payment" value={data.services.awaiting} to="/services?tab=awaiting" />
-              <Kpi icon={<CheckCircle2 className="h-5 w-5" />} tone="ok" label="Resolved" value={data.services.resolved} sub={rangeLabel} to="/services?tab=resolved" />
-            </div>
-          )}
           {data.leads && (
             <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               <Kpi icon={<Target className="h-5 w-5" />} label="New leads" value={data.leads.created} sub={`${data.leads.total} total`} to="/leads" />
@@ -176,16 +172,6 @@ export default function DashboardPage() {
             {data.leads && (
               <Panel title={`Lead sources · ${rangeLabel}`}>
                 <HBarChart ariaLabel="New leads by source" data={data.leads.bySource.map((s) => ({ label: s.source, value: s.n }))} />
-              </Panel>
-            )}
-            {data.services && (
-              <Panel title="Technician workload" actions={<span className="text-xs text-faint">Open jobs</span>}>
-                <HBarChart ariaLabel="Open jobs per technician" data={data.services.load.map((l) => ({ label: l.name, value: l.n }))} />
-              </Panel>
-            )}
-            {data.services && (
-              <Panel title={`Tickets by type · ${rangeLabel}`}>
-                <HBarChart ariaLabel="Service tickets by issue type" data={data.services.byType.map((t) => ({ label: t.type, value: t.n }))} />
               </Panel>
             )}
             {data.performance && (
@@ -219,8 +205,8 @@ export default function DashboardPage() {
               </Panel>
             )}
             {data.activity && (
-              <Panel title="Recent activity" className={data.performance ? '' : 'lg:col-span-3'}>
-                <ul className="space-y-3">
+              <Panel title="Recent activity" className={activitySpan}>
+                <ul className={cn('space-y-3', activitySpan === 'lg:col-span-3' && 'lg:grid lg:grid-cols-2 lg:gap-x-8 lg:gap-y-3 lg:space-y-0')}>
                   {data.activity.map((a) => (
                     <li key={a.id} className="flex gap-2.5 text-[13px]">
                       <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" />

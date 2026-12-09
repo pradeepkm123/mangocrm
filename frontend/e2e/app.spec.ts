@@ -27,7 +27,8 @@ test.describe('admin', () => {
   })
 
   test('dashboard numbers come from the API', async ({ page }) => {
-    const res = page.waitForResponse((r) => r.url().includes('/api/v1/dashboard') && r.ok())
+    // The overview itself, not /dashboard/service-desk which the page also loads.
+    const res = page.waitForResponse((r) => /\/api\/v1\/dashboard(\?|$)/.test(r.url()) && r.ok())
     await page.goto('/dashboard')
     const body = await (await res).json()
     const tile = page.getByRole('button', { name: /^New leads/ })

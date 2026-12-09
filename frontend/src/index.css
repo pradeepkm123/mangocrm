@@ -41,6 +41,18 @@
   --radius: 26px;
   /* Single-series charts use the theme violet (5:1 on white; dark value 5.6:1 on the dark card). */
   --series-1: #5f5ce8;
+  /*
+   * Categorical slots 2–5 follow series-1 in this fixed order (never cycled), checked with the
+   * dataviz validator (scripts/validate_palette.js) on the light and dark cards, including the
+   * last→first pair of a donut: worst adjacent CVD ΔE 11.8 light / 11.1 dark. Slots 2–5 sit below
+   * 3:1 on white, so charts using them always print the figures beside a swatch and keep a table.
+   * --series-other is the de-emphasised "Other" fold (a gray, ΔE ≥ 11.8 from its neighbours).
+   */
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-other: #6f7186;
   --grid: #ecebf3;
   color-scheme: light;
 }
@@ -70,6 +82,11 @@
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
   --series-1: #8b89f7;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-other: #b4b6cf;
   --grid: rgba(255, 255, 255, 0.07);
   color-scheme: dark;
 }
