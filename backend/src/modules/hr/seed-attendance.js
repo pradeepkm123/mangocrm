@@ -185,6 +185,12 @@ export async function seedAttendance({ ctx, users = {} }) {
     site(s2, lateEnough(hm) && todayFree(s2) ? today : recent(s2), 'in', hm, SITES[2], { status: 'pending' });
     site(s2, pastDay(s2, 0.15), 'in', fromMin(toMin(rulesOf(s2).shiftStart) + 20), SITES[4], { status: 'rejected', ...decider, decisionNote: 'Please check in at the office first, then go to the site' });
   }
+  // A second site check-in waiting for approval: someone else who went straight to a customer's warehouse.
+  const s3 = team.find((p) => !siteFolk.some((x) => String(x._id) === String(p._id)) && !taken.get(String(p._id))?.has(today));
+  if (s3) {
+    const hm = fromMin(toMin(rulesOf(s3).shiftStart) + 15);
+    site(s3, lateEnough(hm) && todayFree(s3) ? today : recent(s3), 'in', hm, SITES[5], { status: 'pending' });
+  }
 
   // Insert what is not already there (same person, kind and reason — on a later run the dates may differ).
   const ids = people.map((p) => p._id);

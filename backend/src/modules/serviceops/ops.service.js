@@ -55,20 +55,46 @@ export async function pickAccounts(ctx) {
 
 // ---------------- Crew stats ----------------
 
+/**
+ * When a ticket counts as finished by its crew: the time work was marked done (`doneAt`), or, for a
+ * ticket resolved without the job workflow (no `doneAt`), the time it was resolved (`completedAt`).
+ * `finishedIn(from, to)` is the $match fragment for "finished in [from, to)"; without bounds it is
+ * "finished at any time". Shared by Crew stats and the dashboard's service desk.
+ */
+export function finishedIn(from, to) {
+  const at = from && to ? { $gte: from, $lt: to } : { $ne: null };
+  return { $or: [{ doneAt: at }, { doneAt: null, status: 'Resolved', completedAt: at }] };
+}
+/** The finish time of a ticket in an aggregation ($doneAt, else $completedAt of a resolved ticket). */
+export const FINISHED_AT = { $ifNull: ['$doneAt', { $cond: [{ $eq: ['$status', 'Resolved'] }, '$completedAt', null] }] };
+
+/** [from, to) instants of a 'YYYY-MM' month in IST. */
+export function monthRange(month) {
+  const [y, mo] = month.split('-').map(Number);
+  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return resolveRange({ range: 'custom', from: `${month}-01`, to: `${month}-${String(last).padStart(2, '0')}` });
+}
+
+/**
+ * The service crew: active people who can work on tickets (services.edit), their ObjectIds, and the
+ * dispatchers among them (services.assign also holds services.edit), whom crew lists show only
+ * when they did field work.
+ */
+export async function crewPeople(ctx) {
+  const crew = await desk.technicians(ctx);
+  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: crew.map((c) => c.id) } }).populate({ path: 'roleId', select: 'permissions' }).select('roleId branchId');
+  const dispatchers = new Set(users.filter((u) => u.roleId?.permissions?.includes('services.assign')).map((u) => String(u._id)));
+  const homeBranch = new Map(users.map((u) => [String(u._id), u.branchId ? String(u.branchId) : null]));
+  return { crew, dispatchers, oid: users.map((u) => u._id), homeBranch };
+}
+
 export async function crewStats(ctx, { month } = {}) {
   const m = month || resolveRange({ range: 'month' }).fromYmd.slice(0, 7);
-  const [y, mo] = m.split('-').map(Number);
-  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-  const r = resolveRange({ range: 'custom', from: `${m}-01`, to: `${m}-${String(last).padStart(2, '0')}` });
+  const r = monthRange(m);
   const base = { tenantId: ctx.tenantId, deletedAt: null };
-  const doneIn = { $or: [{ doneAt: { $gte: r.from, $lt: r.to } }, { doneAt: null, status: 'Resolved', completedAt: { $gte: r.from, $lt: r.to } }] };
+  const doneIn = finishedIn(r.from, r.to);
   const minutes = { $cond: [{ $and: ['$startedAt', { $ifNull: ['$doneAt', '$completedAt'] }] }, { $divide: [{ $subtract: [{ $ifNull: ['$doneAt', '$completedAt'] }, '$startedAt'] }, 60000] }, null] };
-  const crew = await desk.technicians(ctx);
-  // Dispatchers (services.assign) also hold services.edit; list them only when they did field work.
-  const dispatchers = new Set((await User.find({ tenantId: ctx.tenantId, _id: { $in: crew.map((c) => c.id) } }).populate({ path: 'roleId', select: 'permissions' }).select('roleId'))
-    .filter((u) => u.roleId?.permissions?.includes('services.assign')).map((u) => String(u._id)));
-  const ids = crew.map((c) => c.id);
-  const oid = (await User.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('_id')).map((u) => u._id);
+  const { crew, dispatchers, oid } = await crewPeople(ctx);
   const [asTech, asHelper, openTech, openHelper, collected, withCollector, issues] = await Promise.all([
     Service.aggregate([{ $match: { ...base, technicianId: { $in: oid }, ...doneIn } }, { $group: { _id: '$technicianId', n: { $sum: 1 }, avgMin: { $avg: minutes }, rating: { $avg: '$review.rating' } } }]),
     Service.aggregate([{ $match: { ...base, helperId: { $in: oid }, ...doneIn } }, { $group: { _id: '$helperId', n: { $sum: 1 } } }]),
