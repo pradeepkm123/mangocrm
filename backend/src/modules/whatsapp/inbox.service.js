@@ -72,6 +72,12 @@ export async function listThreads(ctx, q) {
     const digits = q.q.replace(/\D/g, '');
     filters.$and = [{ $or: [{ name: rx }, ...(digits.length >= 3 ? [{ phone: new RegExp(escapeRegex(digits)) }] : [])] }];
   }
+  // A lead's chats (lead panel): linked to the lead, or with its number. Visibility still applies.
+  if (q.leadId || q.phone) {
+    const e164 = q.phone ? normalizePhone(q.phone, settings.defaultCountryCode) : null;
+    const either = [...(q.leadId ? [{ leadId: assertId(q.leadId) }] : []), ...(e164 ? [{ phone: e164 }] : [])];
+    filters.$and = [...(filters.$and || []), { $or: either.length ? either : [{ _id: null }] }];
+  }
   const tabOf = (k) => (typeof TABS[k] === 'function' ? TABS[k](ctx) : TABS[k]);
   const tab = TABS[q.tab] ? q.tab : 'open';
   const paging = parsePaging(q, { defaultLimit: 40, maxLimit: 100 });
@@ -206,18 +212,31 @@ export async function addNote(ctx, id, text) {
   return m;
 }
 
-/** Start (or reopen) a chat with a number. The customer has not written, so only a template can be sent. */
-export async function startThread(ctx, { numberId, phone, name }) {
+/**
+ * Start (or reopen) a chat with a number. The customer has not written, so only a template can be sent.
+ * `leadId` (started from a lead) links the chat to that lead; an existing chat already linked to another lead keeps its link.
+ */
+export async function startThread(ctx, { numberId, phone, name, leadId }) {
   const settings = await loadSettings(ctx);
   const numbers = await visibleNumbers(ctx);
   const number = numbers.find((n) => String(n._id) === String(numberId));
   if (!number) throw ApiError.notFound('WhatsApp number not found');
   const e164 = normalizePhone(phone, settings.defaultCountryCode);
   if (!e164) throw ApiError.badRequest('Enter a valid mobile number with country code');
+  let lead = null;
+  if (leadId) {
+    if (!can(ctx, 'leads.view')) throw ApiError.forbidden('You cannot link leads');
+    lead = await findScoped(Lead, ctx, leadId, ['assigneeId', 'ownerId']);
+  }
   const { thread, created } = await findOrCreateThread(ctx, number, e164, { name: name || undefined });
   if (!created && thread.status === 'closed') {
     thread.status = 'open';
     await thread.save();
+  }
+  if (lead && String(thread.leadId || '') !== String(lead._id) && (created || !thread.leadId)) {
+    thread.leadId = lead._id;
+    await thread.save();
+    await systemNote(ctx, thread, `${ctx.userName} linked lead #${lead.leadNo}`);
   }
   if (created && !thread.assigneeId && !can(ctx, 'whatsapp.manage')) {
     thread.assigneeId = ctx.userId;

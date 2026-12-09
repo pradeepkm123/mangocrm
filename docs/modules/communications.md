@@ -70,6 +70,7 @@ Plan feature `whatsapp` gates all of it (API answers 402 `PLAN_UPGRADE_REQUIRED`
   - settings: `GET|PUT /whatsapp/settings`, `DELETE /whatsapp/settings/credentials`, `POST /whatsapp/settings/rotate-webhook|test`
   - numbers and lookups: `POST|PATCH|DELETE /whatsapp/numbers[/:id]`, `GET /whatsapp/usage`, `GET /whatsapp/people`
   - threads: `GET|POST /whatsapp/threads`, `GET|PATCH /whatsapp/threads/:id`, `POST /whatsapp/threads/:id/read|messages|notes|lead`
+    (`GET /whatsapp/threads?leadId=&phone=` lists a lead's chats — linked to it or on its number — within the usual chat visibility; `POST /whatsapp/threads` takes an optional `leadId` to link a chat started from a lead)
   - messages: `POST /whatsapp/messages/:id/retry|fetch-media`
   - labels and quick replies: `/whatsapp/labels`, `/whatsapp/quick-replies` (CRUD)
   - templates: `GET|POST /whatsapp/templates`, `POST /whatsapp/templates/sync`, `PUT /whatsapp/templates/:id`, `POST /whatsapp/templates/:id/submit`, `DELETE /whatsapp/templates/:id`
