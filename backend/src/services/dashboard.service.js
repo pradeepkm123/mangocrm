@@ -9,8 +9,11 @@ import { performance } from './team.service.js';
  * Every number on the dashboard comes from these aggregations — nothing is hard-coded.
  * Sections are included only when the caller has the matching permission, and record-level
  * scope (own/team/all) is applied to leads, services and tasks.
+ * `sections` limits the work to some parts (e.g. ['leads', 'services', 'revenue'] for the help
+ * assistant's summary); by default everything is computed.
  */
-export async function overview(ctx, q) {
+export async function overview(ctx, q, { sections } = {}) {
+  const want = (s) => !sections || sections.includes(s);
   const r = resolveRange(q);
   const t = ctx.tenantId;
   const leadScope = scopeFilter(ctx, ['assigneeId', 'ownerId']);
@@ -18,7 +21,7 @@ export async function overview(ctx, q) {
   const out = { range: { from: r.fromYmd, to: r.toYmd, key: q.range || 'month' } };
   const jobs = [];
 
-  if (can(ctx, 'leads.view')) {
+  if (want('leads') && can(ctx, 'leads.view')) {
     const m = { tenantId: t, deletedAt: null, ...leadScope, ...branchMatch() };
     jobs.push(Promise.all([
       Lead.countDocuments(m),
@@ -42,7 +45,7 @@ export async function overview(ctx, q) {
     }));
   }
 
-  if (can(ctx, 'services.view')) {
+  if (want('services') && can(ctx, 'services.view')) {
     const m = { tenantId: t, deletedAt: null, ...svcScope, ...branchMatch() };
     jobs.push(Promise.all([
       Service.aggregate([{ $match: { ...m, status: { $in: OPEN_SERVICE_STATUSES } } }, { $group: { _id: { status: '$status', unassigned: { $eq: ['$technicianId', null] } }, n: { $sum: 1 } } }]),
@@ -60,7 +63,7 @@ export async function overview(ctx, q) {
     }));
   }
 
-  if (can(ctx, 'billing.view') || can(ctx, 'payments.view')) {
+  if (want('revenue') && (can(ctx, 'billing.view') || can(ctx, 'payments.view'))) {
     const m = { tenantId: t, deletedAt: null };
     const dayStart = resolveRange({ range: 'today' });
     const months = lastMonths(12);
@@ -86,16 +89,16 @@ export async function overview(ctx, q) {
 
   // Tasks always apply to the caller (own scope) or their team.
   const tm = { tenantId: t, deletedAt: null, ...scopeFilter(ctx, ['assigneeId']) };
-  jobs.push(Promise.all([
+  if (want('tasks')) jobs.push(Promise.all([
     Task.countDocuments({ ...tm, done: false, date: { $lte: r.today } }),
     Task.find({ ...tm, done: false, date: r.today, type: { $in: ['Meeting', 'Call'] } }).sort({ time: 1 }).limit(8).select('title time type related'),
   ]).then(([pending, meetings]) => { out.tasks = { pending, todayMeetings: meetings }; }));
 
-  if (can(ctx, 'audit.view') || ctx.scope === 'all') {
+  if (want('activity') && (can(ctx, 'audit.view') || ctx.scope === 'all')) {
     jobs.push(AuditLog.find({ tenantId: t, action: { $not: /^auth\./ } }).sort({ createdAt: -1 }).limit(12).select('userName action summary createdAt entity entityId')
       .then((a) => { out.activity = a; }));
   }
-  if (can(ctx, 'reports.view')) {
+  if (want('performance') && can(ctx, 'reports.view')) {
     jobs.push(performance(ctx, r).then((p) => { out.performance = p.slice(0, 8); }));
   }
   await Promise.all(jobs);

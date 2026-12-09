@@ -36,7 +36,7 @@ export async function updateSettings(ctx, data) {
 // ---------- Who can see whom ----------
 
 /** User ids whose field data the caller may see; null means everyone in the tenant. */
-function teamScope(ctx) {
+export function teamScope(ctx) {
   if (!can(ctx, 'field.view_team')) return [ctx.userId];
   if (ctx.scope === 'all') return null;
   if (ctx.scope === 'team') return [ctx.userId, ...ctx.teamIds];
