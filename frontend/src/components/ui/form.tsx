@@ -95,3 +95,30 @@ export function Checkbox({ checked, onChange, label, className, indeterminate }:
     </label>
   )
 }
+
+/** On/off switch with an optional label and hint beside it. */
+export function Switch({ checked, onChange, label, hint, disabled, className }: { checked: boolean; onChange: (v: boolean) => void; label: ReactNode; hint?: ReactNode; disabled?: boolean; className?: string }) {
+  const uid = useId()
+  return (
+    <div className={cn('flex items-start gap-3', className)}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-labelledby={`${uid}-l`}
+        aria-describedby={hint ? `${uid}-h` : undefined}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={cn('relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--ring)] disabled:opacity-50', checked ? 'bg-accent' : 'bg-faint/40')}
+      >
+        <span className={cn('absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-[left]', checked ? 'left-[22px]' : 'left-0.5')} />
+      </button>
+      <div className="min-w-0">
+        <span id={`${uid}-l`} className="block cursor-pointer text-[13.5px] font-bold" onClick={() => !disabled && onChange(!checked)}>
+          {label}
+        </span>
+        {hint && <span id={`${uid}-h`} className="block text-xs text-faint">{hint}</span>}
+      </div>
+    </div>
+  )
+}

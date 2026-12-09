@@ -117,7 +117,8 @@ export default function ProductsTab() {
 
 const blank = { name: '', sku: '', hsn: '', category: '', brand: '', unit: 'Nos', price: '', purchasePrice: '', gstRate: '18', description: '', trackStock: false, openingStock: '', lowStockAt: '', active: true }
 
-export function ProductForm({ product, open, onOpenChange }: { product: BProduct | null; open: boolean; onOpenChange: (o: boolean) => void }) {
+/** New / edit product dialog. onSaved gets the saved product (the document editor adds it to the bill); initialName pre-fills a new one. */
+export function ProductForm({ product, open, onOpenChange, onSaved, initialName }: { product: BProduct | null; open: boolean; onOpenChange: (o: boolean) => void; onSaved?: (p: BProduct) => void; initialName?: string }) {
   const qc = useQueryClient()
   const [v, setV] = useState(blank)
   const [photo, setPhoto] = useState<FileRef[]>([])
@@ -143,10 +144,10 @@ export function ProductForm({ product, open, onOpenChange }: { product: BProduct
             lowStockAt: product.lowStockAt ? String(product.lowStockAt) : '',
             active: product.active,
           }
-        : blank,
+        : { ...blank, name: initialName || '' },
     )
     setPhoto(product?.photo ? [{ id: product.photo.id, url: product.photo.url, name: product.name, mime: 'image/jpeg', size: 0 }] : [])
-  }, [open, product])
+  }, [open, product]) // eslint-disable-line react-hooks/exhaustive-deps -- initialName is read when the dialog opens
   const m = useMutation({
     mutationFn: () => {
       const body = {
@@ -168,9 +169,10 @@ export function ProductForm({ product, open, onOpenChange }: { product: BProduct
       }
       return product ? patch<BProduct>(`/products/${product.id}`, body) : post<BProduct>('/products', body)
     },
-    onSuccess: () => {
+    onSuccess: (p) => {
       toast.success('Product saved')
       refreshBilling(qc)
+      onSaved?.(p)
       onOpenChange(false)
     },
     onError: (e) => {
