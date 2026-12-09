@@ -94,6 +94,8 @@ r.patch('/leads/:id', P('leads.edit'), validate({ body: V.lead.update }), lead.u
 r.post('/leads/:id/stage', P('leads.edit'), validate({ body: V.lead.stage }), lead.stage);
 r.post('/leads/:id/notes', P('leads.edit'), validate({ body: V.lead.note }), lead.note);
 r.post('/leads/:id/convert', P('leads.edit', 'customers.create'), validate({ body: V.lead.convert }), lead.convert);
+// Find or create the lead's customer (by phone / email, like convert) without changing its stage.
+r.post('/leads/:id/customer', P('leads.edit', 'customers.create'), lead.customer);
 r.delete('/leads/:id', P('leads.delete'), lead.remove);
 
 // ---------- Customers ----------

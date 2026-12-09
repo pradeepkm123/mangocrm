@@ -205,6 +205,52 @@ export async function bulk(ctx, { ids, action, assigneeId, stage }) {
 }
 
 /**
+ * The customer for a lead: an existing one with the same phone or email, else a new one made from
+ * the lead's details (in the lead's branch). Used by convert and by "New quotation" on a lead.
+ */
+async function customerFromLead(ctx, lead, session) {
+  const or = [lead.phone && { phone: lead.phone }, lead.email && { email: lead.email }].filter(Boolean);
+  const found = or.length ? await Customer.findOne({ tenantId: ctx.tenantId, $or: or }).session(session) : null;
+  if (found) return { customer: found, created: false };
+  const [customer] = await Customer.create([{
+    tenantId: ctx.tenantId, name: [lead.title, leadName(lead)].filter(Boolean).join(' '), company: lead.company, email: lead.email,
+    phone: lead.phone, whatsapp: lead.whatsapp, address: lead.location, tags: lead.tags, ownerId: lead.assigneeId, sourceLeadId: lead._id,
+    ...(lead.branchId ? { branchId: lead.branchId } : {}),
+  }], { session });
+  return { customer, created: true };
+}
+
+/**
+ * Link a customer to a lead without converting it (the stage does not change), e.g. to make a
+ * quotation for an open lead. Returns the linked customer when there already is one.
+ */
+export async function ensureCustomer(ctx, id) {
+  const session = await mongoose.startSession();
+  let result;
+  try {
+    await session.withTransaction(async () => {
+      const lead = await Lead.findOne({ tenantId: ctx.tenantId, _id: assertId(id), ...scopeFilter(ctx, SCOPE) }).session(session);
+      if (!lead) throw ApiError.notFound('Lead not found');
+      const linked = lead.customerId ? await Customer.findOne({ tenantId: ctx.tenantId, _id: lead.customerId }).session(session) : null;
+      if (linked) { result = { lead, customer: linked, created: false, linked: false }; return; }
+      const { customer, created } = await customerFromLead(ctx, lead, session);
+      lead.customerId = customer._id;
+      await lead.save({ session });
+      result = { lead, customer, created, linked: true };
+    });
+  } finally {
+    await session.endSession();
+  }
+  const { lead, customer, created, linked } = result;
+  if (linked) {
+    await audit(ctx, 'lead.customer', { entity: 'Lead', entityId: lead._id, summary: `${created ? 'Created' : 'Linked'} customer ${customer.name} for lead #${lead.leadNo}` });
+    emitToTenant(ctx.tenantId, 'changed', { entity: 'lead' });
+    if (created) emitToTenant(ctx.tenantId, 'changed', { entity: 'customer' });
+  }
+  return { customer, created };
+}
+
+/**
  * Convert a lead into a customer (create or link), optionally opening a service job.
  * Runs in a transaction; a lead can only be converted once.
  */
@@ -221,14 +267,9 @@ export async function convert(ctx, id, { customerId, createService, issueType })
         customer = await Customer.findOne({ tenantId: ctx.tenantId, _id: assertId(customerId) }).session(session);
         if (!customer) throw ApiError.badRequest('Customer not found');
       } else {
-        const or = [lead.phone && { phone: lead.phone }, lead.email && { email: lead.email }].filter(Boolean);
-        customer = or.length ? await Customer.findOne({ tenantId: ctx.tenantId, $or: or }).session(session) : null;
-        if (!customer) {
-          [customer] = await Customer.create([{
-            tenantId: ctx.tenantId, name: [lead.title, leadName(lead)].filter(Boolean).join(' '), company: lead.company, email: lead.email,
-            phone: lead.phone, whatsapp: lead.whatsapp, address: lead.location, tags: lead.tags, ownerId: lead.assigneeId, sourceLeadId: lead._id,
-          }], { session });
-        }
+        // A customer already linked to the open lead (e.g. for its quotation) is the one it converts to.
+        customer = lead.customerId ? await Customer.findOne({ tenantId: ctx.tenantId, _id: lead.customerId }).session(session) : null;
+        if (!customer) ({ customer } = await customerFromLead(ctx, lead, session));
       }
       let service = null;
       if (createService) {

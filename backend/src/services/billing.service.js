@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { BillingDoc, Product, Customer, Payment, Service, Tenant, FileObject, nextSeq } from '../models/index.js';
+import { BillingDoc, Product, Customer, Lead, Payment, Service, Tenant, FileObject, nextSeq } from '../models/index.js';
 import { DOC_PREFIX } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { computeTotals } from '../utils/money.js';
@@ -118,6 +118,9 @@ const ISSUED = ['Issued', 'Sent'];
 async function buildDoc(ctx, input, existing, settings) {
   const customer = await assertTenantRef(Customer, ctx, input.customerId ?? existing?.customerId, 'Customer');
   if (input.serviceId) await assertTenantRef(Service, ctx, input.serviceId, 'Service');
+  // A lead link must be a lead of this organization (an archived one still counts: documents keep their link).
+  if (input.leadId && String(input.leadId) !== String(existing?.leadId || '')
+    && !(await Lead.exists({ tenantId: ctx.tenantId, _id: assertId(input.leadId) }).setOptions({ withDeleted: true }))) throw ApiError.badRequest('Lead not found');
   const tenant = await Tenant.findById(ctx.tenantId);
   const items = input.items ?? existing.items.map((i) => i.toObject());
   // Validate product references belong to this tenant and capture their cost for profit reports.
@@ -149,6 +152,7 @@ function docFilter(ctx, q) {
   if (q.type) f.type = { $in: String(q.type).split(',') };
   if (q.status) f.status = q.status;
   if (q.customerId) f.customerId = assertId(q.customerId);
+  if (q.leadId) f.leadId = assertId(q.leadId);
   if (q.from || q.to) f.date = { ...(q.from ? { $gte: new Date(`${q.from}T00:00:00+05:30`) } : {}), ...(q.to ? { $lt: new Date(new Date(`${q.to}T00:00:00+05:30`).getTime() + 864e5) } : {}) };
   if (q.overdue === 'true') Object.assign(f, { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: new Date() } });
   if (q.q) {
