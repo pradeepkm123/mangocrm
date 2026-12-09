@@ -268,8 +268,17 @@ const deliverySchema = new Schema({
   updatedBy: { type: ObjectId, ref: 'User' },
 }, { _id: false });
 
+// Other charges (delivery, packing…): taxed like the principal supply, at the highest GST rate of the lines.
+const otherChargesSchema = new Schema({
+  label: { type: String, trim: true, maxlength: 60 },
+  amount: { type: Number, min: 0 }, // paise, excl. GST
+  gstRate: Number, cgst: Number, sgst: Number, igst: Number, total: Number,
+}, { _id: false });
+
 const billingDocSchema = new Schema({
   type: { type: String, enum: DOC_TYPES, required: true },
+  // 'bos' = bill of supply: no GST on any line, numbered in its own series (QT-BOS/2026-27/0001).
+  taxMode: { type: String, enum: ['gst', 'bos'], default: 'gst' },
   number: { type: String, required: true },
   seq: { type: Number, required: true },
   date: { type: Date, default: Date.now },
@@ -281,11 +290,21 @@ const billingDocSchema = new Schema({
   leadId: { type: ObjectId, ref: 'Lead' },
   sourceDocId: { type: ObjectId, ref: 'BillingDoc' },
   // Challans and credit notes are 'Issued' when they take effect (stock moves, invoice credit).
+  // A 'Draft' invoice (saved as draft) takes effect when issued: it then becomes 'Unpaid'.
   status: { type: String, enum: ['Draft', 'Sent', 'Issued', 'Approved', 'Rejected', 'Unpaid', 'Partially Paid', 'Paid', 'Cancelled', 'Converted'], default: 'Draft' },
   interState: { type: Boolean, default: false },
   items: { type: [lineSchema], validate: [(v) => v.length > 0, 'At least one line item is required'] },
   extraDiscount: { type: Number, default: 0, min: 0 },
-  totals: { subTotal: Number, discount: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, roundOff: Number, grandTotal: Number },
+  otherCharges: { type: otherChargesSchema, default: undefined },
+  // Round the total to the rupee. Missing on documents made before the switch existed = rounded.
+  roundOff: Boolean,
+  // totals.taxable includes other charges (totals.charges) and the GST includes their tax.
+  totals: { subTotal: Number, discount: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, charges: Number, roundOff: Number, grandTotal: Number },
+  reference: { type: String, trim: true, maxlength: 120 }, // PO number, sales person…
+  // Bank account printed on the document. Missing (older documents, or no default bank account) =
+  // the first bank of the billing settings; null = no bank details.
+  bankAccountId: { type: ObjectId, ref: 'BillingAccount' },
+  showSeal: Boolean, // print the round seal and signature; missing = shown
   amountPaid: { type: Number, default: 0 },
   // Sum of issued credit notes raised against this invoice (reduces its balance).
   amountCredited: { type: Number, default: 0 },

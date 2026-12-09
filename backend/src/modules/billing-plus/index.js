@@ -38,6 +38,9 @@ export default {
     // Documents: PDF, print extras (logo, bank, UPI QR), delivery details
     r.get('/billing/docs/:id/pdf', P('billing.view'), validate({ query: V.pdfQuery }), C.docPdf);
     r.get('/billing/docs/:id/print-data', P('billing.view'), C.printData);
+    // Document editor: the next number (preview only, taken on save) and the bank accounts it can print.
+    r.get('/billing/next-number', P('billing.create'), validate({ query: coreBilling.nextNumber }), C.nextNumber);
+    r.get('/billing/doc-banks', anyOf('billing.create', 'billing.edit'), C.docBanks);
     r.post('/billing/docs/:id/delivery', P('billing.edit'), validate({ body: coreBilling.delivery }), C.delivery);
 
     // Credit control

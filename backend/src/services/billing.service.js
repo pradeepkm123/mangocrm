@@ -1,10 +1,10 @@
 import mongoose from 'mongoose';
-import { BillingDoc, Product, Customer, Payment, Service, Tenant, FileObject, nextSeq } from '../models/index.js';
+import { BillingDoc, Product, Customer, Payment, Service, Tenant, FileObject, Lead, Counter, nextSeq } from '../models/index.js';
 import { DOC_PREFIX } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { computeTotals } from '../utils/money.js';
 import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
-import { can, assertId } from '../middleware/auth.js';
+import { can, assertId, scopeFilter } from '../middleware/auth.js';
 import { findScoped, assertTenantRef, toCsv } from './helpers.js';
 import { audit } from './audit.service.js';
 import { moveStock } from './stock.service.js';
@@ -115,10 +115,54 @@ export function fyLabel(d = new Date()) {
 
 const ISSUED = ['Issued', 'Sent'];
 
+/**
+ * Status a document gets when saved with saveAs 'final' (the "Save" button): quotations and
+ * proformas are ready to go to the customer, invoices are owed, challans and credit notes take
+ * effect. saveAs 'draft' keeps 'Draft', which never moves stock or counts in reports and balances.
+ */
+export const SAVED_STATUS = { quotation: 'Sent', proforma: 'Sent', invoice: 'Unpaid', challan: 'Issued', credit_note: 'Issued' };
+
+/** Bill of supply documents are numbered in their own series: QT-BOS/2026-27/0001. */
+const seqKey = (type, taxMode, fy) => `doc:${type}:${taxMode === 'bos' ? 'bos:' : ''}${fy}`;
+const docNumber = (type, taxMode, fy, seq) => `${DOC_PREFIX[type]}${taxMode === 'bos' ? '-BOS' : ''}/${fy}/${String(seq).padStart(4, '0')}`;
+
+/** The number the next document of a type would get (read only: the number is taken on save). */
+export async function nextNumber(ctx, { type, taxMode = 'gst', date }) {
+  const fy = fyLabel(date ? new Date(`${date}T12:00:00+05:30`) : new Date());
+  const c = await Counter.findOne({ tenantId: ctx.tenantId, key: seqKey(type, taxMode, fy) }).select('seq');
+  return { type, taxMode, number: docNumber(type, taxMode, fy, (c?.seq || 0) + 1) };
+}
+
+/** The organization's default bank account (printed on new documents unless another is chosen). */
+const defaultBank = (ctx) => BillingAccount.findOne({ tenantId: ctx.tenantId, kind: 'bank', active: true, isDefault: true }).select('_id');
+
+/** A bank account chosen for a document: null = none; else an active bank account of this organization. */
+async function checkBank(ctx, value, current) {
+  if (value === undefined) return undefined;
+  if (!value) return null;
+  if (current && String(current) === String(value)) return current; // unchanged (it may have been deactivated since)
+  const a = await BillingAccount.findOne({ tenantId: ctx.tenantId, _id: assertId(String(value)), kind: 'bank', active: true }).select('_id');
+  if (!a) throw ApiError.badRequest('Bank account not found');
+  return a._id;
+}
+
+/** A lead a document is made for: a lead of this organization that the user can see, of the same customer. */
+async function checkLead(ctx, leadId, customerId) {
+  if (!leadId) return null;
+  const lead = can(ctx, 'leads.view')
+    ? await Lead.findOne({ tenantId: ctx.tenantId, _id: assertId(String(leadId)), ...scopeFilter(ctx, ['assigneeId', 'ownerId']) }).select('customerId')
+    : null;
+  if (!lead) throw ApiError.badRequest('Lead not found');
+  if (lead.customerId && String(lead.customerId) !== String(customerId)) throw ApiError.badRequest('This lead belongs to another customer');
+  return lead._id;
+}
+
 async function buildDoc(ctx, input, existing, settings) {
   const customer = await assertTenantRef(Customer, ctx, input.customerId ?? existing?.customerId, 'Customer');
   if (input.serviceId) await assertTenantRef(Service, ctx, input.serviceId, 'Service');
   const tenant = await Tenant.findById(ctx.tenantId);
+  const taxMode = existing ? existing.taxMode || 'gst' : input.taxMode || 'gst';
+  const bos = taxMode === 'bos';
   const items = input.items ?? existing.items.map((i) => i.toObject());
   // Validate product references belong to this tenant and capture their cost for profit reports.
   const pids = [...new Set(items.map((i) => i.productId).filter(Boolean).map(String))];
@@ -131,14 +175,18 @@ async function buildDoc(ctx, input, existing, settings) {
   const interState = input.interState ?? (customer.state && tenant.settings?.state
     ? customer.state.trim().toLowerCase() !== tenant.settings.state.trim().toLowerCase()
     : existing?.interState ?? false);
-  const { lines, totals } = computeTotals(items.map((i) => {
+  const charges = input.otherCharges !== undefined ? input.otherCharges : existing?.otherCharges;
+  const roundOff = input.roundOff ?? existing?.roundOff ?? true; // missing on older documents = rounded
+  const { lines, totals, charges: ch } = computeTotals(items.map((i) => {
     const p = i.productId ? cost.get(String(i.productId)) : null;
     // Lines remember the product's cost (for profit reports) and fall back to its HSN/unit when left blank.
-    return { ...i, hsn: i.hsn || p?.hsn || '', unit: i.unit || p?.unit, costPrice: p?.purchasePrice || 0 };
-  }), { interState, extraDiscount: input.extraDiscount ?? existing?.extraDiscount ?? 0 });
+    // A bill of supply carries no GST on any line.
+    return { ...i, gstRate: bos ? 0 : i.gstRate, hsn: i.hsn || p?.hsn || '', unit: i.unit || p?.unit, costPrice: p?.purchasePrice || 0 };
+  }), { interState, extraDiscount: input.extraDiscount ?? existing?.extraDiscount ?? 0, charges: charges?.amount || 0, roundOff });
   const type = input.type ?? existing?.type;
   return {
-    customer, interState, items: lines, totals,
+    customer, interState, items: lines, totals, taxMode, roundOff,
+    otherCharges: ch.amount > 0 ? { label: charges.label || 'Other charges', ...ch } : null,
     customerSnapshot: { name: customer.name, company: customer.company, gstin: customer.gstin, address: customer.address, state: customer.state, phone: customer.phone, email: customer.email },
     terms: input.terms ?? existing?.terms ?? termsFor(settings, type, tenant.settings?.invoiceTerms),
   };
@@ -209,7 +257,7 @@ async function recomputeCredited(ctx, invoiceId, session) {
   const inv = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: invoiceId }).session(session || null);
   if (!inv) return;
   inv.amountCredited = r?.t || 0;
-  if (inv.status !== 'Cancelled') inv.status = invoiceStatus(inv);
+  if (!['Cancelled', 'Draft'].includes(inv.status)) inv.status = invoiceStatus(inv);
   await inv.save({ session });
 }
 
@@ -219,6 +267,7 @@ async function checkAgainst(ctx, againstId, customerId, total, selfId) {
   const inv = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: assertId(String(againstId)) });
   if (!inv || inv.type !== 'invoice') throw ApiError.badRequest('Invoice not found for this credit note');
   if (inv.status === 'Cancelled') throw ApiError.badRequest('This invoice is cancelled');
+  if (inv.status === 'Draft') throw ApiError.badRequest('Issue this invoice before raising a credit note against it');
   if (String(inv.customerId) !== String(customerId)) throw ApiError.badRequest('The credit note must be for the invoice’s customer');
   const [r] = await BillingDoc.aggregate([
     { $match: { tenantId: ctx.tenantId, deletedAt: null, type: 'credit_note', againstDocId: inv._id, status: { $in: ISSUED }, ...(selfId ? { _id: { $ne: selfId } } : {}) } },
@@ -231,18 +280,32 @@ async function checkAgainst(ctx, againstId, customerId, total, selfId) {
 
 const addDaysDate = (d, n) => new Date(new Date(d).getTime() + n * 864e5);
 
+/** Status of a new document: saveAs decides when given; otherwise the behaviour before saveAs existed. */
+function newStatus(type, input) {
+  if (input.saveAs === 'draft') return 'Draft';
+  if (input.saveAs === 'final') return SAVED_STATUS[type];
+  return type === 'invoice' ? 'Unpaid' : ['challan', 'credit_note'].includes(type) && input.issue ? 'Issued' : 'Draft';
+}
+
 /**
  * Create a quotation / proforma / invoice / challan / credit note.
+ * input.saveAs: 'draft' saves a Draft (an invoice too: it moves no stock and counts nowhere until
+ *   issued); 'final' gives the type's saved status (SAVED_STATUS).
  * input.issue: create a challan or credit note already issued (stock moves) instead of a draft.
  * input.stockMode: 'none' to skip stock movement (e.g. a service bill whose material was issued on the job).
- * opts.creditCheck: enforce customer credit control (the API sets this for invoices).
+ * input.taxMode: 'bos' for a bill of supply. A credit note against an invoice follows the invoice.
+ * opts.creditCheck: enforce customer credit control (the API sets this for invoices; not for drafts).
  */
 export async function createDoc(ctx, input, opts = {}) {
   const settings = await getBillingSettings(ctx);
-  const built = await buildDoc(ctx, input, null, settings);
   const type = input.type;
+  if (type === 'credit_note' && input.againstDocId) {
+    const inv = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: assertId(String(input.againstDocId)) }).select('taxMode');
+    if (inv) input = { ...input, taxMode: inv.taxMode || 'gst' };
+  }
+  const built = await buildDoc(ctx, input, null, settings);
   const against = type === 'credit_note' ? await checkAgainst(ctx, input.againstDocId, built.customer._id, built.totals.grandTotal) : null;
-  const status = type === 'invoice' ? 'Unpaid' : ['challan', 'credit_note'].includes(type) && input.issue ? 'Issued' : 'Draft';
+  const status = newStatus(type, input);
   const date = input.date || new Date();
   let dueDate = input.dueDate;
   let approval = null;
@@ -251,20 +314,23 @@ export async function createDoc(ctx, input, opts = {}) {
       const days = await creditDaysFor(ctx, built.customer._id, settings);
       if (days > 0) dueDate = addDaysDate(date, days);
     }
-    if (opts.creditCheck) approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings });
+    if (opts.creditCheck && status !== 'Draft') approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings });
   }
+  const leadId = await checkLead(ctx, input.leadId, built.customer._id);
+  const bankAccountId = input.bankAccountId === undefined ? (await defaultBank(ctx))?._id : await checkBank(ctx, input.bankAccountId);
   const stockMode = input.stockMode || 'auto';
   const { want } = docStockPlan({ type, status, items: built.items, stockMode, deletedAt: null });
   await assertStockAvailable(ctx, want, { allowNegative: settings.allowNegativeStock });
 
   const fy = fyLabel(date);
-  const seq = await nextSeq(ctx.tenantId, `doc:${type}:${fy}`);
-  const number = `${DOC_PREFIX[type]}/${fy}/${String(seq).padStart(4, '0')}`;
-  const { issue: _issue, ...rest } = input;
+  const seq = await nextSeq(ctx.tenantId, seqKey(type, built.taxMode, fy));
+  const number = docNumber(type, built.taxMode, fy, seq);
+  const { issue: _issue, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, ...rest } = input;
   const doc = await withTxn(async (session) => {
     const [d] = await BillingDoc.create([{
       ...rest, ...built, date, dueDate, stockMode, customerId: built.customer._id, tenantId: ctx.tenantId, seq, number, createdBy: ctx.userId, status,
-      againstDocId: against?._id, creditApprovalId: approval?._id,
+      againstDocId: against?._id, creditApprovalId: approval?._id, showSeal: input.showSeal ?? true,
+      ...(leadId ? { leadId } : {}), ...(bankAccountId !== undefined ? { bankAccountId } : {}),
     }], { session });
     await applyDocStock(ctx, d, settings, session, `${number} issued`);
     if (against && ISSUED.includes(status)) await recomputeCredited(ctx, against._id, session);
@@ -283,18 +349,33 @@ export async function updateDoc(ctx, id, input) {
   if (doc.status === 'Approved' && !can(ctx, 'billing.approve')) throw ApiError.forbidden('Approved documents can only be edited by an approver');
   const settings = await getBillingSettings(ctx);
   const built = await buildDoc(ctx, input, doc, settings);
-  const { issue: _issue, type: _type, againstDocId: _a, ...rest } = input;
+  const { issue: _issue, type: _type, againstDocId: _a, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, ...rest } = input;
   if (doc.type === 'credit_note' && doc.againstDocId) await checkAgainst(ctx, doc.againstDocId, built.customer._id, built.totals.grandTotal, doc._id);
-  const next = { type: doc.type, status: doc.status, items: built.items, stockMode: rest.stockMode || doc.stockMode, deletedAt: null };
+  // Status after the edit: an approved quotation needs approval again; saveAs 'final' takes a
+  // draft to its saved status; saveAs 'draft' is only for documents that are still drafts.
+  let status = doc.type === 'quotation' && doc.status === 'Approved' ? 'Draft' : doc.status;
+  if (input.saveAs === 'draft' && status !== 'Draft') throw ApiError.conflict(`This ${doc.type.replace('_', ' ')} is ${doc.status.toLowerCase()} and cannot go back to draft`);
+  if (input.saveAs === 'final' && status === 'Draft') status = SAVED_STATUS[doc.type];
+  let approval = null;
+  if (doc.type === 'invoice' && doc.status === 'Draft' && status !== 'Draft') {
+    approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings });
+  }
+  const bank = await checkBank(ctx, input.bankAccountId, doc.bankAccountId);
+  const lead = input.leadId === undefined || String(input.leadId || '') === String(doc.leadId || '') ? undefined : await checkLead(ctx, input.leadId, built.customer._id);
+  const next = { type: doc.type, status, items: built.items, stockMode: rest.stockMode || doc.stockMode, deletedAt: null };
   await assertStockAvailable(ctx, docStockPlan(next).want, { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, { kind: 'BillingDoc', id: doc._id }) });
-  Object.assign(doc, rest, { ...built, customerId: built.customer._id });
-  if (doc.type === 'quotation' && doc.status === 'Approved') doc.status = 'Draft'; // edits require re-approval
+  const from = doc.status;
+  Object.assign(doc, rest, { ...built, customerId: built.customer._id, status });
+  if (bank !== undefined) doc.bankAccountId = bank;
+  if (lead !== undefined) doc.leadId = lead;
+  if (approval) doc.creditApprovalId = approval._id;
   await withTxn(async (session) => {
     await doc.save({ session });
     await applyDocStock(ctx, doc, settings, session, `${doc.number} edited`);
     if (doc.againstDocId) await recomputeCredited(ctx, doc.againstDocId, session);
+    await markApprovalUsed(approval, doc, session);
   });
-  await audit(ctx, 'billing.update', { entity: 'BillingDoc', entityId: doc._id, summary: `Edited ${doc.number}` });
+  await audit(ctx, 'billing.update', { entity: 'BillingDoc', entityId: doc._id, summary: `Edited ${doc.number}${from !== doc.status ? ` (${from} → ${doc.status})` : ''}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return doc;
 }
@@ -307,7 +388,7 @@ export async function setDocStatus(ctx, id, { status }) {
     doc.approvedBy = ctx.userId; doc.approvedAt = new Date();
   }
   if (status === 'Issued') {
-    if (!['challan', 'credit_note'].includes(doc.type)) throw ApiError.badRequest('Only challans and credit notes are issued');
+    if (!['challan', 'credit_note', 'invoice'].includes(doc.type)) throw ApiError.badRequest('Only challans, credit notes and draft invoices are issued');
     if (doc.status !== 'Draft') throw ApiError.conflict(`This ${doc.type.replace('_', ' ')} is already ${doc.status.toLowerCase()}`);
   }
   if (status === 'Cancelled' && doc.amountPaid > 0) throw ApiError.conflict('Remove the payments before cancelling this invoice');
@@ -319,15 +400,20 @@ export async function setDocStatus(ctx, id, { status }) {
   if (status === 'Sent' && doc.type === 'invoice') throw ApiError.badRequest('Invoices track payment status instead');
   const settings = await getBillingSettings(ctx);
   const from = doc.status;
-  doc.status = status;
+  // Issuing a draft invoice makes it owed, under the same credit control as a new invoice.
+  const issuingInvoice = doc.type === 'invoice' && status === 'Issued';
+  const approval = issuingInvoice ? await enforceCredit(ctx, { customerId: doc.customerId, amount: doc.totals.grandTotal, settings }) : null;
+  doc.status = issuingInvoice ? invoiceStatus(doc) : status;
+  if (approval) doc.creditApprovalId = approval._id;
   if (doc.type === 'credit_note' && doc.againstDocId && ISSUED.includes(status) && !ISSUED.includes(from)) await checkAgainst(ctx, doc.againstDocId, doc.customerId, doc.totals.grandTotal, doc._id);
   await assertStockAvailable(ctx, docStockPlan(doc).want, { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, { kind: 'BillingDoc', id: doc._id }) });
   await withTxn(async (session) => {
     await doc.save({ session });
-    await applyDocStock(ctx, doc, settings, session, `${doc.number}: ${from} → ${status}`);
+    await applyDocStock(ctx, doc, settings, session, `${doc.number}: ${from} → ${doc.status}`);
     if (doc.againstDocId) await recomputeCredited(ctx, doc.againstDocId, session);
+    await markApprovalUsed(approval, doc, session);
   });
-  await audit(ctx, 'billing.status', { entity: 'BillingDoc', entityId: doc._id, summary: `${doc.number}: ${from} → ${status}` });
+  await audit(ctx, 'billing.status', { entity: 'BillingDoc', entityId: doc._id, summary: `${doc.number}: ${from} → ${doc.status}` });
   if (status === 'Approved') emitEvent('quotation.approved', ctx, { docId: String(doc._id) });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return doc;
@@ -352,13 +438,19 @@ export async function convertDoc(ctx, id, { to }, opts = {}) {
     // A draft challan takes the goods out now, as it becomes the delivery record of the invoice.
     await assertStockAvailable(ctx, docStockPlan({ ...src.toObject(), status: 'Converted' }).want, { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, { kind: 'BillingDoc', id: src._id }) });
   }
+  // The source's bank account carries over while it is still an active bank account; else the default.
+  const bankOk = src.bankAccountId && await BillingAccount.exists({ tenantId: ctx.tenantId, _id: src.bankAccountId, kind: 'bank', active: true });
   const doc = await createDoc(ctx, {
-    type: to, customerId: String(src.customerId), serviceId: src.serviceId ? String(src.serviceId) : undefined, leadId: src.leadId ? String(src.leadId) : undefined,
+    type: to, customerId: String(src.customerId), serviceId: src.serviceId ? String(src.serviceId) : undefined,
     items: src.items.map((i) => ({ productId: i.productId ? String(i.productId) : undefined, name: i.name, hsn: i.hsn, qty: i.qty, unit: i.unit, unitPrice: i.unitPrice, discountPct: i.discountPct, gstRate: i.gstRate })),
     extraDiscount: src.extraDiscount, notes: src.notes, terms: src.terms, interState: src.interState,
     stockMode: fromChallan || src.stockMode === 'none' ? 'none' : 'auto',
+    taxMode: src.taxMode || 'gst', reference: src.reference, roundOff: src.roundOff ?? true, showSeal: src.showSeal ?? true,
+    otherCharges: src.otherCharges?.amount ? { label: src.otherCharges.label, amount: src.otherCharges.amount } : null,
+    bankAccountId: bankOk ? String(src.bankAccountId) : src.bankAccountId === null ? null : undefined,
   }, opts);
   doc.sourceDocId = src._id;
+  if (src.leadId) doc.leadId = src.leadId; // inherited from the source, so no lead visibility check
   await doc.save();
   src.status = 'Converted';
   await withTxn(async (session) => {
@@ -432,6 +524,7 @@ export async function recordPayment(ctx, input) {
         if (!doc) throw ApiError.badRequest('Invoice not found');
         if (doc.type !== 'invoice') throw ApiError.badRequest('Payments can only be recorded against invoices');
         if (doc.status === 'Cancelled') throw ApiError.badRequest('This invoice is cancelled');
+        if (doc.status === 'Draft') throw ApiError.badRequest('Issue this draft invoice before recording a payment');
         const balance = doc.totals.grandTotal - doc.amountPaid - (doc.amountCredited || 0);
         if (input.amount > balance) throw ApiError.badRequest(`Amount exceeds the balance of ₹${(Math.max(0, balance) / 100).toLocaleString('en-IN')}`);
         customerId = doc.customerId;
@@ -469,7 +562,7 @@ export async function removePayment(ctx, id) {
       if (!p) throw ApiError.notFound('Payment not found');
       if (p.docId) {
         const doc = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: p.docId }).session(session);
-        if (doc) { doc.amountPaid = Math.max(0, doc.amountPaid - p.amount); if (doc.status !== 'Cancelled') doc.status = invoiceStatus(doc); await doc.save({ session }); }
+        if (doc) { doc.amountPaid = Math.max(0, doc.amountPaid - p.amount); if (!['Cancelled', 'Draft'].includes(doc.status)) doc.status = invoiceStatus(doc); await doc.save({ session }); }
       }
       if (p.serviceId) {
         const s = await Service.findOne({ tenantId: ctx.tenantId, _id: p.serviceId }).session(session);
