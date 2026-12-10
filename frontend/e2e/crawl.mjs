@@ -32,7 +32,7 @@ for (const email of emails) {
 
   await page.goto(`${base}/login`)
   await page.getByLabel('Email').fill(email)
-  await page.getByLabel('Password').fill(password)
+  await page.getByLabel('Password').and(page.locator('input')).fill(password)
   await page.getByRole('button', { name: /sign in/i }).click()
   await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 })
   await page.waitForLoadState('networkidle')

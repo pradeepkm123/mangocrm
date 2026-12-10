@@ -7,13 +7,14 @@ import { toast } from 'sonner'
 import { BellRing, CalendarClock, Check, CheckCircle2, FileText, MapPin, Plus, Target } from 'lucide-react'
 import { post } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import { Field, Input } from '@/components/ui/form'
+import { Field, Input, PasswordInput } from '@/components/ui/form'
 import { Logo } from '@/components/layout/AppShell'
 import { BRAND_TAGLINE, Wordmark } from '@/components/layout/Brand'
 import { LineArt } from '@/components/ui/art'
 import { applyServerErrors } from '../shared'
 import { useSession } from './session'
 import { StoryFooter, WorkspaceStory } from './WorkspaceStory'
+import { MobileHero } from './MobileHero'
 import { SignupClosed, SignupHint } from './signup'
 import { useSignupOpen } from './useSignupOpen'
 
@@ -52,12 +53,10 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
           </div>
           <StoryFooter />
         </aside>
-        <main className="flex items-center justify-center px-5 py-10 md:px-10">
-          <div className="w-full max-w-[420px]">
-            <div className="mb-8 flex items-center gap-2.5 lg:hidden">
-              <Logo size={40} />
-              <Wordmark className="text-xl" />
-            </div>
+        <main className="flex flex-col lg:items-center lg:justify-center lg:px-10 lg:py-10">
+          <MobileHero />
+          {/* Phones: a sheet over the header's foot, with taller fields and 16px text (no zoom on focus). */}
+          <div className="relative z-10 -mt-7 w-full flex-1 rounded-t-[28px] bg-bg px-5 pb-10 pt-8 max-lg:[&_input.h-10]:h-12 max-lg:[&_input]:text-base md:mx-auto md:mt-6 md:max-w-[440px] md:flex-none md:rounded-none md:px-0 lg:my-0 lg:max-w-[420px] lg:p-0">
             <h1 className="text-[30px] font-extrabold leading-tight tracking-tight">{title}</h1>
             {subtitle && <p className="mt-1.5 text-[14px] text-dim">{subtitle}</p>}
             <div className="mt-7">{children}</div>
@@ -108,7 +107,7 @@ export function LoginPage() {
           error={errors.password?.message}
           htmlFor="password"
         >
-          <Input id="password" type="password" autoComplete="current-password" {...register('password')} aria-invalid={!!errors.password} />
+          <PasswordInput id="password" autoComplete="current-password" {...register('password')} aria-invalid={!!errors.password} />
         </Field>
         <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
           Sign in
@@ -180,7 +179,7 @@ export function RegisterPage() {
           <Input inputMode="tel" {...register('phone')} />
         </Field>
         <Field label="Password" error={errors.password?.message} hint="At least 8 characters with a letter and a number">
-          <Input type="password" autoComplete="new-password" {...register('password')} aria-invalid={!!errors.password} />
+          <PasswordInput autoComplete="new-password" {...register('password')} aria-invalid={!!errors.password} />
         </Field>
         <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
           Create organization
@@ -251,10 +250,10 @@ function SetPasswordPage({ mode }: { mode: 'reset' | 'invite' }) {
       ) : (
         <form className="space-y-4" onSubmit={submit} noValidate>
           <Field label="New password" error={errors.password?.message} hint="At least 8 characters with a letter and a number">
-            <Input type="password" autoComplete="new-password" autoFocus {...register('password')} />
+            <PasswordInput autoComplete="new-password" autoFocus {...register('password')} />
           </Field>
           <Field label="Confirm password" error={errors.confirm?.message}>
-            <Input type="password" autoComplete="new-password" {...register('confirm')} />
+            <PasswordInput autoComplete="new-password" {...register('confirm')} />
           </Field>
           <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
             {mode === 'reset' ? 'Change password' : 'Activate account'}

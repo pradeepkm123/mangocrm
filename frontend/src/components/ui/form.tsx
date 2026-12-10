@@ -1,4 +1,5 @@
-import { createContext, forwardRef, useContext, useId, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { createContext, forwardRef, useContext, useId, useState, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { Eye, EyeOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const base =
@@ -23,6 +24,27 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
   <input ref={ref} className={cn(base, 'h-10', className)} {...p} {...useFieldProps(p)} data-autofocus={p.autoFocus || undefined} />
 ))
 Input.displayName = 'Input'
+
+/** A password box with a button that shows what was typed (the button's name stays; its pressed state changes). */
+export const PasswordInput = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, 'type'>>(({ className, ...p }, ref) => {
+  const [shown, setShown] = useState(false)
+  const Icon = shown ? EyeOff : Eye
+  return (
+    <div className="relative">
+      <input ref={ref} type={shown ? 'text' : 'password'} className={cn(base, 'h-10 pr-11', className)} {...p} {...useFieldProps(p)} data-autofocus={p.autoFocus || undefined} />
+      <button
+        type="button"
+        aria-label="Show password"
+        aria-pressed={shown}
+        onClick={() => setShown((v) => !v)}
+        className="absolute inset-y-0 right-0 grid w-11 place-items-center rounded-r-xl text-faint outline-none transition hover:text-fg focus-visible:text-accent focus-visible:ring-4 focus-visible:ring-[var(--ring)]"
+      >
+        <Icon className="h-[18px] w-[18px]" />
+      </button>
+    </div>
+  )
+})
+PasswordInput.displayName = 'PasswordInput'
 
 export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(({ className, ...p }, ref) => (
   <textarea ref={ref} className={cn(base, 'min-h-20 py-2 leading-relaxed', className)} {...p} {...useFieldProps(p)} data-autofocus={p.autoFocus || undefined} />

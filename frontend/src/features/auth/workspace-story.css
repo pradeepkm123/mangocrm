@@ -141,9 +141,21 @@
 }
 
 /* Less motion: the finished picture, still, and no progress or pause controls. */
+/* The phone sign-in header (MobileHero.tsx): its three moments rise in once on load, then stay still. */
+.mf-rise {
+  animation: mf-rise 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes mf-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mf-story *,
-  .mf-progress > span {
+  .mf-progress > span,
+  .mf-rise {
     animation: none !important;
   }
   .mf-motion {

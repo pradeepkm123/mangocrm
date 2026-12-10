@@ -16,7 +16,7 @@ export async function signIn(page: Page, email: string) {
   if (!PASSWORD) throw new Error('Set E2E_PASSWORD to the backend DEMO_PASSWORD')
   await page.goto('/login')
   await page.getByLabel('Email').fill(email)
-  await page.getByLabel('Password').fill(PASSWORD)
+  await page.getByLabel('Password').and(page.locator('input')).fill(PASSWORD)
   const champions = page.waitForResponse(isYesterdaysChampions, { timeout: 15_000 }).catch(() => null)
   await page.getByRole('button', { name: /sign in/i }).click()
   await page.waitForURL((u) => u.pathname !== '/' && !u.pathname.startsWith('/login'))

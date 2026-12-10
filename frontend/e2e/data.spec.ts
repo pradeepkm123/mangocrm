@@ -7,7 +7,7 @@ const OWNER_PASSWORD = process.env.E2E_OWNER_PASSWORD || ''
 async function signInAs(page: Page, email: string, password: string) {
   await page.goto('/login')
   await page.getByLabel('Email').fill(email)
-  await page.getByLabel('Password').fill(password)
+  await page.getByLabel('Password').and(page.locator('input')).fill(password)
   await page.getByRole('button', { name: /sign in/i }).click()
 }
 

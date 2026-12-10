@@ -165,6 +165,14 @@ input[type='date']::-webkit-calendar-picker-indicator {
 .dark input[type='date']::-webkit-calendar-picker-indicator {
   filter: invert(1);
 }
+/* Saved logins filled in by the browser keep the theme's field colours, not its pale blue. */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  transition: background-color 600000s 0s, color 600000s 0s;
+}
 
 /* Page heading: a quiet kicker over a large navy title. */
 .kick {
