@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, ArrowLeft, ChevronRight, IndianRupee, MapPin, Pencil, Phone, Plus, Trash2, Truck, Wrench } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, ChevronRight, Factory, IndianRupee, MapPin, Pencil, Phone, Plus, Trash2, Truck, Wrench } from 'lucide-react'
 import { del, get, patch, post } from '@/lib/api'
 import type { FileRef, Payment } from '@/lib/types'
 import { fmtDateTime, fmtYmd, inr, toRupees, ymd } from '@/lib/utils'
@@ -11,16 +11,21 @@ import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/component
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Avatar, Badge, ErrorState, KV, Panel, SkeletonRows } from '@/components/ui/misc'
 import { FileList, PhotoPicker, VoiceRecorder } from '@/components/media'
-import { errMsg, usePeople } from '../shared'
+import { errMsg } from '../shared'
 import { CASE_COLOR, PayPartnerDialog, type CaseRow } from './WarrantyPage'
-import { KIND_OPTIONS, usePartners } from './WarrantyForm'
+import { KIND_OPTIONS, VendorPicker } from './WarrantyForm'
+import { EngineerSelect } from './EngineerPick'
+import { MATERIAL_LABEL, materialOf, WORK_LABEL, type WorkStatus } from './warranty'
 import { caseLabel, kindLabel, PAY_MODES } from './ops'
 import { ReceivedInto } from './AccountPick'
 import { BranchChip } from '../settings/Branches'
 
 type Leg = 'from_customer' | 'to_partner' | 'from_partner' | 'to_customer'
 const LEG: Record<Leg, string> = { from_customer: 'Received from customer', to_partner: 'Sent to vendor', from_partner: 'Back from vendor', to_customer: 'Sent to customer' }
-type Transport = { id: string; leg: Leg; date: string; mode: 'courier' | 'hand'; courier?: string; docket?: string; person?: string; note?: string; byName?: string; editedByName?: string; editedAt?: string }
+type Transport = { id: string; leg: Leg; date: string; mode: 'courier' | 'hand'; courier?: string; docket?: string; vehicle?: string; person?: string; note?: string; photo?: FileRef | null; byName?: string; editedByName?: string; editedAt?: string }
+/** With "also move the case": the status each movement leads to. */
+const LEG_MOVE: Partial<Record<Leg, string>> = { to_partner: 'With partner', from_partner: 'Back from partner', to_customer: 'Delivered' }
+const VENDOR_LEGS: Leg[] = ['to_partner', 'from_partner']
 type MaterialAt = 'with_us' | 'with_customer' | 'with_partner'
 const MATERIAL_AT: Record<MaterialAt, string> = { with_us: 'material with us', with_customer: 'material returned to customer', with_partner: 'material with the W&S vendor' }
 type CaseDetail = CaseRow & {
@@ -39,7 +44,7 @@ type CaseDetail = CaseRow & {
   photos: FileRef[]
   voices: FileRef[]
   payments: Payment[]
-  partnerPayments: { id: string; amount: number; mode: string; reference?: string; paidOn: string; byName?: string }[]
+  partnerPayments: { id: string; amount: number; mode: string; reference?: string; paidOn: string; byName?: string; note?: string; accountId?: { name: string } | null }[]
   money: { customerCharge: number; received: number; customerDue: number; partnerCharge: number; partnerPaid: number; partnerDue: number }
   next: string[]
   can: { edit: boolean; engineer: boolean; creator: boolean; delete: boolean; pay: boolean; convert: boolean; note: boolean; media: boolean; removeMedia: boolean }
@@ -52,7 +57,7 @@ export default function WarrantyDetail() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const confirm = useConfirm()
-  const [dialog, setDialog] = useState<null | 'edit' | 'transport' | 'pay' | 'partner' | { status: string } | { leg: Transport }>(null)
+  const [dialog, setDialog] = useState<null | 'edit' | 'pay' | 'partner' | { status: string } | { leg: Transport } | { newLeg: Leg }>(null)
   const [note, setNote] = useState('')
   const { data: c, error, refetch } = useQuery({ queryKey: ['warranty', 'case', id], queryFn: () => get<CaseDetail>(`/warranty/cases/${id}`) })
   const refresh = () => qc.invalidateQueries({ queryKey: ['warranty'] })
@@ -63,6 +68,11 @@ export default function WarrantyDetail() {
   const removePhoto = useMutation(act((fid: string) => del(`/warranty/cases/${id}/photos/${fid}`), 'Photo removed'))
   const removeVoice = useMutation(act((fid: string) => del(`/warranty/cases/${id}/voice/${fid}`), 'Voice note removed'))
   const removeLeg = useMutation(act((tid: string) => del(`/warranty/cases/${id}/transport/${tid}`), 'Entry removed'))
+  const work = useMutation({
+    mutationFn: (w: WorkStatus) => patch<CaseDetail>(`/warranty/cases/${id}`, { workStatus: w }),
+    onSuccess: (r) => { toast.success(`Work: ${WORK_LABEL[r.workStatus || 'not_started']}${r.status !== c?.status ? ` · case is now ${caseLabel(r.status)}` : ''}`); refresh() },
+    onError: errMsg,
+  })
   const convert = useMutation({ mutationFn: () => post<{ service: { id: string; ticketNo: number } }>(`/warranty/cases/${id}/convert`), onSuccess: (r) => { toast.success(`Converted to service visit #${r.service.ticketNo}`); refresh() }, onError: errMsg })
   const remove = useMutation({ mutationFn: () => del(`/warranty/cases/${id}`), onSuccess: () => { toast.success('Case deleted'); refresh(); navigate('/warranty') }, onError: errMsg })
 
@@ -72,6 +82,7 @@ export default function WarrantyDetail() {
   const moves = c.next.filter((s) => !ENDS.includes(s))
   const address = [c.customerId?.address, c.customerId?.city].filter(Boolean).join(', ')
   const tickets = [c.serviceId, c.convertedServiceId].filter((t, i, all): t is NonNullable<typeof t> => !!t && all.findIndex((x) => x?.id === t.id) === i)
+  const vendorLegs = c.handling === 'offsite' && !!c.partnerId
   const askRemove = async (what: string, run: () => void) => (await confirm({ title: `Remove this ${what}?`, body: 'It is taken off the case and the removal is recorded in the history.', confirm: 'Remove', danger: true })).ok && run()
   return (
     <div className="page-in">
@@ -147,26 +158,70 @@ export default function WarrantyDetail() {
             )}
             {c.can.media && c.voices.length < 10 && <div className="mt-3"><VoiceRecorder purpose="warranty.voice" label="Add voice" onRecorded={(f) => voice.mutate([f.id])} /></div>}
           </Panel>
-          <Panel title="Handling">
+          <Panel title="How is it handled?" actions={c.can.edit && !closed && <Button size="sm" variant="secondary" onClick={() => setDialog('edit')}><Pencil className="h-4 w-4" /> Change</Button>}>
             <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-              <KV k="Handled by" v={c.handling === 'offsite' ? 'W&S vendor' : c.handling === 'onsite' ? 'Our engineer' : 'Not decided'} />
-              {c.handling === 'onsite' && <KV k="Engineer" v={c.engineerId?.name} />}
+              <KV k="Handled" v={c.handling === 'offsite' ? 'Off site · W&S vendor' : c.handling === 'onsite' ? 'On site · our engineer' : 'Not decided'} />
+              {c.handling === 'onsite' && <KV k="Service engineer" v={c.engineerId?.name} />}
               {c.job && <KV k="Service visit" v={<Link className="text-accent" to={`/services/${c.job.id}`}>#{c.job.ticketNo} · {c.job.state}</Link>} />}
               {c.handling === 'offsite' && <><KV k="W&S vendor" v={c.partnerId?.name} /><KV k="Docket / RMA" v={c.docketNo} /><KV k="Sent on" v={c.sentOn ? fmtYmd(c.sentOn) : null} /><KV k="Expected back" v={c.expectedBackOn ? fmtYmd(c.expectedBackOn) : null} /><KV k="Back on" v={c.backOn ? fmtYmd(c.backOn) : null} /></>}
               <KV k="Delivered on" v={c.deliveredOn ? fmtYmd(c.deliveredOn) : null} />
             </dl>
+            {c.handling === 'onsite' && (
+              <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-line pt-3">
+                <span className="text-xs font-bold text-dim">Work</span>
+                {c.can.edit && !closed ? (
+                  <Segmented<WorkStatus>
+                    label="Work"
+                    value={c.workStatus || 'not_started'}
+                    onChange={(w) => work.mutate(w)}
+                    options={(Object.keys(WORK_LABEL) as WorkStatus[]).map((w) => ({ value: w, label: WORK_LABEL[w], disabled: work.isPending || (w !== 'not_started' && !c.engineerId) }))}
+                  />
+                ) : (
+                  <Badge>{WORK_LABEL[c.workStatus || 'not_started']}</Badge>
+                )}
+                <span className="text-xs text-faint">{!c.engineerId ? 'Choose the engineer first.' : 'Started moves the case to In progress; Done makes it ready for the customer.'}</span>
+              </div>
+            )}
+            {c.handling === 'offsite' && c.partnerId && (
+              <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-line pt-3">
+                <span className="text-xs font-bold text-dim">Material</span>
+                {c.can.edit && !closed ? (
+                  <Segmented
+                    label="Material"
+                    value={materialOf(c)}
+                    onChange={(m) => setDialog({ status: m === 'with_vendor' ? 'With partner' : 'Back from partner' })}
+                    options={[
+                      { value: 'not_sent', label: MATERIAL_LABEL.not_sent, disabled: true },
+                      { value: 'with_vendor', label: MATERIAL_LABEL.with_vendor, disabled: !c.next.includes('With partner') },
+                      { value: 'returned', label: MATERIAL_LABEL.returned, disabled: !c.next.includes('Back from partner') },
+                    ]}
+                  />
+                ) : (
+                  <Badge>{MATERIAL_LABEL[materialOf(c)]}</Badge>
+                )}
+              </div>
+            )}
           </Panel>
-          <Panel title="Transport log" actions={c.can.edit && c.status !== 'Cancelled' && <Button size="sm" variant="secondary" onClick={() => setDialog('transport')}><Truck className="h-4 w-4" /> Add entry</Button>}>
-            {!c.transport.length ? <p className="text-[13px] text-faint">No movements recorded.</p> : (
-              <ul className="divide-y divide-line text-[13px]">
+          <Panel title="Transport">
+            {c.can.edit && c.status !== 'Cancelled' && (
+              <div className="mb-3 flex flex-wrap gap-2">
+                {(Object.keys(LEG) as Leg[]).filter((l) => vendorLegs || !VENDOR_LEGS.includes(l)).map((l) => (
+                  <Button key={l} size="sm" variant="secondary" onClick={() => setDialog({ newLeg: l })}><Plus className="h-4 w-4" /> {LEG[l]}</Button>
+                ))}
+              </div>
+            )}
+            {!c.transport.length ? <p className="text-[13px] text-faint">No movements recorded yet.{!vendorLegs ? ' Vendor movements appear when the case is handled off site by a W&S vendor.' : ''}</p> : (
+              <ul className="space-y-2 text-[13px]">
                 {c.transport.map((t) => (
-                  <li key={t.id} className="flex items-start gap-2 py-2">
+                  <li key={t.id} className="flex items-start gap-3 rounded-2xl border border-line p-3">
                     <div className="min-w-0 flex-1">
-                      <b>{LEG[t.leg]}</b> · {fmtYmd(t.date)}{t.byName ? <span className="text-dim"> · by {t.byName}</span> : null}
-                      <p className="text-xs text-dim">{t.mode === 'hand' ? `By hand${t.person ? `: ${t.person}` : ''}` : [t.courier, t.docket && `docket ${t.docket}`].filter(Boolean).join(' · ') || 'Courier'}{t.note ? ` — ${t.note}` : ''}</p>
-                      {t.editedAt && <p className="text-[11px] text-faint">Edited by {t.editedByName} · {fmtDateTime(t.editedAt)}</p>}
+                      <p><b>{LEG[t.leg]}</b> <span className="text-dim">· {t.mode === 'hand' ? 'by hand' : 'by transport'}</span></p>
+                      <p className="text-xs text-dim">{t.mode === 'hand' ? `Given / taken by: ${t.person || '—'}` : [t.courier && `Transport: ${t.courier}`, t.docket && `Tracking / LR no.: ${t.docket}`, t.vehicle && `Vehicle: ${t.vehicle}`].filter(Boolean).join(' · ') || 'Transport'}</p>
+                      {t.note && <p className="mt-0.5 text-xs">{t.note}</p>}
+                      <p className="mt-0.5 text-[11px] text-faint">{fmtYmd(t.date)}{t.byName ? ` · by ${t.byName}` : ''}{t.editedAt ? ` · edited by ${t.editedByName} ${fmtDateTime(t.editedAt)}` : ''}</p>
                     </div>
-                    {c.can.edit && c.status !== 'Cancelled' && <Button size="icon" variant="ghost" aria-label={`Edit ${LEG[t.leg]} entry`} onClick={() => setDialog({ leg: t })}><Pencil className="h-4 w-4" /></Button>}
+                    {t.photo && <a href={t.photo.url} target="_blank" rel="noreferrer" className="shrink-0"><img src={t.photo.url} alt={`Photo: ${LEG[t.leg]}`} loading="lazy" className="h-14 w-14 rounded-xl border border-line object-cover" /></a>}
+                    {c.can.edit && c.status !== 'Cancelled' && <Button size="sm" variant="ghost" aria-label={`Edit ${LEG[t.leg]} entry`} onClick={() => setDialog({ leg: t })}><Pencil className="h-4 w-4" /> Edit</Button>}
                     {c.can.edit && <Button size="icon" variant="ghost" aria-label={`Remove ${LEG[t.leg]} entry`} onClick={async () => (await confirm({ title: 'Remove this entry?', confirm: 'Remove', danger: true })).ok && removeLeg.mutate(t.id)}><Trash2 className="h-4 w-4" /></Button>}
                   </li>
                 ))}
@@ -194,24 +249,30 @@ export default function WarrantyDetail() {
             </Panel>
           )}
           <Panel title="Money">
-            <dl className="space-y-2 text-[13.5px]">
-              <div className="flex justify-between"><dt className="text-dim">Customer pays</dt><dd className="tabular-nums font-semibold">{c.chargeType === 'paid' ? inr(c.money.customerCharge) : 'Free'}</dd></div>
-              {c.chargeType === 'paid' && <div className="flex justify-between"><dt className="text-dim">Received</dt><dd className="tabular-nums text-ok">{inr(c.money.received)}</dd></div>}
-              {c.chargeType === 'paid' && <div className="flex justify-between font-extrabold"><dt>Due from customer</dt><dd className={c.money.customerDue > 0 ? 'tabular-nums text-bad' : 'tabular-nums'}>{inr(c.money.customerDue)}</dd></div>}
-              <div className="flex justify-between border-t border-line pt-2"><dt className="text-dim">W&amp;S vendor charges</dt><dd className="tabular-nums">{inr(c.money.partnerCharge)}</dd></div>
-              <div className="flex justify-between"><dt className="text-dim">Paid to vendor</dt><dd className="tabular-nums">{inr(c.money.partnerPaid)}</dd></div>
-              <div className="flex justify-between font-bold"><dt>To pay vendor</dt><dd className="tabular-nums">{inr(c.money.partnerDue)}</dd></div>
+            <dl className="grid grid-cols-2 gap-2">
+              {([
+                ['Charge to customer', c.chargeType === 'paid' ? inr(c.money.customerCharge) : 'Free', null],
+                ['Received', inr(c.money.received), c.money.customerDue > 0 ? `${inr(c.money.customerDue)} due` : null],
+                ['Vendor charges', inr(c.money.partnerCharge), null],
+                ['Paid to vendor', inr(c.money.partnerPaid), c.money.partnerDue > 0 ? `${inr(c.money.partnerDue)} to pay` : null],
+              ] as const).map(([k, v, sub]) => (
+                <div key={k} className="rounded-xl border border-line px-3 py-2">
+                  <dt className="text-[10.5px] font-bold uppercase tracking-wider text-faint">{k}</dt>
+                  <dd className="text-[15px] font-extrabold tabular-nums">{v}</dd>
+                  {sub && <dd className="text-[11px] font-bold text-bad">{sub}</dd>}
+                </div>
+              ))}
             </dl>
             {(!!c.payments.length || !!c.partnerPayments.length) && (
               <ul className="mt-3 space-y-1.5 border-t border-line pt-3 text-xs">
                 {c.payments.map((p) => <li key={p.id} className="flex justify-between"><span className="text-dim">From customer · {p.mode} · {fmtDateTime(p.receivedAt)}</span><b className="tabular-nums text-ok">+{inr(p.amount)}</b></li>)}
-                {c.partnerPayments.map((p) => <li key={p.id} className="flex justify-between"><span className="text-dim">To vendor · {p.mode} · {fmtYmd(p.paidOn)}</span><b className="tabular-nums">−{inr(p.amount)}</b></li>)}
+                {c.partnerPayments.map((p) => <li key={p.id} className="flex justify-between gap-2"><span className="min-w-0 truncate text-dim">To vendor · {p.mode === 'Cash' ? 'Cash' : 'Bank'}{p.accountId ? ` · ${p.accountId.name}` : ''} · {fmtYmd(p.paidOn)}{p.note ? ` · ${p.note}` : ''}</span><b className="shrink-0 tabular-nums">−{inr(p.amount)}</b></li>)}
               </ul>
             )}
             {c.can.pay && (
               <div className="mt-3 flex flex-wrap gap-2">
                 {c.chargeType === 'paid' && c.money.customerDue > 0 && c.status !== 'Cancelled' && <Button size="sm" onClick={() => setDialog('pay')}><IndianRupee className="h-4 w-4" /> Received from customer</Button>}
-                {c.partnerId && c.money.partnerDue > 0 && <Button size="sm" variant="secondary" onClick={() => setDialog('partner')}>Pay vendor</Button>}
+                {c.partnerId && c.status !== 'Cancelled' && <Button size="sm" variant="secondary" onClick={() => setDialog('partner')}><Factory className="h-4 w-4" /> Pay vendor</Button>}
               </div>
             )}
           </Panel>
@@ -237,10 +298,10 @@ export default function WarrantyDetail() {
       </div>
 
       {dialog === 'edit' && <EditDialog c={c} onClose={() => setDialog(null)} />}
-      {dialog === 'transport' && <TransportDialog c={c} onClose={() => setDialog(null)} />}
+      {dialog && typeof dialog === 'object' && 'newLeg' in dialog && <TransportDialog c={c} leg={dialog.newLeg} onClose={() => setDialog(null)} />}
       {dialog && typeof dialog === 'object' && 'leg' in dialog && <TransportDialog c={c} entry={dialog.leg} onClose={() => setDialog(null)} />}
       {dialog === 'pay' && <CustomerPayDialog c={c} onClose={() => setDialog(null)} />}
-      {dialog === 'partner' && c.partnerId && <PayPartnerDialog partnerId={c.partnerId.id} caseId={c.id} onClose={() => setDialog(null)} />}
+      {dialog === 'partner' && c.partnerId && <PayPartnerDialog partnerId={c.partnerId.id} partnerName={c.partnerId.name} caseId={c.id} caseTitle={`W&S #${c.caseNo} · ${c.item}`} due={c.money.partnerDue} onClose={() => setDialog(null)} />}
       {dialog && typeof dialog === 'object' && 'status' in dialog && <StatusDialog c={c} to={dialog.status} onClose={() => setDialog(null)} />}
     </div>
   )
@@ -292,11 +353,9 @@ function StatusDialog({ c, to, onClose }: { c: CaseDetail; to: string; onClose: 
 }
 
 function EditDialog({ c, onClose }: { c: CaseDetail; onClose: () => void }) {
-  const people = usePeople()
-  const partners = usePartners()
   const [f, setF] = useState({
     kind: c.kind, item: c.item, brand: c.brand || '', model: c.model || '', serial: c.serial || '', problem: c.problem || '', customerNote: c.customerNote || '', accessories: c.accessories || '',
-    handling: c.handling, engineerId: c.engineerId?.id || '', partnerId: c.partnerId?.id || '', docketNo: c.docketNo || '', expectedBackOn: c.expectedBackOn || '',
+    handling: c.handling, engineerId: c.engineerId?.id || '', workStatus: (c.workStatus || 'not_started') as WorkStatus, partnerId: c.partnerId?.id || '', docketNo: c.docketNo || '', expectedBackOn: c.expectedBackOn || '',
     chargeType: c.chargeType, customerCharge: toRupees(c.customerCharge), partnerCharge: toRupees(c.partnerCharge),
   })
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }))
@@ -304,6 +363,7 @@ function EditDialog({ c, onClose }: { c: CaseDetail; onClose: () => void }) {
   const m = useCaseMutation(() => patch(`/warranty/cases/${c.id}`, {
     kind: f.kind, item: f.item.trim(), brand: f.brand, model: f.model, serial: f.serial, problem: f.problem, customerNote: f.customerNote.trim(), accessories: f.accessories, handling: f.handling,
     engineerId: f.handling === 'onsite' ? f.engineerId || null : undefined,
+    workStatus: f.handling === 'onsite' && (f.engineerId || f.workStatus === 'not_started') ? f.workStatus : undefined,
     partnerId: f.handling === 'offsite' ? f.partnerId || null : undefined,
     docketNo: f.docketNo, expectedBackOn: f.expectedBackOn || undefined,
     chargeType: f.chargeType, customerCharge: f.chargeType === 'paid' ? Number(f.customerCharge || 0) : undefined, partnerCharge: Number(f.partnerCharge || 0),
@@ -320,55 +380,83 @@ function EditDialog({ c, onClose }: { c: CaseDetail; onClose: () => void }) {
         <Field label="Problem" className="sm:col-span-2"><Textarea value={f.problem} onChange={set('problem')} maxLength={2000} className="min-h-14" /></Field>
         <Field label="Note" hint="For the customer, e.g. “Brand will replace the board in 7 days”" className="sm:col-span-2"><Input value={f.customerNote} onChange={set('customerNote')} maxLength={500} /></Field>
         <Field label="Accessories" className="sm:col-span-2"><Input value={f.accessories} onChange={set('accessories')} maxLength={300} /></Field>
-        <Field label="Who handles it?" className="sm:col-span-2">
-          <Segmented value={f.handling} onChange={(h) => setF((x) => ({ ...x, handling: h }))} options={[{ value: 'undecided', label: 'Decide later' }, { value: 'onsite', label: 'Our engineer' }, { value: 'offsite', label: 'W&S vendor' }]} />
+        <Field label="How is it handled?" className="sm:col-span-2">
+          <Segmented label="How is it handled?" value={f.handling} onChange={(h) => setF((x) => ({ ...x, handling: h }))} options={[{ value: 'undecided', label: 'Decide later' }, { value: 'onsite', label: 'On site' }, { value: 'offsite', label: 'Off site' }]} />
         </Field>
         {f.handling === 'onsite' && (
-          <Field label="Engineer"><Select value={f.engineerId} onChange={set('engineerId')}><option value="">Not chosen</option>{people.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select></Field>
+          <>
+            <EngineerSelect value={f.engineerId} onChange={(id) => setF((x) => ({ ...x, engineerId: id }))} current={c.engineerId} />
+            <Field label="Work"><Segmented<WorkStatus> label="Work" value={f.workStatus} onChange={(w) => setF((x) => ({ ...x, workStatus: w }))} options={(Object.keys(WORK_LABEL) as WorkStatus[]).map((w) => ({ value: w, label: WORK_LABEL[w], disabled: w !== 'not_started' && !f.engineerId }))} /></Field>
+          </>
         )}
         {f.handling === 'offsite' && (
           <>
-            <Field label="W&S vendor"><Select value={f.partnerId} onChange={set('partnerId')}><option value="">Not chosen</option>{partners.data?.filter((p) => p.active || p.id === f.partnerId).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</Select></Field>
+            <Field label="W&S vendor" className="sm:col-span-2"><VendorPicker value={f.partnerId} onChange={(id) => setF((x) => ({ ...x, partnerId: id }))} /></Field>
             <Field label="Docket / RMA no."><Input value={f.docketNo} onChange={set('docketNo')} maxLength={80} /></Field>
             <Field label="Expected back on"><Input type="date" value={f.expectedBackOn} onChange={set('expectedBackOn')} /></Field>
           </>
         )}
-        <Field label="Customer pays?"><Segmented value={f.chargeType} onChange={(v) => setF((x) => ({ ...x, chargeType: v }))} options={[{ value: 'free', label: 'Free' }, { value: 'paid', label: 'Chargeable' }]} /></Field>
-        {f.chargeType === 'paid' && <Field label="Charge to customer (₹)" error={money(f.customerCharge) ? undefined : 'Amount in rupees'}><Input inputMode="decimal" value={f.customerCharge} onChange={set('customerCharge')} /></Field>}
-        <Field label="W&S vendor charges to us (₹)" error={money(f.partnerCharge) ? undefined : 'Amount in rupees'}><Input inputMode="decimal" value={f.partnerCharge} onChange={set('partnerCharge')} /></Field>
+        <Field label="Warranty / service is"><Segmented label="Warranty / service is" value={f.chargeType} onChange={(v) => setF((x) => ({ ...x, chargeType: v }))} options={[{ value: 'free', label: 'Free' }, { value: 'paid', label: 'Paid' }]} /></Field>
+        {f.chargeType === 'paid' && <Field label="Charge to customer ₹" error={money(f.customerCharge) ? undefined : 'Amount in rupees'}><Input inputMode="decimal" value={f.customerCharge} onChange={set('customerCharge')} /></Field>}
+        <Field label="Vendor charges ₹" hint="What the W&S vendor bills us" error={money(f.partnerCharge) ? undefined : 'Amount in rupees'}><Input inputMode="decimal" value={f.partnerCharge} onChange={set('partnerCharge')} /></Field>
       </div>
     </Dialog>
   )
 }
 
-/** Add a transport entry, or edit one. Vendor legs only when the case is handled off site with a W&S vendor. */
-function TransportDialog({ c, entry, onClose }: { c: CaseDetail; entry?: Transport; onClose: () => void }) {
+/**
+ * Record a movement of the product (or edit one): by hand or by transport, with details and an optional
+ * photo (LR copy, parcel, signed challan). Vendor movements only for cases handled off site by a W&S vendor.
+ * A new movement can also move the case (Sent to vendor → With vendor, and so on) when the flow allows it.
+ */
+function TransportDialog({ c, entry, leg: preset, onClose }: { c: CaseDetail; entry?: Transport; leg?: Leg; onClose: () => void }) {
   const vendorLegs = c.handling === 'offsite' && !!c.partnerId
-  const legs = (Object.keys(LEG) as Leg[]).filter((l) => vendorLegs || l === entry?.leg || !['to_partner', 'from_partner'].includes(l))
-  const [leg, setLeg] = useState<Leg>(entry?.leg ?? (legs.includes('to_partner') && !c.transport.some((t) => t.leg === 'to_partner') ? 'to_partner' : legs[0]))
+  const legs = (Object.keys(LEG) as Leg[]).filter((l) => vendorLegs || l === entry?.leg || !VENDOR_LEGS.includes(l))
+  const [leg, setLeg] = useState<Leg>(entry?.leg ?? preset ?? legs[0])
   const [date, setDate] = useState(entry?.date ?? ymd())
-  const [hand, setHand] = useState(entry?.mode === 'hand')
+  const [hand, setHand] = useState(entry ? entry.mode === 'hand' : !VENDOR_LEGS.includes(preset ?? legs[0]))
   const [courier, setCourier] = useState(entry?.courier ?? '')
   const [docket, setDocket] = useState(entry?.docket ?? '')
+  const [vehicle, setVehicle] = useState(entry?.vehicle ?? '')
   const [person, setPerson] = useState(entry?.person ?? '')
   const [note, setNote] = useState(entry?.note ?? '')
-  const body = () => ({ leg, date, mode: hand ? 'hand' : 'courier', courier: hand ? undefined : courier || undefined, docket: hand ? undefined : docket || undefined, person: hand ? person || undefined : undefined, note: note || undefined })
-  const m = useCaseMutation(() => (entry ? patch(`/warranty/cases/${c.id}/transport/${entry.id}`, body()) : post(`/warranty/cases/${c.id}/transport`, body())), entry ? 'Transport entry updated' : 'Transport entry added', onClose)
+  const [photos, setPhotos] = useState<FileRef[]>(entry?.photo ? [entry.photo] : [])
+  const target = LEG_MOVE[leg]
+  const canMove = !entry && !!target && c.status !== target && c.next.includes(target)
+  const [move, setMove] = useState(true)
+  const body = () => ({
+    leg, date, mode: hand ? 'hand' : 'courier',
+    courier: hand ? undefined : courier.trim() || undefined, docket: hand ? undefined : docket.trim() || undefined, vehicle: hand ? undefined : vehicle.trim() || undefined,
+    person: hand ? person.trim() || undefined : undefined, note: note.trim() || undefined, photoId: photos[0]?.id, moveStatus: canMove && move ? true : undefined,
+  })
+  const m = useCaseMutation(() => (entry ? patch(`/warranty/cases/${c.id}/transport/${entry.id}`, body()) : post(`/warranty/cases/${c.id}/transport`, body())), entry ? 'Transport entry updated' : `${LEG[leg]} recorded`, onClose)
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={entry ? 'Edit transport entry' : 'Transport entry'} description={vendorLegs ? undefined : 'Vendor movements appear when the case is handled by a W&S vendor.'} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!date} loading={m.isPending} onClick={() => m.mutate(undefined)}>{entry ? 'Save' : 'Add'}</Button></>}>
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={<span className="flex items-center gap-2"><Truck className="h-5 w-5 text-accent" /> {entry ? `Edit · ${LEG[leg]}` : LEG[leg]}</span>}
+      description={`W&S #${c.caseNo} · ${c.item}`}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!date} loading={m.isPending} onClick={() => m.mutate(undefined)}>Save</Button></>}
+    >
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Movement" className="col-span-2"><Select value={leg} onChange={(e) => setLeg(e.target.value as Leg)}>{legs.map((l) => <option key={l} value={l}>{LEG[l]}</option>)}</Select></Field>
-        <Field label="Date"><Input type="date" value={date} max={ymd()} onChange={(e) => setDate(e.target.value)} /></Field>
-        <Field label="How"><Checkbox checked={hand} onChange={setHand} label="By hand" className="h-10" /></Field>
+        {entry && <Field label="Movement" className="col-span-2"><Select value={leg} onChange={(e) => setLeg(e.target.value as Leg)}>{legs.map((l) => <option key={l} value={l}>{LEG[l]}</option>)}</Select></Field>}
+        <Field label="How" className="col-span-2"><Segmented label="How" value={hand ? 'hand' : 'transport'} onChange={(v) => setHand(v === 'hand')} options={[{ value: 'hand', label: 'By hand' }, { value: 'transport', label: 'By transport' }]} /></Field>
         {hand ? (
-          <Field label="Person" className="col-span-2"><Input value={person} onChange={(e) => setPerson(e.target.value)} maxLength={80} /></Field>
+          <>
+            <Field label="Given / taken by"><Input value={person} onChange={(e) => setPerson(e.target.value)} maxLength={80} placeholder="Person name" /></Field>
+            <Field label="Date"><Input type="date" value={date} max={ymd()} onChange={(e) => setDate(e.target.value)} /></Field>
+          </>
         ) : (
           <>
-            <Field label="Courier / transporter"><Input value={courier} onChange={(e) => setCourier(e.target.value)} maxLength={80} /></Field>
-            <Field label="Docket / tracking no."><Input value={docket} onChange={(e) => setDocket(e.target.value)} maxLength={80} /></Field>
+            <Field label="Transport / courier name" className="col-span-2"><Input value={courier} onChange={(e) => setCourier(e.target.value)} maxLength={80} placeholder="e.g. VRL Logistics" /></Field>
+            <Field label="Tracking / LR number"><Input value={docket} onChange={(e) => setDocket(e.target.value)} maxLength={80} /></Field>
+            <Field label="Vehicle number (optional)"><Input value={vehicle} onChange={(e) => setVehicle(e.target.value.toUpperCase())} maxLength={30} placeholder="e.g. TN 37 BX 4471" /></Field>
+            <Field label="Date"><Input type="date" value={date} max={ymd()} onChange={(e) => setDate(e.target.value)} /></Field>
           </>
         )}
-        <Field label="Note" className="col-span-2"><Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} /></Field>
+        <Field label="Details (optional)" className="col-span-2"><Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder="Boxes, parcel details, remarks…" className="min-h-14" /></Field>
+        <Field label="Photo (optional — LR copy, parcel, signed challan)" className="col-span-2"><PhotoPicker value={photos} onChange={setPhotos} purpose="warranty.photo" max={1} label="Add photo" /></Field>
+        {canMove && <Checkbox checked={move} onChange={setMove} label={`Also mark the case “${caseLabel(target)}”`} className="col-span-2" />}
       </div>
     </Dialog>
   )

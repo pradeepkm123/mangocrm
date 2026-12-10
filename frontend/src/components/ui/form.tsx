@@ -61,7 +61,8 @@ export function Field({ label, error, hint, children, className, htmlFor }: { la
 }
 
 /** Segmented control (reference uses these for priority and view switches). */
-export function Segmented<T extends string>({ value, onChange, options, className, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode }[]; className?: string; /** The group's accessible name. */ label?: string }) {
+/** `disabled` on an option: shown but not pickable from here (e.g. a step the flow does not allow yet). */
+export function Segmented<T extends string>({ value, onChange, options, className, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode; disabled?: boolean }[]; className?: string; /** The group's accessible name. */ label?: string }) {
   return (
     <div className={cn('inline-flex rounded-xl border border-line bg-s2 p-1', className)} role="radiogroup" aria-label={label}>
       {options.map((o) => (
@@ -70,8 +71,9 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
           type="button"
           role="radio"
           aria-checked={value === o.value}
+          disabled={o.disabled && value !== o.value}
           onClick={() => onChange(o.value)}
-          className={cn('flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-dim transition', value === o.value && 'bg-surface text-fg shadow-panel')}
+          className={cn('flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-dim transition disabled:cursor-not-allowed disabled:opacity-45', value === o.value && 'bg-surface text-fg shadow-panel')}
         >
           {o.label}
         </button>

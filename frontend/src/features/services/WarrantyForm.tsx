@@ -15,7 +15,8 @@ import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { FileList, PhotoPicker, VoiceRecorder } from '@/components/media'
-import { applyServerErrors, clean, errMsg, usePeople } from '../shared'
+import { applyServerErrors, clean, errMsg } from '../shared'
+import { EngineerSelect } from './EngineerPick'
 import { GST_STATES, gstinProblem, INDIAN_STATES, type GstinLookup } from './ops'
 
 /** A W&S vendor (brand service centre or repair vendor); `ServicePartner` in the API. */
@@ -75,7 +76,6 @@ type CaseValues = z.infer<typeof caseSchema>
 export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: { open: boolean; onOpenChange: (o: boolean) => void; customer?: { id: string; name: string; phone?: string } | null; serviceId?: string }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
-  const people = usePeople()
   const [customer, setCustomer] = useState<Customer | null>(null)
   const [custErr, setCustErr] = useState('')
   const [photos, setPhotos] = useState<FileRef[]>([])
@@ -133,21 +133,23 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
   }
   const e = form.formState.errors
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="New warranty / service case" description="Track a customer’s product taken for warranty or repair." className="max-w-2xl" footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} onClick={submit}>Open case</Button></>}>
+    <Dialog open={open} onOpenChange={onOpenChange} title="New warranty / service case" description="Pick the customer who gave the product, note what they gave, and (if it goes out now) the W&S vendor it is sent to." className="max-w-2xl" footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} onClick={submit}>Create case</Button></>}>
       <div className="space-y-4">
+        <h3 className="text-[12px] font-extrabold uppercase tracking-wider text-accent">1 · Customer</h3>
         <Field label="Customer" error={custErr}>
           {initial ? <div className="rounded-xl border border-line bg-s2 px-3 py-2 text-[13.5px] font-bold">{initial.name}</div> : <CaseCustomerPicker value={customer} onChange={setCustomer} invalid={!!custErr} />}
         </Field>
-        <Field label="Type"><Segmented value={v.kind} onChange={(k) => form.setValue('kind', k)} options={KIND_OPTIONS} /></Field>
+        <div className="border-t border-line pt-4"><h3 className="text-[12px] font-extrabold uppercase tracking-wider text-accent">2 · Product received</h3></div>
+        <Field label="Type"><Segmented label="Type" value={v.kind} onChange={(k) => form.setValue('kind', k)} options={KIND_OPTIONS} /></Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="Product" error={e.item?.message}><Input {...form.register('item')} placeholder="e.g. NVR 8 channel" /></Field>
-          <Field label="Brand"><Input {...form.register('brand')} /></Field>
+          <Field label="Item" error={e.item?.message}><Input {...form.register('item')} placeholder="e.g. DVR 8 channel, CCTV camera, UPS" /></Field>
+          <Field label="Brand"><Input {...form.register('brand')} placeholder="e.g. Hikvision" /></Field>
           <Field label="Model"><Input {...form.register('model')} /></Field>
           <Field label="Serial number"><Input {...form.register('serial')} /></Field>
           <Field label="Quantity" error={e.qty?.message}><Input {...form.register('qty')} inputMode="numeric" /></Field>
           <Field label="Purchase date"><Input {...form.register('purchaseDate')} type="date" /></Field>
           <BranchField value={branch} onChange={setBranch} />
-          <Field label="Problem" className="sm:col-span-2"><Textarea {...form.register('problem')} className="min-h-16" /></Field>
+          <Field label="Problem / note" className="sm:col-span-2"><Textarea {...form.register('problem')} className="min-h-16" placeholder="What is the problem? Accessories given (adapter, cable, box)…" /></Field>
           <Field label="Accessories received" className="sm:col-span-2"><Input {...form.register('accessories')} placeholder="Adaptor, remote, box…" /></Field>
           <Field label="Note for the customer" hint="Shown on the case, e.g. “Brand will replace the board in 7 days”" className="sm:col-span-2"><Input {...form.register('customerNote')} maxLength={500} /></Field>
         </div>
@@ -159,17 +161,11 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
             {voices.length < 5 && <VoiceRecorder purpose="warranty.voice" label="Add voice" onRecorded={(f) => setVoices((x) => [...x, f])} />}
           </div>
         </Field>
-        <Field label="Who handles it?">
-          <Segmented value={v.handling} onChange={(h) => form.setValue('handling', h)} options={[{ value: 'undecided', label: 'Decide later' }, { value: 'onsite', label: 'Our engineer' }, { value: 'offsite', label: 'W&S vendor' }]} />
+        <div className="border-t border-line pt-4"><h3 className="text-[12px] font-extrabold uppercase tracking-wider text-accent">3 · Who takes care of it</h3></div>
+        <Field label="Handling" hint={v.handling === 'undecided' ? 'You can choose our engineer or the W&S vendor later from the case.' : undefined}>
+          <Segmented label="Handling" value={v.handling} onChange={(h) => form.setValue('handling', h)} options={[{ value: 'undecided', label: 'Keep with us for now' }, { value: 'onsite', label: 'Our engineer (on site)' }, { value: 'offsite', label: 'W&S vendor (off site)' }]} />
         </Field>
-        {v.handling === 'onsite' && (
-          <Field label="Engineer">
-            <Select {...form.register('engineerId')}>
-              <option value="">Choose later</option>
-              {people.data?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </Select>
-          </Field>
-        )}
+        {v.handling === 'onsite' && <EngineerSelect value={v.engineerId} onChange={(id) => form.setValue('engineerId', id)} empty="Choose later" />}
         {v.handling === 'offsite' && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="W&S vendor" error={e.partnerId?.message} className="sm:col-span-2">
@@ -277,7 +273,7 @@ function CaseCustomerPicker({ value, onChange, invalid }: { value: Customer | nu
 }
 
 /** Searchable list of active W&S vendors with an inline "+ New vendor". */
-function VendorPicker({ value, onChange, invalid }: { value: string; onChange: (id: string) => void; invalid?: boolean }) {
+export function VendorPicker({ value, onChange, invalid }: { value: string; onChange: (id: string) => void; invalid?: boolean }) {
   const can = useCan()
   const qc = useQueryClient()
   const partners = usePartners()

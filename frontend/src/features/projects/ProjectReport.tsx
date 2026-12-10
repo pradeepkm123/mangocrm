@@ -76,7 +76,7 @@ export default function ProjectReport() {
             <Row k="Target end" v={p.endDate ? fmtYmd(p.endDate) : null} />
             <Row k="Completed" v={p.completedAt ? fmtDate(p.completedAt) : null} />
             <Row k="Project manager" v={p.owner?.name} />
-            <Row k="Team" v={p.members.map((m) => m.name).join(', ')} />
+            <Row k="Team" v={p.members.map((m) => `${m.name}${m.title || m.role ? ` (${m.title || m.role})` : ''}`).join(', ')} />
             <Row k="Project value" v={p.value ? inr(p.value) : null} />
           </div>
           <div className="mt-3">
@@ -124,12 +124,18 @@ export default function ProjectReport() {
               <p className={muted}>No linked tickets.</p>
             ) : (
               <ul className="space-y-1">
-                {services.map((s) => (
-                  <li key={s.id} className="flex flex-wrap justify-between gap-2">
-                    <span><b>#{s.ticketNo}</b> {s.issueType || s.kind} · {s.status}</span>
-                    <span className={muted}>{s.technicianId?.name || 'Not assigned'} · {fmtDate(s.createdAt)}</span>
-                  </li>
-                ))}
+                {services.map((s) => {
+                  const used = (s as { materials?: { name: string; unit?: string; used: number; issued: number; status: string }[] }).materials?.filter((m) => m.status !== 'rejected' && (m.used || m.issued)) || []
+                  return (
+                    <li key={s.id} className="border-b border-[#f1f0f8] pb-1 last:border-0">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span><b>#{s.ticketNo}</b> {s.issueType || s.kind} · {s.status}</span>
+                        <span className={muted}>{s.technicianId?.name || 'Not assigned'} · {fmtDate(s.createdAt)}</span>
+                      </div>
+                      {used.length > 0 && <p className={`text-xs ${muted}`}>Material: {used.map((m) => `${m.name} × ${m.used || m.issued}${m.unit && m.unit !== 'Nos' ? ` ${m.unit}` : ''}`).join(', ')}</p>}
+                    </li>
+                  )
+                })}
               </ul>
             )}
           </Section>

@@ -11,6 +11,7 @@ import { Field, Input } from '@/components/ui/form'
 import { Avatar, Badge, Empty, ErrorState, PageHeader, Pagination, Skeleton, StatTabs } from '@/components/ui/misc'
 import { PROJECT_COLOR, PROJECT_STATUSES, progressOf, projectKeys, type ProjectCard, type ProjectStats } from './api'
 import { ProjectForm } from './ProjectForm'
+import { BranchChip } from '../settings/Branches'
 
 function Card({ p }: { p: ProjectCard }) {
   const pct = progressOf(p.tasks)
@@ -26,7 +27,10 @@ function Card({ p }: { p: ProjectCard }) {
           <b className="line-clamp-2 text-[14.5px] leading-snug group-hover:text-accent">{p.name}</b>
           {who && <p className="mt-0.5 truncate text-xs text-dim">{who}</p>}
         </div>
-        <Badge color={PROJECT_COLOR[p.status]}>{p.status}</Badge>
+        <span className="flex shrink-0 flex-col items-end gap-1">
+          <Badge color={PROJECT_COLOR[p.status]}>{p.status}</Badge>
+          <BranchChip id={p.branchId} />
+        </span>
       </div>
       <div className="mt-3 space-y-1 text-xs text-dim">
         {p.siteAddress && (

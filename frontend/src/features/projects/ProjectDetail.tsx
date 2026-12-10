@@ -193,12 +193,12 @@ export default function ProjectDetail() {
             {tab === 'tickets' && <ProjectTickets project={p} />}
             {tab === 'money' && <ProjectMoney project={p} />}
             {tab === 'history' && <ProjectHistory project={p} services={showTickets} docs={can('billing.view')} />}
-            {tab === 'discussion' && <RecordChat kind="project" id={p.id} bare height="h-[60dvh]" className="-mx-5 -mb-5 overflow-hidden rounded-b-panel" />}
+            {tab === 'discussion' && <RecordChat kind="project" id={p.id} bare details height="h-[60dvh]" className="-mx-5 -mb-5 overflow-hidden rounded-b-panel" />}
           </div>
         </Panel>
         {showChat && wide && (
           <div className="min-w-0">
-            <RecordChat kind="project" id={p.id} title="Team chat" height="h-[calc(100dvh-16rem)] min-h-[22rem]" className="lg:sticky lg:top-20" />
+            <RecordChat kind="project" id={p.id} title={`Project team · ${p.members.length} ${p.members.length === 1 ? 'person' : 'people'}`} details height="h-[calc(100dvh-16rem)] min-h-[22rem]" className="lg:sticky lg:top-20" />
           </div>
         )}
       </div>
