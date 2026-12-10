@@ -122,6 +122,9 @@ export default {
     // Settings lists, crew stats, field collections
     r.get('/service-config', P('services.view'), C.ops.config);
     r.put('/service-config', P('settings.manage'), validate({ body: V.ops.settings }), C.ops.setConfig);
+    // Profile → Issue / Job types: whoever creates services may add a missing choice; only Organization settings removes one.
+    r.post('/service-config/types/:kind', P('services.create'), validate({ params: V.ops.typeKind, body: V.ops.typeName }), C.ops.addType);
+    r.delete('/service-config/types/:kind', P('settings.manage'), validate({ params: V.ops.typeKind, query: V.ops.typeName }), C.ops.removeType);
     r.get('/service-config/report', P('settings.manage'), C.report.settings);
     r.put('/service-config/report', P('settings.manage'), validate({ body: V.ops.report }), C.report.save);
     r.get('/svc-accounts', anyPerm('services.edit', 'payments.create', 'warranty.edit'), C.ops.accounts);

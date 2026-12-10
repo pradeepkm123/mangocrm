@@ -25,6 +25,8 @@ const DEMO_ISSUE_TYPES = [
   'Camera Issue', 'DVR / NVR Issue', 'Recording Issue', 'Mobile App Setup', 'Network / Wi-Fi Issue',
   'Door Lock / Access Issue', 'Biometric Issue', 'Intercom / Door Phone', 'Alarm / Sensor Issue', 'Gate Automation',
   'Power / Wiring Issue', 'Password Reset', 'Relocation Work', 'Site Visit',
+  'Camera Adding', 'Camera View Problem', 'Touch Switch Issue', 'Curtain / Blinds Issue', 'Networking / Access Control',
+  'Rack Installation', 'Hard Disk / Backup', 'PoE Switch Issue', 'DVR Beep Sound', 'Speaker Work', 'Boom Barrier / Shutter',
 ];
 
 /** Creates the platform tenant + super admin from SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD if set. */

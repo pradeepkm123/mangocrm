@@ -15,9 +15,9 @@ type Lists = { leadSources: string[]; interests: string[]; callReasons: string[]
 type Key = 'leadSources' | 'interests' | 'callReasons'
 
 const GROUPS: { key: Key; label: string; hint: string; max: number; maxLen: number; min: number; placeholder: string }[] = [
-  { key: 'leadSources', label: 'Lead sources', hint: 'Where a lead came from.', max: 50, maxLen: 60, min: 1, placeholder: 'e.g. Trade fair' },
+  { key: 'leadSources', label: 'Lead sources', hint: 'Where the lead came from.', max: 50, maxLen: 60, min: 1, placeholder: 'e.g. Trade fair' },
   { key: 'interests', label: 'Interested in', hint: 'What the customer wants. Empty lets staff type anything.', max: 50, maxLen: 140, min: 0, placeholder: 'e.g. CCTV installation' },
-  { key: 'callReasons', label: 'Call reasons', hint: 'Why a call lead can be ignored.', max: 30, maxLen: 120, min: 1, placeholder: 'e.g. Wrong number' },
+  { key: 'callReasons', label: 'Call reasons', hint: 'Why an unknown number on Call leads can be ignored.', max: 30, maxLen: 120, min: 1, placeholder: 'e.g. Wrong number' },
 ]
 
 export const useLists = (enabled = true) => useQuery({ queryKey: ['settings-lists'], queryFn: () => get<Lists>('/settings/lists'), enabled })
@@ -50,6 +50,7 @@ export function ListsPanel({ className }: { className?: string }) {
         <SkeletonRows rows={3} />
       ) : (
         <div className="grid gap-4">
+          <p className="text-[13px] text-dim">The choices in the Source and Interested-in lists, and the reasons shown when ignoring a call. Only admins and staff given “Settings lists” can change them.</p>
           {GROUPS.map((g) => (
             <div key={g.key}>
               <b className="mb-1.5 block text-[12px] font-bold uppercase tracking-wider text-faint">{g.label}</b>
@@ -139,7 +140,7 @@ export function ListsDialog({ lists, onClose }: { lists: Lists; onClose: () => v
       open
       onOpenChange={(o) => !o && onClose()}
       className="max-w-2xl"
-      title="Lead sources, interests & call reasons"
+      title="Settings lists"
       description="These are the choices staff pick from. Staff can't add new ones themselves."
       footer={
         <>

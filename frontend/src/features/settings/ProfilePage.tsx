@@ -8,7 +8,7 @@ import { uploadPhoto } from '@/lib/files'
 import { disablePush, enablePush, promptInstall, pushStatus, usePwa } from '@/lib/pwa'
 import { playChime } from '@/lib/sound'
 import { fmtDateTime } from '@/lib/utils'
-import { useAuth, useCan } from '@/store/auth'
+import { useAuth } from '@/store/auth'
 import { useUi } from '@/store/ui'
 import { disconnectSocket } from '@/lib/socket'
 import type { Profile } from '@/lib/types'
@@ -21,7 +21,8 @@ import { useSession } from '../auth/session'
 import { DeleteAccountPanel } from '../data/DataControls'
 import { CalendarLinks } from '../tasks/CalendarLinks'
 import { ListsPanel } from './Lists'
-import { MyEmailPanel, useCanMail } from './Extras'
+import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
+import { ServiceTypesCard } from './ServiceTypes'
 
 type Sess = { id: string; ip?: string; userAgent?: string; createdAt: string }
 type EmailChange = { emailDelivered?: boolean; devVerifyLink?: string }
@@ -228,7 +229,6 @@ function DevicePanel() {
 export default function ProfilePage() {
   const profile = useAuth((s) => s.profile)!
   const clear = useAuth((s) => s.clear)
-  const can = useCan()
   const canMail = useCanMail()
   const { theme, setTheme } = useUi()
   const { reloadProfile } = useSession()
@@ -246,13 +246,10 @@ export default function ProfilePage() {
   const logoutAll = useMutation({ mutationFn: () => post('/auth/logout-all'), onSuccess: () => { disconnectSocket(); clear(); navigate('/login') }, onError: errMsg })
   const setThemePref = (t: 'light' | 'dark' | 'system') => { setTheme(t); patch('/users/me', { prefs: { theme: t } }).catch(() => undefined) }
   const u = profile.user
-  // Account-wide lists live in Settings; people who may edit them without Settings access get them here.
-  const listsHere = can('settings.lists') && !can('settings.manage')
-  const mailHere = canMail && !can('settings.manage')
 
   return (
     <div className="page-in">
-      <PageHeader kicker="Account" title="Profile" subtitle={`${u.name} · ${profile.role.name}`} />
+      <PageHeader kicker="Account" title="Profile" subtitle={`${u.name} · ${profile.role.name} · ${profile.tenant.name}`} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Your details">
           <div className="mb-5 flex items-center gap-4">
@@ -274,6 +271,14 @@ export default function ProfilePage() {
               <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Role</dt>
               <dd className="mt-0.5"><Badge tone="accent">{profile.role.name}</Badge></dd>
             </div>
+            <div className="min-w-0">
+              <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Company</dt>
+              <dd className="mt-0.5 truncate font-semibold">{profile.tenant.name}</dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Job title</dt>
+              <dd className="mt-0.5 truncate font-semibold">{u.title || '—'}</dd>
+            </div>
             <div className="min-w-0 sm:col-span-2">
               <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Username / email</dt>
               <dd className="mt-0.5 flex flex-wrap items-center gap-2 font-semibold">
@@ -284,10 +289,6 @@ export default function ProfilePage() {
             <div className="min-w-0">
               <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Phone</dt>
               <dd className="mt-0.5 truncate font-semibold">{u.phone || '—'}</dd>
-            </div>
-            <div className="min-w-0">
-              <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Job title</dt>
-              <dd className="mt-0.5 truncate font-semibold">{u.title || '—'}</dd>
             </div>
           </dl>
           <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-line pt-4">
@@ -308,10 +309,13 @@ export default function ProfilePage() {
             </div>
           </Panel>
         </div>
-        <CalendarLinks />
+        {/* The lists everyone picks from: Edit shows for admins and staff given “Settings lists”. */}
+        <ListsPanel className="lg:col-span-2" />
+        <ServiceTypesCard kind="issue" className="lg:col-span-2" />
+        <ServiceTypesCard kind="job" className="lg:col-span-2" />
+        {canMail && <MyEmailPanel />}
         <DevicePanel />
-        {mailHere && <MyEmailPanel />}
-        {listsHere && <ListsPanel className="lg:col-span-2" />}
+        <CalendarLinks />
         <Panel title="Active sessions" className="lg:col-span-2" actions={<Button size="sm" variant="secondary" loading={logoutAll.isPending} onClick={() => logoutAll.mutate()}><LogOut className="h-4 w-4" /> Sign out everywhere</Button>}>
           <ul className="divide-y divide-line">
             {sessions.data?.map((s) => (
@@ -325,6 +329,7 @@ export default function ProfilePage() {
           </ul>
         </Panel>
         <DeleteAccountPanel />
+        <VersionFooter className="lg:col-span-2" />
       </div>
       {editing && <EditDetailsDialog user={u} onClose={() => setEditing(false)} />}
     </div>

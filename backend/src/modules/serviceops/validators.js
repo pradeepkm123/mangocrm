@@ -138,6 +138,9 @@ export const ops = {
     productIds: z.array(id).max(100).optional(),
     overdueDays: z.coerce.number().int().min(1).max(180).optional(),
   }),
+  // Profile → Issue types / Job types: add one choice, or (admins) remove one. Length per list is checked in the service.
+  typeKind: z.object({ kind: z.enum(['issue', 'job']) }),
+  typeName: z.object({ name: str(100).min(1) }),
   crew: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM').optional() }),
   report: z.object({
     all: reportFor(['auto']),

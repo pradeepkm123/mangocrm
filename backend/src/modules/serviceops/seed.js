@@ -109,7 +109,10 @@ export async function seed({ tenant, users, ctxFor }) {
   const pid = (k) => String(products[k]._id);
 
   await setSetting(admin, CONFIG_KEY, {
-    jobTypes: ['Installation', 'Cabling', 'Commissioning', 'Shifting', 'Site survey'],
+    jobTypes: [
+      'Installation', 'Cabling', 'Commissioning', 'Shifting', 'Site survey', 'CCTV camera fitting', 'Automation fitting', 'AMC visit',
+      'Gate automation', 'Boom barrier / shutter', 'Video door phone', 'Smart door lock', 'Intercom', 'Biometric', 'Software setup', 'Hard disk upgrade',
+    ],
     productIds: [pid('CAM-D2'), pid('NVR-8'), pid('BIO-1'), pid('cable')],
     overdueDays: 15,
   });

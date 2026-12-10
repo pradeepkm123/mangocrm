@@ -1,4 +1,4 @@
-import { Service, Payment, Product, Tenant, User } from '../../models/index.js';
+import { Service, Payment, Product, Setting, Tenant, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { resolveRange, localDate } from '../../services/helpers.js';
@@ -45,6 +45,60 @@ export async function setConfig(ctx, body) {
   await audit(ctx, 'settings.service', { entity: 'Setting', summary: 'Updated service settings' });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service-config' });
   return getConfig(ctx);
+}
+
+/**
+ * Profile → Issue types / Job types. Issue types live on the organization (Settings → Issue types),
+ * job types in the service settings. Anyone who creates services may add a missing choice; removing
+ * one stays with Organization settings (the routes enforce both). Tickets keep the text they were
+ * saved with, so removing a choice never changes existing work.
+ */
+const TYPE_LISTS = {
+  issue: { label: 'issue type', max: 100, len: 100 },
+  job: { label: 'job type', max: 60, len: 60 },
+};
+const tidyType = (s) => String(s).trim().replace(/\s+/g, ' ');
+
+async function readTypes(ctx, kind) {
+  if (kind === 'issue') return (await Tenant.findById(ctx.tenantId).select('settings.issueTypes'))?.settings?.issueTypes || [];
+  return (await getSetting(ctx, CONFIG_KEY, DEFAULTS)).jobTypes || [];
+}
+
+export async function serviceTypes(ctx) {
+  const [issueTypes, jobTypes] = await Promise.all([readTypes(ctx, 'issue'), readTypes(ctx, 'job')]);
+  return { issueTypes, jobTypes };
+}
+
+export async function addServiceType(ctx, kind, raw) {
+  const t = TYPE_LISTS[kind];
+  const name = tidyType(raw);
+  if (name.length > t.len) throw ApiError.badRequest(`Keep the ${t.label} to ${t.len} characters`);
+  const list = await readTypes(ctx, kind);
+  const same = list.find((x) => x.toLowerCase() === name.toLowerCase());
+  if (same) throw ApiError.conflict(`“${same}” is already in the list`);
+  if (list.length >= t.max) throw ApiError.badRequest(`The list is full (${t.max} ${t.label}s). Ask an admin to remove one you no longer use.`);
+  // $addToSet keeps two people adding the same name at once from saving it twice.
+  if (kind === 'issue') await Tenant.updateOne({ _id: ctx.tenantId }, { $addToSet: { 'settings.issueTypes': name } });
+  else {
+    await setSetting(ctx, CONFIG_KEY, {}); // make sure the settings row exists with its defaults
+    await Setting.updateOne({ tenantId: ctx.tenantId, key: CONFIG_KEY, userId: null }, { $addToSet: { 'value.jobTypes': name } });
+  }
+  await audit(ctx, 'settings.service', { entity: 'Setting', summary: `Added ${t.label} “${name}”` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'service-config' });
+  return serviceTypes(ctx);
+}
+
+export async function removeServiceType(ctx, kind, raw) {
+  const t = TYPE_LISTS[kind];
+  const name = tidyType(raw);
+  const list = await readTypes(ctx, kind);
+  const stored = list.find((x) => x.toLowerCase() === name.toLowerCase());
+  if (!stored) throw ApiError.notFound(`“${name}” is not in the list`);
+  if (kind === 'issue') await Tenant.updateOne({ _id: ctx.tenantId }, { $pull: { 'settings.issueTypes': stored } });
+  else await Setting.updateOne({ tenantId: ctx.tenantId, key: CONFIG_KEY, userId: null }, { $pull: { 'value.jobTypes': stored } });
+  await audit(ctx, 'settings.service', { entity: 'Setting', summary: `Removed ${t.label} “${stored}”` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'service-config' });
+  return serviceTypes(ctx);
 }
 
 /**

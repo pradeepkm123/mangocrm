@@ -634,6 +634,21 @@ export const ARTICLES: Article[] = [
     to: '/profile',
     page: 'Profile',
   },
+  {
+    id: 'service-types',
+    title: 'Add a missing issue type or job type',
+    keys: 'issue type job type',
+    also: 'complaint category work type service list choices profile add remove',
+    access: [{ perm: 'services.create', feature: 'service' }],
+    steps: [
+      'Open **Profile**. **Issue types** are the choices when creating a service; **Job types** when creating a job.',
+      'Type the missing one in the box under the list and tap **Add**. It shows in the new-service form straight away.',
+      { text: 'To remove one, tap the **×** on it and confirm. Services and jobs that already use it keep it.', access: { perm: 'settings.manage' } },
+      'Only an admin can remove a choice. Lead sources, interests and call reasons are in **Lead sources, interests & call reasons**; **Edit** shows for admins and staff given **Settings lists**.',
+    ],
+    to: '/profile',
+    page: 'Profile',
+  },
 ]
 
 /** Topics offered as chips when the chat starts (the first few the person may use). */
