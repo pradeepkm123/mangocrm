@@ -6,7 +6,7 @@ WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-ARG VITE_APP_NAME="Mango CRM"
+ARG VITE_APP_NAME="MangoFlo"
 ENV VITE_APP_NAME=$VITE_APP_NAME
 RUN npx vite build
 

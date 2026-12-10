@@ -17,7 +17,7 @@ Brand, illustrations and code are our own.
 
 | | |
 |---|---|
-| Name | `VITE_APP_NAME`, default **Mango CRM** |
+| Name | `VITE_APP_NAME`, default **MangoFlo** |
 | Logo | The mango mark (`src/assets/brand/mango-mark.png`, `BrandMark` in `components/layout/Brand.tsx`) on a rounded tile; app icons and `public/favicon.png` are made from it |
 | Accent | `#5f5ce8` (white text on it is 5:1) |
 | Ink | `#17173c` navy: headings and the dark "Create new" style buttons |

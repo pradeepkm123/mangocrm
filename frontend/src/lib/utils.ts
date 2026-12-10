@@ -3,7 +3,7 @@ import { twMerge } from 'tailwind-merge'
 
 export const cn = (...c: ClassValue[]) => twMerge(clsx(c))
 
-export const APP_NAME = import.meta.env.VITE_APP_NAME || 'Mango CRM'
+export const APP_NAME = import.meta.env.VITE_APP_NAME || 'MangoFlo'
 
 /** Money from the API is integer paise. */
 export const inr = (paise?: number | null, opts: { decimals?: boolean } = {}) =>

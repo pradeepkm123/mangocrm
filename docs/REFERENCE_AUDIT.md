@@ -142,7 +142,7 @@ These are scheduled as later phases in [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROAD
    - Dashboard, To-do, Leads, Customers, Services.
    - Billing (quotation → invoice → payment), Payments, Team, Staff report, Settings, Audit, Companies.
 2. **Match navigation order, page-header pattern, status tabs, stage colours, date presets and the mobile bottom nav.** Use **our own** brand:
-   - Name via `VITE_APP_NAME`, default "Mango CRM".
+   - Name via `VITE_APP_NAME`, default "MangoFlo".
    - Our own logo mark.
    - Accent `#6d4aff`.
    - Font Plus Jakarta Sans.

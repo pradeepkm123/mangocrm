@@ -2,7 +2,7 @@ import mangoMark from '@/assets/brand/mango-mark.png'
 import { cn } from '@/lib/utils'
 
 /**
- * The Mango CRM mark: the mango on a rounded tile.
+ * The MangoFlo mark: the mango on a rounded tile.
  * `light` is the white tile used on the violet rail; otherwise the tile follows the theme's surface.
  */
 export function BrandMark({ size = 36, light = false, className }: { size?: number; light?: boolean; className?: string }) {

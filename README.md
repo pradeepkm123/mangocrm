@@ -1,4 +1,4 @@
-# Mango CRM
+# MangoFlo
 
 A multi-tenant CRM for Indian sales and service businesses:
 - Leads and pipeline, customers (360° view), a service desk with technicians, and to-dos.
