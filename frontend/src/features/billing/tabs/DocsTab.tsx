@@ -2,118 +2,154 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, ShieldAlert, X } from 'lucide-react'
+import { Check, Plus, ShieldAlert, X } from 'lucide-react'
 import { api, get, post, qs } from '@/lib/api'
-import { DOC_LABEL, type DocType, type Page } from '@/lib/types'
-import { fmtDate, fmtDateTime, inr } from '@/lib/utils'
+import { DOC_LABEL, type DocType } from '@/lib/types'
+import { fmtDate, fmtDateTime, inr, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Field, Select, Textarea } from '@/components/ui/form'
+import { Field, Textarea } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
-import { Badge, Empty, ErrorState, Pagination, Panel } from '@/components/ui/misc'
+import { Badge, Empty, ErrorState, Panel } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
 import { errMsg } from '../../shared'
 import { statusTone } from '../BillingPage'
-import { DateRange, ExportButton, SearchBox, money, refreshBilling, type Range } from '../kit'
-import type { BDoc, CreditApproval } from '../types'
+import { ExportButton, SearchBox, money, refreshBilling } from '../kit'
+import { PaymentDialog } from '../PaymentDialog'
+import type { CreditApproval } from '../types'
+import { DOC_PLURAL, DOC_STATUSES, DOC_TABS, deliveryOf, type ListDoc, type ListPage } from '../doclist/config'
+import { useListState } from '../doclist/useListState'
+import { StatusTabs } from '../doclist/StatusTabs'
+import { FilterChips, FilterPanel } from '../doclist/FilterPanel'
+import { ListFooter, type Pill } from '../doclist/ListFooter'
+import { AmountCell, DateCell, DueNote, NumberCell, PartyCell, PeriodSelect } from '../doclist/cells'
+import { DocRowActions } from '../doclist/RowActions'
 
-const STATUSES: Record<DocType, string[]> = {
-  quotation: ['Draft', 'Sent', 'Approved', 'Rejected', 'Converted', 'Cancelled'],
-  proforma: ['Draft', 'Sent', 'Converted', 'Cancelled'],
-  invoice: ['Unpaid', 'Partially Paid', 'Paid', 'Cancelled'],
-  challan: ['Draft', 'Issued', 'Sent', 'Converted', 'Cancelled'],
-  credit_note: ['Draft', 'Issued', 'Sent', 'Cancelled'],
+const PAYABLE = ['Unpaid', 'Partially Paid']
+
+/** Under the status badge: how late an unpaid invoice is, or until when a quotation holds. */
+function StatusCell({ d }: { d: ListDoc }) {
+  return (
+    <div className="whitespace-nowrap">
+      <Badge tone={statusTone(d.status)}>{d.status}</Badge>
+      {d.type === 'invoice' && PAYABLE.includes(d.status) ? (
+        <DueNote due={d.dueDate} />
+      ) : d.type === 'quotation' && d.status === 'Sent' && d.validUntil ? (
+        <span className="mt-0.5 block text-xs text-faint">Valid till {fmtDate(d.validUntil)}</span>
+      ) : null}
+    </div>
+  )
 }
 
-/** List of one document type with search, status, period and overdue filters. */
+/**
+ * One document type's list: status tabs with live counts, search, period, the filter panel,
+ * sortable columns, row actions, and the totals of everything in view under it.
+ */
 export default function DocsTab({ type }: { type: DocType }) {
-  const [sp, setSp] = useSearchParams()
+  const [sp] = useSearchParams()
   const navigate = useNavigate()
   const can = useCan()
-  const f = { q: sp.get('q') || '', status: sp.get('status') || '', from: sp.get('from') || '', to: sp.get('to') || '', overdue: sp.get('overdue') || '', page: Number(sp.get('page') || 1) }
-  const set = (p: Record<string, string | number>) => {
-    const n = new URLSearchParams(sp)
-    for (const [k, v] of Object.entries(p)) v ? n.set(k, String(v)) : n.delete(k)
-    if (!('page' in p)) n.delete('page')
-    setSp(n, { replace: true })
+  const { s, set, range, custom, panelCount } = useListState()
+  const tabs = DOC_TABS[type]
+  const show = tabs.some((t) => t.key === s.show) ? s.show : 'all'
+  const withDelivery = type === 'invoice' || type === 'challan'
+  const params = {
+    type,
+    q: s.q,
+    from: range.from,
+    to: range.to,
+    tab: show,
+    amountMin: s.amountMin,
+    amountMax: s.amountMax,
+    status: s.status,
+    number: s.number,
+    customer: s.party,
+    delivery: withDelivery ? s.delivery : '',
   }
-  const docs = useQuery({ queryKey: ['billing', 'docs', type, f], queryFn: () => api<Page<BDoc>>(`/billing/docs${qs({ type, ...f, limit: 25 })}`), placeholderData: keepPreviousData })
+  const docs = useQuery({
+    queryKey: ['billing', 'docs', type, 'list', params, s.sort, s.page],
+    queryFn: () => api<ListPage<ListDoc>>(`/billing/docs${qs({ ...params, sort: s.sort, page: s.page, limit: 25, summary: 'true' })}`),
+    placeholderData: keepPreviousData,
+  })
   const [approvals, setApprovals] = useState(sp.get('approvals') === '1')
+  const [paying, setPaying] = useState<ListDoc | null>(null)
+  const label = DOC_LABEL[type].toLowerCase()
 
-  const columns = useMemo<Column<BDoc>[]>(
+  const columns = useMemo<Column<ListDoc>[]>(
     () => [
-      { key: 'number', header: 'Number', fixed: true, cell: (d) => <b>{d.number}</b> },
-      { key: 'date', header: 'Date', cell: (d) => fmtDate(d.date) },
-      {
-        key: 'customer',
-        header: 'Customer',
-        fixed: true,
-        cell: (d) => (
-          <div className="min-w-0">
-            <b className="block truncate">{d.customerSnapshot?.name}</b>
-            <span className="block truncate text-xs text-dim">{d.customerSnapshot?.gstin || d.customerSnapshot?.phone}</span>
-          </div>
-        ),
-      },
-      { key: 'status', header: 'Status', cell: (d) => <Badge tone={statusTone(d.status)}>{d.status}</Badge> },
-      { key: 'tax', header: 'GST', className: 'text-right', cell: (d) => <span className="tabular-nums text-dim">{inr(d.totals.cgst + d.totals.sgst + d.totals.igst)}</span>, hidden: true },
-      { key: 'total', header: 'Total', className: 'text-right', cell: (d) => <b className="tabular-nums">{inr(d.totals.grandTotal)}</b> },
-      ...(type === 'invoice'
-        ? [
-            {
-              key: 'balance',
-              header: 'Balance',
-              className: 'text-right',
-              cell: (d: BDoc) => (d.balance > 0 && d.status !== 'Cancelled' ? <b className="tabular-nums text-bad">{inr(d.balance)}</b> : <span className="text-faint">—</span>),
-            },
-          ]
-        : []),
-      { key: 'due', header: type === 'quotation' ? 'Valid till' : 'Due', cell: (d) => fmtDate(d.dueDate || d.validUntil), hidden: type !== 'invoice' },
+      { key: 'amount', header: 'Amount', sort: 'amount', fixed: true, className: 'text-right', cell: (d) => <AmountCell total={d.totals.grandTotal} due={d.type === 'invoice' && PAYABLE.includes(d.status) ? d.balance : undefined} /> },
+      { key: 'status', header: 'Status', sort: 'status', cell: (d) => <StatusCell d={d} /> },
+      { key: 'number', header: 'Bill #', sort: 'number', fixed: true, cell: (d) => <NumberCell number={d.number} by={d.createdByName} delivery={d.type === 'invoice' || d.type === 'challan' ? deliveryOf(d.delivery) : null} /> },
+      { key: 'customer', header: 'Customer', sort: 'customer', fixed: true, cell: (d) => <PartyCell name={d.customerSnapshot?.name} phone={d.customerSnapshot?.phone} /> },
+      { key: 'date', header: 'Date', sort: 'date', cell: (d) => <DateCell date={d.date} createdAt={d.createdAt} /> },
+      { key: 'gstin', header: 'GSTIN', hidden: true, cell: (d) => <span className="text-dim">{d.customerSnapshot?.gstin || '—'}</span> },
+      { key: 'tax', header: 'GST', hidden: true, className: 'text-right', cell: (d) => <span className="tabular-nums text-dim">{inr(d.totals.cgst + d.totals.sgst + d.totals.igst)}</span> },
+      { key: 'due', header: type === 'quotation' ? 'Valid till' : 'Due date', hidden: true, cell: (d) => fmtDate(d.dueDate || d.validUntil) },
+      { key: 'actions', header: <span className="sr-only">Actions</span>, fixed: true, className: 'text-right', cell: (d) => <DocRowActions d={d} onPay={setPaying} /> },
     ],
-    [type],
+    [type, setPaying],
   )
-  const range: Range = { from: f.from, to: f.to }
+
+  const meta = docs.data?.meta
+  const sums = meta?.sums || {}
+  const pills: Pill[] =
+    type === 'invoice'
+      ? [
+          { label: 'Total', value: sums.total || 0 },
+          { label: 'Received', value: sums.received || 0, tone: 'ok' },
+          { label: 'Due', value: sums.due || 0, tone: sums.due ? 'warn' : undefined },
+        ]
+      : type === 'credit_note'
+        ? [{ label: 'Total', value: sums.total || 0 }]
+        : [
+            { label: 'Total', value: sums.total || 0 },
+            { label: 'Closed', value: sums.closed || 0, tone: 'ok' },
+          ]
+  const narrowed = !!(s.q || panelCount || show !== 'all')
+  const create = can('billing.create') ? (
+    <Button onClick={() => navigate(`/billing/new?type=${type}`)}>
+      <Plus className="h-4 w-4" /> Create {label}
+    </Button>
+  ) : undefined
 
   return (
     <>
       {type === 'invoice' && <ApprovalsBanner open={approvals} onOpenChange={setApprovals} />}
       <Panel>
+        <StatusTabs label={`${DOC_LABEL[type]}s by status`} tabs={tabs} value={show} counts={meta?.tabs} onChange={(k) => set({ show: k })} />
         {docs.error ? (
           <ErrorState error={docs.error} onRetry={docs.refetch} />
         ) : (
           <>
+            <FilterChips value={s} onChange={set} party="Customer" />
             <DataTable
-              id={`billing-${type}`}
+              id={`billing-list-${type}`}
               rows={docs.data?.data}
               columns={columns}
               loading={docs.isLoading}
+              sort={s.sort || '-date'}
+              onSort={(v) => set({ sort: v === '-date' ? '' : v })}
               onRowClick={(d) => navigate(`/billing/${d.id}`)}
               toolbar={
-                <div className="flex w-full flex-wrap items-end gap-2">
-                  <SearchBox value={f.q} onChange={(q) => set({ q })} placeholder="Search number or customer…" />
-                  <Field label="Status" className="w-40">
-                    <Select value={f.status} onChange={(e) => set({ status: e.target.value })}>
-                      <option value="">Any status</option>
-                      {STATUSES[type].map((s) => (
-                        <option key={s}>{s}</option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <DateRange value={range.from || range.to ? { from: range.from, to: range.to || range.from } : { from: '', to: '' }} allowAll onChange={(r) => set({ from: r.from, to: r.from ? r.to : '' })} />
-                  {type === 'invoice' && (
-                    <Button variant={f.overdue ? 'soft' : 'secondary'} onClick={() => set({ overdue: f.overdue ? '' : 'true' })} aria-pressed={!!f.overdue}>
-                      Overdue only
-                    </Button>
-                  )}
-                  {can('billing.export') && <ExportButton path={`/billing/export${qs({ type, ...f, page: undefined })}`} filename={`${type}-${new Date().toISOString().slice(0, 10)}.csv`} />}
+                <div className="flex w-full flex-wrap items-center gap-2">
+                  <SearchBox value={s.q} onChange={(q) => set({ q })} placeholder="Search number, customer or phone…" />
+                  <PeriodSelect value={s.period} custom={custom} onChange={(period) => set({ period, from: '', to: '' })} />
+                  <FilterPanel value={s} onApply={(f) => set(f)} statuses={DOC_STATUSES[type]} party="Customer" withDelivery={withDelivery} count={panelCount} />
+                  {can('billing.export') && <ExportButton path={`/billing/export${qs(params)}`} filename={`${type}-${ymd()}.csv`} />}
+                  {create}
                 </div>
               }
-              empty={<Empty title={`No ${DOC_LABEL[type].toLowerCase()}s found`} action={can('billing.create') ? <Button onClick={() => navigate(`/billing/new?type=${type}`)}>Create one</Button> : undefined} />}
+              empty={
+                <Empty title={`No ${DOC_PLURAL[type]} here.`} action={create}>
+                  {narrowed ? 'Nothing matches this tab, search, period and filters.' : `There are no ${DOC_PLURAL[type]} in this period yet.`}
+                </Empty>
+              }
             />
-            {docs.data && <Pagination page={docs.data.meta.page} pages={docs.data.meta.pages} total={docs.data.meta.total} onPage={(p) => set({ page: p })} />}
+            <ListFooter pills={pills} meta={meta} onPage={(page) => set({ page })} />
           </>
         )}
       </Panel>
+      <PaymentDialog open={!!paying} onOpenChange={(o) => !o && setPaying(null)} docId={paying?.id} max={paying?.balance ?? 0} />
     </>
   )
 }

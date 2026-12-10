@@ -6,12 +6,12 @@ import { z } from 'zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Search } from 'lucide-react'
-import { get, patch, post } from '@/lib/api'
+import { get, patch, post, put } from '@/lib/api'
 import type { Customer } from '@/lib/types'
 import { useCan } from '@/store/auth'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Select, Textarea } from '@/components/ui/form'
+import { Checkbox, Field, Input, Select, Textarea } from '@/components/ui/form'
 import { applyServerErrors, clean, errMsg } from '../shared'
 import { GST_STATES, gstinProblem, INDIAN_STATES, type GstinLookup } from '../services/ops'
 
@@ -24,13 +24,14 @@ export const customerSchema = z.object({
   email: z.union([z.literal(''), z.string().trim().email('Enter a valid email')]),
   gstin: z.union([z.literal(''), z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/i, 'Enter a valid 15-character GSTIN')]),
   address: z.string().trim().max(500),
+  shippingAddress: z.string().trim().max(500),
   city: z.string().trim().max(80),
   pincode: z.union([z.literal(''), z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits')]),
   state: z.string().trim().max(80),
   tags: z.string(),
 })
 export type CustomerFormValues = z.infer<typeof customerSchema>
-export const emptyCustomer: CustomerFormValues = { name: '', company: '', phone: '', whatsapp: '', email: '', gstin: '', address: '', city: '', pincode: '', state: '', tags: '' }
+export const emptyCustomer: CustomerFormValues = { name: '', company: '', phone: '', whatsapp: '', email: '', gstin: '', address: '', shippingAddress: '', city: '', pincode: '', state: '', tags: '' }
 const toForm = (c?: Partial<Customer>): CustomerFormValues => ({
   name: c?.name || '',
   company: c?.company || '',
@@ -39,6 +40,7 @@ const toForm = (c?: Partial<Customer>): CustomerFormValues => ({
   email: c?.email || '',
   gstin: c?.gstin || '',
   address: c?.address || '',
+  shippingAddress: c?.shippingAddress || '',
   city: c?.city || '',
   pincode: c?.pincode || '',
   state: c?.state || '',
@@ -61,17 +63,41 @@ export function splitTitle(name: string) {
 }
 const joinTitle = (title: string, rest: string) => (title ? `${title} ${rest.replace(/^\s+/, '')}` : rest)
 
-export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: boolean; onOpenChange: (o: boolean) => void; customer?: Customer; onSaved?: (c: Customer) => void }) {
+const NO_TERMS = { creditDays: '', creditLimit: '', openingBalance: '' }
+/** Digits and one dot (and a leading minus when signed), for rupee inputs. */
+const decimalOnly = (v: string, signed = false) => {
+  const s = v.replace(signed ? /[^0-9.-]/g : /[^0-9.]/g, '').replace(/(?!^)-/g, '')
+  const dot = s.indexOf('.')
+  return dot < 0 ? s : s.slice(0, dot + 1) + s.slice(dot + 1).replace(/\./g, '')
+}
+
+/**
+ * Add or edit a customer. `withTerms` (Billing Desk): a new customer can also be given a credit
+ * period, a credit limit and an opening balance, when the person may set billing terms.
+ */
+export function CustomerForm({ open, onOpenChange, customer, onSaved, withTerms }: { open: boolean; onOpenChange: (o: boolean) => void; customer?: Customer; onSaved?: (c: Customer) => void; withTerms?: boolean }) {
   const qc = useQueryClient()
+  const can = useCan()
+  const showTerms = !!withTerms && !customer && can('customers.edit') && can('billing.approve')
+  const [terms, setTerms] = useState(NO_TERMS)
   const form = useForm<CustomerFormValues>({ resolver: zodResolver(customerSchema), defaultValues: toForm(customer) })
   const { handleSubmit, reset, setError } = form
   const [branch, setBranch] = useState('')
   useEffect(() => {
-    if (open) { reset(toForm(customer)); setBranch(customer?.branchId || '') }
+    if (open) { reset(toForm(customer)); setBranch(customer?.branchId || ''); setTerms(NO_TERMS) }
   }, [open, customer, reset])
   const m = useMutation({
     mutationFn: (v: CustomerFormValues) => (customer ? patch<Customer>(`/customers/${customer.id}`, { ...customerBody(v, true), ...branchBody(branch) }) : post<Customer>('/customers', { ...customerBody(v, false), ...branchBody(branch) })),
-    onSuccess: (c) => {
+    onSuccess: async (c) => {
+      const t = { creditDays: Number(terms.creditDays || 0), creditLimit: Number(terms.creditLimit || 0), openingBalance: Number(terms.openingBalance || 0) }
+      if (showTerms && (t.creditDays || t.creditLimit || t.openingBalance)) {
+        try {
+          await put(`/billing/customers/${c.id}/profile`, t)
+        } catch (err) {
+          errMsg(err) // the customer is saved; the terms can be set again with Terms
+        }
+        qc.invalidateQueries({ queryKey: ['billing'] })
+      }
       qc.invalidateQueries({ queryKey: ['customers'] })
       qc.invalidateQueries({ queryKey: ['customer', c.id] })
       qc.invalidateQueries({ queryKey: ['service'] })
@@ -103,6 +129,20 @@ export function CustomerForm({ open, onOpenChange, customer, onSaved }: { open: 
       <form className="grid grid-cols-1 gap-4 sm:grid-cols-2" onSubmit={submit}>
         <CustomerFields form={form} />
         <BranchField value={branch} onChange={setBranch} />
+        {showTerms && (
+          <>
+            <p className="text-[11px] font-extrabold uppercase tracking-wider text-faint sm:col-span-2">Billing terms</p>
+            <Field label="Credit period (days)" hint="Sets the due date on their invoices">
+              <Input inputMode="numeric" value={terms.creditDays} placeholder="15" onChange={(ev) => setTerms({ ...terms, creditDays: ev.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+            </Field>
+            <Field label="Credit limit (₹)" hint="0 = no limit">
+              <Input inputMode="decimal" value={terms.creditLimit} onChange={(ev) => setTerms({ ...terms, creditLimit: decimalOnly(ev.target.value) })} />
+            </Field>
+            <Field label="Opening balance (₹)" hint="Owed before you started billing here (negative = advance)" className="sm:col-span-2">
+              <Input inputMode="decimal" value={terms.openingBalance} onChange={(ev) => setTerms({ ...terms, openingBalance: decimalOnly(ev.target.value, true) })} />
+            </Field>
+          </>
+        )}
         <button type="submit" hidden />
       </form>
     </Dialog>
@@ -124,6 +164,11 @@ export function CustomerFields({ form }: { form: UseFormReturn<CustomerFormValue
   const { title, rest } = splitTitle(name)
   const setName = (v: string) => setValue('name', v, { shouldDirty: true, shouldValidate: !!errors.name })
   const state = watch('state') || ''
+  const ship = watch('shippingAddress') || ''
+  const [sameShip, setSameShip] = useState(() => !getValues('shippingAddress'))
+  useEffect(() => {
+    if (ship) setSameShip(false) // filled in when an existing customer is loaded
+  }, [ship])
   const states = state && !INDIAN_STATES.includes(state) ? [state, ...INDIAN_STATES] : INDIAN_STATES
 
   const fetchGst = async () => {
@@ -194,6 +239,21 @@ export function CustomerFields({ form }: { form: UseFormReturn<CustomerFormValue
       <Field label="Address" error={e('address')} className="sm:col-span-2">
         <Textarea {...r('address')} className="min-h-16" />
       </Field>
+      <div className="sm:col-span-2">
+        <Checkbox
+          checked={sameShip}
+          onChange={(v) => {
+            setSameShip(v)
+            if (v) setValue('shippingAddress', '', { shouldDirty: true })
+          }}
+          label="Shipping address is the same as the billing address"
+        />
+      </div>
+      {!sameShip && (
+        <Field label="Shipping address" error={e('shippingAddress')} hint="Printed as Ship to on their invoices and challans" className="sm:col-span-2">
+          <Textarea {...r('shippingAddress')} className="min-h-16" />
+        </Field>
+      )}
       <Field label="City">
         <Input {...r('city')} />
       </Field>

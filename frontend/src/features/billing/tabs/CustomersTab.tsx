@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { BookOpen, ShieldCheck } from 'lucide-react'
+import { BookOpen, Plus, ShieldCheck } from 'lucide-react'
 import { api, get, put, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
 import { toRupees } from '@/lib/utils'
@@ -14,6 +14,8 @@ import { Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components
 import { Dialog } from '@/components/ui/dialog'
 import { errMsg } from '../../shared'
 import { ExportButton, ImportButton, SearchBox, Stat, money, refreshBilling, rupeeInput, signedInput } from '../kit'
+import { CustomerForm } from '../../customers/CustomerForm'
+import { CustomerWindow } from '../party/PartyWindows'
 import type { BillingCustomer, CreditProfile } from '../types'
 
 type Meta = Page<BillingCustomer>['meta'] & { receivable?: number }
@@ -21,9 +23,18 @@ type Meta = Page<BillingCustomer>['meta'] & { receivable?: number }
 /** Customers with what they were billed, paid and still owe, plus credit terms and ledgers. */
 export default function CustomersTab() {
   const can = useCan()
-  const navigate = useNavigate()
+  const qc = useQueryClient()
+  const [sp, setSp] = useSearchParams()
   const [f, setF] = useState({ q: '', status: '', page: 1 })
   const [terms, setTerms] = useState<BillingCustomer | null>(null)
+  const [open, setOpen] = useState<BillingCustomer | null>(null)
+  const [adding, setAdding] = useState(false)
+  // ?add=1 (Create new › Customer) opens the new-customer form once
+  useEffect(() => {
+    if (sp.get('add') !== '1') return
+    if (can('customers.create')) setAdding(true)
+    setSp(new URLSearchParams({ tab: 'customers' }), { replace: true })
+  }, [sp, setSp, can])
   const list = useQuery({ queryKey: ['billing', 'customers', f], queryFn: () => api<{ data: BillingCustomer[]; meta: Meta }>(`/billing/customers${qs({ ...f, limit: 50 })}`), placeholderData: keepPreviousData })
   const canTerms = can('customers.edit') && can('billing.approve')
   const columns: Column<BillingCustomer>[] = [
@@ -77,7 +88,7 @@ export default function CustomersTab() {
               rows={list.data?.data}
               columns={columns}
               loading={list.isLoading}
-              onRowClick={(c) => navigate(`/customers/${c.id}`)}
+              onRowClick={setOpen}
               toolbar={
                 <div className="flex w-full flex-wrap items-center gap-2">
                   <Segmented
@@ -91,6 +102,11 @@ export default function CustomersTab() {
                   <SearchBox value={f.q} onChange={(q) => setF({ ...f, q, page: 1 })} placeholder="Search name, phone, GSTIN…" />
                   {can('customers.create') && <ImportButton kind="customers" />}
                   {can('customers.export') && <ExportButton path="/billing/customers/export" filename="customers.csv" />}
+                  {can('customers.create') && (
+                    <Button onClick={() => setAdding(true)}>
+                      <Plus className="h-4 w-4" /> Customer
+                    </Button>
+                  )}
                 </div>
               }
               empty={<Empty title={f.status ? 'Nobody owes you money' : 'No customers found'} />}
@@ -100,6 +116,8 @@ export default function CustomersTab() {
         )}
       </Panel>
       <TermsDialog customer={terms} onOpenChange={(o) => !o && setTerms(null)} />
+      {!terms && <CustomerWindow customer={open} onClose={() => setOpen(null)} onTerms={setTerms} />}
+      <CustomerForm withTerms open={adding} onOpenChange={setAdding} onSaved={() => refreshBilling(qc)} />
     </div>
   )
 }

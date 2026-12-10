@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { PackageOpen, Trash2 } from 'lucide-react'
 import type { LineItem } from '@/lib/types'
 import { cn, inr } from '@/lib/utils'
@@ -129,6 +129,47 @@ function Cell({ label, children }: { label: string; children: ReactNode }) {
         {label}
       </span>
       {children}
+    </div>
+  )
+}
+
+/**
+ * Under the lines: how many items and units are on the bill, and one-click "same GST for every line"
+ * and "same discount for every line".
+ */
+export function LineTools({ rows, bos, onApplyAll }: { rows: Row[]; bos: boolean; onApplyAll: (p: Partial<Row>) => void }) {
+  const [gst, setGst] = useState('18')
+  const [disc, setDisc] = useState('')
+  const filled = rows.filter((r) => r.name.trim())
+  if (!filled.length) return null
+  const qty = filled.reduce((a, r) => a + (Number(r.qty) || 0), 0)
+  const pct = Number(disc)
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[13px]">
+      <span className="font-semibold text-dim">
+        {filled.length} item{filled.length === 1 ? '' : 's'} · qty {qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })}
+      </span>
+      <span className="flex-1" />
+      {!bos && (
+        <span className="flex items-center gap-1.5">
+          <Select value={gst} aria-label="GST rate for every line" className="h-8 w-20 text-xs" onChange={(e) => setGst(e.target.value)}>
+            {GST_RATES.map((g) => (
+              <option key={g} value={g}>
+                {g}%
+              </option>
+            ))}
+          </Select>
+          <Button size="sm" variant="secondary" onClick={() => onApplyAll({ gstRate: gst })}>
+            GST to all
+          </Button>
+        </span>
+      )}
+      <span className="flex items-center gap-1.5">
+        <Input inputMode="decimal" value={disc} placeholder="Disc %" aria-label="Discount % for every line" className="h-8 w-20 text-xs" onChange={(e) => setDisc(e.target.value.replace(/[^0-9.]/g, '').slice(0, 5))} />
+        <Button size="sm" variant="secondary" disabled={disc === '' || !(pct >= 0 && pct <= 100)} onClick={() => onApplyAll({ discountPct: pct ? String(pct) : '' })}>
+          Discount to all
+        </Button>
+      </span>
     </div>
   )
 }

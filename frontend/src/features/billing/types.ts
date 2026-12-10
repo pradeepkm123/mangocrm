@@ -136,6 +136,10 @@ export type Expense = {
   sgst: number
   igst: number
   total: number
+  /** entered as the bill total, GST included (amount is the part before GST) */
+  gstIncluded?: boolean
+  /** the staff member who paid */
+  paidById?: { id: Id; name: string } | Id | null
   supplierGstin?: string
   vendorId?: { id: Id; name: string } | Id | null
   mode: string
@@ -287,33 +291,31 @@ export type Overview = {
   expenses?: { month: number; n: number }
   accounts?: { total: number; cash: number; bank: number; list: { id: Id; name: string; kind: string; balance: number }[] }
   stock?: { out: number; low: number; items: { id: Id; name: string; stock: number; unit?: string; lowStockAt?: number }[] }
+  /** quotations dated this month: won = approved or converted to an invoice */
+  quotes?: { n: number; quoted: number; won: number; wonAmount: number; lost: number; open: number }
   pendingApprovals?: number
 }
 
-export type Insights = {
-  from: string
-  to: string
-  previous: { from: string; to: string; sales: number; received: number; purchases: number; expenses: number; invoices: number }
-  totals: { sales: number; invoices: number; received: number; purchases: number; expenses: number }
-  change: { sales: number | null; received: number | null; purchases: number | null; expenses: number | null }
-  collectionEfficiency: number | null
-  dso: number | null
-  avgInvoice: number
-  receivable: number
-  series: { month: string; sales?: number; received?: number; purchases?: number; expenses?: number }[]
-  topProducts: { name: string; amount: number; units: number; orders: number }[]
-  topCustomers: { id: Id; name: string; amount: number; invoices: number }[]
-  show: { purchases: boolean; expenses: boolean }
-}
-
 export type CsvKind = 'products' | 'customers' | 'vendors'
+export type CsvAction = 'create' | 'update' | 'skip' | 'repeat' | 'error'
 export type CsvPreview = {
   kind: CsvKind
   total: number
+  /** rows that will be saved: creates + updates */
   valid: number
+  creates: number
+  updates: number
   invalid: number
   duplicates: number
   columns: string[]
-  rows: { row: number; data: Record<string, unknown>; errors: string[]; duplicate: boolean }[]
+  /** the file's headings: key = how the server matches it, label = as written */
+  headers: { key: string; label: string }[]
+  /** field → heading key it is read from (null = not in the file) */
+  matched: Record<string, string | null>
+  fields: { key: string; label: string; required: boolean }[]
+  matchedBy: string
+  /** headings of the file that no field reads */
+  unmatched: string[]
+  rows: { row: number; data: Record<string, unknown>; errors: string[]; duplicate: boolean; action: CsvAction }[]
 }
-export type CsvCommit = { created: number; skipped: number; invalid: number; errors: { row: number; message: string }[] }
+export type CsvCommit = { created: number; updated: number; skipped: number; invalid: number; errors: { row: number; message: string }[] }

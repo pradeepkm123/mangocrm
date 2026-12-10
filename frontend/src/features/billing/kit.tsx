@@ -1,16 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { toast } from 'sonner'
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useQuery, type QueryClient } from '@tanstack/react-query'
 import { Download, FileUp, Search } from 'lucide-react'
-import { api, download, get, post } from '@/lib/api'
+import { api, download, get } from '@/lib/api'
 import { cn, fmtDate, inr, ymd, addDays } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select } from '@/components/ui/form'
-import { Dialog } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/misc'
 import { errMsg } from '../shared'
-import type { BillingSettings, CsvCommit, CsvKind, CsvPreview } from './types'
+import type { BillingSettings, CsvKind } from './types'
 
 export const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'] as const
 export const GST_RATES = [0, 0.25, 3, 5, 12, 18, 28]
@@ -227,131 +225,10 @@ export async function openPdf(path: string) {
   }
 }
 
-// ---------------- CSV import (preview → commit) ----------------
-const KIND_LABEL: Record<CsvKind, string> = { products: 'products', customers: 'customers', vendors: 'vendors' }
+// ---------------- Import (Excel / CSV) ----------------
+const ImportCenter = lazy(() => import('./ImportCenter').then((m) => ({ default: m.ImportCenter })))
 
-export function CsvImportDialog({ kind, open, onOpenChange }: { kind: CsvKind; open: boolean; onOpenChange: (o: boolean) => void }) {
-  const qc = useQueryClient()
-  const [text, setText] = useState('')
-  const [name, setName] = useState('')
-  const [preview, setPreview] = useState<CsvPreview | null>(null)
-  const [result, setResult] = useState<CsvCommit | null>(null)
-  useEffect(() => {
-    if (open) {
-      setText('')
-      setName('')
-      setPreview(null)
-      setResult(null)
-    }
-  }, [open])
-  const check = useMutation({ mutationFn: (csv: string) => post<CsvPreview>(`/billing/import/${kind}/preview`, { csv }), onSuccess: setPreview, onError: errMsg })
-  const commit = useMutation({
-    mutationFn: () => post<CsvCommit>(`/billing/import/${kind}/commit`, { csv: text }),
-    onSuccess: (r) => {
-      setResult(r)
-      toast.success(`Imported ${r.created} ${KIND_LABEL[kind]}`)
-      refreshBilling(qc)
-      qc.invalidateQueries({ queryKey: ['customers'] })
-    },
-    onError: errMsg,
-  })
-  const pick = async (f?: File) => {
-    if (!f) return
-    if (f.size > 900_000) return toast.error('The file is too large (max ~5,000 rows)')
-    const t = await f.text()
-    setText(t)
-    setName(f.name)
-    setResult(null)
-    check.mutate(t)
-  }
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
-      title={`Import ${KIND_LABEL[kind]}`}
-      description="Upload a CSV file. You will see every row checked before anything is saved."
-      className="max-w-3xl"
-      footer={
-        result ? (
-          <Button onClick={() => onOpenChange(false)}>Done</Button>
-        ) : (
-          <>
-            <Button variant="secondary" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button disabled={!preview?.valid} loading={commit.isPending} onClick={() => commit.mutate()}>
-              Import {preview?.valid || 0} row{preview?.valid === 1 ? '' : 's'}
-            </Button>
-          </>
-        )
-      }
-    >
-      <div className="flex flex-wrap items-end gap-3">
-        <Field label="CSV file" hint={name || 'First row must be the column names'} className="min-w-60 flex-1">
-          <Input type="file" accept=".csv,text/csv" onChange={(e) => pick(e.target.files?.[0])} />
-        </Field>
-        <ExportButton path={`/billing/import/${kind}/template`} filename={`${kind}-template.csv`} label="Template" size="sm" />
-      </div>
-      {check.isPending && <p className="mt-4 text-sm text-dim">Checking rows…</p>}
-      {result && (
-        <div className="mt-4 rounded-2xl border border-line bg-s2 p-4 text-[13.5px]">
-          <p className="font-bold">
-            {result.created} created · {result.skipped} skipped as duplicates · {result.invalid} not imported
-          </p>
-          {!!result.errors.length && (
-            <ul className="mt-2 max-h-40 list-disc overflow-y-auto pl-5 text-xs text-bad">
-              {result.errors.map((e) => (
-                <li key={e.row}>
-                  Row {e.row}: {e.message}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-      {preview && !result && (
-        <div className="mt-4">
-          <div className="mb-2 flex flex-wrap gap-2 text-xs">
-            <Badge>{preview.total} rows</Badge>
-            <Badge tone="ok">{preview.valid} ready</Badge>
-            {!!preview.invalid && <Badge tone="bad">{preview.invalid} with errors</Badge>}
-            {!!preview.duplicates && <Badge tone="warn">{preview.duplicates} already exist (skipped)</Badge>}
-          </div>
-          <div className="max-h-80 overflow-auto rounded-xl border border-line">
-            <table className="w-full min-w-[560px] text-xs">
-              <thead className="sticky top-0 bg-s2 text-left font-bold text-dim">
-                <tr>
-                  <th className="px-2 py-1.5">Row</th>
-                  {preview.columns.slice(0, 6).map((c) => (
-                    <th key={c} className="px-2 py-1.5">
-                      {c}
-                    </th>
-                  ))}
-                  <th className="px-2 py-1.5">Check</th>
-                </tr>
-              </thead>
-              <tbody>
-                {preview.rows.map((r) => (
-                  <tr key={r.row} className={cn('border-t border-line align-top', r.errors.length && 'bg-bad-d', r.duplicate && 'bg-warn-d')}>
-                    <td className="px-2 py-1.5 text-faint">{r.row}</td>
-                    {preview.columns.slice(0, 6).map((c) => (
-                      <td key={c} className="max-w-40 truncate px-2 py-1.5">
-                        {String(r.data?.[c] ?? '')}
-                      </td>
-                    ))}
-                    <td className="px-2 py-1.5">{r.errors.length ? <span className="font-semibold text-bad">{r.errors.join('; ')}</span> : r.duplicate ? <span className="text-warn">Exists</span> : <span className="text-ok">OK</span>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {preview.total > preview.rows.length && <p className="mt-1 text-xs text-faint">Showing the first {preview.rows.length} rows; all {preview.total} are checked.</p>}
-        </div>
-      )}
-    </Dialog>
-  )
-}
-
+/** Opens the import window on one kind; the window can switch to the others the person may add. */
 export function ImportButton({ kind, size = 'md' }: { kind: CsvKind; size?: 'sm' | 'md' }) {
   const [open, setOpen] = useState(false)
   return (
@@ -359,7 +236,11 @@ export function ImportButton({ kind, size = 'md' }: { kind: CsvKind; size?: 'sm'
       <Button variant="secondary" size={size} onClick={() => setOpen(true)}>
         <FileUp className="h-4 w-4" /> Import
       </Button>
-      <CsvImportDialog kind={kind} open={open} onOpenChange={setOpen} />
+      {open && (
+        <Suspense fallback={null}>
+          <ImportCenter open={open} onOpenChange={setOpen} initial={kind} />
+        </Suspense>
+      )}
     </>
   )
 }

@@ -8,16 +8,22 @@ import type { Page } from '@/lib/types'
 import { fmtDate, inr } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
-import { Field, Segmented, Select } from '@/components/ui/form'
+import { Segmented } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Badge, Empty, ErrorState, Pagination, Panel } from '@/components/ui/misc'
 import { useConfirm } from '@/components/ui/dialog'
 import { errMsg } from '../../shared'
 import { statusTone } from '../BillingPage'
-import { DateRange, SearchBox, Stat, money, refName, refreshBilling, type Range } from '../kit'
-import type { Purchase, VendorPayment } from '../types'
-
-type Meta = Page<Purchase>['meta'] & { amount: number; paid: number }
+import { DateRange, SearchBox, money, refName, refreshBilling } from '../kit'
+import { VendorPayDialog } from '../VendorPayDialog'
+import type { VendorPayment } from '../types'
+import { PURCHASE_STATUSES, PURCHASE_TABS, type ListPage, type ListPurchase } from '../doclist/config'
+import { useListState } from '../doclist/useListState'
+import { StatusTabs } from '../doclist/StatusTabs'
+import { FilterChips, FilterPanel } from '../doclist/FilterPanel'
+import { ListFooter } from '../doclist/ListFooter'
+import { AmountCell, DateCell, DueNote, NumberCell, PartyCell, PeriodSelect } from '../doclist/cells'
+import { PurchaseRowActions } from '../doclist/RowActions'
 
 /** Purchase bills from vendors (stock in, input GST) and payments made to vendors. */
 export default function PurchasesTab() {
@@ -37,75 +43,94 @@ export default function PurchasesTab() {
   )
 }
 
+/** Under the status badge: how late an unpaid bill is, or when it is due. */
+function PurchaseStatus({ p }: { p: ListPurchase }) {
+  const payable = p.status === 'Unpaid' || p.status === 'Partially Paid'
+  return (
+    <div className="whitespace-nowrap">
+      <Badge tone={statusTone(p.status)}>{p.status}</Badge>
+      {payable && <DueNote due={p.dueDate} />}
+    </div>
+  )
+}
+
 function Bills() {
   const can = useCan()
   const navigate = useNavigate()
-  const [f, setF] = useState({ q: '', status: '', from: '', to: '', page: 1 })
+  const { s, set, range, custom, panelCount } = useListState()
+  const show = PURCHASE_TABS.some((t) => t.key === s.show) ? s.show : 'all'
+  const params = { q: s.q, from: range.from, to: range.to, tab: show, amountMin: s.amountMin, amountMax: s.amountMax, status: s.status, number: s.number, vendor: s.party }
   const list = useQuery({
-    queryKey: ['billing', 'purchases', f],
-    queryFn: () => api<{ data: Purchase[]; meta: Meta }>(`/billing/purchases${qs({ ...f, limit: 25 })}`),
+    queryKey: ['billing', 'purchases', 'list', params, s.sort, s.page],
+    queryFn: () => api<ListPage<ListPurchase>>(`/billing/purchases${qs({ ...params, sort: s.sort, page: s.page, limit: 25, summary: 'true' })}`),
     placeholderData: keepPreviousData,
   })
-  const columns = useMemo<Column<Purchase>[]>(
+  const [paying, setPaying] = useState<ListPurchase | null>(null)
+  const columns = useMemo<Column<ListPurchase>[]>(
     () => [
-      { key: 'number', header: 'Number', fixed: true, cell: (p) => <div><b>{p.number}</b>{p.billNo && <span className="block text-xs text-dim">Bill {p.billNo}</span>}</div> },
-      { key: 'date', header: 'Date', cell: (p) => fmtDate(p.date) },
-      { key: 'vendor', header: 'Vendor', fixed: true, cell: (p) => <div className="min-w-0"><b className="block truncate">{p.vendorSnapshot?.name}</b><span className="block truncate text-xs text-dim">{p.vendorSnapshot?.gstin || p.vendorSnapshot?.state}</span></div> },
-      { key: 'status', header: 'Status', cell: (p) => <Badge tone={statusTone(p.status)}>{p.status}</Badge> },
+      { key: 'amount', header: 'Amount', sort: 'amount', fixed: true, className: 'text-right', cell: (p) => <AmountCell total={p.totals.grandTotal} due={p.status === 'Cancelled' ? undefined : p.balance} /> },
+      { key: 'status', header: 'Status', sort: 'status', cell: (p) => <PurchaseStatus p={p} /> },
+      { key: 'number', header: 'Bill #', sort: 'number', fixed: true, cell: (p) => <NumberCell number={p.number} sub={p.billNo ? `Vendor bill ${p.billNo}` : undefined} by={p.createdByName} /> },
+      { key: 'vendor', header: 'Vendor', sort: 'vendor', fixed: true, cell: (p) => <PartyCell name={p.vendorSnapshot?.name} phone={p.vendorSnapshot?.phone} /> },
+      { key: 'date', header: 'Date', sort: 'date', cell: (p) => <DateCell date={p.date} createdAt={p.createdAt} /> },
+      { key: 'gstin', header: 'GSTIN', hidden: true, cell: (p) => <span className="text-dim">{p.vendorSnapshot?.gstin || '—'}</span> },
       { key: 'gst', header: 'Input GST', className: 'text-right', cell: (p) => <span className="tabular-nums text-dim">{inr(p.totals.cgst + p.totals.sgst + p.totals.igst)}</span>, hidden: true },
-      { key: 'total', header: 'Total', className: 'text-right', cell: (p) => <b className="tabular-nums">{inr(p.totals.grandTotal)}</b> },
-      { key: 'balance', header: 'Balance', className: 'text-right', cell: (p) => (p.balance > 0 && p.status !== 'Cancelled' ? <b className="tabular-nums text-warn">{inr(p.balance)}</b> : <span className="text-faint">—</span>) },
-      { key: 'due', header: 'Due', cell: (p) => fmtDate(p.dueDate), hidden: true },
+      { key: 'due', header: 'Due date', cell: (p) => fmtDate(p.dueDate), hidden: true },
+      { key: 'actions', header: <span className="sr-only">Actions</span>, fixed: true, className: 'text-right', cell: (p) => <PurchaseRowActions p={p} onPay={setPaying} /> },
     ],
-    [],
+    [setPaying],
   )
-  const m = list.data?.meta
+  const meta = list.data?.meta
+  const sums = meta?.sums || {}
+  const narrowed = !!(s.q || panelCount || show !== 'all')
+  const create = can('purchases.create') ? (
+    <Link to="/billing/purchases/new" className={buttonClass()}>
+      <Plus className="h-4 w-4" /> Create purchase
+    </Link>
+  ) : undefined
   return (
-    <>
-      {m && (
-        <div className="grid grid-cols-3 gap-3">
-          <Stat label="Purchased" value={money(m.amount)} sub="Matching the filters, excluding cancelled" />
-          <Stat label="Paid" value={money(m.paid)} tone="ok" />
-          <Stat label="Balance" value={money(m.amount - m.paid)} tone={m.amount - m.paid > 0 ? 'warn' : undefined} />
-        </div>
+    <Panel>
+      <StatusTabs label="Purchases by status" tabs={PURCHASE_TABS} value={show} counts={meta?.tabs} onChange={(k) => set({ show: k })} />
+      {list.error ? (
+        <ErrorState error={list.error} onRetry={list.refetch} />
+      ) : (
+        <>
+          <FilterChips value={s} onChange={set} party="Vendor" />
+          <DataTable
+            id="billing-list-purchases"
+            rows={list.data?.data}
+            columns={columns}
+            loading={list.isLoading}
+            sort={s.sort || '-date'}
+            onSort={(v) => set({ sort: v === '-date' ? '' : v })}
+            onRowClick={(p) => navigate(`/billing/purchases/${p.id}`)}
+            toolbar={
+              <div className="flex w-full flex-wrap items-center gap-2">
+                <SearchBox value={s.q} onChange={(q) => set({ q })} placeholder="Search number, vendor or phone…" />
+                <PeriodSelect value={s.period} custom={custom} onChange={(period) => set({ period, from: '', to: '' })} />
+                <FilterPanel value={s} onApply={(f) => set(f)} statuses={PURCHASE_STATUSES} party="Vendor" count={panelCount} />
+                {create}
+              </div>
+            }
+            empty={
+              <Empty title="No purchases here." action={create}>
+                {narrowed ? 'Nothing matches this tab, search, period and filters.' : 'Record supplier bills here: stock comes in and input GST is tracked.'}
+              </Empty>
+            }
+          />
+          <ListFooter
+            pills={[
+              { label: 'Total', value: sums.total || 0 },
+              { label: 'Paid', value: sums.paid || 0, tone: 'ok' },
+              { label: 'Due', value: sums.due || 0, tone: sums.due ? 'warn' : undefined },
+            ]}
+            meta={meta}
+            onPage={(page) => set({ page })}
+          />
+        </>
       )}
-      <Panel>
-        {list.error ? (
-          <ErrorState error={list.error} onRetry={list.refetch} />
-        ) : (
-          <>
-            <DataTable
-              id="billing-purchases"
-              rows={list.data?.data}
-              columns={columns}
-              loading={list.isLoading}
-              onRowClick={(p) => navigate(`/billing/purchases/${p.id}`)}
-              toolbar={
-                <div className="flex w-full flex-wrap items-end gap-2">
-                  <SearchBox value={f.q} onChange={(q) => setF({ ...f, q, page: 1 })} placeholder="Search number, bill no. or vendor…" />
-                  <Field label="Status" className="w-40">
-                    <Select value={f.status} onChange={(e) => setF({ ...f, status: e.target.value, page: 1 })}>
-                      <option value="">Any status</option>
-                      {['Unpaid', 'Partially Paid', 'Paid', 'Cancelled'].map((s) => (
-                        <option key={s}>{s}</option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <DateRange allowAll value={f.from ? { from: f.from, to: f.to } : { from: '', to: '' }} onChange={(r: Range) => setF({ ...f, from: r.from, to: r.from ? r.to : '', page: 1 })} />
-                  {can('purchases.create') && (
-                    <Link to="/billing/purchases/new" className={buttonClass()}>
-                      <Plus className="h-4 w-4" /> New purchase
-                    </Link>
-                  )}
-                </div>
-              }
-              empty={<Empty title="No purchases found">Record supplier bills here: stock comes in and input GST is tracked.</Empty>}
-            />
-            {list.data && <Pagination page={list.data.meta.page} pages={list.data.meta.pages} total={list.data.meta.total} onPage={(page) => setF({ ...f, page })} />}
-          </>
-        )}
-      </Panel>
-    </>
+      <VendorPayDialog open={!!paying} onOpenChange={(o) => !o && setPaying(null)} purchaseId={paying?.id} vendorName={paying?.vendorSnapshot?.name} max={paying?.balance} />
+    </Panel>
   )
 }
 

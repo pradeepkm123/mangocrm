@@ -1,35 +1,104 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ClipboardList, SlidersHorizontal } from 'lucide-react'
+import { AlertTriangle, ChevronRight, ClipboardList, IndianRupee, Minus, PackageCheck, Plus, Tags } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
-import { fmtDateTime, inrShort, toRupees } from '@/lib/utils'
+import { cn, fmtDate, inr, inrShort, initials } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented, Select } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
-import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
-import { Dialog } from '@/components/ui/dialog'
+import { Badge, Empty, ErrorState, Pagination, Panel } from '@/components/ui/misc'
 import { errMsg } from '../../shared'
-import { SearchBox, Stat, StockBadge, money, refreshBilling, rupeeInput } from '../kit'
-import type { BProduct, StockMove } from '../types'
+import { SearchBox, refreshBilling, rupeeInput } from '../kit'
+import { ProductDetailDialog } from '../product/ProductDetail'
+import { StockMoveDialog } from '../product/StockMoveDialog'
+import { StockTimeline } from '../product/StockTimeline'
+import { qtyText, withGst, type ProductX } from '../product/lib'
 
-type Inv = { data: BProduct[]; summary: { products: number; units: number; value: number; saleValue: number; out: number; low: number; in: number } }
-const KIND: Record<string, string> = { opening: 'Opening stock', purchase: 'Purchase', sale: 'Sale', sale_return: 'Sales return', purchase_return: 'Purchase return', job_issue: 'Issued to job', job_return: 'Returned from job', adjustment: 'Adjustment', transfer: 'Transfer' }
+type Stock = '' | 'in' | 'low' | 'out' | 'positive'
+type Sort = 'name' | 'qty' | 'updated' | 'value' | 'saleValue'
+type Inv = {
+  data: ProductX[]
+  summary: { products: number; units: number; value: number; saleValue: number; out: number; low: number; in: number; lowUnits: number; positive: number }
+  categories: { name: string; count: number }[]
+  meta: { total: number; page: number; limit: number; pages: number }
+}
+type Filters = { q: string; category: string; stock: Stock; sort: Sort; page: number }
 
-/** Stock levels with In stock / Low / Out filters, valuation, stock log, adjustments and stock count. */
+const STOCKS: Stock[] = ['in', 'low', 'out', 'positive']
+const money = (p?: number | null) => inr(p || 0, { decimals: true })
+const STATE: Record<string, { label: string; tone: 'ok' | 'warn' | 'bad' }> = { in: { label: 'In stock', tone: 'ok' }, low: { label: 'Low stock', tone: 'warn' }, out: { label: 'Out of stock', tone: 'bad' } }
+
+/** A summary tile that also filters the list; pressed while its filter is on. */
+function FilterTile({ label, value, sub, icon: Icon, active, tone, onClick }: { label: string; value: string; sub: string; icon: typeof Tags; active: boolean; tone?: 'warn'; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        'min-w-0 rounded-2xl border bg-surface p-4 text-left transition-colors hover:border-accent/50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--ring)]',
+        active ? 'border-accent bg-tint shadow-[0_8px_18px_color-mix(in_srgb,var(--accent)_16%,transparent)]' : 'border-line',
+      )}
+    >
+      <div className="flex items-center gap-2">
+        <span className={cn('grid h-8 w-8 shrink-0 place-items-center rounded-xl', tone === 'warn' ? 'bg-warn-d text-warn' : 'bg-tint text-accent', active && 'bg-accent text-accent-fg')}>
+          <Icon className="h-4 w-4" aria-hidden />
+        </span>
+        <span className="truncate text-[11.5px] font-bold uppercase tracking-wider text-faint">{label}</span>
+      </div>
+      <div className={cn('mt-2 truncate text-[22px] font-extrabold tabular-nums tracking-tight', tone === 'warn' && 'text-warn')}>{value}</div>
+      <div className="mt-0.5 truncate text-xs text-dim">{sub}</div>
+    </button>
+  )
+}
+
+/** Price with GST on top and without GST below (paise). */
+const PriceCell = ({ net, rate, typed }: { net?: number; rate: number; typed?: number | null }) =>
+  net ? (
+    <div className="text-right">
+      <b className="block tabular-nums">{money(withGst(net, rate, typed))}</b>
+      <span className="block text-[11px] tabular-nums text-faint">{money(net)} without GST</span>
+    </div>
+  ) : (
+    <span className="block text-right text-faint">—</span>
+  )
+
+/** Stock levels (tiles that filter, search, category, stock state, paging, stock in / out, stock count) and the stock timeline. */
 export default function InventoryTab() {
   const can = useCan()
   const qc = useQueryClient()
-  const [f, setF] = useState<{ q: string; stock: '' | 'in' | 'low' | 'out' }>({ q: '', stock: '' })
-  const [log, setLog] = useState<BProduct | null>(null)
-  const [adjust, setAdjust] = useState<BProduct | null>(null)
+  const [params, setParams] = useSearchParams()
+  const urlStock = params.get('stock') as Stock | null
+  const [view, setView] = useState<'stock' | 'timeline'>('stock')
+  const [f, setF] = useState<Filters>(() => ({ q: '', category: '', stock: urlStock && STOCKS.includes(urlStock) ? urlStock : '', sort: 'name', page: 1 }))
+  const [detail, setDetail] = useState<string | null>(null)
+  const [move, setMove] = useState<{ p: ProductX; mode: 'in' | 'out' } | null>(null)
   const [counting, setCounting] = useState(false)
   const [counts, setCounts] = useState<Record<string, string>>({})
   const [reason, setReason] = useState('')
-  const inv = useQuery({ queryKey: ['billing', 'inventory', f], queryFn: () => get<Inv>(`/billing/inventory${qs(f)}`), placeholderData: keepPreviousData })
+  // A link such as /billing?tab=inventory&stock=low (Overview's low-stock list) sets the stock filter.
+  const [linked, setLinked] = useState(urlStock)
+  if (linked !== urlStock) {
+    setLinked(urlStock)
+    if (urlStock && STOCKS.includes(urlStock)) {
+      setView('stock')
+      setF((x) => ({ ...x, stock: urlStock, sort: 'name', page: 1 }))
+    }
+  }
+  const set = (patch: Partial<Filters>) => {
+    setF((x) => ({ ...x, ...patch, page: patch.page ?? 1 }))
+    if (params.has('stock') && ('stock' in patch || 'sort' in patch)) {
+      const next = new URLSearchParams(params)
+      next.delete('stock')
+      setParams(next, { replace: true })
+    }
+  }
+  const inv = useQuery({ queryKey: ['billing', 'inventory', f], queryFn: () => get<Inv>(`/billing/inventory${qs({ ...f, limit: 25 })}`), placeholderData: keepPreviousData, enabled: view === 'stock' })
   const rows = inv.data?.data
+  const s = inv.data?.summary
   const changed = (rows || []).filter((p) => counts[p.id] !== undefined && counts[p.id] !== '' && Number(counts[p.id]) !== p.stock)
   const bulk = useMutation({
     mutationFn: () => post<{ changed: number; unchanged: number }>('/billing/inventory/bulk', { reason, items: changed.map((p) => ({ productId: p.id, stock: Number(counts[p.id]) })) }),
@@ -42,18 +111,50 @@ export default function InventoryTab() {
     },
     onError: errMsg,
   })
+  const tile = f.stock === 'low' && f.sort === 'name' ? 'low' : f.stock === 'positive' ? (f.sort === 'saleValue' ? 'sale' : f.sort === 'value' ? 'cost' : 'positive') : ''
+  const pick = (t: 'low' | 'positive' | 'sale' | 'cost') =>
+    tile === t ? set({ stock: '', sort: 'name' }) : set(t === 'low' ? { stock: 'low', sort: 'name' } : { stock: 'positive', sort: t === 'sale' ? 'saleValue' : t === 'cost' ? 'value' : 'name' })
+  const adjust = can('inventory.adjust')
 
-  const columns = useMemo<Column<BProduct>[]>(
+  const columns = useMemo<Column<ProductX>[]>(
     () => [
-      { key: 'name', header: 'Product', fixed: true, cell: (p) => <div className="min-w-0"><b className="block truncate">{p.name}</b><span className="block truncate text-xs text-dim">{[p.brand, p.sku].filter(Boolean).join(' · ')}</span></div> },
-      { key: 'stock', header: 'Stock', cell: (p) => <StockBadge state={p.stockState} stock={p.stock} unit={p.unit} /> },
+      {
+        key: 'item',
+        header: 'Item',
+        fixed: true,
+        cell: (p) => (
+          <div className="flex min-w-0 items-center gap-3">
+            {p.photo ? (
+              <img src={p.photo.url} alt="" className="h-10 w-10 shrink-0 rounded-xl border border-line object-cover" />
+            ) : (
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-tint text-xs font-extrabold text-accent" aria-hidden>
+                {initials(p.name)}
+              </span>
+            )}
+            <div className="min-w-0">
+              <b className="block truncate">{p.name}</b>
+              <span className="block truncate text-xs text-dim">{[p.category, p.brand, p.sku].filter(Boolean).join(' · ') || 'No category'}</span>
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: 'qty',
+        header: 'Qty',
+        className: 'text-right',
+        cell: (p) => (
+          <span className={cn('whitespace-nowrap font-extrabold tabular-nums', p.stock <= 0 && 'text-bad')}>
+            {qtyText(p.stock)} <span className="text-xs font-semibold text-faint">{p.unit}</span>
+          </span>
+        ),
+      },
       ...(counting
         ? [
             {
               key: 'count',
               header: 'Counted',
               fixed: true,
-              cell: (p: BProduct) => (
+              cell: (p: ProductX) => (
                 <Input
                   className="h-9 w-24"
                   inputMode="decimal"
@@ -67,220 +168,162 @@ export default function InventoryTab() {
             },
           ]
         : []),
-      { key: 'low', header: 'Alert at', className: 'text-right', cell: (p) => <span className="tabular-nums text-dim">{p.lowStockAt || 0}</span> },
-      { key: 'cost', header: 'Cost', className: 'text-right', cell: (p) => <span className="tabular-nums text-dim">{money(p.purchasePrice)}</span>, hidden: true },
-      { key: 'value', header: 'Value at cost', className: 'text-right', cell: (p) => <b className="tabular-nums">{money(p.value)}</b> },
-      ...(can('inventory.adjust') && !counting
+      { key: 'status', header: 'Status', cell: (p) => (p.stockState ? <Badge tone={STATE[p.stockState].tone}>{STATE[p.stockState].label}</Badge> : null) },
+      { key: 'buy', header: 'Purchase price', className: 'text-right', cell: (p) => <PriceCell net={p.purchasePrice} rate={p.gstRate} typed={p.purchaseInclGst ? p.purchaseGross : null} /> },
+      { key: 'sale', header: 'Sale price', className: 'text-right', cell: (p) => <PriceCell net={p.price} rate={p.gstRate} typed={p.priceInclGst ? p.priceGross : null} /> },
+      { key: 'alert', header: 'Alert at', className: 'text-right', hidden: true, cell: (p) => <span className="tabular-nums text-dim">{p.lowStockAt || 0}</span> },
+      { key: 'value', header: 'Value at cost', className: 'text-right', hidden: true, cell: (p) => <span className="tabular-nums">{money(p.value)}</span> },
+      { key: 'updated', header: 'Last updated', cell: (p) => <span className="whitespace-nowrap text-xs text-dim">{p.updatedAt ? fmtDate(p.updatedAt) : '—'}</span> },
+      ...(!counting
         ? [
             {
               key: 'x',
               header: '',
               fixed: true,
-              cell: (p: BProduct) => (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setAdjust(p)
-                  }}
-                >
-                  <SlidersHorizontal className="h-4 w-4" /> Adjust
-                </Button>
+              cell: (p: ProductX) => (
+                <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                  {adjust && (
+                    <>
+                      <Button size="sm" variant="soft" onClick={() => setMove({ p, mode: 'in' })} aria-label={`Stock in ${p.name}`}>
+                        <Plus className="h-3.5 w-3.5" /> Stock in
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setMove({ p, mode: 'out' })} disabled={p.stock <= 0} aria-label={`Stock out ${p.name}`}>
+                        <Minus className="h-3.5 w-3.5" /> Stock out
+                      </Button>
+                    </>
+                  )}
+                  <Button size="sm" variant="ghost" className="w-8 px-0" onClick={() => setDetail(p.id)} aria-label={`Open ${p.name}`}>
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
               ),
             },
           ]
         : []),
     ],
-    [can, counting, counts],
+    [adjust, counting, counts],
   )
-  const s = inv.data?.summary
+
   return (
     <div className="space-y-3">
-      {s && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Stat label="Stock value (cost)" value={inrShort(s.value)} sub={`${s.units} units in ${s.products} products`} />
-          <Stat label="Stock value (sale price)" value={inrShort(s.saleValue)} sub="Excluding GST" />
-          <Stat label="Low stock" value={s.low} tone={s.low ? 'warn' : undefined} sub="At or below the alert level" />
-          <Stat label="Out of stock" value={s.out} tone={s.out ? 'bad' : undefined} sub={`${s.in} well stocked`} />
-        </div>
-      )}
-      <Panel>
-        {inv.error ? (
-          <ErrorState error={inv.error} onRetry={inv.refetch} />
-        ) : (
-          <DataTable
-            id="billing-inventory"
-            rows={rows}
-            columns={columns}
-            loading={inv.isLoading}
-            onRowClick={counting ? undefined : (p) => setLog(p)}
-            toolbar={
-              <div className="flex w-full flex-wrap items-center gap-2">
-                <Segmented
-                  value={f.stock || 'all'}
-                  onChange={(v) => setF({ ...f, stock: v === 'all' ? '' : (v as 'in' | 'low' | 'out') })}
-                  options={[
-                    { value: 'all', label: `All${s ? ` ${s.products}` : ''}` },
-                    { value: 'in', label: `In stock${s ? ` ${s.in}` : ''}` },
-                    { value: 'low', label: `Low${s ? ` ${s.low}` : ''}` },
-                    { value: 'out', label: `Out${s ? ` ${s.out}` : ''}` },
-                  ]}
-                />
-                <SearchBox value={f.q} onChange={(q) => setF({ ...f, q })} placeholder="Search product, SKU, brand…" />
-                {can('inventory.adjust') &&
-                  (counting ? (
-                    <>
-                      <Field className="min-w-48 flex-1">
-                        <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason, e.g. March stock count" aria-label="Reason for the stock count" maxLength={300} />
-                      </Field>
-                      <Button variant="secondary" onClick={() => { setCounting(false); setCounts({}) }}>
-                        Cancel
-                      </Button>
-                      <Button disabled={!changed.length || reason.trim().length < 2} loading={bulk.isPending} onClick={() => bulk.mutate()}>
-                        Save {changed.length || ''} change{changed.length === 1 ? '' : 's'}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button variant="secondary" onClick={() => setCounting(true)} disabled={!rows?.length}>
-                      <ClipboardList className="h-4 w-4" /> Stock count
-                    </Button>
-                  ))}
-              </div>
-            }
-            empty={
-              <Empty title="No stock-tracked products here">
-                Turn on “Track stock” for a product in the <Link className="text-accent underline" to="/billing?tab=products">Products</Link> tab.
-              </Empty>
-            }
-          />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Segmented
+          label="Inventory view"
+          value={view}
+          onChange={(v) => {
+            setView(v)
+            setCounting(false)
+          }}
+          options={[
+            { value: 'stock', label: 'Stock' },
+            { value: 'timeline', label: 'Timeline' },
+          ]}
+        />
+        {view === 'stock' && s && (
+          <p className="text-xs text-dim">
+            {s.products} stock-tracked item{s.products === 1 ? '' : 's'} · {s.out} out of stock
+          </p>
         )}
-        {counting && <p className="mt-2 text-xs text-faint">Enter the counted quantity for the products you checked; leave the rest empty. Each change is logged as an adjustment.</p>}
-      </Panel>
-      <StockLog product={log} onOpenChange={(o) => !o && setLog(null)} />
-      <AdjustDialog product={adjust} onOpenChange={(o) => !o && setAdjust(null)} />
-    </div>
-  )
-}
-
-function StockLog({ product, onOpenChange }: { product: BProduct | null; onOpenChange: (o: boolean) => void }) {
-  const q = useQuery({ queryKey: ['billing', 'stock-log', product?.id], queryFn: () => get<{ product: BProduct; moves: StockMove[] }>(`/billing/inventory/${product!.id}/log`), enabled: !!product })
-  return (
-    <Dialog open={!!product} onOpenChange={onOpenChange} title={`Stock log · ${product?.name || ''}`} description={q.data ? `Now ${q.data.product.stock} ${q.data.product.unit || ''}` : undefined} className="max-w-2xl">
-      {q.isLoading ? (
-        <SkeletonRows rows={4} />
-      ) : q.error ? (
-        <ErrorState error={q.error} onRetry={q.refetch} />
-      ) : !q.data?.moves.length ? (
-        <Empty title="No stock movements yet" />
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[520px] text-[13px]">
-            <thead>
-              <tr className="text-left text-[11px] font-bold uppercase tracking-wider text-faint">
-                <th className="py-2">When</th>
-                <th className="py-2">What</th>
-                <th className="py-2 text-right">Change</th>
-                <th className="py-2 text-right">Balance</th>
-              </tr>
-            </thead>
-            <tbody>
-              {q.data.moves.map((m) => (
-                <tr key={m.id} className="border-t border-line align-top">
-                  <td className="py-2 text-dim">{fmtDateTime(m.at)}</td>
-                  <td className="py-2">
-                    <b>{KIND[m.kind] || m.kind}</b>
-                    {m.ref?.label && m.ref.kind === 'BillingDoc' ? (
-                      <Link className="ml-1 text-accent hover:underline" to={`/billing/${m.ref.id}`}>
-                        {m.ref.label}
-                      </Link>
-                    ) : m.ref?.label && m.ref.kind === 'Purchase' ? (
-                      <Link className="ml-1 text-accent hover:underline" to={`/billing/purchases/${m.ref.id}`}>
-                        {m.ref.label}
-                      </Link>
-                    ) : null}
-                    {m.note && <span className="block text-xs text-dim">{m.note}</span>}
-                    {m.by?.name && <span className="block text-xs text-faint">by {m.by.name}</span>}
-                  </td>
-                  <td className="py-2 text-right">
-                    <Badge tone={m.qty > 0 ? 'ok' : 'bad'}>
-                      {m.qty > 0 ? '+' : ''}
-                      {m.qty}
-                    </Badge>
-                  </td>
-                  <td className="py-2 text-right font-semibold tabular-nums">{m.balance}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Dialog>
-  )
-}
-
-function AdjustDialog({ product, onOpenChange }: { product: BProduct | null; onOpenChange: (o: boolean) => void }) {
-  const qc = useQueryClient()
-  const [mode, setMode] = useState<'add' | 'remove' | 'set'>('add')
-  const [qty, setQty] = useState('')
-  const [reason, setReason] = useState('')
-  const [cost, setCost] = useState('')
-  useEffect(() => {
-    if (product) {
-      setMode('add')
-      setQty('')
-      setReason('')
-      setCost(product.purchasePrice ? toRupees(product.purchasePrice) : '')
-    }
-  }, [product])
-  const n = Number(qty || 0)
-  const after = product ? (mode === 'add' ? product.stock + n : mode === 'remove' ? product.stock - n : n) : 0
-  const m = useMutation({
-    mutationFn: () => post('/billing/inventory/adjust', { productId: product!.id, mode, qty: n, reason, ...(mode === 'add' && cost ? { unitCost: Number(cost) } : {}) }),
-    onSuccess: () => {
-      toast.success(`Stock of ${product!.name} is now ${after}`)
-      refreshBilling(qc)
-      onOpenChange(false)
-    },
-    onError: errMsg,
-  })
-  return (
-    <Dialog
-      open={!!product}
-      onOpenChange={onOpenChange}
-      title={`Adjust stock · ${product?.name || ''}`}
-      description={product ? `Current stock: ${product.stock} ${product.unit || ''}` : undefined}
-      footer={
-        <>
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button disabled={qty === '' || (mode !== 'set' && !(n > 0)) || reason.trim().length < 2 || after < 0} loading={m.isPending} onClick={() => m.mutate()}>
-            Save · new stock {after}
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Change" className="sm:col-span-2">
-          <Select value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
-            <option value="add">Add stock (found, received without a bill)</option>
-            <option value="remove">Remove stock (damaged, lost, used internally)</option>
-            <option value="set">Set to counted quantity</option>
-          </Select>
-        </Field>
-        <Field label={mode === 'set' ? 'Counted quantity' : 'Quantity'} error={after < 0 ? 'Stock cannot go below zero' : undefined}>
-          <Input inputMode="decimal" value={qty} onChange={(e) => setQty(rupeeInput(e.target.value))} autoFocus />
-        </Field>
-        {mode === 'add' && (
-          <Field label="Unit cost (₹)" hint="For stock valuation">
-            <Input inputMode="decimal" value={cost} onChange={(e) => setCost(rupeeInput(e.target.value))} />
-          </Field>
-        )}
-        <Field label="Reason" className="sm:col-span-2" hint="Kept in the stock log and audit trail">
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} />
-        </Field>
       </div>
-    </Dialog>
+      {view === 'timeline' ? (
+        <Panel>
+          <StockTimeline onProduct={setDetail} />
+        </Panel>
+      ) : (
+        <>
+          {s && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <FilterTile label="Low stock" icon={AlertTriangle} tone={s.low ? 'warn' : undefined} value={`${s.low} item${s.low === 1 ? '' : 's'}`} sub={`${qtyText(s.lowUnits)} qty in all · at or below alert`} active={tile === 'low'} onClick={() => pick('low')} />
+              <FilterTile label="Positive stock" icon={PackageCheck} value={`${s.positive} item${s.positive === 1 ? '' : 's'}`} sub={`${qtyText(s.units)} qty on hand`} active={tile === 'positive'} onClick={() => pick('positive')} />
+              <FilterTile label="Stock value · sale price" icon={Tags} value={inrShort(s.saleValue)} sub="Without GST · highest first" active={tile === 'sale'} onClick={() => pick('sale')} />
+              <FilterTile label="Stock value · purchase price" icon={IndianRupee} value={inrShort(s.value)} sub="Without GST · highest first" active={tile === 'cost'} onClick={() => pick('cost')} />
+            </div>
+          )}
+          <Panel>
+            {inv.error ? (
+              <ErrorState error={inv.error} onRetry={inv.refetch} />
+            ) : (
+              <>
+                <DataTable
+                  id="billing-inventory-stock"
+                  rows={rows}
+                  columns={columns}
+                  loading={inv.isLoading}
+                  onRowClick={counting ? undefined : (p) => setDetail(p.id)}
+                  toolbar={
+                    <div className="flex w-full flex-wrap items-end gap-2">
+                      <SearchBox value={f.q} onChange={(q) => set({ q })} placeholder="Search item, SKU, brand…" />
+                      <Field label="Category" className="w-48">
+                        <Select value={f.category} onChange={(e) => set({ category: e.target.value })} aria-label="Category">
+                          <option value="">All categories</option>
+                          {inv.data?.categories.map((c) => (
+                            <option key={c.name || '__none'} value={c.name || '__none'}>
+                              {c.name || 'No category'} · {c.count}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Stock" className="w-40">
+                        <Select value={f.stock} onChange={(e) => set({ stock: e.target.value as Stock })} aria-label="Stock">
+                          <option value="">All{s ? ` · ${s.products}` : ''}</option>
+                          <option value="in">In stock{s ? ` · ${s.in}` : ''}</option>
+                          <option value="low">Low{s ? ` · ${s.low}` : ''}</option>
+                          <option value="out">Out{s ? ` · ${s.out}` : ''}</option>
+                          <option value="positive">Any on hand{s ? ` · ${s.positive}` : ''}</option>
+                        </Select>
+                      </Field>
+                      <Field label="Sort" className="w-44">
+                        <Select value={f.sort} onChange={(e) => set({ sort: e.target.value as Sort })} aria-label="Sort">
+                          <option value="name">Name</option>
+                          <option value="qty">Most stock</option>
+                          <option value="updated">Recently updated</option>
+                          <option value="saleValue">Value at sale price</option>
+                          <option value="value">Value at purchase price</option>
+                        </Select>
+                      </Field>
+                      {adjust &&
+                        (counting ? (
+                          <>
+                            <Field className="min-w-48 flex-1">
+                              <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason, e.g. March stock count" aria-label="Reason for the stock count" maxLength={300} />
+                            </Field>
+                            <Button variant="secondary" onClick={() => { setCounting(false); setCounts({}) }}>
+                              Cancel
+                            </Button>
+                            <Button disabled={!changed.length || reason.trim().length < 2} loading={bulk.isPending} onClick={() => bulk.mutate()}>
+                              Save {changed.length || ''} change{changed.length === 1 ? '' : 's'}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button variant="secondary" onClick={() => setCounting(true)} disabled={!rows?.length}>
+                            <ClipboardList className="h-4 w-4" /> Stock count
+                          </Button>
+                        ))}
+                    </div>
+                  }
+                  empty={
+                    f.q || f.category || f.stock ? (
+                      <Empty title="Nothing matches these filters">
+                        <button type="button" className="text-accent underline" onClick={() => set({ q: '', category: '', stock: '', sort: 'name' })}>
+                          Clear the filters
+                        </button>
+                      </Empty>
+                    ) : (
+                      <Empty title="No stock-tracked products yet">
+                        Turn on “Track stock” for a product in the <Link className="text-accent underline" to="/billing?tab=products">Products</Link> tab.
+                      </Empty>
+                    )
+                  }
+                />
+                {inv.data?.meta && <Pagination page={inv.data.meta.page} pages={inv.data.meta.pages} total={inv.data.meta.total} onPage={(page) => set({ page })} />}
+              </>
+            )}
+            {counting && <p className="mt-2 text-xs text-faint">Enter the counted quantity for the products on this page you checked; leave the rest empty. Each change is logged as an adjustment.</p>}
+          </Panel>
+        </>
+      )}
+      <ProductDetailDialog productId={detail} onClose={() => setDetail(null)} />
+      <StockMoveDialog key={move ? `${move.p.id}-${move.mode}` : 'none'} product={move?.p || null} mode={move?.mode || 'in'} onClose={() => setMove(null)} />
+    </div>
   )
 }

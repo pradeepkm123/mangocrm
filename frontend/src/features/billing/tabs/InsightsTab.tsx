@@ -1,82 +1,69 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { get, qs } from '@/lib/api'
-import { inr, inrShort } from '@/lib/utils'
-import { HBarChart } from '@/components/charts'
-import { Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
-import { MoneySeries, type SeriesKey } from '../charts'
-import { DateRange, Stat, periodLabel, presetRange, type Range } from '../kit'
-import type { Insights } from '../types'
+import { inrShort } from '@/lib/utils'
+import { useAuth } from '@/store/auth'
+import { ErrorState, SkeletonRows } from '@/components/ui/misc'
+import { Mini, PanelLink, RangePill } from '../insights/bits'
+import { RANGES, span, type Period } from '../insights/format'
+import { OverviewPanel } from '../insights/OverviewPanel'
+import { AgingPanel, CashFlowPanel, CategoriesPanel, CustomersPanel, ExpensesPanel, InventoryPanel, ProductsPanel, VendorsPanel } from '../insights/panels'
+import type { InsightsData } from '../insights/types'
 
-const change = (v: number | null, goodUp = true) =>
-  v === null ? 'No earlier data' : <span className={v === 0 ? '' : (v > 0) === goodUp ? 'text-ok' : 'text-bad'}>{`${v > 0 ? '▲' : v < 0 ? '▼' : ''} ${Math.abs(v)}% vs previous period`}</span>
+const greeting = (h = new Date().getHours()) => (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening')
 
-/** Trends for a period compared with the period just before it. */
+/** How the business did in a period, against the period of the same length just before it. */
 export default function InsightsTab() {
-  const [range, setRange] = useState<Range>(() => presetRange('12m'))
+  const profile = useAuth((s) => s.profile)
+  const [period, setPeriod] = useState<Period>(() => ({ key: '30d', ...RANGES[1].range() }))
   const { data: d, isLoading, error, refetch, isFetching } = useQuery({
-    queryKey: ['billing', 'insights', range],
-    queryFn: () => get<Insights>(`/billing/insights${qs(range)}`),
+    queryKey: ['billing', 'insights', period.from, period.to],
+    queryFn: () => get<InsightsData>(`/billing/insights${qs({ from: period.from, to: period.to })}`),
     placeholderData: keepPreviousData,
   })
-  const keys: SeriesKey[] = ['sales', 'received', ...(d?.show.purchases ? (['purchases'] as const) : []), ...(d?.show.expenses ? (['expenses'] as const) : [])]
+  const first = profile?.user.name.trim().split(/\s+/)[0]
   return (
     <div className="space-y-4">
-      <div className="no-print">
-        <DateRange value={range} onChange={setRange} />
-      </div>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[22px] font-extrabold tracking-tight">
+            {greeting()}
+            {first ? `, ${first}` : ''}
+          </h2>
+          <p className="text-[13px] text-dim">
+            {profile?.tenant.name ? `${profile.tenant.name} · ` : ''}
+            {d ? `${span(d.from, d.to)} compared with ${span(d.previous.from, d.previous.to)}` : 'Loading the period…'}
+          </p>
+        </div>
+        <div className="no-print">
+          <RangePill value={period} onChange={setPeriod} />
+        </div>
+      </header>
+
       {error ? (
         <ErrorState error={error} onRetry={refetch} />
       ) : isLoading || !d ? (
-        <SkeletonRows rows={6} />
+        <SkeletonRows rows={8} />
       ) : (
-        <div className={isFetching ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
-          <p className="mb-3 text-xs text-faint">
-            {periodLabel(d)} · compared with {periodLabel(d.previous)}
-          </p>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <Stat label="Sales" value={inrShort(d.totals.sales)} sub={change(d.change.sales)} />
-            <Stat label="Received" value={inrShort(d.totals.received)} sub={change(d.change.received)} />
-            {d.show.purchases && <Stat label="Purchases" value={inrShort(d.totals.purchases)} sub={change(d.change.purchases, false)} />}
-            {d.show.expenses && <Stat label="Expenses" value={inrShort(d.totals.expenses)} sub={change(d.change.expenses, false)} />}
-            <Stat label="Collection efficiency" value={d.collectionEfficiency === null ? '—' : `${d.collectionEfficiency}%`} sub="Received ÷ invoiced in the period" />
-            <Stat label="Days sales outstanding" value={d.dso === null ? '—' : `${d.dso} days`} sub={`Receivable ${inrShort(d.receivable)}`} />
-            <Stat label="Average invoice" value={inrShort(d.avgInvoice)} sub={`${d.totals.invoices} invoices`} />
-          </div>
-          <Panel title="Month by month" className="mt-4">
-            <MoneySeries rows={d.series} keys={keys} title="Month by month" />
-            <p className="mt-2 text-xs text-faint">Sales are net of credit notes; all amounts include GST.</p>
-          </Panel>
-          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <Panel title="Top products & services">
-              {d.topProducts.length ? (
-                <>
-                  <HBarChart ariaLabel="Top products by taxable sales" data={d.topProducts.map((p) => ({ label: p.name, value: p.amount }))} format={(v) => inrShort(v)} />
-                  <p className="mt-2 text-xs text-faint">Taxable value after returns.</p>
-                </>
-              ) : (
-                <Empty title="No sales in this period" />
-              )}
-            </Panel>
-            <Panel title="Top customers">
-              {d.topCustomers.length ? (
-                <ul className="divide-y divide-line">
-                  {d.topCustomers.map((c, i) => (
-                    <li key={c.id} className="flex items-center gap-3 py-2.5 text-[13.5px]">
-                      <span className="w-5 text-xs font-bold text-faint">{i + 1}</span>
-                      <Link to={`/billing/ledger/customer/${c.id}`} className="min-w-0 flex-1 truncate font-semibold hover:text-accent">
-                        {c.name}
-                      </Link>
-                      <span className="text-xs text-dim">{c.invoices} inv.</span>
-                      <b className="tabular-nums">{inr(c.amount)}</b>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <Empty title="No sales in this period" />
-              )}
-            </Panel>
+        <div className={isFetching ? 'space-y-4 opacity-60 transition-opacity' : 'space-y-4 transition-opacity'} aria-busy={isFetching}>
+          <OverviewPanel d={d} />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <AgingPanel title="Receivables" a={d.receivables} doc="invoice" party="customer" action={<PanelLink to="/billing?tab=invoice&overdue=true">Overdue invoices</PanelLink>}>
+              <div className="mt-4 grid grid-cols-2 gap-2.5 xl:grid-cols-4">
+                <Mini label="Collected" value={inrShort(d.totals.received)} sub="in this period" />
+                <Mini label="Collection rate" value={d.collectionEfficiency === null ? '—' : `${d.collectionEfficiency}%`} sub="received ÷ invoiced" />
+                <Mini label="Days to collect" value={d.dso === null ? '—' : d.dso} sub="sales outstanding" />
+                <Mini label="Average invoice" value={inrShort(d.avgInvoice)} sub={`${d.totals.invoices} invoiced`} />
+              </div>
+            </AgingPanel>
+            {d.payables && <AgingPanel title="Payables" a={d.payables} doc="bill" party="vendor" action={<PanelLink to="/billing?tab=purchases">Open purchases</PanelLink>} />}
+            <CashFlowPanel d={d} />
+            {d.expenses && <ExpensesPanel e={d.expenses} />}
+            <CustomersPanel c={d.customers} sales={d.overview.totals.sales} />
+            {d.vendors && <VendorsPanel v={d.vendors} />}
+            <ProductsPanel p={d.products} />
+            {d.categories && <CategoriesPanel c={d.categories} invoices={d.overview.totals.invoices} />}
+            {d.inventory && <InventoryPanel s={d.inventory} />}
           </div>
         </div>
       )}

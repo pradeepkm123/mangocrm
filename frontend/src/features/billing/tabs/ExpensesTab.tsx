@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Plus, Tags, Trash2, X } from 'lucide-react'
 import { ApiError, api, del, get, patch, post, put, qs } from '@/lib/api'
 import type { FileRef } from '@/lib/types'
 import { fmtDate, toRupees, ymd } from '@/lib/utils'
-import { useCan } from '@/store/auth'
+import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Select } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Badge, Empty, ErrorState, Pagination, Panel } from '@/components/ui/misc'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { AttachButton, FileList } from '@/components/media'
-import { errMsg } from '../../shared'
+import { errMsg, usePeople } from '../../shared'
 import { AccountSelect, DateRange, GST_RATES, MODES, SearchBox, isoOf, money, refId, refName, refreshBilling, rupeeInput, ymdOf, type Range } from '../kit'
 import type { Expense } from '../types'
 
@@ -26,6 +27,13 @@ export default function ExpensesTab() {
   const [f, setF] = useState({ q: '', category: '', from: `${ymd().slice(0, 7)}-01`, to: ymd(), page: 1 })
   const [edit, setEdit] = useState<Expense | 'new' | null>(null)
   const [cats, setCats] = useState(false)
+  const [sp, setSp] = useSearchParams()
+  // ?add=1 (Create new › Expense) opens the new-expense form once
+  useEffect(() => {
+    if (sp.get('add') !== '1') return
+    if (can('expenses.create')) setEdit('new')
+    setSp(new URLSearchParams({ tab: 'expenses' }), { replace: true })
+  }, [sp, setSp, can])
   const categories = useQuery({ queryKey: ['billing', 'expense-categories'], queryFn: () => get<string[]>('/billing/expense-categories') })
   const list = useQuery({
     queryKey: ['billing', 'expenses', f],
@@ -46,6 +54,7 @@ export default function ExpensesTab() {
       { key: 'category', header: 'Category', fixed: true, cell: (e) => <Badge>{e.category}</Badge> },
       { key: 'payee', header: 'Paid to', cell: (e) => <div className="min-w-0"><b className="block truncate">{e.payee || refName(e.vendorId) || '—'}</b>{e.description && <span className="block truncate text-xs text-dim">{e.description}</span>}</div> },
       { key: 'mode', header: 'Paid from', cell: (e) => <span className="text-dim">{[e.mode, refName(e.accountId)].filter(Boolean).join(' · ')}</span> },
+      { key: 'paidBy', header: 'Paid by', cell: (e) => <span className="text-dim">{refName(e.paidById) || '—'}</span>, hidden: true },
       { key: 'gst', header: 'GST', className: 'text-right', cell: (e) => (e.gstRate ? <span className="tabular-nums text-dim">{money(e.cgst + e.sgst + e.igst)}</span> : <span className="text-faint">—</span>) },
       { key: 'receipts', header: 'Receipt', cell: (e) => (e.receipts?.length ? <a className="text-xs font-bold text-accent hover:underline" href={e.receipts[0].url} target="_blank" rel="noreferrer" onClick={(x) => x.stopPropagation()}>View{e.receipts.length > 1 ? ` (${e.receipts.length})` : ''}</a> : <span className="text-faint">—</span>), hidden: true },
       { key: 'total', header: 'Total', className: 'text-right', cell: (e) => <b className="tabular-nums">{money(e.total)}</b> },
@@ -89,6 +98,11 @@ export default function ExpensesTab() {
               <b className="tabular-nums">{money(c.total)}</b>
             </button>
           ))}
+          {can('expenses.edit') && (
+            <button type="button" onClick={() => setCats(true)} className="rounded-xl border border-dashed border-line px-3 py-2 text-left text-xs font-bold text-accent hover:border-accent hover:bg-tint">
+              <Plus className="mb-0.5 h-4 w-4" /> Add category
+            </button>
+          )}
         </div>
       )}
       <Panel>
@@ -140,38 +154,74 @@ export default function ExpensesTab() {
   )
 }
 
-const blank = { date: ymd(), category: '', payee: '', description: '', amount: '', gstRate: '0', interState: false, supplierGstin: '', mode: 'Cash', accountId: '', reference: '' }
+const blank = { date: ymd(), category: '', payee: '', description: '', amount: '', gstRate: '0', gstIncluded: false, interState: false, supplierGstin: '', mode: 'Cash', accountId: '', reference: '', paidById: '' }
 
 function ExpenseForm({ expense, open, onOpenChange, categories }: { expense: Expense | null; open: boolean; onOpenChange: (o: boolean) => void; categories: string[] }) {
   const qc = useQueryClient()
+  const can = useCan()
+  const me = useAuth((s) => s.profile?.user.id) || ''
+  const people = usePeople()
   const [v, setV] = useState(blank)
   const [files, setFiles] = useState<FileRef[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [newCat, setNewCat] = useState<string | null>(null)
   useEffect(() => {
     if (!open) return
     setErrors({})
+    setNewCat(null)
     if (expense) {
       setV({
         date: ymdOf(expense.date),
         category: expense.category,
         payee: expense.payee || '',
         description: expense.description || '',
-        amount: toRupees(expense.amount),
+        amount: toRupees(expense.gstIncluded ? expense.total : expense.amount),
         gstRate: String(expense.gstRate || 0),
+        gstIncluded: !!expense.gstIncluded,
         interState: expense.interState,
         supplierGstin: expense.supplierGstin || '',
         mode: expense.mode,
         accountId: refId(expense.accountId),
         reference: expense.reference || '',
+        paidById: refId(expense.paidById),
       })
       setFiles(expense.receipts || [])
     } else {
-      setV({ ...blank, category: categories[0] || '' })
+      setV({ ...blank, category: categories[0] || '', paidById: me })
       setFiles([])
     }
   }, [open, expense]) // eslint-disable-line react-hooks/exhaustive-deps
-  const amount = Math.round(Number(v.amount || 0) * 100)
-  const tax = Math.round((amount * Number(v.gstRate || 0)) / 100)
+  // Opened before the categories arrived (e.g. from Create new): pick the first one when they do.
+  const firstCategory = categories[0] || ''
+  useEffect(() => {
+    if (open && !expense && firstCategory) setV((x) => (x.category ? x : { ...x, category: firstCategory }))
+  }, [open, expense, firstCategory])
+  const entered = Math.round(Number(v.amount || 0) * 100)
+  const rate = Number(v.gstRate || 0)
+  const included = v.gstIncluded && rate > 0
+  // the same split the API makes: GST-inclusive totals stay exact
+  const amount = included ? Math.round((entered * 100) / (100 + rate)) : entered
+  const tax = included ? entered - amount : Math.round((amount * rate) / 100)
+  // a new category is added to the list first (expenses only accept listed categories)
+  const addCategory = useMutation({
+    mutationFn: (c: string) => put<string[]>('/billing/expense-categories', { categories: [...categories, c] }),
+    onSuccess: (_r, c) => {
+      qc.invalidateQueries({ queryKey: ['billing', 'expense-categories'] })
+      setV((x) => ({ ...x, category: c }))
+      setNewCat(null)
+      toast.success(`Category “${c}” added`)
+    },
+    onError: errMsg,
+  })
+  const saveCat = () => {
+    const c = (newCat || '').trim()
+    if (!c) return
+    const same = categories.find((x) => x.toLowerCase() === c.toLowerCase())
+    if (same) {
+      setV({ ...v, category: same })
+      setNewCat(null)
+    } else addCategory.mutate(c)
+  }
   const m = useMutation({
     mutationFn: () => {
       const body = {
@@ -181,11 +231,13 @@ function ExpenseForm({ expense, open, onOpenChange, categories }: { expense: Exp
         description: v.description || undefined,
         amount: Number(v.amount),
         gstRate: Number(v.gstRate),
+        gstIncluded: included,
         interState: v.interState,
         supplierGstin: v.supplierGstin || undefined,
         mode: v.mode,
         accountId: v.accountId || undefined,
         reference: v.reference || undefined,
+        paidById: v.paidById || null,
         receiptIds: files.map((f) => f.id),
       }
       return expense ? patch<Expense>(`/billing/expenses/${expense.id}`, body) : post<Expense>('/billing/expenses', body)
@@ -212,7 +264,7 @@ function ExpenseForm({ expense, open, onOpenChange, categories }: { expense: Exp
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button disabled={!v.category || !(amount > 0)} loading={m.isPending} onClick={() => m.mutate()}>
+          <Button disabled={!v.category || !(amount > 0) || newCat !== null} loading={m.isPending} onClick={() => m.mutate()}>
             Save {amount > 0 ? money(amount + tax) : ''}
           </Button>
         </>
@@ -222,24 +274,67 @@ function ExpenseForm({ expense, open, onOpenChange, categories }: { expense: Exp
         <Field label="Date" error={errors.date}>
           <Input type="date" value={v.date} max={ymd()} onChange={s('date')} />
         </Field>
-        <Field label="Category" error={errors.category}>
-          <Select value={v.category} onChange={s('category')}>
-            {!categories.includes(v.category) && v.category && <option>{v.category}</option>}
-            {categories.map((c) => (
-              <option key={c}>{c}</option>
+        {newCat === null ? (
+          <Field label="Category" error={errors.category}>
+            <div className="flex gap-2">
+              <Select value={v.category} onChange={s('category')} aria-label="Category">
+                {!categories.includes(v.category) && v.category && <option>{v.category}</option>}
+                {categories.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </Select>
+              {can('expenses.edit') && (
+                <Button variant="secondary" size="icon" aria-label="Add a category" title="Add a category" onClick={() => setNewCat('')}>
+                  <Plus className="h-4 w-4" />
+                </Button>
+              )}
+            </div>
+          </Field>
+        ) : (
+          <Field label="New category" hint="Added to your expense categories">
+            <div className="flex gap-2">
+              <Input
+                autoFocus
+                value={newCat}
+                maxLength={60}
+                placeholder="Courier"
+                onChange={(e) => setNewCat(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') saveCat()
+                  if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setNewCat(null)
+                  }
+                }}
+              />
+              <Button variant="secondary" loading={addCategory.isPending} disabled={!newCat.trim()} onClick={saveCat}>
+                Add
+              </Button>
+              <Button variant="ghost" size="icon" aria-label="Cancel new category" onClick={() => setNewCat(null)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          </Field>
+        )}
+        <Field label="Paid to" error={errors.payee}>
+          <Input value={v.payee} onChange={s('payee')} maxLength={140} placeholder="Shop, landlord, courier…" />
+        </Field>
+        <Field label="Paid by" error={errors.paidById} hint="The staff member who paid">
+          <Select value={v.paidById} onChange={s('paidById')}>
+            <option value="">—</option>
+            {v.paidById && !people.data?.some((p) => p.id === v.paidById) && <option value={v.paidById}>{refName(expense?.paidById) || 'Former staff member'}</option>}
+            {people.data?.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {p.id === me ? ' (me)' : ''}
+              </option>
             ))}
           </Select>
         </Field>
-        <Field label="Paid to" error={errors.payee}>
-          <Input value={v.payee} onChange={s('payee')} maxLength={140} />
-        </Field>
-        <Field label="Description" error={errors.description}>
-          <Input value={v.description} onChange={s('description')} maxLength={500} />
-        </Field>
-        <Field label="Amount before GST (₹)" error={errors.amount}>
+        <Field label={included ? 'Amount paid, GST included (₹)' : 'Amount before GST (₹)'} error={errors.amount}>
           <Input inputMode="decimal" value={v.amount} onChange={(e) => setV({ ...v, amount: rupeeInput(e.target.value) })} />
         </Field>
-        <Field label="GST on this bill" hint={Number(v.gstRate) ? `Input GST ${money(tax)} · total ${money(amount + tax)}` : 'Choose a rate if the bill shows GST you can claim'}>
+        <Field label="GST on this bill" hint={rate ? `${included ? `Before GST ${money(amount)} · ` : ''}input GST ${money(tax)} · total ${money(amount + tax)}` : 'Choose a rate if the bill shows GST you can claim'}>
           <Select value={v.gstRate} onChange={s('gstRate')}>
             {GST_RATES.map((g) => (
               <option key={g} value={g}>
@@ -248,8 +343,11 @@ function ExpenseForm({ expense, open, onOpenChange, categories }: { expense: Exp
             ))}
           </Select>
         </Field>
-        {Number(v.gstRate) > 0 && (
+        {rate > 0 && (
           <>
+            <div className="sm:col-span-2">
+              <Checkbox checked={v.gstIncluded} onChange={(x) => setV({ ...v, gstIncluded: x })} label="The amount includes GST (enter the bill's total)" />
+            </div>
             <Field label="Supplier GSTIN" error={errors.supplierGstin}>
               <Input value={v.supplierGstin} onChange={(e) => setV({ ...v, supplierGstin: e.target.value.toUpperCase() })} maxLength={15} />
             </Field>
@@ -266,7 +364,10 @@ function ExpenseForm({ expense, open, onOpenChange, categories }: { expense: Exp
           </Select>
         </Field>
         <AccountSelect value={v.accountId} onChange={(accountId) => setV({ ...v, accountId })} mode={v.mode} label="Paid from" />
-        <Field label="Reference" error={errors.reference} className="sm:col-span-2">
+        <Field label="Note" error={errors.description}>
+          <Input value={v.description} onChange={s('description')} maxLength={500} placeholder="What it was for" />
+        </Field>
+        <Field label="Reference" error={errors.reference} hint="Bill or UTR number">
           <Input value={v.reference} onChange={s('reference')} maxLength={120} />
         </Field>
         <div className="sm:col-span-2">

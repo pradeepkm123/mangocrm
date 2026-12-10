@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowLeft, Plus, Trash2 } from 'lucide-react'
@@ -24,6 +24,7 @@ const blankRow = (): Row => ({ key: ++k, name: '', hsn: '', qty: '1', unit: 'Nos
 /** Record or edit a purchase bill: stock comes in for tracked products, input GST by vendor state. */
 export default function PurchaseEditor() {
   const { id } = useParams()
+  const [sp] = useSearchParams()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const org = useAuth((s) => s.profile?.tenant.settings)
@@ -32,7 +33,8 @@ export default function PurchaseEditor() {
   const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`) })
   const products = useQuery({ queryKey: ['products', 'active'], queryFn: () => api<Page<BProduct>>(`/products${qs({ active: 'true', limit: 200 })}`) })
 
-  const [vendorId, setVendorId] = useState('')
+  // ?vendor=<id>: a new purchase started from the vendor's window
+  const [vendorId, setVendorId] = useState(() => (id ? '' : sp.get('vendor') || ''))
   const [extraVendor, setExtraVendor] = useState<Vendor | null>(null)
   const [newVendor, setNewVendor] = useState(false)
   const [billNo, setBillNo] = useState('')

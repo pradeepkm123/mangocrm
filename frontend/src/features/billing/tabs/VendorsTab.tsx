@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { BookOpen, IndianRupee, Plus, Trash2 } from 'lucide-react'
@@ -15,6 +15,7 @@ import { errMsg } from '../../shared'
 import { ExportButton, ImportButton, SearchBox, Stat, money, refreshBilling } from '../kit'
 import { VendorForm } from '../VendorForm'
 import { VendorPayDialog } from '../VendorPayDialog'
+import { VendorWindow } from '../party/PartyWindows'
 import type { Vendor } from '../types'
 
 type Meta = Page<Vendor>['meta'] & { payable: number }
@@ -27,6 +28,14 @@ export default function VendorsTab() {
   const [f, setF] = useState({ q: '', status: 'active', page: 1 })
   const [edit, setEdit] = useState<Vendor | 'new' | null>(null)
   const [pay, setPay] = useState<Vendor | null>(null)
+  const [open, setOpen] = useState<Vendor | null>(null)
+  const [sp, setSp] = useSearchParams()
+  // ?add=1 (Create new › Vendor) opens the new-vendor form once
+  useEffect(() => {
+    if (sp.get('add') !== '1') return
+    if (can('vendors.create')) setEdit('new')
+    setSp(new URLSearchParams({ tab: 'vendors' }), { replace: true })
+  }, [sp, setSp, can])
   const list = useQuery({ queryKey: ['billing', 'vendors', f], queryFn: () => api<{ data: Vendor[]; meta: Meta }>(`/billing/vendors${qs({ ...f, limit: 50 })}`), placeholderData: keepPreviousData })
   const remove = useMutation({
     mutationFn: (id: string) => del(`/billing/vendors/${id}`),
@@ -103,7 +112,7 @@ export default function VendorsTab() {
               rows={list.data?.data}
               columns={columns}
               loading={list.isLoading}
-              onRowClick={can('vendors.edit') ? (v) => setEdit(v) : undefined}
+              onRowClick={setOpen}
               toolbar={
                 <div className="flex w-full flex-wrap items-center gap-2">
                   <Segmented
@@ -131,6 +140,7 @@ export default function VendorsTab() {
         )}
       </Panel>
       <VendorForm vendor={edit === 'new' ? null : edit} open={edit !== null} onOpenChange={(o) => !o && setEdit(null)} />
+      <VendorWindow vendor={open} onClose={() => setOpen(null)} />
       <VendorPayDialog open={!!pay} onOpenChange={(o) => !o && setPay(null)} vendorId={pay?.id} vendorName={pay?.name} />
     </div>
   )

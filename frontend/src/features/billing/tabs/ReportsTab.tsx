@@ -8,7 +8,7 @@ import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { cn } from '@/lib/utils'
-import { DateRange, ExportButton, money, periodLabel, presetRange, type Range } from '../kit'
+import { DateRange, ExportButton, PRESETS, money, periodLabel, presetRange, type Range } from '../kit'
 import type { Report, ReportColumn, ReportRow } from '../types'
 
 const cell = (c: ReportColumn, v: unknown) => {
@@ -19,6 +19,9 @@ const cell = (c: ReportColumn, v: unknown) => {
   if (c.type === 'date') return fmtYmd(String(v))
   return String(v)
 }
+/** The periods accountants ask for most, one click each. */
+const CHIPS = ['month', 'last_month', 'quarter', 'fy', 'last_fy'].map((k) => PRESETS.find((p) => p.key === k)!)
+
 const right = (c: ReportColumn) => c.type === 'money' || c.type === 'num' || c.type === 'pct'
 
 /** Sales, GST, HSN, profit, party, payment, stock, purchase, expense and P&L reports for any period. */
@@ -56,13 +59,30 @@ export default function ReportsTab() {
             </button>
           ))}
         </div>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quick periods">
+          {CHIPS.map((c) => {
+            const r = c.range()
+            const on = r.from === range.from && r.to === range.to
+            return (
+              <button
+                key={c.key}
+                type="button"
+                aria-pressed={on}
+                onClick={() => setRange(r)}
+                className={cn('rounded-full border px-3 py-1 text-xs font-bold transition', on ? 'border-accent bg-accent text-white' : 'border-line bg-surface text-dim hover:text-fg')}
+              >
+                {c.label}
+              </button>
+            )
+          })}
+        </div>
         <div className="flex flex-wrap items-end gap-2">
           <DateRange value={range} onChange={setRange} />
           <span className="flex-1" />
           <Button variant="secondary" onClick={() => window.print()} disabled={!rep}>
             <Printer className="h-4 w-4" /> Print
           </Button>
-          {can('reports.export') && <ExportButton path={`/billing/reports/${active}${qs({ ...range, format: 'csv' })}`} filename={`${active}-${range.from}-to-${range.to}.csv`} label="CSV" />}
+          {can('reports.export') && <ExportButton path={`/billing/reports/${active}${qs({ ...range, format: 'csv' })}`} filename={`${active}-${range.from}-to-${range.to}.csv`} label="Excel (CSV)" />}
         </div>
       </div>
       <Panel className="print:border-0 print:p-0 print:shadow-none">

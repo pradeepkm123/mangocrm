@@ -19,7 +19,7 @@ import { blankForm, docBody, docName, docTypeOf, filledRows, formFromDoc, missin
 import { useLeaveGuard } from './editor/useLeaveGuard'
 import { UnsavedDialog } from './editor/UnsavedDialog'
 import { ProductAdder } from './editor/ProductAdder'
-import { LinesEditor } from './editor/LinesEditor'
+import { LineTools, LinesEditor } from './editor/LinesEditor'
 import { CustomerCard } from './editor/CustomerCard'
 import { TotalsCard } from './editor/TotalsCard'
 import { CreditBanner } from './editor/CreditBanner'
@@ -369,6 +369,9 @@ function DocEditor() {
             <TextCursorInput className="h-4 w-4" /> Type a line
           </Button>
           {showErrors && !filledRows(form.rows).length && <span className="text-xs font-semibold text-bad">Add at least one product or line</span>}
+        </div>
+        <div className="mt-3 border-t border-line pt-3 empty:hidden">
+          <LineTools rows={form.rows} bos={bos} onApplyAll={(p) => setForm((f) => ({ ...f, rows: f.rows.map((r) => (r.name.trim() ? { ...r, ...p } : r)) }))} />
         </div>
       </Panel>
 

@@ -1,13 +1,14 @@
-import { lazy, Suspense, useEffect } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { BarChart3, Gauge, Landmark, Plus, Settings2, TrendingUp } from 'lucide-react'
 import { get } from '@/lib/api'
-import { DOC_LABEL, DOC_TYPES, type DocType } from '@/lib/types'
+import { DOC_TYPES, type DocType } from '@/lib/types'
 import { inrShort } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
 import { PageHeader, SkeletonRows, StatTabs, type Tone } from '@/components/ui/misc'
+import { CreateNewDialog } from './CreateNew'
 
 export const statusTone = (s: string): Tone =>
   s === 'Paid' || s === 'Approved' || s === 'Converted' || s === 'Issued'
@@ -56,7 +57,6 @@ const TABS: TabDef[] = [
 
 export default function BillingPage() {
   const [sp, setSp] = useSearchParams()
-  const navigate = useNavigate()
   const can = useCan()
   const tabs = TABS.filter((t) => t.perm.every(can))
   const asked = sp.get('tab') as TabKey | null
@@ -68,6 +68,8 @@ export default function BillingPage() {
   const sums = useQuery({ queryKey: ['billing', 'counts'], queryFn: () => get<Record<string, { n: number; total: number; paid: number }>>('/billing/counts') })
   const inv = sums.data?.invoice
   const docType = (DOC_TYPES as readonly string[]).includes(tab) ? (tab as DocType) : null
+  const [creating, setCreating] = useState(false)
+  const canCreate = ['billing.create', 'purchases.create', 'expenses.create', 'products.create', 'customers.create', 'vendors.create'].some(can)
 
   return (
     <div className="page-in">
@@ -83,9 +85,9 @@ export default function BillingPage() {
                   <Landmark className="h-4 w-4" /> Cash & bank
                 </Link>
               )}
-              {can('billing.create') && (
-                <Button onClick={() => navigate(`/billing/new?type=${docType || 'invoice'}`)}>
-                  <Plus className="h-4 w-4" /> New {DOC_LABEL[docType || 'invoice'].toLowerCase()}
+              {canCreate && (
+                <Button onClick={() => setCreating(true)}>
+                  <Plus className="h-4 w-4" /> New
                 </Button>
               )}
             </>
@@ -125,6 +127,7 @@ export default function BillingPage() {
           <SettingsTab />
         )}
       </Suspense>
+      <CreateNewDialog open={creating} onOpenChange={setCreating} />
     </div>
   )
 }

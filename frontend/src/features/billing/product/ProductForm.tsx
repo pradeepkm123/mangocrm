@@ -1,0 +1,293 @@
+import { useEffect, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { Plus, X } from 'lucide-react'
+import { ApiError, get, patch, post } from '@/lib/api'
+import type { FileRef } from '@/lib/types'
+import { inr, toRupees } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Checkbox, Field, Input, Segmented, Select, Switch, Textarea } from '@/components/ui/form'
+import { Dialog } from '@/components/ui/dialog'
+import { PhotoPicker } from '@/components/media'
+import { errMsg } from '../../shared'
+import { GST_RATES, refreshBilling, rupeeInput } from '../kit'
+import type { BProduct } from '../types'
+import { isService, withGst, type ProductFacets, type ProductX } from './lib'
+
+const blank = {
+  kind: 'product' as 'product' | 'service',
+  name: '',
+  sku: '',
+  hsn: '',
+  category: '',
+  brand: '',
+  unit: 'Nos',
+  price: '',
+  priceIncl: false,
+  purchasePrice: '',
+  purchaseIncl: false,
+  gstRate: '18',
+  description: '',
+  trackStock: false,
+  openingStock: '',
+  lowStockAt: '',
+  active: true,
+}
+
+const rupees = (paise: number) => toRupees(Math.round(paise))
+
+/** Split of a typed price into without GST + GST (paise), the same way the server stores it. */
+function split(typed: string, incl: boolean, rate: number) {
+  const p = Math.round(Number(typed || 0) * 100)
+  const net = incl ? Math.round((p * 100) / (100 + rate)) : p
+  const gross = incl ? p : Math.round((net * (100 + rate)) / 100)
+  return { net, gst: gross - net, gross }
+}
+
+/** New / edit product dialog. onSaved gets the saved product (the document editor adds it to the bill); initialName pre-fills a new one. */
+export function ProductForm({ product, open, onOpenChange, onSaved, initialName }: { product: BProduct | null; open: boolean; onOpenChange: (o: boolean) => void; onSaved?: (p: BProduct) => void; initialName?: string }) {
+  const qc = useQueryClient()
+  const [v, setV] = useState(blank)
+  const [photo, setPhoto] = useState<FileRef[]>([])
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [newCat, setNewCat] = useState<string | null>(null)
+  const [added, setAdded] = useState<string[]>([])
+  const facets = useQuery({ queryKey: ['billing', 'product-facets', 'names'], queryFn: () => get<ProductFacets>('/billing/products/facets'), enabled: open, staleTime: 30_000 })
+  useEffect(() => {
+    if (!open) return
+    setErrors({})
+    setNewCat(null)
+    setAdded([])
+    const p = product as ProductX | null
+    setV(
+      p
+        ? {
+            kind: isService(p) ? 'service' : 'product',
+            name: p.name,
+            sku: p.sku || '',
+            hsn: p.hsn || '',
+            category: p.category || '',
+            brand: p.brand || '',
+            unit: p.unit || 'Nos',
+            price: rupees(p.priceInclGst ? withGst(p.price, p.gstRate, p.priceGross) : p.price),
+            priceIncl: !!p.priceInclGst,
+            purchasePrice: p.purchasePrice ? rupees(p.purchaseInclGst ? withGst(p.purchasePrice, p.gstRate, p.purchaseGross) : p.purchasePrice) : '',
+            purchaseIncl: !!p.purchaseInclGst,
+            gstRate: String(p.gstRate),
+            description: p.description || '',
+            trackStock: !!p.trackStock,
+            openingStock: '',
+            lowStockAt: p.lowStockAt ? String(p.lowStockAt) : '',
+            active: p.active,
+          }
+        : { ...blank, name: initialName || '' },
+    )
+    setPhoto(p?.photo ? [{ id: p.photo.id, url: p.photo.url, name: p.name, mime: 'image/jpeg', size: 0 }] : [])
+  }, [open, product]) // eslint-disable-line react-hooks/exhaustive-deps -- initialName is read when the dialog opens
+  const service = v.kind === 'service'
+  const tracked = !service && v.trackStock
+  const holdsStock = !!product?.trackStock && product.stock !== 0 && !isService(product as ProductX)
+  const m = useMutation({
+    mutationFn: () => {
+      const body = {
+        kind: v.kind,
+        name: v.name,
+        sku: v.sku || undefined,
+        hsn: v.hsn || undefined,
+        category: v.category || undefined,
+        brand: v.brand || undefined,
+        unit: v.unit || 'Nos',
+        price: Number(v.price),
+        priceInclGst: v.priceIncl,
+        purchasePrice: v.purchasePrice === '' ? 0 : Number(v.purchasePrice),
+        purchaseInclGst: v.purchaseIncl,
+        gstRate: Number(v.gstRate),
+        description: v.description || undefined,
+        trackStock: tracked,
+        lowStockAt: tracked ? Number(v.lowStockAt || 0) : 0,
+        active: v.active,
+        photoId: photo[0]?.id || null,
+        ...(!product && tracked && v.openingStock ? { openingStock: Number(v.openingStock) } : {}),
+      }
+      return product ? patch<BProduct>(`/products/${product.id}`, body) : post<BProduct>('/products', body)
+    },
+    onSuccess: (p) => {
+      toast.success(service ? 'Service saved' : 'Product saved')
+      refreshBilling(qc)
+      onSaved?.(p)
+      onOpenChange(false)
+    },
+    onError: (e) => {
+      if (e instanceof ApiError) setErrors(e.fieldErrors())
+      errMsg(e)
+    },
+  })
+  const s = (k: keyof typeof blank) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setV({ ...v, [k]: e.target.value })
+  const rate = Number(v.gstRate)
+  const sale = split(v.price, v.priceIncl, rate)
+  const buy = split(v.purchasePrice, v.purchaseIncl, rate)
+  const names = [...new Set([...(facets.data?.categoryNames || []), ...added, ...(v.category ? [v.category] : [])])].sort((a, b) => a.localeCompare(b))
+  const addCategory = () => {
+    const name = (newCat || '').trim()
+    if (!name) return
+    setAdded([...added, name])
+    setV({ ...v, category: name })
+    setNewCat(null)
+  }
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={product ? `Edit ${service ? 'service' : 'product'}` : `New ${service ? 'service' : 'product'}`}
+      className="max-w-2xl"
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={!v.name.trim() || v.price === '' || !(Number(v.price) >= 0)} loading={m.isPending} onClick={() => m.mutate()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field
+          label="Type"
+          className="sm:col-span-2"
+          hint={holdsStock ? `${product?.stock} ${product?.unit || ''} in stock: bring the stock to zero before making it a service.` : service ? 'Labour, visits, AMC and other work: no stock is kept.' : 'Goods you sell or fit; stock can be tracked.'}
+        >
+          <Segmented
+            label="Product or service"
+            value={v.kind}
+            onChange={(kind) => setV({ ...v, kind, ...(kind === 'service' ? { trackStock: false } : {}) })}
+            options={[
+              { value: 'product', label: 'Product' },
+              { value: 'service', label: 'Service', disabled: holdsStock },
+            ]}
+          />
+        </Field>
+        <Field label="Name" error={errors.name} className="sm:col-span-2">
+          <Input value={v.name} onChange={s('name')} autoFocus maxLength={160} />
+        </Field>
+        <Field label="SKU / code" error={errors.sku}>
+          <Input value={v.sku} onChange={s('sku')} />
+        </Field>
+        <Field label={service ? 'SAC' : 'HSN / SAC'} error={errors.hsn}>
+          <Input value={v.hsn} onChange={s('hsn')} />
+        </Field>
+        <Field label="Brand" error={errors.brand}>
+          <Input value={v.brand} onChange={s('brand')} maxLength={80} />
+        </Field>
+        <Field label="Category" error={errors.category}>
+          {newCat !== null ? (
+            <div className="flex gap-1.5">
+              <Input
+                value={newCat}
+                onChange={(e) => setNewCat(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addCategory()
+                  }
+                }}
+                placeholder="New category name"
+                aria-label="New category name"
+                maxLength={80}
+                autoFocus
+              />
+              <Button variant="secondary" onClick={addCategory} disabled={!newCat.trim()}>
+                Add
+              </Button>
+              <Button variant="ghost" size="icon" onClick={() => setNewCat(null)} aria-label="Cancel new category">
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+          ) : (
+            <div className="flex gap-1.5">
+              <Select value={v.category} onChange={s('category')} aria-label="Category">
+                <option value="">No category</option>
+                {names.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </Select>
+              <Button variant="soft" className="shrink-0" onClick={() => setNewCat('')}>
+                <Plus className="h-4 w-4" /> New category
+              </Button>
+            </div>
+          )}
+        </Field>
+        <div className="space-y-2">
+          <Field label="Selling price (₹)" error={errors.price}>
+            <Input inputMode="decimal" value={v.price} onChange={(e) => setV({ ...v, price: rupeeInput(e.target.value) })} />
+          </Field>
+          <Switch checked={v.priceIncl} onChange={(priceIncl) => setV({ ...v, priceIncl })} label="Selling price includes GST" hint="Turn on if ₹ above is the final price the customer pays" />
+          {v.price !== '' && (
+            <p className="text-xs text-dim">
+              {inr(sale.net, { decimals: true })} without GST + GST {inr(sale.gst, { decimals: true })} = <b className="text-fg">{inr(sale.gross, { decimals: true })}</b>
+            </p>
+          )}
+        </div>
+        <div className="space-y-2">
+          <Field label="Purchase price (₹)" error={errors.purchasePrice} hint="Used for stock value and margin">
+            <Input inputMode="decimal" value={v.purchasePrice} onChange={(e) => setV({ ...v, purchasePrice: rupeeInput(e.target.value) })} />
+          </Field>
+          <Segmented
+            label="Purchase price is"
+            value={v.purchaseIncl ? 'with' : 'without'}
+            onChange={(x) => setV({ ...v, purchaseIncl: x === 'with' })}
+            options={[
+              { value: 'without', label: 'Without GST' },
+              { value: 'with', label: 'With GST' },
+            ]}
+          />
+          {v.purchasePrice !== '' && Number(v.purchasePrice) > 0 && (
+            <p className="text-xs text-dim">
+              {inr(buy.net, { decimals: true })} without GST + GST {inr(buy.gst, { decimals: true })} = <b className="text-fg">{inr(buy.gross, { decimals: true })}</b>
+            </p>
+          )}
+        </div>
+        <Field label="GST rate" error={errors.gstRate}>
+          <Select value={v.gstRate} onChange={s('gstRate')}>
+            {GST_RATES.map((r) => (
+              <option key={r} value={r}>
+                {r}%
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Unit" error={errors.unit}>
+          <Input value={v.unit} onChange={s('unit')} maxLength={12} />
+        </Field>
+        <Field label="Description" error={errors.description} className="sm:col-span-2">
+          <Textarea value={v.description} onChange={s('description')} maxLength={1000} />
+        </Field>
+        {!service && (
+          <Field className="sm:col-span-2" hint={product?.trackStock ? `Current stock: ${product.stock} ${product.unit || ''}. Change it from the Inventory tab.` : 'Stock moves automatically with invoices, challans, credit notes, purchases and materials given to engineers.'}>
+            <Checkbox checked={v.trackStock} onChange={(x) => setV({ ...v, trackStock: x })} label="Track stock for this product" />
+          </Field>
+        )}
+        {tracked && !product && (
+          <Field label="Opening stock" error={errors.openingStock}>
+            <Input inputMode="decimal" value={v.openingStock} onChange={(e) => setV({ ...v, openingStock: rupeeInput(e.target.value) })} />
+          </Field>
+        )}
+        {tracked && (
+          <Field label="Low-stock alert at" error={errors.lowStockAt} hint="Shown as low when stock is at or below this">
+            <Input inputMode="numeric" value={v.lowStockAt} onChange={(e) => setV({ ...v, lowStockAt: e.target.value.replace(/[^0-9]/g, '') })} />
+          </Field>
+        )}
+        <Field label="Photo" className="sm:col-span-2">
+          <PhotoPicker value={photo} onChange={setPhoto} purpose="product.photo" max={1} camera={false} label="Add photo" />
+        </Field>
+        {product && (
+          <Field className="sm:col-span-2">
+            <Checkbox checked={v.active} onChange={(x) => setV({ ...v, active: x })} label="Active (shown when creating documents)" />
+          </Field>
+        )}
+      </div>
+    </Dialog>
+  )
+}

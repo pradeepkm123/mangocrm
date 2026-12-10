@@ -102,6 +102,8 @@ export type Customer = {
   whatsapp?: string
   gstin?: string
   address?: string
+  /** empty = goods go to the billing address */
+  shippingAddress?: string
   city?: string
   pincode?: string
   state?: string
