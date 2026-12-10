@@ -8,7 +8,8 @@ import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Textarea } from '@/components/ui/form'
 import { ErrorState, PageHeader, Panel, SkeletonRows, Badge } from '@/components/ui/misc'
-import { applyServerErrors } from '../shared'
+import { applyServerErrors, errMsg } from '../shared'
+import { GST_STATES, gstinProblem, type GstinLookup } from '../services/ops'
 import { useSession } from '../auth/session'
 import { Link, useLocation } from 'react-router-dom'
 import { BackupPanel } from '../backup/Backup'
@@ -60,7 +61,33 @@ export default function SettingsPage() {
   const { data, error, refetch } = useQuery({ queryKey: ['org'], queryFn: () => get<Org>('/settings/organization') })
   const [v, setV] = useState<OrgSettings & { name: string }>({ name: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [gstNote, setGstNote] = useState('')
+  const [fetching, setFetching] = useState(false)
   useEffect(() => { if (data) setV({ name: data.name, ...data.settings }) }, [data])
+  /**
+   * GSTIN "Fetch": checks the number, fills the state from its first two digits, and the legal name
+   * and address only when a GST data provider is configured (never made up).
+   */
+  const fetchGstin = async () => {
+    const g = (v.gstin || '').trim().toUpperCase()
+    setGstNote('')
+    const problem = gstinProblem(g)
+    if (problem) return setErrors((x) => ({ ...x, gstin: problem }))
+    setErrors((x) => ({ ...x, gstin: '' }))
+    const state = GST_STATES[g.slice(0, 2)]
+    setV((x) => ({ ...x, gstin: g, ...(state ? { state } : {}) }))
+    setFetching(true)
+    try {
+      const res = await get<GstinLookup>(`/customers/gstin/${g}`)
+      if (!res.provider) return setGstNote(`Valid GSTIN · ${res.state}. The legal name and address need a GST data provider, so fill them by hand.`)
+      setV((x) => ({ ...x, legalName: x.legalName || res.legalName, address: x.address || [res.address, res.pincode].filter(Boolean).join(' - ') || x.address }))
+      setGstNote(`Found: ${res.legalName}${res.status ? ` (${res.status})` : ''}. Check the details and Save settings.`)
+    } catch (err) {
+      errMsg(err)
+    } finally {
+      setFetching(false)
+    }
+  }
   // Links such as /settings#backup (the monthly backup reminder) scroll to their panel once the page has loaded.
   useEffect(() => { if (data && hash) document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }, [data, hash])
   const save = useMutation({
@@ -82,7 +109,12 @@ export default function SettingsPage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Display name" error={errors.name} className="sm:col-span-2"><Input value={v.name} onChange={s('name')} /></Field>
             <Field label="Legal name (on invoices)" error={errors.legalName} className="sm:col-span-2"><Input value={v.legalName || ''} onChange={s('legalName')} /></Field>
-            <Field label="GSTIN" error={errors.gstin}><Input className="uppercase" maxLength={15} value={v.gstin || ''} onChange={s('gstin')} /></Field>
+            <Field label="GSTIN" error={errors.gstin} hint={gstNote || (can('customers.create') || can('customers.edit') ? 'Fetch checks it and fills the state' : undefined)}>
+              <div className="flex gap-2">
+                <Input className="uppercase" maxLength={15} value={v.gstin || ''} onChange={(e) => { setGstNote(''); s('gstin')(e) }} />
+                {(can('customers.create') || can('customers.edit')) && <Button type="button" variant="secondary" loading={fetching} disabled={(v.gstin || '').trim().length !== 15} onClick={fetchGstin}>Fetch</Button>}
+              </div>
+            </Field>
             <Field label="State" hint="Used to decide CGST+SGST vs IGST" error={errors.state}><Input value={v.state || ''} onChange={s('state')} placeholder="Tamil Nadu" /></Field>
             <Field label="Phone" error={errors.phone}><Input value={v.phone || ''} onChange={s('phone')} /></Field>
             <Field label="Email" error={errors.email}><Input value={v.email || ''} onChange={s('email')} /></Field>
