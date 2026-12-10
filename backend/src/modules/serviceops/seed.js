@@ -35,7 +35,9 @@ async function ensureAccounts(ctx) {
   if (!list.some((a) => a.kind === 'bank')) list.push(await createAccount(ctx, { name: 'Current account', kind: 'bank', isDefault: true }));
   const upi = list.find((a) => /upi/i.test(a.name)) || await createAccount(ctx, { name: 'UPI collections', kind: 'bank', isDefault: false });
   const field = list.find((a) => a.kind === 'cash' && /field/i.test(a.name)) || await createAccount(ctx, { name: 'Field cash (technicians)', kind: 'cash', isDefault: false });
-  return { upi: String(upi._id), field: String(field._id) };
+  const bank = list.find((a) => a.kind === 'bank' && a.isDefault) || list.find((a) => a.kind === 'bank' && a !== upi);
+  const cash = list.find((a) => a.kind === 'cash' && a.isDefault) || list.find((a) => a.kind === 'cash' && a !== field);
+  return { upi: String(upi._id), field: String(field._id), bank: String((bank || upi)._id), cash: String((cash || field)._id) };
 }
 
 /** Move a finished ticket back in time (created, worked, history), so it reads as an earlier visit. */
@@ -204,7 +206,7 @@ export async function seed({ tenant, users, ctxFor }) {
   await W.setStatus(admin, id3, { status: 'With partner', date: day(-11) });
   await W.setStatus(admin, id3, { status: 'Back from partner', date: day(-4), note: 'Screen replaced, button repaired' });
   await W.addTransport(admin, id3, { leg: 'from_partner', date: day(-4), mode: 'courier', courier: 'DTDC', docket: 'D10992231' });
-  await W.payPartner(admin, String(hik._id), { amount: 110000, mode: 'Bank transfer', reference: 'NEFT 22019', paidOn: day(-3), caseId: id3 });
+  await W.payPartner(admin, String(hik._id), { amount: 110000, mode: 'Bank transfer', reference: 'NEFT 22019', paidOn: day(-3), caseId: id3, accountId: accounts.bank, note: 'UTR 22019 for the door phone screen' });
   await W.customerPayment(admin, id3, { amount: 180000, mode: 'UPI', reference: 'UPI 7781' });
   await W.setStatus(admin, id3, { status: 'Delivered', date: day(-2), note: 'Delivered and demonstrated to the customer' });
   await W.setStatus(admin, id3, { status: 'Closed', note: 'Customer satisfied' });
@@ -239,6 +241,22 @@ export async function seed({ tenant, users, ctxFor }) {
   await W.setStatus(admin, String(w9._id), { status: 'In repair' });
   await W.setStatus(admin, String(w9._id), { status: 'Delivered', note: 'Fan replaced and dust cleaned' });
   await W.customerPayment(admin, String(w9._id), { amount: 25000, mode: 'UPI', reference: 'UPI 9912', accountId: accounts.upi });
+
+  // A UPS vendor: the unit went by lorry with an LR number, recorded as it left, which moved the case to "With vendor".
+  const ups = await W.createPartner(admin, { name: 'PowerLine UPS Services', company: 'PowerLine Energy Systems', phone: '9876507744', handles: 'UPS, inverters, batteries', turnaroundDays: 12, city: 'Coimbatore', state: 'Tamil Nadu', notes: 'Bills monthly; pays freight both ways.' });
+  const w10 = await W.create(admin, { customerId: c(9), kind: 'Warranty', item: 'Online UPS 2 kVA', brand: 'PowerLine', model: 'PL-2000', serial: 'PL2K-88120', problem: 'Beeps continuously and shuts down within a minute on battery.', accessories: 'Battery cable', receivedOn: day(-5), partnerId: String(ups._id), docketNo: 'PL-RMA-3307', partnerCharge: 0 });
+  await W.addTransport(admin, String(w10._id), { leg: 'from_customer', date: day(-5), mode: 'hand', person: 'Senthil (customer’s staff)', note: 'Brought to the office in the customer’s van' });
+  await W.addTransport(admin, String(w10._id), { leg: 'to_partner', date: day(-4), mode: 'courier', courier: 'VRL Logistics', docket: 'LR 5521804', vehicle: 'TN 37 BX 4471', note: '1 box, 28 kg, packed with foam', moveStatus: true });
+
+  // Our engineer will look at it; work not started yet (paid repair).
+  await W.create(admin, { customerId: c(10), kind: 'Repair', item: 'SMPS power supply 16 channel', brand: 'Vision', model: 'PS-1610', problem: 'Two output channels give no power.', engineerId: t(users.tech), chargeType: 'paid', customerCharge: 35000, customerNote: 'Repair estimate ₹350 including one fuse and a capacitor.' });
+
+  // Kept with us for now: the vendor is chosen later from the case.
+  const w12 = await W.create(admin, { customerId: c(11), kind: 'Warranty', item: 'Surveillance hard disk 2 TB', brand: 'Vision', model: 'VH-2T', serial: 'VH2T-0091', problem: 'Clicking sound; the NVR shows the disk as abnormal.', accessories: 'None' });
+  await W.addTransport(admin, String(w12._id), { leg: 'from_customer', date: day(0), mode: 'hand', person: 'Customer came to the office' });
+
+  // Vision Care's opening balance, part paid from the bank.
+  await W.payPartner(admin, String(hik._id), { amount: 150000, mode: 'Bank transfer', paidOn: day(-8), accountId: accounts.bank, note: 'Part of the old balance · UTR 88140' });
 
   // A vendor the company no longer uses.
   const old = await W.createPartner(admin, { name: 'City DVR Clinic', phone: '9876509911', handles: 'Older DVR models', turnaroundDays: 14, city: 'Chennai', notes: 'Stopped using them after repeated delays.' });
@@ -441,6 +459,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     await workedOnVisit(tenant._id, freeDone);
   }
   await awayToday(tenant._id, admin);
+  await permissionToday(tenant._id, admin);
   await enrich(tenant._id);
 }
 
@@ -538,6 +557,28 @@ async function awayToday(tenantId, admin) {
     await LeaveRequest.create({
       tenantId, userId: u._id, kind: 'leave', leaveType: 'Casual Leave', paid: true, from: today, to: today, days: 1,
       reason: 'Family function in the village', status: 'approved', decidedBy: admin.userId, decidedByName: admin.userName, decidedAt: new Date(),
+    });
+    return;
+  }
+}
+
+/**
+ * One engineer out on a short permission right now (from the last full hour, for two hours), so the
+ * engineer pickers show "On permission till …". Skips anyone already on leave or permission today.
+ */
+async function permissionToday(tenantId, admin) {
+  const crew = await technicians(tenantId);
+  const today = day(0);
+  const now = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
+  const h = Number(now.slice(0, 2));
+  if (h >= 21) return; // too late in the day for a two-hour permission
+  const hm = (n) => `${String(n).padStart(2, '0')}:00`;
+  for (const u of [...crew].reverse()) {
+    const asked = await LeaveRequest.exists({ tenantId, userId: u._id, from: { $lte: today }, to: { $gte: today }, status: { $in: ['pending', 'approved'] } });
+    if (asked) continue;
+    await LeaveRequest.create({
+      tenantId, userId: u._id, kind: 'permission', slot: h < 13 ? 'morning' : 'evening', from: today, to: today, fromTime: hm(h), toTime: hm(h + 2), days: 0,
+      reason: 'Bank work for a home loan', status: 'approved', decidedBy: admin.userId, decidedByName: admin.userName, decidedAt: new Date(),
     });
     return;
   }

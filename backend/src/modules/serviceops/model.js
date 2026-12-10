@@ -101,6 +101,8 @@ export const DONE_CASE_STATUSES = ['Closed', 'Cancelled', 'Converted'];
 export const READY_CASE_STATUSES = ['Back from partner', 'Awaiting customer']; // back from the vendor or waiting for the customer
 export const TRANSPORT_LEGS = ['from_customer', 'to_partner', 'from_partner', 'to_customer'];
 export const MATERIAL_AT = ['with_us', 'with_customer', 'with_partner']; // where the product is when a case is closed or cancelled
+/** Work by our engineer on an on-site case: "Started" moves a new case to In repair, "Done" to Awaiting customer. */
+export const WORK_STATUSES = ['not_started', 'started', 'done'];
 
 const transportSchema = new Schema({
   leg: { type: String, enum: TRANSPORT_LEGS, required: true },
@@ -109,7 +111,9 @@ const transportSchema = new Schema({
   courier: { type: String, maxlength: 80 },
   docket: { type: String, maxlength: 80 },
   person: { type: String, maxlength: 80 },
+  vehicle: { type: String, maxlength: 30 }, // by transport: lorry / van number
   note: { type: String, maxlength: 300 },
+  photoId: { type: ObjectId, ref: 'FileObject' }, // LR copy, parcel or signed challan
   by: { type: ObjectId, ref: 'User' },
   byName: String,
   at: { type: Date, default: Date.now },
@@ -135,6 +139,7 @@ const warrantyCaseSchema = new Schema({
   purchaseDate: ymd,
   handling: { type: String, enum: ['undecided', 'onsite', 'offsite'], default: 'undecided' },
   engineerId: { type: ObjectId, ref: 'User' },
+  workStatus: { type: String, enum: WORK_STATUSES, default: 'not_started' }, // on site: our engineer's work
   partnerId: { type: ObjectId, ref: 'ServicePartner' },
   docketNo: { type: String, trim: true, maxlength: 80 }, // partner's docket / RMA number
   receivedOn: ymd,
@@ -173,6 +178,8 @@ const partnerPaymentSchema = new Schema({
   amount: { type: Number, required: true, min: 1 }, // paise
   mode: { type: String, enum: ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'], default: 'Bank transfer' },
   reference: { type: String, maxlength: 120 },
+  accountId: { type: ObjectId, ref: 'BillingAccount' }, // the cash or bank account it was paid from
+  entryId: { type: ObjectId, ref: 'AccountEntry' }, // the "money out" entry that posts it to that account
   paidOn: { ...ymd, required: true },
   note: { type: String, maxlength: 300 },
   by: { type: ObjectId, ref: 'User' },

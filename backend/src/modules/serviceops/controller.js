@@ -95,6 +95,7 @@ export const warranty = {
   convert: send((req) => W.convert(req.ctx, req.params.id), 201),
   remove: send(async (req) => { await W.remove(req.ctx, req.params.id); }),
   partners: send((req) => W.listPartners(req.ctx, req.query)),
+  engineers: send((req) => W.engineerChoices(req.ctx)),
   gstin: send((req) => W.gstin(req.ctx, req.params)),
   partner: send((req) => W.getPartner(req.ctx, req.params.id)),
   createPartner: send((req) => W.createPartner(req.ctx, req.body), 201),

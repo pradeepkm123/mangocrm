@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
 import { Product, PayAdjustment, StockMove } from '../src/models/index.js';
 import { FieldCollection } from '../src/modules/serviceops/model.js';
-import { Advance } from '../src/modules/hr/models.js';
+import { Advance, LeaveRequest } from '../src/modules/hr/models.js';
 import { overdueDigest } from '../src/modules/serviceops/warranty.service.js';
 import { moveStock } from '../src/services/stock.service.js';
 import { buildContext } from '../src/middleware/auth.js';
@@ -607,5 +607,124 @@ describe('warranty & service: statuses, vendors, media and engineers in the fiel
     expect(row.balance).toBe(110000);
     const edited = await api.patch(`${V}/warranty/partners/${p.body.data.id}`).set(org.auth).send({ openingBalance: 0, state: 'Kerala' });
     expect(edited.body.data).toMatchObject({ openingBalance: 0, state: 'Kerala' });
+  });
+});
+
+describe('warranty & service: filters, on-site work, transport details, vendor payments from an account', () => {
+  let org, support, tech, sales, cust, vendor;
+  const status = (who, id, body) => api.post(`${V}/warranty/cases/${id}/status`).set(who.auth).send(body);
+  const patchCase = (who, id, body) => api.patch(`${V}/warranty/cases/${id}`).set(who.auth).send(body);
+  const leg = (who, id, body) => api.post(`${V}/warranty/cases/${id}/transport`).set(who.auth).send(body);
+  const newCase = async (body = {}) => {
+    const r = await api.post(`${V}/warranty/cases`).set(support.auth).send({ customerId: cust.id, item: 'Camera', ...body });
+    expect(r.status).toBe(201);
+    return r.body.data;
+  };
+  const ids = async (query) => (await api.get(`${V}/warranty/cases?tab=all&${query}`).set(support.auth)).body.data.map((c) => c.id).sort();
+  beforeAll(async () => {
+    org = await newOrg('WarrantyFlow');
+    [support, tech, sales] = await Promise.all([addMember(org, 'support_executive'), addMember(org, 'technician'), addMember(org, 'sales_executive')]);
+    cust = (await api.post(`${V}/customers`).set(org.auth).send({ name: 'Lakshmi Traders', phone: '9444444444', city: 'Madurai' })).body.data;
+    vendor = (await api.post(`${V}/warranty/partners`).set(org.auth).send({ name: 'PowerLine UPS', phone: '9555555555', turnaroundDays: 10 })).body.data;
+  });
+
+  it('filters by type, engineer, received dates and transport', async () => {
+    const a = await newCase({ kind: 'Warranty', engineerId: tech.id, receivedOn: ymdOffset(-3) });
+    const b = await newCase({ kind: 'Repair', partnerId: vendor.id, receivedOn: ymdOffset(-10) });
+    const c = await newCase({ kind: 'Warranty' });
+    expect((await leg(support, b.id, { leg: 'to_partner', date: ymdOffset(-9), courier: 'DTDC' })).status).toBe(201);
+    expect(await ids('kind=Repair')).toEqual([b.id]);
+    expect(await ids(`engineerId=${tech.id}`)).toEqual([a.id]);
+    expect(await ids(`from=${ymdOffset(-5)}&to=${ymdOffset(-1)}`)).toEqual([a.id]);
+    expect(await ids(`from=${ymdOffset(-12)}`)).toEqual([a.id, b.id, c.id].sort());
+    expect(await ids('leg=to_partner')).toEqual([b.id]);
+    expect(await ids('leg=none')).toEqual([a.id, c.id].sort());
+    expect((await api.get(`${V}/warranty/cases?leg=sideways`).set(support.auth)).status).toBe(422);
+  });
+
+  it('moves an on-site case with the engineer’s work and writes one history line for the handling', async () => {
+    const c = await newCase({ kind: 'Repair', engineerId: tech.id, chargeType: 'paid', customerCharge: 600 });
+    expect(c).toMatchObject({ handling: 'onsite', workStatus: 'not_started', status: 'Received' });
+    const started = await patchCase(support, c.id, { workStatus: 'started' });
+    expect(started.status).toBe(200);
+    expect(started.body.data).toMatchObject({ status: 'In repair', workStatus: 'started' });
+    const texts = started.body.data.history.map((h) => h.text);
+    expect(texts).toContainEqual(expect.stringMatching(/^Service · Handled on site · Engineer: .+ · Work started · Paid by customer ₹600$/));
+    expect(started.body.data.history.at(-1)).toMatchObject({ from: 'Received', to: 'In repair', text: 'Work started' });
+    const done = await patchCase(support, c.id, { workStatus: 'done' });
+    expect(done.body.data).toMatchObject({ status: 'Awaiting customer', workStatus: 'done' });
+    expect((await api.get(`${V}/warranty/cases?tab=ready`).set(support.auth)).body.data.map((x) => x.id)).toContain(c.id);
+
+    // Work status needs an on-site case with an engineer.
+    const undecided = await newCase();
+    expect((await patchCase(support, undecided.id, { workStatus: 'started' })).status).toBe(400);
+    const noEngineer = await newCase({ handling: 'onsite' });
+    expect((await patchCase(support, noEngineer.id, { workStatus: 'done' })).status).toBe(400);
+    // Moving the case to In repair marks the work started too.
+    const viaStatus = await newCase({ engineerId: tech.id });
+    expect((await status(support, viaStatus.id, { status: 'In repair' })).body.data.workStatus).toBe('started');
+    // Off site: the summary names the vendor, the docket and where the material is.
+    const off = await newCase({ partnerId: vendor.id });
+    const saved = await patchCase(support, off.id, { docketNo: 'PL-1', partnerCharge: 450 });
+    expect(saved.body.data.history.at(-1).text).toBe('Warranty · Handled off site · W&S vendor: PowerLine UPS · Docket PL-1 · Material not sent · Vendor charges ₹450 · Free for customer');
+  });
+
+  it('records transport with vehicle and photo, and moves the case only when asked', async () => {
+    const c = await newCase({ partnerId: vendor.id, item: 'Online UPS 2 kVA' });
+    const pic = (await api.post(`${V}/files`).set(support.auth).field('purpose', 'warranty.photo').attach('file', PNG, { filename: 'lr.png', contentType: 'image/png' })).body.data;
+    const wrong = (await api.post(`${V}/files`).set(support.auth).field('purpose', 'service.photo').attach('file', PNG, { filename: 'x.png', contentType: 'image/png' })).body.data;
+    expect((await leg(support, c.id, { leg: 'to_partner', date: ymdOffset(0), photoId: wrong.id })).status).toBe(400);
+    const sent = await leg(support, c.id, { leg: 'to_partner', date: ymdOffset(-1), courier: 'VRL Logistics', docket: 'LR 5521', vehicle: 'TN 37 BX 4471', note: '1 box', photoId: pic.id, moveStatus: true });
+    expect(sent.status).toBe(201);
+    expect(sent.body.data).toMatchObject({ status: 'With partner', sentOn: ymdOffset(-1), docketNo: 'LR 5521' });
+    const entry = sent.body.data.transport[0];
+    expect(entry).toMatchObject({ mode: 'courier', courier: 'VRL Logistics', vehicle: 'TN 37 BX 4471', note: '1 box', photo: { id: pic.id, url: expect.any(String) } });
+    expect(sent.body.data.history.map((h) => h.text)).toContain(`Sent to W&S vendor: VRL Logistics · tracking LR 5521 · vehicle TN 37 BX 4471 · ${ymdOffset(-1)}`);
+    // Someone else edits it, keeping the photo; by hand drops the courier details.
+    const edited = await api.patch(`${V}/warranty/cases/${c.id}/transport/${entry.id}`).set(org.auth).send({ leg: 'to_partner', date: ymdOffset(-1), mode: 'hand', person: 'Kumar', vehicle: 'KA 01 1', photoId: pic.id });
+    expect(edited.status).toBe(200);
+    expect(edited.body.data.transport[0]).toMatchObject({ mode: 'hand', person: 'Kumar', photo: { id: pic.id } });
+    expect(edited.body.data.transport[0].vehicle).toBeUndefined();
+    // Back from the vendor without "also move": the case stays; with it, the case moves.
+    const back = await leg(support, c.id, { leg: 'from_partner', date: ymdOffset(0), courier: 'VRL Logistics' });
+    expect(back.body.data.status).toBe('With partner');
+    const backMoved = await leg(support, c.id, { leg: 'from_partner', date: ymdOffset(0), mode: 'hand', person: 'Driver', moveStatus: true });
+    expect(backMoved.body.data).toMatchObject({ status: 'Back from partner', backOn: ymdOffset(0) });
+    expect(backMoved.body.data.history.map((h) => h.text)).toContain(`Material returned from W&S vendor: by hand (Driver) · ${ymdOffset(0)}`);
+    // A movement the flow does not allow from here leaves the status alone.
+    const again = await leg(support, c.id, { leg: 'from_partner', date: ymdOffset(0), moveStatus: true });
+    expect(again.body.data.status).toBe('Back from partner');
+  });
+
+  it('posts a vendor payment to the chosen account and takes it back when deleted', async () => {
+    const bank = (await api.post(`${V}/billing/accounts`).set(org.auth).send({ name: 'Current account', kind: 'bank', bankName: 'State Bank' })).body.data;
+    const cash = (await api.post(`${V}/billing/accounts`).set(org.auth).send({ name: 'Counter cash', kind: 'cash' })).body.data;
+    const c = await newCase({ partnerId: vendor.id, partnerCharge: 500 });
+    const pay = (body) => api.post(`${V}/warranty/partners/${vendor.id}/payments`).set(org.auth).send({ amount: 200, paidOn: ymdOffset(0), caseId: c.id, ...body });
+    expect((await pay({ mode: 'Cash', accountId: bank.id })).status).toBe(400);
+    expect((await pay({ mode: 'Bank transfer', accountId: cash.id })).status).toBe(400);
+    const ok = await pay({ mode: 'Bank transfer', accountId: bank.id, note: 'UTR 88140' });
+    expect(ok.status).toBe(201);
+    expect(ok.body.data.entryId).toBeTruthy();
+    const out = async () => (await api.get(`${V}/billing/accounts`).set(org.auth)).body.data.accounts.find((a) => a.id === bank.id).out;
+    expect(await out()).toBe(20000);
+    const detail = (await api.get(`${V}/warranty/partners/${vendor.id}`).set(support.auth)).body.data;
+    expect(detail.payments[0]).toMatchObject({ amount: 20000, accountId: { name: 'Current account', kind: 'bank' } });
+    const caseView = (await api.get(`${V}/warranty/cases/${c.id}`).set(support.auth)).body.data;
+    expect(caseView.money.partnerPaid).toBe(20000);
+    expect(caseView.history.at(-1).text).toBe('Paid ₹200 to PowerLine UPS from Current account');
+    expect((await api.delete(`${V}/warranty/partner-payments/${ok.body.data.id}`).set(org.auth)).status).toBe(204);
+    expect(await out()).toBe(0);
+  });
+
+  it('lists engineers with availability for the warranty desk, without job details', async () => {
+    const today = ymdOffset(0);
+    await LeaveRequest.create({ tenantId: org.user.tenantId, userId: tech.id, kind: 'permission', from: today, to: today, fromTime: '00:00', toTime: '23:59', days: 0, reason: 'Bank work', status: 'approved' });
+    const r = await api.get(`${V}/warranty/engineers`).set(support.auth);
+    expect(r.status).toBe(200);
+    const me = r.body.data.find((e) => e.id === tech.id);
+    expect(me).toMatchObject({ state: 'free', jobs: 0, leave: null, permission: { from: '00:00', to: '23:59', now: true } });
+    expect(Object.keys(me).sort()).toEqual(['id', 'jobs', 'leave', 'name', 'permission', 'role', 'state']);
+    expect((await api.get(`${V}/warranty/engineers`).set(sales.auth)).status).toBe(403);
   });
 });

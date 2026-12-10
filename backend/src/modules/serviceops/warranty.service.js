@@ -15,6 +15,8 @@ import { runWithTenant } from '../../utils/tenantContext.js';
 import { WarrantyCase, ServicePartner, PartnerPayment, CASE_STATUSES, OPEN_CASE_STATUSES, DONE_CASE_STATUSES, READY_CASE_STATUSES } from './model.js';
 import { usersWithPerm, rupeesText } from './common.js';
 import { lookupGstin, stateOfGstin } from './gstin.js';
+import { engineers as engineersBoard } from './ops.service.js';
+import { AccountEntry, BillingAccount } from '../billing-plus/model.js';
 
 const SCOPE = ['engineerId', 'createdBy'];
 const POP = [
@@ -43,6 +45,19 @@ const idOf = (v) => v && String(v._id || v);
 const STATUS_TEXT = { Received: 'New', 'In repair': 'In progress', 'With partner': 'With vendor', 'Back from partner': 'Back from vendor' };
 const statusText = (s) => STATUS_TEXT[s] || s;
 const AT_LABEL = { with_us: 'material with us', with_customer: 'material returned to customer', with_partner: 'material with the W&S vendor' };
+const WORK_TEXT = { not_started: 'Work not started', started: 'Work started', done: 'Work done' };
+/** Off site: where the product is between us and the W&S vendor. */
+const materialText = (c) => (c.status === 'With partner' ? 'Material with vendor' : c.backOn ? 'Material returned to us' : 'Material not sent');
+/** Fields whose change is written to the history as one line, e.g. "Service · Handled on site · Engineer: X · Work not started · Paid by customer ₹600". */
+const SUMMARY_FIELDS = ['kind', 'handling', 'engineerId', 'workStatus', 'partnerId', 'docketNo', 'chargeType', 'customerCharge', 'partnerCharge'];
+function handlingSummary(c) {
+  const parts = [c.kind === 'Repair' ? 'Service' : 'Warranty'];
+  if (c.handling === 'onsite') parts.push('Handled on site', `Engineer: ${c.engineerId?.name || 'not chosen'}`, WORK_TEXT[c.workStatus || 'not_started']);
+  else if (c.handling === 'offsite') parts.push('Handled off site', `W&S vendor: ${c.partnerId?.name || 'not chosen'}`, c.docketNo && `Docket ${c.docketNo}`, materialText(c), c.partnerCharge > 0 && `Vendor charges ${rupeesText(c.partnerCharge)}`);
+  else parts.push('Handling not decided');
+  parts.push(c.chargeType === 'paid' ? `Paid by customer${c.customerCharge ? ` ${rupeesText(c.customerCharge)}` : ''}` : 'Free for customer');
+  return parts.filter(Boolean).join(' · ');
+}
 /** What a linked service visit means for the case: has the engineer started? */
 const JOB_STATE = { New: 'Not started', Assigned: 'Not started', 'In Progress': 'In progress', 'Work Pending': 'On hold', 'Awaiting Payment': 'Awaiting payment', Resolved: 'Done', Cancelled: 'Cancelled' };
 
@@ -113,6 +128,11 @@ export async function list(ctx, q) {
   const f = { ...base, ...(tab === 'overdue' ? overdueFilter() : TABS[tab] || { status: tab }) };
   if (q.partnerId) f.partnerId = assertId(q.partnerId);
   if (q.handling) f.handling = q.handling;
+  if (q.kind) f.kind = q.kind;
+  if (q.engineerId) f.engineerId = assertId(q.engineerId);
+  if (q.from || q.to) f.receivedOn = { ...(q.from ? { $gte: q.from } : {}), ...(q.to ? { $lte: q.to } : {}) };
+  if (q.leg === 'none') f['transport.0'] = { $exists: false };
+  else if (q.leg) f['transport.leg'] = q.leg;
   if (q.serviceId) f.$and = [{ $or: [{ serviceId: assertId(q.serviceId) }, { convertedServiceId: assertId(q.serviceId) }] }];
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
@@ -149,18 +169,22 @@ export async function list(ctx, q) {
 export async function get(ctx, id) {
   const c = await loadCase(ctx, id);
   await c.populate(POP);
-  const [photos, voices, payments, partnerPayments] = await Promise.all([
+  const [photos, voices, payments, partnerPayments, legPhotos] = await Promise.all([
     loadFiles(ctx, c.photoIds),
     loadFiles(ctx, c.voiceIds),
     c.customerPaymentIds?.length ? Payment.find({ tenantId: ctx.tenantId, _id: { $in: c.customerPaymentIds } }).sort({ receivedAt: -1 }).populate({ path: 'receivedBy', select: 'name' }) : [],
-    PartnerPayment.find({ tenantId: ctx.tenantId, caseId: c._id }).sort({ paidOn: -1 }),
+    PartnerPayment.find({ tenantId: ctx.tenantId, caseId: c._id }).sort({ paidOn: -1 }).populate({ path: 'accountId', select: 'name kind' }),
+    loadFiles(ctx, c.transport.map((t) => t.photoId).filter(Boolean)),
   ]);
+  const legPhoto = new Map(legPhotos.map((f) => [String(f.id), f]));
+  const json = c.toJSON();
   const received = payments.reduce((a, p) => a + p.amount, 0);
   const partnerPaid = partnerPayments.reduce((a, p) => a + p.amount, 0);
   const edit = can(ctx, 'warranty.edit');
   const done = DONE_CASE_STATUSES.includes(c.status);
   return {
-    ...c.toJSON(), photos, voices, payments, partnerPayments, money: money(c, received, partnerPaid),
+    ...json, transport: (json.transport || []).map((t) => ({ ...t, photo: (t.photoId && legPhoto.get(String(t.photoId))) || null })),
+    photos, voices, payments, partnerPayments, money: money(c, received, partnerPaid),
     overdue: c.status === 'With partner' && !!c.expectedBackOn && c.expectedBackOn < today(),
     next: edit ? CASE_FLOW[c.status] : [], job: jobOf(c), finalNote: finalNote(c),
     can: {
@@ -225,18 +249,33 @@ export async function update(ctx, id, body) {
   const prevEngineer = c.engineerId && String(c.engineerId);
   const prevNote = c.customerNote || '';
   const prevKind = c.kind;
+  const prevWork = c.workStatus || 'not_started';
+  const before = Object.fromEntries(SUMMARY_FIELDS.map((k) => [k, String(c[k] ?? '')]));
   Object.assign(c, body);
   if (body.chargeType === 'free') c.customerCharge = 0;
   if (body.partnerId) c.handling = body.handling || 'offsite';
   if (body.engineerId && !body.partnerId && c.handling === 'undecided') c.handling = 'onsite';
   const [received] = (await receivedFor(ctx, [c])).values();
   if ((received || 0) > (c.chargeType === 'paid' ? c.customerCharge : 0)) throw ApiError.badRequest('The charge cannot be less than what the customer already paid');
-  log(ctx, c, 'Details updated');
+  // Our engineer's work on an on-site case. Starting it moves the case to In repair; finishing it makes it ready for the customer.
+  let move = null;
+  if (body.workStatus && body.workStatus !== prevWork) {
+    if (c.handling !== 'onsite') throw ApiError.badRequest('Work status is only for cases handled on site by our engineer', { fieldErrors: { workStatus: ['Handle it on site first'] } });
+    if (body.workStatus !== 'not_started' && !c.engineerId) throw ApiError.badRequest('Choose the service engineer taking care of it first', { fieldErrors: { engineerId: ['Choose the engineer'] } });
+    if (body.workStatus === 'started' && c.status !== 'In repair' && CASE_FLOW[c.status]?.includes('In repair')) move = 'In repair';
+    if (body.workStatus === 'done' && ['Received', 'In repair', 'Back from partner'].includes(c.status)) move = 'Awaiting customer';
+  }
+  if (SUMMARY_FIELDS.some((k) => String(c[k] ?? '') !== before[k])) {
+    await c.populate([{ path: 'engineerId', select: 'name' }, { path: 'partnerId', select: 'name' }]);
+    log(ctx, c, handlingSummary(c));
+  } else log(ctx, c, 'Details updated');
   if (body.kind && body.kind !== prevKind) log(ctx, c, `Type changed to ${body.kind === 'Repair' ? 'Service (paid repair)' : 'Warranty'}`);
   if ('customerNote' in body && (body.customerNote || '') !== prevNote) log(ctx, c, body.customerNote ? `Note for the customer: ${body.customerNote}` : 'Note for the customer removed');
   await c.save();
   await audit(ctx, 'warranty.update', { entity: 'WarrantyCase', entityId: c._id, summary: `Updated ${label(c)}` });
-  if (c.engineerId && String(c.engineerId) !== prevEngineer && String(c.engineerId) !== String(ctx.userId)) await notify(ctx.tenantId, c.engineerId, { type: 'warranty.assigned', title: `${label(c)} assigned to you`, body: c.item, link: `/warranty/${c._id}` });
+  const engineer = idOf(c.engineerId);
+  if (engineer && engineer !== prevEngineer && engineer !== String(ctx.userId)) await notify(ctx.tenantId, engineer, { type: 'warranty.assigned', title: `${label(c)} assigned to you`, body: c.item, link: `/warranty/${c._id}` });
+  if (move) return setStatus(ctx, id, { status: move, note: WORK_TEXT[c.workStatus] });
   changed(ctx);
   return get(ctx, id);
 }
@@ -262,6 +301,9 @@ export async function setStatus(ctx, id, { status, note, date, materialAt, confi
   }
   if (status === 'Back from partner') c.backOn = on;
   if (status === 'Delivered') c.deliveredOn = on;
+  // The engineer's work follows the case: repairing means started, ready or delivered straight from repair means done.
+  if (status === 'In repair') c.workStatus = 'started';
+  if (c.handling === 'onsite' && ['Awaiting customer', 'Delivered'].includes(status) && ['Received', 'In repair'].includes(c.status)) c.workStatus = 'done';
   if (status === 'Closed' || status === 'Cancelled') {
     // Both need a reason and where the material is; a delivered product is with the customer.
     const reason = note?.trim();
@@ -301,28 +343,53 @@ export async function addNote(ctx, id, { text }) {
   return get(ctx, id);
 }
 
-const LEG_TEXT = { from_customer: 'Received from customer', to_partner: 'Sent to W&S vendor', from_partner: 'Received back from W&S vendor', to_customer: 'Sent to customer' };
-const legText = (t) => `${LEG_TEXT[t.leg]} on ${t.date}${t.mode !== 'hand' && t.courier ? ` by ${t.courier}` : t.mode === 'hand' && t.person ? ` by hand (${t.person})` : ''}${t.mode !== 'hand' && t.docket ? `, docket ${t.docket}` : ''}`;
+const LEG_TEXT = { from_customer: 'Material received from customer', to_partner: 'Sent to W&S vendor', from_partner: 'Material returned from W&S vendor', to_customer: 'Material sent to customer' };
+/** e.g. "Sent to W&S vendor: VRL Logistics · tracking LR5521 · vehicle TN 09 AB 1234 · 2026-12-08". */
+function legText(t) {
+  const how = (t.mode === 'hand' ? [t.person && `by hand (${t.person})`] : [t.courier, t.docket && `tracking ${t.docket}`, t.vehicle && `vehicle ${t.vehicle}`]).filter(Boolean);
+  return `${LEG_TEXT[t.leg]}${how.length ? `: ${how.join(' · ')}` : ''} · ${t.date}`;
+}
+/** With "also move the case": the status a recorded movement leads to. */
+const LEG_MOVE = { to_partner: 'With partner', from_partner: 'Back from partner', to_customer: 'Delivered' };
 
 /** Vendor legs only make sense when the case is handled off site with a W&S vendor; customer legs always. */
 function assertLeg(c, leg) {
   if (['to_partner', 'from_partner'].includes(leg) && (c.handling !== 'offsite' || !c.partnerId)) throw ApiError.badRequest('Vendor movements are only for cases handled off site by a W&S vendor');
 }
-/** The entry as stored: a hand delivery has no courier or docket, a courier no person. */
+/** The entry as stored: a hand delivery has no courier, docket or vehicle, a courier no person. */
 const legFields = (b) => {
   const hand = b.mode === 'hand';
-  return { leg: b.leg, date: b.date, mode: hand ? 'hand' : 'courier', courier: hand ? undefined : b.courier, docket: hand ? undefined : b.docket, person: hand ? b.person : undefined, note: b.note };
+  return {
+    leg: b.leg, date: b.date, mode: hand ? 'hand' : 'courier', courier: hand ? undefined : b.courier, docket: hand ? undefined : b.docket,
+    vehicle: hand ? undefined : b.vehicle, person: hand ? b.person : undefined, note: b.note, photoId: b.photoId || undefined,
+  };
 };
+/** A new photo on an entry: one the caller uploaded for a warranty case. A photo already on the entry is kept as it is. */
+async function legPhotoFile(ctx, photoId, current) {
+  if (!photoId || String(photoId) === String(current || '')) return null;
+  const [f] = await assertFiles(ctx, [photoId], { purpose: 'warranty.photo' });
+  return f;
+}
+/** "Also move the case" after recording a movement, when the flow allows that step. */
+function moveAfterLeg(ctx, c, body, t) {
+  const to = body.moveStatus && LEG_MOVE[t.leg];
+  if (!to || c.status === to || !CASE_FLOW[c.status]?.includes(to)) return null;
+  return setStatus(ctx, String(c._id), { status: to, date: t.date });
+}
 
 export async function addTransport(ctx, id, body) {
   const c = await loadCase(ctx, id);
   if (c.status === 'Cancelled') throw ApiError.badRequest('This case is cancelled');
   assertLeg(c, body.leg);
   const t = legFields(body);
+  const photo = await legPhotoFile(ctx, t.photoId);
   c.transport.push({ ...t, by: ctx.userId, byName: ctx.userName, at: new Date() });
   if (t.leg === 'to_partner' && t.docket && !c.docketNo) c.docketNo = t.docket;
   log(ctx, c, legText(t));
   await c.save();
+  if (photo) await linkFiles(ctx, [photo], { kind: 'WarrantyCase', id: c._id });
+  const moved = await moveAfterLeg(ctx, c, body, t);
+  if (moved) return moved;
   changed(ctx);
   return get(ctx, id);
 }
@@ -334,10 +401,14 @@ export async function updateTransport(ctx, id, tid, body) {
   if (!entry) throw ApiError.notFound('Transport entry not found');
   assertLeg(c, body.leg);
   const t = legFields(body);
+  const photo = await legPhotoFile(ctx, t.photoId, entry.photoId);
   entry.set({ ...t, editedByName: ctx.userName, editedAt: new Date() });
   if (t.leg === 'to_partner' && t.docket && !c.docketNo) c.docketNo = t.docket;
   log(ctx, c, `Transport entry edited: ${legText(t)}`);
   await c.save();
+  if (photo) await linkFiles(ctx, [photo], { kind: 'WarrantyCase', id: c._id });
+  const moved = await moveAfterLeg(ctx, c, body, t);
+  if (moved) return moved;
   changed(ctx);
   return get(ctx, id);
 }
@@ -483,7 +554,7 @@ export async function getPartner(ctx, id) {
   const p = await findScoped(ServicePartner, ctx, id);
   const [cases, payments, totals] = await Promise.all([
     WarrantyCase.find({ tenantId: ctx.tenantId, partnerId: p._id }).sort({ updatedAt: -1 }).limit(200).populate({ path: 'customerId', select: 'name' }).select('caseNo item brand model qty status partnerCharge sentOn expectedBackOn backOn customerId'),
-    PartnerPayment.find({ tenantId: ctx.tenantId, partnerId: p._id }).sort({ paidOn: -1, createdAt: -1 }).limit(200).populate({ path: 'caseId', select: 'caseNo' }),
+    PartnerPayment.find({ tenantId: ctx.tenantId, partnerId: p._id }).sort({ paidOn: -1, createdAt: -1 }).limit(200).populate([{ path: 'caseId', select: 'caseNo' }, { path: 'accountId', select: 'name kind' }]),
     partnerTotals(ctx, [p]),
   ]);
   return { partner: p, cases, payments, totals: totals.get(String(p._id)) };
@@ -519,16 +590,39 @@ export async function updatePartner(ctx, id, body) {
 /** GSTIN check (format, check digit, state) and, only when a GST data provider is configured, its legal name and address. */
 export const gstin = (_ctx, { gstin: g }) => lookupGstin(g);
 
+/**
+ * Money paid to a W&S vendor. Paid from a cash or bank account (Settings → Bank & cash accounts), it also
+ * posts a "money out" entry to that account, so the account's balance and ledger show it.
+ */
 export async function payPartner(ctx, id, body) {
   const p = await findScoped(ServicePartner, ctx, id);
+  const mode = body.mode || 'Bank transfer';
+  let acc = null;
+  if (body.accountId) {
+    acc = await BillingAccount.findOne({ tenantId: ctx.tenantId, _id: assertId(body.accountId), active: true }).select('name kind');
+    if (!acc) throw ApiError.badRequest('Account not found', { fieldErrors: { accountId: ['Pick an active account'] } });
+    const cash = mode === 'Cash';
+    if (cash !== (acc.kind === 'cash')) {
+      const msg = cash ? 'Pick a cash account for a cash payment' : 'Pick a bank account for a bank payment';
+      throw ApiError.badRequest(msg, { fieldErrors: { accountId: [msg] } });
+    }
+  }
+  let c = null;
   if (body.caseId) {
-    const c = await loadCase(ctx, body.caseId);
+    c = await loadCase(ctx, body.caseId);
     if (String(c.partnerId) !== String(p._id)) throw ApiError.badRequest('That case is not with this W&S vendor');
-    log(ctx, c, `Paid ${rupeesText(body.amount)} to ${p.name}`);
+    log(ctx, c, `Paid ${rupeesText(body.amount)} to ${p.name}${acc ? ` from ${acc.name}` : ''}`);
     await c.save();
   }
-  const pay = await PartnerPayment.create({ ...body, caseId: body.caseId || undefined, tenantId: ctx.tenantId, partnerId: p._id, by: ctx.userId, byName: ctx.userName });
-  await audit(ctx, 'warranty.partner_pay', { entity: 'PartnerPayment', entityId: pay._id, summary: `Paid ${rupeesText(pay.amount)} to ${p.name}` });
+  const pay = await PartnerPayment.create({ ...body, mode, accountId: acc?._id, caseId: body.caseId || undefined, tenantId: ctx.tenantId, partnerId: p._id, by: ctx.userId, byName: ctx.userName });
+  if (acc) {
+    const note = ['W&S vendor payment', c && label(c), body.reference, body.note].filter(Boolean).join(' · ').slice(0, 500);
+    const entry = await AccountEntry.create({ tenantId: ctx.tenantId, kind: 'payment', date: new Date(`${pay.paidOn}T12:00:00+05:30`), accountId: acc._id, amount: pay.amount, party: p.name, note, createdBy: ctx.userId });
+    pay.entryId = entry._id;
+    await pay.save();
+    emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  }
+  await audit(ctx, 'warranty.partner_pay', { entity: 'PartnerPayment', entityId: pay._id, summary: `Paid ${rupeesText(pay.amount)} to ${p.name}${acc ? ` from ${acc.name}` : ''}` });
   changed(ctx);
   return pay;
 }
@@ -538,8 +632,25 @@ export async function removePartnerPayment(ctx, id) {
   pay.deletedAt = new Date();
   pay.deletedBy = ctx.userId;
   await pay.save();
+  // Its "money out" entry leaves the account too.
+  if (pay.entryId) {
+    await AccountEntry.updateOne({ tenantId: ctx.tenantId, _id: pay.entryId, deletedAt: null }, { $set: { deletedAt: new Date(), deletedBy: ctx.userId } });
+    emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  }
   await audit(ctx, 'warranty.partner_pay_delete', { entity: 'PartnerPayment', entityId: pay._id, summary: `Deleted a W&S vendor payment of ${rupeesText(pay.amount)}` });
   changed(ctx);
+}
+
+// ---------------- Engineers to pick for an on-site case ----------------
+
+/**
+ * Service engineers with how available they are today: free, busy (open jobs), away (leave or
+ * week-off) and short permission. Only counts, no job or customer details, so the warranty desk
+ * sees no more than it needs to choose who takes care of a product.
+ */
+export async function engineerChoices(ctx) {
+  const board = await engineersBoard(ctx);
+  return board.engineers.map((e) => ({ id: e.id, name: e.name, role: e.role, state: e.state, jobs: e.jobs.length, leave: e.leave, permission: e.permission || null }));
 }
 
 // ---------------- Overdue alerts (module job) ----------------

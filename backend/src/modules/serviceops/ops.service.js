@@ -97,13 +97,15 @@ export async function crewPeople(ctx) {
  * (as technician or helper), today's check-in and approved leave (when attendance is on), and
  * the last job they finished. Free = no open job and not away; busy = has open jobs; away = on
  * approved leave or week-off today. Dispatchers only appear while they hold an open job.
+ * `permission`: an approved short permission today that has not ended yet ({ from, to, now }).
  */
 export async function engineers(ctx) {
   const { crew, dispatchers, oid, photo } = await crewPeople(ctx);
   const today = localDate();
   const attendanceOn = hasFeature(ctx, 'attendance');
   const OPEN = ['Assigned', 'In Progress', 'Work Pending'];
-  const [jobs, punches, leaves, lastDone] = await Promise.all([
+  const clock = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
+  const [jobs, punches, leaves, lastDone, permits] = await Promise.all([
     Service.find({ tenantId: ctx.tenantId, status: { $in: OPEN }, $or: [{ technicianId: { $in: oid } }, { helperId: { $in: oid } }] })
       .sort({ status: 1, scheduledAt: 1, createdAt: 1 }).limit(500)
       .populate([{ path: 'customerId', select: 'name' }, { path: 'technicianId', select: 'name' }, { path: 'helperId', select: 'name' }])
@@ -119,7 +121,10 @@ export async function engineers(ctx) {
       { $match: { who: { $in: oid } } },
       { $group: { _id: '$who', at: { $first: '$doneAt' }, ticketNo: { $first: '$ticketNo' } } },
     ]),
+    attendanceOn ? LeaveRequest.find({ tenantId: ctx.tenantId, userId: { $in: oid }, status: 'approved', kind: 'permission', from: today, toTime: { $gt: clock } }).sort({ fromTime: 1 }).select('userId fromTime toTime') : [],
   ]);
+  const permit = new Map();
+  for (const p of permits) if (!permit.has(String(p.userId))) permit.set(String(p.userId), { from: p.fromTime, to: p.toTime, now: p.fromTime <= clock });
   const byUser = new Map(crew.map((c) => [c.id, []]));
   for (const j of jobs) {
     const tech = j.technicianId?._id ? String(j.technicianId._id) : null;
@@ -149,6 +154,7 @@ export async function engineers(ctx) {
         jobs: open,
         checkIn: a?.checkIn?.at || null, checkOut: a?.checkOut?.at || null,
         leave: l ? { kind: l.kind, half: l.half || null } : null,
+        permission: permit.get(c.id) || null,
         lastDone: done.get(c.id) ? { at: done.get(c.id).at, ticketNo: done.get(c.id).ticketNo } : null,
       };
     })

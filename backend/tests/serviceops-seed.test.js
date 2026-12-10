@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { useTestApp, api } from './helpers.js';
 import { Service, Payment } from '../src/models/index.js';
 import { SERVICE_STATUSES } from '../src/config/permissions.js';
-import { MaterialIssue, WarrantyCase, ServicePartner, CASE_STATUSES } from '../src/modules/serviceops/model.js';
+import { MaterialIssue, WarrantyCase, ServicePartner, PartnerPayment, CASE_STATUSES } from '../src/modules/serviceops/model.js';
 import { BillingAccount } from '../src/modules/billing-plus/model.js';
 import { Advance } from '../src/modules/hr/models.js';
 import { getSetting } from '../src/services/settings.service.js';
@@ -78,6 +78,10 @@ describe('service jobs demo seed', () => {
     // Warranty: cases in every state, and an inactive vendor.
     const caseStates = new Set((await WarrantyCase.find(f)).map((c) => c.status));
     for (const s of CASE_STATUSES) expect(caseStates.has(s), s).toBe(true);
+    const cases = await WarrantyCase.find(f);
+    expect(new Set(cases.filter((c) => c.handling === 'onsite').map((c) => c.workStatus))).toEqual(new Set(['not_started', 'started', 'done']));
+    expect(cases.some((c) => c.transport.some((t) => t.vehicle && t.courier && t.docket))).toBe(true);
+    expect((await PartnerPayment.find(f)).some((p) => p.accountId && p.entryId)).toBe(true);
     const partners = await ServicePartner.find(f);
     expect(partners.some((p) => p.active === false)).toBe(true);
     expect(partners.some((p) => p.active !== false)).toBe(true);

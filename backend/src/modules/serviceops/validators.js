@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { fields } from '../../validators/index.js';
-import { CASE_STATUSES, ISSUE_REASONS, MATERIAL_AT, TRANSPORT_LEGS } from './model.js';
+import { CASE_STATUSES, ISSUE_REASONS, MATERIAL_AT, TRANSPORT_LEGS, WORK_STATUSES } from './model.js';
 import { gstinProblem, INDIAN_STATES } from './gstin.js';
 
 const { id, optId, str, optStr, ymd, rupees, optPhone, optEmail } = fields;
@@ -79,7 +79,7 @@ const caseBase = {
   qty: z.coerce.number().int().min(1).max(1000).optional(),
   problem: optStr(2000), customerNote: optStr(500), accessories: optStr(300), purchaseDate: optYmd, receivedOn: optYmd,
   handling: z.enum(['undecided', 'onsite', 'offsite']).optional(),
-  engineerId: optId, partnerId: optId, docketNo: optStr(80), expectedBackOn: optYmd,
+  engineerId: optId, workStatus: z.enum(WORK_STATUSES).optional(), partnerId: optId, docketNo: optStr(80), expectedBackOn: optYmd,
   chargeType: z.enum(['free', 'paid']).optional(), customerCharge: rupees.optional(), partnerCharge: rupees.optional(),
 };
 /** Optional GSTIN: format, GST state code and check digit. */
@@ -92,10 +92,17 @@ const partnerBase = {
   gstin, legalName: optStr(160), openingBalance: rupees.optional(),
   handles: optStr(300), turnaroundDays: z.coerce.number().int().min(1).max(365).optional().or(z.literal('').transform(() => undefined)), notes: optStr(2000),
 };
-const transport = { leg: z.enum(TRANSPORT_LEGS), date: ymd, mode: z.enum(['courier', 'hand']).optional(), courier: optStr(80), docket: optStr(80), person: optStr(80), note: optStr(300) };
+/** `moveStatus`: also move the case (Sent to vendor → With vendor, Back from vendor, Sent to customer → Delivered) when the flow allows it. */
+const transport = {
+  leg: z.enum(TRANSPORT_LEGS), date: ymd, mode: z.enum(['courier', 'hand']).optional(), courier: optStr(80), docket: optStr(80), person: optStr(80),
+  vehicle: optStr(30), note: optStr(300), photoId: optId, moveStatus: z.boolean().optional(),
+};
 export const warranty = {
   list: z.object({
     tab: z.enum(['open', 'overdue', 'ready', 'closed', 'all', ...CASE_STATUSES]).optional(), q: optStr(100), partnerId: id.optional(), handling: z.enum(['undecided', 'onsite', 'offsite']).optional(),
+    kind: z.enum(['Warranty', 'Repair']).optional(), engineerId: id.optional(), from: optYmd, to: optYmd,
+    // A movement recorded on the case, or "none" for cases with no transport entry yet.
+    leg: z.enum([...TRANSPORT_LEGS, 'none']).optional(),
     serviceId: id.optional(), sort: z.enum(['updated', 'newest', 'oldest', 'caseNo']).optional(), page: z.coerce.number().optional(), limit: z.coerce.number().optional(),
   }),
   create: z.object({ ...caseBase, customerId: id, serviceId: optId, photoIds: z.array(id).max(8).optional(), voiceIds: z.array(id).max(5).optional(), giveNow: z.boolean().optional(), sentOn: optYmd })
@@ -108,7 +115,7 @@ export const warranty = {
   voice: z.object({ fileIds: z.array(id).min(1).max(5) }),
   gstin: z.object({ gstin: z.string().trim().toUpperCase().max(15) }),
   customerPayment: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), receivedAt: z.coerce.date().optional(), accountId: optId }),
-  partnerPayment: z.object({ amount: positive, mode: z.enum(MODES).optional(), reference: optStr(120), paidOn: ymd, note: optStr(300), caseId: optId }),
+  partnerPayment: z.object({ amount: positive, mode: z.enum(MODES).optional(), reference: optStr(120), paidOn: ymd, note: optStr(300), caseId: optId, accountId: optId }),
   partner: { create: z.object(partnerBase), update: z.object({ ...partnerBase, active: z.boolean() }).partial() },
 };
 

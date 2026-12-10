@@ -111,6 +111,7 @@ export default {
     r.post('/warranty/cases/:id/payments', P('warranty.edit', 'payments.create'), validate({ body: V.warranty.customerPayment }), C.warranty.customerPayment);
     r.post('/warranty/cases/:id/convert', P('warranty.edit', 'services.create'), C.warranty.convert);
     r.get('/warranty/partners', P('warranty.view'), C.warranty.partners);
+    r.get('/warranty/engineers', anyPerm('warranty.create', 'warranty.edit'), C.warranty.engineers);
     r.get('/warranty/gstin/:gstin', anyPerm('warranty.create', 'warranty.edit'), validate({ params: V.warranty.gstin }), C.warranty.gstin);
     r.post('/warranty/partners', P('warranty.create'), validate({ body: V.warranty.partner.create }), C.warranty.createPartner);
     r.get('/warranty/partners/:id', P('warranty.view'), C.warranty.partner);
