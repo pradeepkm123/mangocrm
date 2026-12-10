@@ -1,8 +1,9 @@
 import { test, expect } from './fixtures'
 
 /**
- * The sign-in panel's "One connected workspace" story: the MangoFlo name, the cards arriving in
- * order on a 15-second loop, pause / play, and a still picture for people who ask for less motion.
+ * The sign-in panel's "One connected workspace" story: the MangoFlo name and tagline, the cards arriving
+ * in order on a 15-second loop, pause / play, a still picture for people who ask for less motion,
+ * and a panel that stays filled on a wide screen.
  */
 test.describe('sign-in story', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
@@ -13,6 +14,7 @@ test.describe('sign-in story', () => {
     await page.goto('/login')
     await expect(page).toHaveTitle('MangoFlo')
     await expect(page.locator('aside').getByText('MangoFlo', { exact: true })).toBeVisible()
+    await expect(page.locator('aside').getByText('Smarter CRM. Stronger Business.')).toBeVisible()
     await expect(page.getByText('One workspace. Every possibility.')).toBeVisible()
 
     const story = page.locator('.mf-story')
@@ -55,6 +57,21 @@ test.describe('sign-in story', () => {
       expect(await story.locator(`.${c}`).evaluate((el) => [getComputedStyle(el).animationName, Number(getComputedStyle(el).opacity)])).toEqual(['none', 1])
     }
     await expect(page.getByRole('button', { name: 'Pause the animation' })).toBeHidden()
+    await ctx.close()
+  })
+
+  test('fills the brand panel on a wide screen, centred', async ({ browser }) => {
+    const ctx = await browser.newContext({ viewport: { width: 2560, height: 1290 } })
+    const page = await ctx.newPage()
+    await page.goto('/login')
+    const stage = page.locator('.mf-story')
+    await expect(stage).toBeVisible()
+    const panel = (await page.locator('aside').boundingBox())!
+    const story = (await stage.boundingBox())!
+    expect(story.width).toBeGreaterThan(panel.width * 0.75)
+    const gapLeft = story.x - panel.x
+    const gapRight = panel.x + panel.width - (story.x + story.width)
+    expect(Math.abs(gapLeft - gapRight)).toBeLessThan(24)
     await ctx.close()
   })
 })

@@ -30,7 +30,7 @@ function useFit() {
   useEffect(() => {
     const el = ref.current
     if (!el) return
-    const ro = new ResizeObserver(([e]) => setScale(Math.min(e.contentRect.width / W, e.contentRect.height / H, 1.3)))
+    const ro = new ResizeObserver(([e]) => setScale(Math.min(e.contentRect.width / W, e.contentRect.height / H, 1.9)))
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
@@ -72,7 +72,7 @@ export function WorkspaceStory() {
     return () => useStory.setState({ shown: false })
   }, [shown])
   return (
-    <div ref={ref} className="relative min-h-0 w-full max-w-3xl flex-1" aria-hidden="true">
+    <div ref={ref} className="relative min-h-0 w-full flex-1" aria-hidden="true">
       {shown && (
         <div className="mf-story absolute left-1/2 top-1/2" data-paused={paused || undefined} style={{ width: W, height: H, transform: `translate(-50%, -50%) scale(${scale})` }}>
           <div className="mf-dots absolute -inset-x-10 -inset-y-6" />
@@ -130,7 +130,7 @@ export function WorkspaceStory() {
 export function StoryFooter() {
   const { paused, shown, toggle } = useStory()
   return (
-    <div className="flex w-full max-w-3xl items-center justify-between gap-4">
+    <div className="flex w-full items-center justify-between gap-4">
       <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/75">One workspace. Every possibility.</span>
       <div className={`mf-motion flex items-center gap-3 ${shown ? '' : 'invisible'}`}>
         <span className="mf-progress relative h-[3px] w-40 overflow-hidden rounded-full bg-white/25" data-paused={paused || undefined}>

@@ -26,7 +26,7 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
   return (
     <div className="min-h-full bg-bg md:bg-frame md:p-4">
       <div className="mx-auto grid min-h-[100vh] max-w-[1320px] overflow-hidden md:min-h-[calc(100vh-32px)] md:rounded-[36px] md:bg-bg md:shadow-[0_30px_80px_rgba(60,60,140,0.12)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <aside className="relative m-4 hidden flex-col justify-between gap-7 overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex">
+        <aside className="relative m-4 hidden flex-col justify-between gap-7 overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex lg:px-[max(2.5rem,calc((100%_-_80rem)/2))]">
           <div className="flex items-center gap-3">
             <Logo light size={46} />
             <div>
