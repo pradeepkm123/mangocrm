@@ -11,9 +11,11 @@ import * as money from './money.js';
 import * as inventory from './inventory.js';
 import * as reports from './reports.js';
 import * as overview from './overview.js';
+import { insights } from './insights.js';
 import * as credit from './credit.js';
 import * as pdf from './pdf.js';
 import * as csv from './csv.js';
+import * as productDetail from './product-detail.js';
 import { getBillingSettingsPublic, saveBillingSettings } from './settings.js';
 import { BillingAccount } from './model.js';
 
@@ -34,7 +36,7 @@ const noContent = (res) => res.status(204).end();
 
 export const C = {
   overview: async (req, res) => ok(res, await overview.overview(req.ctx)),
-  insights: async (req, res) => ok(res, await overview.insights(req.ctx, q(req))),
+  insights: async (req, res) => ok(res, await insights(req.ctx, q(req))),
   tabCounts: async (req, res) => ok(res, await overview.tabCounts(req.ctx)),
 
   // documents
@@ -113,6 +115,9 @@ export const C = {
   stockLog: async (req, res) => ok(res, await inventory.stockLog(req.ctx, req.params.id, req.query)),
   adjust: async (req, res) => ok(res, await inventory.adjust(req.ctx, req.body)),
   bulk: async (req, res) => ok(res, await inventory.bulkSet(req.ctx, req.body)),
+  stockTimeline: async (req, res) => ok(res, await productDetail.stockTimeline(req.ctx, q(req))),
+  productDetail: async (req, res) => ok(res, await productDetail.productDetail(req.ctx, req.params.id, q(req))),
+  productFacets: async (req, res) => ok(res, await productDetail.productFacets(req.ctx, q(req))),
 
   // reports
   reportList: async (req, res) => ok(res, reports.allowedReports(req.ctx)),
@@ -126,7 +131,7 @@ export const C = {
 
   // import / export
   importTemplate: async (req, res) => csvOut(res, `${req.params.kind}-template`, csv.template(req.params.kind)),
-  importPreview: async (req, res) => ok(res, await csv.preview(req.ctx, req.params.kind, req.body.csv)),
-  importCommit: async (req, res) => ok(res, await csv.commit(req.ctx, req.params.kind, req.body.csv)),
+  importPreview: async (req, res) => ok(res, await csv.preview(req.ctx, req.params.kind, req.body.csv, req.body)),
+  importCommit: async (req, res) => ok(res, await csv.commit(req.ctx, req.params.kind, req.body.csv, req.body)),
   exportKind: (kind) => async (req, res) => csvOut(res, `${kind}-${new Date().toISOString().slice(0, 10)}`, await csv.exportCsv(req.ctx, kind)),
 };

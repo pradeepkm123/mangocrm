@@ -90,6 +90,10 @@ const expenseSchema = new Schema({
   description: { type: String, trim: true, maxlength: 500 },
   amount: { type: Number, required: true, min: 1 }, // excl. GST
   gstRate: { type: Number, default: 0, min: 0, max: 28 },
+  // The amount was entered with GST in it (the bill's total); amount above is the part before GST.
+  gstIncluded: { type: Boolean, default: false },
+  // The staff member who paid (e.g. from their own pocket, to be reimbursed).
+  paidById: { type: ObjectId, ref: 'User', default: null },
   interState: { type: Boolean, default: false },
   cgst: { type: Number, default: 0 },
   sgst: { type: Number, default: 0 },

@@ -6,28 +6,64 @@ import { audit } from '../../services/audit.service.js';
 import { moveStock } from '../../services/stock.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { productFilter, productsOut, withTxn } from '../../services/billing.service.js';
+import { pageMeta, parsePaging } from '../../utils/query.js';
 
-/** Stock levels of tracked products, with counts per state and the stock valuation (at purchase price). */
+const SORTS = { name: { name: 1 }, qty: { stock: -1, name: 1 }, updated: { updatedAt: -1, name: 1 } };
+const isLow = { $and: [{ $gt: ['$stock', 0] }, { $lte: ['$stock', { $ifNull: ['$lowStockAt', 0] }] }] };
+
+/** Tracked products in the order asked for; value sorts (stock × price) are worked out in the database. */
+function findRows(ctx, f, sort, skip, limit) {
+  if (sort !== 'value' && sort !== 'saleValue') return Product.find(f).sort(SORTS[sort] || SORTS.name).skip(skip).limit(limit);
+  const price = sort === 'value' ? { $ifNull: ['$purchasePrice', 0] } : '$price';
+  return Product.aggregate([
+    { $match: { ...f, deletedAt: null } },
+    { $addFields: { v: { $multiply: [{ $max: ['$stock', 0] }, price] } } },
+    { $sort: { v: -1, name: 1 } }, { $skip: skip }, { $limit: limit }, { $project: { _id: 1 } },
+  ]).then(async (ids) => {
+    const at = new Map(ids.map((d, i) => [String(d._id), i]));
+    const docs = await Product.find({ tenantId: ctx.tenantId, _id: { $in: ids.map((d) => d._id) } });
+    return docs.sort((a, b) => at.get(String(a._id)) - at.get(String(b._id)));
+  });
+}
+
+/**
+ * Stock levels of tracked products, with counts per state and the stock valuation (at purchase and sale price).
+ * q.stock: in | low | out | positive (anything on hand); q.sort: name | qty | updated | value | saleValue.
+ * Pass page (and limit) to page through the list; without it up to 1000 products come back.
+ */
 export async function inventory(ctx, q) {
   const f = productFilter(ctx, { ...q, tracked: 'true' });
-  const rows = await Product.find(f).sort({ name: 1 }).limit(1000);
-  const [summary] = await Product.aggregate([
-    { $match: { tenantId: ctx.tenantId, deletedAt: null, trackStock: true } },
-    {
-      $group: {
-        _id: null,
-        products: { $sum: 1 },
-        units: { $sum: { $max: ['$stock', 0] } },
-        value: { $sum: { $multiply: [{ $max: ['$stock', 0] }, { $ifNull: ['$purchasePrice', 0] }] } },
-        saleValue: { $sum: { $multiply: [{ $max: ['$stock', 0] }, '$price'] } },
-        out: { $sum: { $cond: [{ $lte: ['$stock', 0] }, 1, 0] } },
-        low: { $sum: { $cond: [{ $and: [{ $gt: ['$stock', 0] }, { $lte: ['$stock', { $ifNull: ['$lowStockAt', 0] }] }] }, 1, 0] } },
+  const paged = q.page !== undefined;
+  const paging = parsePaging(q, { defaultLimit: 50, maxLimit: 200 });
+  const tracked = { tenantId: ctx.tenantId, deletedAt: null, trackStock: true };
+  const [rows, total, [summary], cats] = await Promise.all([
+    findRows(ctx, f, q.sort, paged ? paging.skip : 0, paged ? paging.limit : 1000),
+    paged ? Product.countDocuments(f) : null,
+    Product.aggregate([
+      { $match: tracked },
+      {
+        $group: {
+          _id: null,
+          products: { $sum: 1 },
+          units: { $sum: { $max: ['$stock', 0] } },
+          value: { $sum: { $multiply: [{ $max: ['$stock', 0] }, { $ifNull: ['$purchasePrice', 0] }] } },
+          saleValue: { $sum: { $multiply: [{ $max: ['$stock', 0] }, '$price'] } },
+          out: { $sum: { $cond: [{ $lte: ['$stock', 0] }, 1, 0] } },
+          low: { $sum: { $cond: [isLow, 1, 0] } },
+          lowUnits: { $sum: { $cond: [isLow, '$stock', 0] } },
+        },
       },
-    },
+    ]),
+    Product.aggregate([{ $match: tracked }, { $group: { _id: { $ifNull: ['$category', ''] }, n: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
   ]);
-  const s = summary || { products: 0, units: 0, value: 0, saleValue: 0, out: 0, low: 0 };
-  const data = (await productsOut(ctx, rows)).map((p) => ({ ...p, value: Math.max(0, p.stock) * (p.purchasePrice || 0) }));
-  return { data, summary: { products: s.products, units: s.units, value: s.value, saleValue: s.saleValue, out: s.out, low: s.low, in: s.products - s.out - s.low } };
+  const s = summary || { products: 0, units: 0, value: 0, saleValue: 0, out: 0, low: 0, lowUnits: 0 };
+  const data = (await productsOut(ctx, rows)).map((p) => ({ ...p, value: Math.max(0, p.stock) * (p.purchasePrice || 0), saleValue: Math.max(0, p.stock) * (p.price || 0) }));
+  return {
+    data,
+    summary: { products: s.products, units: s.units, value: s.value, saleValue: s.saleValue, out: s.out, low: s.low, in: s.products - s.out - s.low, lowUnits: s.lowUnits, positive: s.products - s.out },
+    categories: cats.map((c) => ({ name: c._id, count: c.n })),
+    ...(paged ? { meta: pageMeta(total, paging) } : {}),
+  };
 }
 
 export async function stockLog(ctx, productId, q = {}) {

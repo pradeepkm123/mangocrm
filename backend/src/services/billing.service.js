@@ -15,6 +15,8 @@ import { BillingAccount } from '../modules/billing-plus/model.js';
 import { docStockPlan, syncRefStock, assertStockAvailable, loggedEffect } from '../modules/billing-plus/stock-sync.js';
 import { getBillingSettings, termsFor } from '../modules/billing-plus/settings.js';
 import { creditDaysFor, enforceCredit, markApprovalUsed } from '../modules/billing-plus/credit.js';
+import { User } from '../models/core.js';
+import { branchMatch } from '../models/plugins.js';
 
 /** Run fn(session) in a MongoDB transaction. */
 export async function withTxn(fn) {
@@ -46,9 +48,10 @@ export function productFilter(ctx, q) {
   const f = { tenantId: ctx.tenantId };
   if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ name: rx }, { sku: rx }, { category: rx }, { hsn: rx }, { brand: rx }]; }
   if (q.active === 'true') f.active = true;
-  if (q.category) f.category = String(q.category);
+  if (q.category) f.category = q.category === '__none' ? { $in: [null, ''] } : String(q.category); // __none: no category
   if (q.brand) f.brand = String(q.brand);
   if (q.tracked === 'true') f.trackStock = true;
+  if (q.stock === 'positive') Object.assign(f, { trackStock: true, stock: { $gt: 0 } });
   if (q.stock === 'out') Object.assign(f, { trackStock: true, stock: { $lte: 0 } });
   if (q.stock === 'low') Object.assign(f, { trackStock: true, stock: { $gt: 0 }, $expr: { $lte: ['$stock', '$lowStockAt'] } });
   if (q.stock === 'in') Object.assign(f, { trackStock: true, stock: { $gt: 0 }, $expr: { $gt: ['$stock', '$lowStockAt'] } });
@@ -67,13 +70,47 @@ async function checkPhoto(ctx, photoId) {
   await assertFiles(ctx, [photoId], { purpose: 'product.photo', ownOnly: false });
 }
 
-export async function createProduct(ctx, data) {
-  const { openingStock, photoId, ...rest } = data;
+const PRICE_FIELDS = [['price', 'priceGross', 'priceInclGst'], ['purchasePrice', 'purchaseGross', 'purchaseInclGst']];
+
+/** A product's price with GST in paise: as typed when it still matches the stored price (a purchase bill may since have changed it), else worked out. */
+export function grossOf(p, net = 'price', gross = 'priceGross') {
+  const g = Number(p?.gstRate ?? 18);
+  const v = Number(p?.[net] || 0);
+  const typed = p?.[gross];
+  return typed != null && Math.round((typed * 100) / (100 + g)) === v ? typed : Math.round((v * (100 + g)) / 100);
+}
+
+/**
+ * Prices typed with GST (priceInclGst / purchaseInclGst): keep the amount as typed in priceGross /
+ * purchaseGross and store price / purchasePrice without GST. A GST rate change keeps the typed final price.
+ * Services never track stock.
+ */
+export function productInput(data, cur = null) {
+  const out = { ...data };
+  const g = Number(out.gstRate ?? cur?.gstRate ?? 18);
+  for (const [net, gross, flag] of PRICE_FIELDS) {
+    if (out[net] === undefined && out[flag] === undefined && out.gstRate === undefined) continue;
+    const incl = out[flag] ?? cur?.[flag] ?? false;
+    if (!incl) {
+      if (out[net] !== undefined || out[flag] === false) out[gross] = null;
+      continue;
+    }
+    const typed = out[net] ?? grossOf(cur, net, gross);
+    out[gross] = typed;
+    out[net] = Math.round((typed * 100) / (100 + g));
+  }
+  if ((out.kind ?? cur?.kind) === 'service') Object.assign(out, { trackStock: false, lowStockAt: 0, openingStock: undefined });
+  return out;
+}
+
+/** `openingNote`: where the opening stock came from (an import says so in the stock history). */
+export async function createProduct(ctx, input, { openingNote = 'Opening stock' } = {}) {
+  const { openingStock, photoId, ...rest } = productInput(input);
   await checkPhoto(ctx, photoId);
   const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId });
   if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
   if (p.trackStock && Number(openingStock) > 0) {
-    await moveStock(ctx, { productId: p._id, qty: Number(openingStock), kind: 'opening', unitCost: p.purchasePrice || 0, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: 'Opening stock' });
+    await moveStock(ctx, { productId: p._id, qty: Number(openingStock), kind: 'opening', unitCost: p.purchasePrice || 0, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: openingNote });
   }
   await audit(ctx, 'product.create', { entity: 'Product', entityId: p._id, summary: `Created product ${p.name}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'products' });
@@ -82,7 +119,10 @@ export async function createProduct(ctx, data) {
 
 export async function updateProduct(ctx, id, data) {
   const p = await findScoped(Product, ctx, id);
-  const { photoId, ...rest } = data;
+  if (data.kind === 'service' && p.kind !== 'service' && p.trackStock && p.stock !== 0) {
+    throw ApiError.conflict(`${p.name} has ${p.stock} ${p.unit || ''} in stock. Bring the stock to zero before making it a service.`.replace(/\s+\./, '.'));
+  }
+  const { photoId, ...rest } = productInput(data, p);
   if (photoId !== undefined && String(photoId || '') !== String(p.photoId || '')) {
     await checkPhoto(ctx, photoId);
     if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
@@ -190,31 +230,156 @@ async function buildDoc(ctx, input, existing, settings) {
   return {
     customer, interState, items: lines, totals, taxMode, roundOff,
     otherCharges: ch.amount > 0 ? { label: charges.label || 'Other charges', ...ch } : null,
-    customerSnapshot: { name: customer.name, company: customer.company, gstin: customer.gstin, address: customer.address, state: customer.state, phone: customer.phone, email: customer.email },
+    customerSnapshot: { name: customer.name, company: customer.company, gstin: customer.gstin, address: customer.address, shippingAddress: customer.shippingAddress, state: customer.state, phone: customer.phone, email: customer.email },
     terms: input.terms ?? existing?.terms ?? termsFor(settings, type, tenant.settings?.invoiceTerms),
   };
 }
 
-function docFilter(ctx, q) {
+// ---------------- Document lists: status tabs, filters, sorting and totals ----------------
+const PAYABLE = ['Unpaid', 'Partially Paid'];
+/**
+ * The status tabs of each document list: the statuses a tab holds, and `overdue` for invoices past
+ * their due date that are not fully paid. "All" is every document of the type.
+ * Quotations: Open = sent and waiting for the customer, Closed = approved or converted, Lost = rejected.
+ * Proforma and challans cannot be rejected, so they have no Lost tab.
+ */
+export const DOC_TABS = {
+  invoice: { unpaid: ['Unpaid'], partial: ['Partially Paid'], paid: ['Paid'], overdue: { statuses: PAYABLE, overdue: true }, cancelled: ['Cancelled'], drafts: ['Draft'] },
+  quotation: { open: ['Sent', 'Issued'], closed: ['Approved', 'Converted'], lost: ['Rejected'], cancelled: ['Cancelled'], drafts: ['Draft'] },
+  proforma: { open: ['Sent', 'Issued'], closed: ['Converted'], cancelled: ['Cancelled'], drafts: ['Draft'] },
+  challan: { open: ['Issued', 'Sent'], closed: ['Converted'], cancelled: ['Cancelled'], drafts: ['Draft'] },
+  credit_note: { cancelled: ['Cancelled'], drafts: ['Draft'] },
+};
+const tabDef = (d) => (Array.isArray(d) ? { statuses: d, overdue: false } : d);
+const CLOSED = { quotation: ['Approved', 'Converted'], proforma: ['Converted'], challan: ['Converted'] };
+const LIST_SORT = { amount: 'totals.grandTotal', status: 'status', number: 'number', customer: 'customerSnapshot.name', date: 'date' };
+const filled = (path) => ({ [path]: { $nin: [null, ''] } });
+const blank = (path) => ({ [path]: { $in: [null, ''] } });
+/**
+ * Delivery details have no "mode": a vehicle or driver on record means it went by transport;
+ * a hand-over (received by, time, photo or signature) with no vehicle and no driver means it was
+ * collected; nothing recorded means not set.
+ */
+const DELIVERY = {
+  transport: { $or: [filled('delivery.vehicle'), filled('delivery.driver')] },
+  collected: { $and: [blank('delivery.vehicle'), blank('delivery.driver'), { $or: [filled('delivery.deliveredTo'), { 'delivery.deliveredAt': { $ne: null } }, { 'delivery.signatureId': { $ne: null } }, { 'delivery.photoIds.0': { $exists: true } }] }] },
+  none: { $and: [blank('delivery.vehicle'), blank('delivery.driver'), blank('delivery.deliveredTo'), { 'delivery.deliveredAt': null }, { 'delivery.signatureId': null }, { 'delivery.photoIds.0': { $exists: false } }] },
+};
+/** Rupees typed in a filter → paise; '' → undefined. */
+export function listPaise(v, label) {
+  if (v === undefined || v === null || String(v).trim() === '') return undefined;
+  const n = Number(String(v).replace(/,/g, ''));
+  if (!Number.isFinite(n) || n < 0) throw ApiError.badRequest(`${label} must be an amount in rupees`);
+  return Math.round(n * 100);
+}
+/** sort=-amount → { 'totals.grandTotal': -1, _id: -1 }; newest first by default. */
+export function listSort(sort, fields, fallback) {
+  const s = String(sort || '');
+  const key = s.replace(/^-/, '');
+  if (!fields[key]) return fallback;
+  const dir = s.startsWith('-') ? -1 : 1;
+  return key === 'date' ? { date: dir, seq: dir, _id: dir } : { [fields[key]]: dir, _id: dir };
+}
+const tabsOf = (q) => {
+  const types = q.type ? String(q.type).split(',') : [];
+  return types.length === 1 ? DOC_TABS[types[0]] : null;
+};
+
+function docFilter(ctx, q, { withTab = true } = {}) {
   const f = { tenantId: ctx.tenantId };
+  const and = [];
   if (q.type) f.type = { $in: String(q.type).split(',') };
-  if (q.status) f.status = q.status;
+  if (q.status) and.push({ status: String(q.status) });
   if (q.customerId) f.customerId = assertId(q.customerId);
   if (q.leadId) f.leadId = assertId(q.leadId);
   if (q.from || q.to) f.date = { ...(q.from ? { $gte: new Date(`${q.from}T00:00:00+05:30`) } : {}), ...(q.to ? { $lt: new Date(new Date(`${q.to}T00:00:00+05:30`).getTime() + 864e5) } : {}) };
-  if (q.overdue === 'true') Object.assign(f, { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: new Date() } });
+  if (q.overdue === 'true') Object.assign(f, { type: 'invoice', status: { $in: PAYABLE }, dueDate: { $lt: new Date() } });
   if (q.q) {
-    const rx = new RegExp(escapeRegex(q.q), 'i');
+    const rx = new RegExp(escapeRegex(String(q.q)), 'i');
     f.$or = [{ number: rx }, { 'customerSnapshot.name': rx }, { 'customerSnapshot.company': rx }, { 'customerSnapshot.phone': rx }];
   }
+  if (q.number) and.push({ number: new RegExp(escapeRegex(String(q.number)), 'i') });
+  if (q.customer) {
+    const rx = new RegExp(escapeRegex(String(q.customer)), 'i');
+    and.push({ $or: [{ 'customerSnapshot.name': rx }, { 'customerSnapshot.company': rx }, { 'customerSnapshot.phone': rx }] });
+  }
+  const min = listPaise(q.amountMin, 'Amount from');
+  const max = listPaise(q.amountMax, 'Amount to');
+  if (min !== undefined || max !== undefined) and.push({ 'totals.grandTotal': { ...(min !== undefined ? { $gte: min } : {}), ...(max !== undefined ? { $lte: max } : {}) } });
+  if (q.delivery) {
+    if (!DELIVERY[q.delivery]) throw ApiError.badRequest('Delivery must be transport, collected or none');
+    and.push(DELIVERY[q.delivery]);
+  }
+  if (withTab && q.tab && q.tab !== 'all') {
+    const def = tabsOf(q)?.[q.tab];
+    if (!def) throw ApiError.badRequest('Unknown status tab for this list');
+    const { statuses, overdue } = tabDef(def);
+    and.push({ status: { $in: statuses }, ...(overdue ? { dueDate: { $lt: new Date() } } : {}) });
+  }
+  if (and.length) f.$and = and;
   return f;
+}
+
+/** Each status tab's count, over the same search and filters (but any tab). */
+async function docTabCounts(ctx, q) {
+  const tabs = tabsOf(q) || {};
+  const now = new Date();
+  const rows = await BillingDoc.aggregate([
+    { $match: { ...docFilter(ctx, q, { withTab: false }), deletedAt: null, ...branchMatch() } },
+    { $group: { _id: { s: '$status', o: { $and: [{ $in: ['$status', PAYABLE] }, { $eq: [{ $type: '$dueDate' }, 'date'] }, { $lt: ['$dueDate', now] }] } }, n: { $sum: 1 } } },
+  ]);
+  const out = { all: rows.reduce((s, r) => s + r.n, 0) };
+  for (const [key, def] of Object.entries(tabs)) {
+    const { statuses, overdue } = tabDef(def);
+    out[key] = rows.filter((r) => statuses.includes(r._id.s) && (!overdue || r._id.o)).reduce((s, r) => s + r.n, 0);
+  }
+  return out;
+}
+
+/**
+ * Totals of the documents in view (search, filters and tab). Cancelled documents and drafts count
+ * nowhere, so they are left out, except on their own tab. Due counts only issued, not fully paid
+ * invoices; Closed is the value of quotations, proforma and challans that were approved or converted.
+ */
+async function docSums(ctx, q) {
+  const type = String(q.type || '');
+  const live = ['cancelled', 'drafts'].includes(q.tab) ? true : { $not: [{ $in: ['$status', ['Cancelled', 'Draft']] }] };
+  const [r] = await BillingDoc.aggregate([
+    { $match: { ...docFilter(ctx, q), deletedAt: null, ...branchMatch() } },
+    { $group: {
+      _id: null,
+      total: { $sum: { $cond: [live, '$totals.grandTotal', 0] } },
+      received: { $sum: { $cond: [live, '$amountPaid', 0] } },
+      due: { $sum: { $cond: [{ $in: ['$status', PAYABLE] }, { $max: [0, { $subtract: ['$totals.grandTotal', { $add: ['$amountPaid', { $ifNull: ['$amountCredited', 0] }] }] }] }, 0] } },
+      closed: { $sum: { $cond: [{ $in: ['$status', CLOSED[type] || []] }, '$totals.grandTotal', 0] } },
+    } },
+  ]);
+  const s = { total: r?.total || 0, received: r?.received || 0, due: r?.due || 0, closed: r?.closed || 0 };
+  if (type === 'invoice') return { total: s.total, received: s.received, due: s.due };
+  if (CLOSED[type]) return { total: s.total, closed: s.closed };
+  return { total: s.total };
+}
+
+/** The names of the people who made these records, by id. */
+export async function creatorNames(ctx, rows) {
+  const ids = [...new Set(rows.map((d) => d.createdBy).filter(Boolean).map(String))];
+  if (!ids.length) return new Map();
+  const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('name').setOptions({ withDeleted: true }).lean();
+  return new Map(users.map((u) => [String(u._id), u.name]));
 }
 
 export async function listDocs(ctx, q) {
   const f = docFilter(ctx, q);
   const paging = parsePaging(q);
-  const [data, total] = await Promise.all([BillingDoc.find(f).sort({ date: -1, seq: -1 }).skip(paging.skip).limit(paging.limit).select('-items'), BillingDoc.countDocuments(f)]);
-  return { data, meta: pageMeta(total, paging) };
+  const sort = listSort(q.sort, LIST_SORT, { date: -1, seq: -1, _id: -1 });
+  const byText = ['number', 'customer'].includes(String(q.sort || '').replace(/^-/, ''));
+  const find = BillingDoc.find(f).sort(sort).skip(paging.skip).limit(paging.limit).select('-items');
+  if (byText) find.collation({ locale: 'en', numericOrdering: true, strength: 2 });
+  const summary = q.summary === 'true' || q.summary === '1';
+  const [docs, total, tabs, sums] = await Promise.all([find, BillingDoc.countDocuments(f), summary ? docTabCounts(ctx, q) : null, summary ? docSums(ctx, q) : null]);
+  const names = await creatorNames(ctx, docs);
+  const data = docs.map((d) => ({ ...d.toJSON(), createdByName: names.get(String(d.createdBy)) || null }));
+  return { data, meta: { ...pageMeta(total, paging), ...(summary ? { tabs, sums } : {}) } };
 }
 
 export async function docCounts(ctx) {

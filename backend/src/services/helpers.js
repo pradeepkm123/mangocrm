@@ -81,6 +81,17 @@ export function toCsv(rows, columns) {
 }
 
 export function parseCsv(text) {
+  const rows = parseCsvRows(text);
+  if (!rows.length) return [];
+  const head = rows[0].map(csvKey);
+  return rows.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])));
+}
+
+/** A heading as parseCsv keys it: lower case, letters and digits only ("Selling Price (₹)" → "sellingprice"). */
+export const csvKey = (h) => String(h).trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** CSV text → rows of cells (the first row is the headings); blank lines are dropped. */
+export function parseCsvRows(text) {
   const rows = [];
   let row = [], field = '', q = false;
   const raw = String(text);
@@ -102,7 +113,5 @@ export function parseCsv(text) {
   }
   row.push(field);
   if (row.some((x) => x.trim() !== '')) rows.push(row);
-  if (!rows.length) return [];
-  const head = rows[0].map((h) => h.trim().toLowerCase().replace(/[^a-z0-9]/g, ''));
-  return rows.slice(1).map((r) => Object.fromEntries(head.map((h, i) => [h, (r[i] ?? '').trim()])));
+  return rows;
 }

@@ -7,7 +7,7 @@ import { findScoped, assertTenantRef } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
-import { fyLabel, resolveAccount, withTxn } from '../../services/billing.service.js';
+import { fyLabel, resolveAccount, withTxn, listPaise, listSort, creatorNames } from '../../services/billing.service.js';
 import { Purchase, Vendor, VendorPayment } from './model.js';
 import { linesEffect, syncRefStock, assertStockAvailable, loggedEffect } from './stock-sync.js';
 import { getBillingSettings } from './settings.js';
@@ -44,27 +44,75 @@ async function updateCosts(ctx, items, session) {
   for (const [id, cost] of unitCosts(items)) await Product.updateOne({ tenantId: ctx.tenantId, _id: id }, { $set: { purchasePrice: cost } }).session(session);
 }
 
-export function purchaseFilter(ctx, q) {
+const PAYABLE = ['Unpaid', 'Partially Paid'];
+/** The status tabs of the purchase list. Purchases have no drafts: a bill is recorded as Unpaid. */
+export const PURCHASE_TABS = { unpaid: ['Unpaid'], partial: ['Partially Paid'], paid: ['Paid'], overdue: PAYABLE, cancelled: ['Cancelled'] };
+const PURCHASE_SORT = { amount: 'totals.grandTotal', status: 'status', number: 'number', vendor: 'vendorSnapshot.name', date: 'date' };
+
+export function purchaseFilter(ctx, q, { withTab = true } = {}) {
   const f = { tenantId: ctx.tenantId };
-  if (q.status) f.status = q.status;
+  const and = [];
+  if (q.status) and.push({ status: String(q.status) });
   if (q.vendorId) f.vendorId = assertId(q.vendorId);
   if (q.from || q.to) {
     const b = ymdBounds(q, { defaultFrom: null });
     f.date = { ...(b.from ? { $gte: b.from } : {}), $lt: b.to };
   }
-  if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ number: rx }, { billNo: rx }, { 'vendorSnapshot.name': rx }, { 'vendorSnapshot.company': rx }, { 'vendorSnapshot.gstin': rx }]; }
+  if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ number: rx }, { billNo: rx }, { 'vendorSnapshot.name': rx }, { 'vendorSnapshot.company': rx }, { 'vendorSnapshot.gstin': rx }, { 'vendorSnapshot.phone': rx }]; }
+  // Bill #: our number or the vendor's bill number.
+  if (q.number) { const rx = new RegExp(escapeRegex(q.number), 'i'); and.push({ $or: [{ number: rx }, { billNo: rx }] }); }
+  if (q.vendor) { const rx = new RegExp(escapeRegex(q.vendor), 'i'); and.push({ $or: [{ 'vendorSnapshot.name': rx }, { 'vendorSnapshot.company': rx }, { 'vendorSnapshot.phone': rx }] }); }
+  const min = listPaise(q.amountMin, 'Amount from');
+  const max = listPaise(q.amountMax, 'Amount to');
+  if (min !== undefined || max !== undefined) and.push({ 'totals.grandTotal': { ...(min !== undefined ? { $gte: min } : {}), ...(max !== undefined ? { $lte: max } : {}) } });
+  if (withTab && q.tab && q.tab !== 'all') {
+    if (!PURCHASE_TABS[q.tab]) throw ApiError.badRequest('Unknown status tab for this list');
+    and.push({ status: { $in: PURCHASE_TABS[q.tab] }, ...(q.tab === 'overdue' ? { dueDate: { $lt: new Date() } } : {}) });
+  }
+  if (and.length) f.$and = and;
   return f;
+}
+
+/** Each status tab's count over the same search and filters, and the totals of the purchases in view. */
+async function purchaseSummary(ctx, q) {
+  const now = new Date();
+  const live = q.tab === 'cancelled' ? true : { $ne: ['$status', 'Cancelled'] };
+  const [rows, sums] = await Promise.all([
+    Purchase.aggregate([
+      { $match: { ...purchaseFilter(ctx, q, { withTab: false }), deletedAt: null } },
+      { $group: { _id: { s: '$status', o: { $and: [{ $in: ['$status', PAYABLE] }, { $eq: [{ $type: '$dueDate' }, 'date'] }, { $lt: ['$dueDate', now] }] } }, n: { $sum: 1 } } },
+    ]),
+    Purchase.aggregate([
+      { $match: { ...purchaseFilter(ctx, q), deletedAt: null } },
+      { $group: {
+        _id: null,
+        total: { $sum: { $cond: [live, '$totals.grandTotal', 0] } },
+        paid: { $sum: { $cond: [live, '$amountPaid', 0] } },
+        due: { $sum: { $cond: [{ $in: ['$status', PAYABLE] }, { $max: [0, { $subtract: ['$totals.grandTotal', '$amountPaid'] }] }, 0] } },
+      } },
+    ]),
+  ]);
+  const tabs = { all: rows.reduce((s, r) => s + r.n, 0) };
+  for (const [key, statuses] of Object.entries(PURCHASE_TABS)) tabs[key] = rows.filter((r) => statuses.includes(r._id.s) && (key !== 'overdue' || r._id.o)).reduce((s, r) => s + r.n, 0);
+  return { tabs, sums: { total: sums[0]?.total || 0, paid: sums[0]?.paid || 0, due: sums[0]?.due || 0 } };
 }
 
 export async function listPurchases(ctx, q) {
   const f = purchaseFilter(ctx, q);
   const paging = parsePaging(q);
-  const [data, total, sum] = await Promise.all([
-    Purchase.find(f).sort({ date: -1, seq: -1 }).skip(paging.skip).limit(paging.limit).select('-items'),
+  const sort = listSort(q.sort, PURCHASE_SORT, { date: -1, seq: -1, _id: -1 });
+  const find = Purchase.find(f).sort(sort).skip(paging.skip).limit(paging.limit).select('-items');
+  if (['number', 'vendor'].includes(String(q.sort || '').replace(/^-/, ''))) find.collation({ locale: 'en', numericOrdering: true, strength: 2 });
+  const summary = q.summary === true || q.summary === 'true' || q.summary === '1';
+  const [rows, total, sum, more] = await Promise.all([
+    find,
     Purchase.countDocuments(f),
     Purchase.aggregate([{ $match: { ...f, deletedAt: null, status: { $ne: 'Cancelled' } } }, { $group: { _id: null, total: { $sum: '$totals.grandTotal' }, paid: { $sum: '$amountPaid' }, n: { $sum: 1 } } }]),
+    summary ? purchaseSummary(ctx, q) : null,
   ]);
-  return { data, meta: { ...pageMeta(total, paging), amount: sum[0]?.total || 0, paid: sum[0]?.paid || 0 } };
+  const names = await creatorNames(ctx, rows);
+  const data = rows.map((p) => ({ ...p.toJSON(), createdByName: names.get(String(p.createdBy)) || null }));
+  return { data, meta: { ...pageMeta(total, paging), amount: sum[0]?.total || 0, paid: sum[0]?.paid || 0, ...(more || {}) } };
 }
 
 export async function getPurchase(ctx, id) {

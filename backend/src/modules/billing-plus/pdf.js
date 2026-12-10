@@ -148,6 +148,10 @@ function a4({ d, type, org, party, due, s, logo, sign, seal, upi, bos, bank, tit
   doc.fillColor(ink).font('Helvetica-Bold').fontSize(10).text(party?.name || '', L, y + 11, { width: W * 0.55 });
   doc.font('Helvetica').fontSize(8.5).fillColor(dim).text([party?.company, party?.address, [party?.state, party?.phone].filter(Boolean).join(' · ')].filter(Boolean).join('\n'), L, doc.y + 1, { width: W * 0.55 });
   if (party?.gstin) doc.font('Helvetica-Bold').fillColor(ink).text(`GSTIN: ${party.gstin}`, L, doc.y + 1);
+  if (type !== 'purchase' && party?.shippingAddress && party.shippingAddress !== party.address) {
+    doc.fillColor(dim).font('Helvetica-Bold').fontSize(7.5).text('SHIP TO', L, doc.y + 6);
+    doc.font('Helvetica').fontSize(8.5).fillColor(ink).text(party.shippingAddress, L, doc.y + 1, { width: W * 0.55 });
+  }
   const leftBottom = doc.y;
   const meta = [
     ['Date', date(d.date)], d.dueDate ? ['Due date', date(d.dueDate)] : null, d.validUntil ? ['Valid until', date(d.validUntil)] : null,

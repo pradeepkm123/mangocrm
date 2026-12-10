@@ -32,6 +32,8 @@ const customerSchema = new Schema({
   whatsapp: { type: String, trim: true, maxlength: 20 },
   gstin: { type: String, trim: true, uppercase: true, maxlength: 15 },
   address: { type: String, trim: true, maxlength: 500 },
+  // Where goods go when it is not the billing address (printed as "Ship to").
+  shippingAddress: { type: String, trim: true, maxlength: 500 },
   city: { type: String, trim: true },
   pincode: { type: String, trim: true, maxlength: 6 },
   state: { type: String, trim: true },
@@ -266,6 +268,14 @@ const productSchema = new Schema({
   brand: { type: String, trim: true, maxlength: 80 },
   photoId: { type: ObjectId, ref: 'FileObject', default: null }, // purpose product.photo
   description: { type: String, trim: true, maxlength: 1000 },
+  // 'service' items (labour, AMC, visits) never track stock. Unset on older records: read SAC (HSN 99…) as a service.
+  kind: { type: String, enum: ['product', 'service'] },
+  // How the prices were typed in. `price` and `purchasePrice` are always stored without GST; a price typed
+  // with GST is also kept as typed (paise) so the final price shows exactly as entered.
+  priceInclGst: { type: Boolean, default: false },
+  purchaseInclGst: { type: Boolean, default: false },
+  priceGross: { type: Number, default: null, min: 0 },
+  purchaseGross: { type: Number, default: null, min: 0 },
 }, { timestamps: true });
 applyCommon(productSchema);
 productSchema.index({ tenantId: 1, sku: 1 }, { unique: true, partialFilterExpression: { sku: { $type: 'string' }, deletedAt: null } });
@@ -315,7 +325,7 @@ const billingDocSchema = new Schema({
   dueDate: Date,
   validUntil: Date,
   customerId: { type: ObjectId, ref: 'Customer', required: true },
-  customerSnapshot: { name: String, company: String, gstin: String, address: String, state: String, phone: String, email: String },
+  customerSnapshot: { name: String, company: String, gstin: String, address: String, shippingAddress: String, state: String, phone: String, email: String },
   serviceId: { type: ObjectId, ref: 'Service' },
   leadId: { type: ObjectId, ref: 'Lead' },
   sourceDocId: { type: ObjectId, ref: 'BillingDoc' },

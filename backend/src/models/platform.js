@@ -58,6 +58,7 @@ const stockMoveSchema = new Schema({
 applyCommon(stockMoveSchema, { soft: false });
 stockMoveSchema.index({ tenantId: 1, productId: 1, at: -1 });
 stockMoveSchema.index({ tenantId: 1, 'ref.kind': 1, 'ref.id': 1 });
+stockMoveSchema.index({ tenantId: 1, at: -1 }); // stock timeline across products
 export const StockMove = model('StockMove', stockMoveSchema);
 
 /**

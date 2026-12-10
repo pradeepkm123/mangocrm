@@ -70,7 +70,7 @@ export default {
     r.get('/billing/ledger/vendor/:id', P('vendors.view'), validate({ query: V.range }), C.vendorLedger);
 
     // Purchases and payments to vendors
-    r.get('/billing/purchases', P('purchases.view'), validate({ query: V.listQuery }), C.purchases);
+    r.get('/billing/purchases', P('purchases.view'), validate({ query: V.purchaseListQuery }), C.purchases);
     r.post('/billing/purchases', P('purchases.create'), validate({ body: V.purchase.create }), C.createPurchase);
     r.get('/billing/purchases/:id', P('purchases.view'), C.purchase);
     r.get('/billing/purchases/:id/pdf', P('purchases.view'), validate({ query: V.pdfQuery }), C.purchasePdf);
@@ -108,6 +108,9 @@ export default {
 
     // Inventory
     r.get('/billing/inventory', P('inventory.view'), validate({ query: V.inventory.list }), C.inventory);
+    r.get('/billing/inventory/timeline', P('inventory.view'), validate({ query: V.inventory.timeline }), C.stockTimeline);
+    r.get('/billing/products/facets', P('products.view'), validate({ query: V.inventory.facets }), C.productFacets);
+    r.get('/billing/products/:id/detail', P('products.view'), validate({ query: V.inventory.detail }), C.productDetail);
     r.get('/billing/inventory/:id/log', P('inventory.view'), C.stockLog);
     r.post('/billing/inventory/adjust', P('inventory.adjust'), validate({ body: V.inventory.adjust }), C.adjust);
     r.post('/billing/inventory/bulk', P('inventory.adjust'), validate({ body: V.inventory.bulk }), C.bulk);

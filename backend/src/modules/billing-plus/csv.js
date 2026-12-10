@@ -1,22 +1,24 @@
 import { z } from 'zod';
 import { Customer, Product } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
-import { parseCsv, toCsv } from '../../services/helpers.js';
+import { csvKey, parseCsvRows, toCsv } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import * as V from '../../validators/index.js';
 import * as customers from '../../services/customer.service.js';
-import { createProduct } from '../../services/billing.service.js';
+import { createProduct, updateProduct } from '../../services/billing.service.js';
 import { BillingProfile, Vendor } from './model.js';
 import { vendor as vendorSchema, profile as profileSchema } from './validators.js';
-import { createVendor } from './parties.js';
+import { createVendor, setProfile, updateVendor } from './parties.js';
 import { customerBalances, vendorBalances } from './balances.js';
 import { rupeesStr } from './util.js';
 
 /**
  * CSV import (preview → commit) and export for products, customers and vendors.
- * Headers are matched loosely (case, spaces and punctuation are ignored; common aliases from
- * other billing apps are accepted). Each row is validated with the same rules as the forms.
+ * Headings are matched loosely (case, spaces and punctuation are ignored; common names used by other
+ * billing apps are accepted), and the person can re-match any field to a column of their file.
+ * Each row is validated with the same rules as the forms. A row that matches an existing record is
+ * skipped, or — when asked — updated with only the columns the file has.
  */
 const ALIASES = {
   products: {
@@ -27,7 +29,7 @@ const ALIASES = {
   },
   customers: {
     name: ['name', 'customername', 'contactname'], company: ['company', 'business', 'companyname'], phone: ['phone', 'mobile', 'phonenumber', 'contactnumber'], email: ['email', 'emailid'],
-    gstin: ['gstin', 'gst', 'gstnumber', 'gstno'], address: ['address', 'billingaddress'], city: ['city', 'town'], state: ['state', 'placeofsupply'],
+    gstin: ['gstin', 'gst', 'gstnumber', 'gstno'], address: ['address', 'billingaddress'], city: ['city', 'town'], state: ['state', 'placeofsupply'], pincode: ['pincode', 'pin', 'zip', 'postalcode'],
     openingBalance: ['openingbalance', 'opening', 'balance'], creditLimit: ['creditlimit', 'limit'], creditDays: ['creditdays', 'creditperiod', 'paymentterms'],
   },
   vendors: {
@@ -37,15 +39,61 @@ const ALIASES = {
 };
 export const KINDS = Object.keys(ALIASES);
 
+/** What each field is called on screen, in the order the column-matching list shows them. */
+const LABELS = {
+  products: {
+    name: 'Name', sku: 'SKU / item code', hsn: 'HSN / SAC', unit: 'Unit', price: 'Selling price', purchasePrice: 'Purchase price', gstRate: 'GST %', category: 'Category',
+    brand: 'Brand', description: 'Description', openingStock: 'Opening stock', lowStockAt: 'Low stock alert', trackStock: 'Track stock (yes / no)',
+  },
+  customers: {
+    name: 'Name', company: 'Company', phone: 'Phone', email: 'Email', gstin: 'GSTIN', address: 'Billing address', city: 'City', state: 'State', pincode: 'Pincode',
+    openingBalance: 'Opening balance', creditLimit: 'Credit limit', creditDays: 'Credit period (days)',
+  },
+  vendors: {
+    name: 'Name', company: 'Company', contactPerson: 'Contact person', phone: 'Phone', email: 'Email', gstin: 'GSTIN', address: 'Address', city: 'City', state: 'State',
+    openingBalance: 'Opening balance',
+  },
+};
+/** How an existing record is recognised (shown next to the "update existing" choice). */
+const MATCHED_BY = { products: 'SKU, or name when there is no SKU', customers: 'phone number', vendors: 'GSTIN, or name and phone' };
+/** Fields an update never touches: stock only changes through stock in / out. */
+const NOT_UPDATED = { products: ['openingStock'], customers: [], vendors: [] };
+
 const yes = (v) => /^(y|yes|true|1)$/i.test(String(v || '').trim());
 const numOrUndef = (v) => (v === undefined || String(v).trim() === '' ? undefined : String(v).replace(/[,₹\s%]/g, ''));
 
-function mapRow(kind, raw) {
-  const out = {};
+/** The file's headings, de-duplicated, with the keys rows are stored under. */
+function read(text) {
+  const all = parseCsvRows(text);
+  if (all.length < 2) throw ApiError.badRequest('No rows found. The first line must be the column headings.');
+  if (all.length - 1 > 5000) throw ApiError.badRequest('Import at most 5,000 rows at a time');
+  const labels = all[0].map((h) => h.trim());
+  const keys = labels.map(csvKey);
+  const headers = [];
+  for (const [i, k] of keys.entries()) if (k && !headers.some((h) => h.key === k)) headers.push({ key: k, label: labels[i] });
+  const rows = all.slice(1).map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? '').trim()])));
+  return { headers, rows };
+}
+
+/**
+ * Field → the column it is read from. A field named in `mapping` uses that column ('' = not in this
+ * file); the rest are found by their usual names.
+ */
+function matchColumns(kind, headers, mapping = {}) {
+  const have = new Set(headers.map((h) => h.key));
+  const used = {};
   for (const [field, names] of Object.entries(ALIASES[kind])) {
-    const k = names.find((n) => raw[n] !== undefined && String(raw[n]).trim() !== '');
-    if (k) out[field] = String(raw[k]).trim();
+    if (Object.hasOwn(mapping, field)) {
+      const k = csvKey(mapping[field] || '');
+      used[field] = k && have.has(k) ? k : null;
+    } else used[field] = names.find((n) => have.has(n)) ?? null;
   }
+  return used;
+}
+
+function mapRow(raw, used) {
+  const out = {};
+  for (const [field, col] of Object.entries(used)) if (col && String(raw[col] ?? '').trim() !== '') out[field] = String(raw[col]).trim();
   return out;
 }
 
@@ -53,8 +101,8 @@ const productRow = V.product.create;
 const customerRow = V.customer.create.extend(profileSchema.shape);
 const vendorRow = vendorSchema.create;
 
-function validate(kind, raw) {
-  const m = mapRow(kind, raw);
+function validate(kind, raw, used) {
+  const m = mapRow(raw, used);
   let schema, input;
   if (kind === 'products') {
     input = { ...m, price: numOrUndef(m.price), purchasePrice: numOrUndef(m.purchasePrice), gstRate: numOrUndef(m.gstRate), openingStock: numOrUndef(m.openingStock), lowStockAt: numOrUndef(m.lowStockAt) };
@@ -71,83 +119,118 @@ function validate(kind, raw) {
   const r = schema.safeParse(input);
   if (r.success) return { data: r.data, display: m, errors: [] };
   const fe = z.flattenError(r.error).fieldErrors;
-  return { data: null, display: m, errors: Object.entries(fe).map(([k, v]) => `${k}: ${v[0]}`) };
+  return { data: null, display: m, errors: Object.entries(fe).map(([k, v]) => `${LABELS[kind][k] || k}: ${v[0]}`) };
 }
 
-async function duplicateKeys(ctx, kind) {
+/** Marks a key first met earlier in the same file (a repeat row is never saved twice). */
+const IN_FILE = 'in-file';
+
+/** Lookup maps key → id of the existing record. */
+async function existingKeys(ctx, kind) {
+  const t = { tenantId: ctx.tenantId };
   if (kind === 'products') {
-    const ps = await Product.find({ tenantId: ctx.tenantId }).select('sku name');
-    return { sku: new Set(ps.map((p) => p.sku?.toLowerCase()).filter(Boolean)), name: new Set(ps.map((p) => p.name.toLowerCase())) };
+    const ps = await Product.find(t).select('sku name');
+    return {
+      sku: new Map(ps.filter((p) => p.sku).map((p) => [p.sku.toLowerCase(), String(p._id)])),
+      name: new Map(ps.map((p) => [p.name.toLowerCase(), String(p._id)])),
+    };
   }
   if (kind === 'customers') {
-    const cs = await Customer.find({ tenantId: ctx.tenantId, phone: { $nin: [null, ''] } }).select('phone');
-    return { phone: new Set(cs.map((c) => c.phone)) };
+    const cs = await Customer.find({ ...t, phone: { $nin: [null, ''] } }).select('phone');
+    return { phone: new Map(cs.map((c) => [c.phone, String(c._id)])) };
   }
-  const vs = await Vendor.find({ tenantId: ctx.tenantId }).select('gstin name phone');
-  return { gstin: new Set(vs.map((v) => v.gstin).filter(Boolean)), name: new Set(vs.map((v) => `${v.name.toLowerCase()}|${v.phone || ''}`)) };
-}
-
-function isDuplicate(kind, data, keys) {
-  if (kind === 'products') {
-    if (data.sku) { const k = data.sku.toLowerCase(); if (keys.sku.has(k)) return true; keys.sku.add(k); return false; }
-    const n = data.name.toLowerCase(); if (keys.name.has(n)) return true; keys.name.add(n); return false;
-  }
-  if (kind === 'customers') {
-    if (!data.phone) return false;
-    if (keys.phone.has(data.phone)) return true; keys.phone.add(data.phone); return false;
-  }
-  if (data.gstin) { if (keys.gstin.has(data.gstin)) return true; keys.gstin.add(data.gstin); }
-  const n = `${data.name.toLowerCase()}|${data.phone || ''}`; if (keys.name.has(n)) return true; keys.name.add(n); return false;
-}
-
-function parse(text) {
-  const rows = parseCsv(text);
-  if (!rows.length) throw ApiError.badRequest('No rows found. The first line must be the column headings.');
-  if (rows.length > 5000) throw ApiError.badRequest('Import at most 5,000 rows at a time');
-  return rows;
-}
-
-export async function preview(ctx, kind, text) {
-  const rows = parse(text);
-  const keys = await duplicateKeys(ctx, kind);
-  const out = rows.map((raw, i) => {
-    const v = validate(kind, raw);
-    const duplicate = v.data ? isDuplicate(kind, v.data, keys) : false;
-    return { row: i + 2, data: v.display, errors: v.errors, duplicate };
-  });
-  const headers = Object.keys(rows[0]);
-  const recognised = Object.entries(ALIASES[kind]).filter(([, names]) => names.some((n) => headers.includes(n))).map(([f]) => f);
+  const vs = await Vendor.find(t).select('gstin name phone');
   return {
-    kind, total: out.length, valid: out.filter((r) => !r.errors.length && !r.duplicate).length, invalid: out.filter((r) => r.errors.length).length,
-    duplicates: out.filter((r) => r.duplicate).length, columns: recognised, rows: out.slice(0, 200),
+    gstin: new Map(vs.filter((v) => v.gstin).map((v) => [v.gstin, String(v._id)])),
+    name: new Map(vs.map((v) => [`${v.name.toLowerCase()}|${v.phone || ''}`, String(v._id)])),
   };
 }
 
-export async function commit(ctx, kind, text) {
-  const rows = parse(text);
-  const keys = await duplicateKeys(ctx, kind);
-  let created = 0, skipped = 0;
+/** null = new; an id = already exists; IN_FILE = repeats an earlier row of this file. */
+function findMatch(kind, data, keys) {
+  const claim = (map, k) => {
+    if (map.has(k)) return map.get(k);
+    map.set(k, IN_FILE);
+    return null;
+  };
+  if (kind === 'products') return data.sku ? claim(keys.sku, data.sku.toLowerCase()) : claim(keys.name, data.name.toLowerCase());
+  if (kind === 'customers') return data.phone ? claim(keys.phone, data.phone) : null;
+  if (data.gstin) {
+    const g = claim(keys.gstin, data.gstin);
+    if (g) return g;
+  }
+  return claim(keys.name, `${data.name.toLowerCase()}|${data.phone || ''}`);
+}
+
+function actionOf(match, update) {
+  if (!match) return 'create';
+  if (match === IN_FILE) return 'repeat';
+  return update ? 'update' : 'skip';
+}
+
+async function createRow(ctx, kind, data) {
+  if (kind === 'products') return createProduct(ctx, data, { openingNote: 'Import' });
+  if (kind === 'vendors') return createVendor(ctx, data);
+  const { openingBalance, creditLimit, creditDays, ...c } = data;
+  const cust = await customers.create(ctx, c);
+  if (openingBalance || creditLimit || creditDays) await BillingProfile.create({ tenantId: ctx.tenantId, customerId: cust._id, openingBalance: openingBalance || 0, creditLimit: creditLimit || 0, creditDays: creditDays || 0 });
+  return cust;
+}
+
+/** Updates only the fields the file has a value for, so blank or missing columns never wipe data. */
+async function updateRow(ctx, kind, id, data, present) {
+  const pick = Object.fromEntries(present.filter((k) => data[k] !== undefined && !NOT_UPDATED[kind].includes(k)).map((k) => [k, data[k]]));
+  if (kind === 'products') return updateProduct(ctx, id, pick);
+  if (kind === 'vendors') return updateVendor(ctx, id, pick);
+  const { openingBalance, creditLimit, creditDays, ...c } = pick;
+  if (Object.keys(c).length) await customers.update(ctx, id, c);
+  const terms = Object.fromEntries(Object.entries({ openingBalance, creditLimit, creditDays }).filter(([, v]) => v !== undefined));
+  if (Object.keys(terms).length) await setProfile(ctx, id, terms);
+}
+
+const fieldList = (kind) => Object.entries(LABELS[kind]).map(([key, label]) => ({ key, label, required: key === 'name' }));
+
+export async function preview(ctx, kind, text, opts = {}) {
+  const { headers, rows } = read(text);
+  const used = matchColumns(kind, headers, opts.mapping);
+  const keys = await existingKeys(ctx, kind);
+  const out = rows.map((raw, i) => {
+    const v = validate(kind, raw, used);
+    const action = v.data ? actionOf(findMatch(kind, v.data, keys), opts.update) : 'error';
+    return { row: i + 2, data: v.display, errors: v.errors, duplicate: action === 'skip' || action === 'repeat', action };
+  });
+  const count = (a) => out.filter((r) => r.action === a).length;
+  const creates = count('create'), updates = count('update');
+  return {
+    kind, total: out.length, valid: creates + updates, creates, updates, invalid: count('error'), duplicates: count('skip') + count('repeat'),
+    columns: Object.keys(used).filter((f) => used[f]), headers, matched: used, fields: fieldList(kind), matchedBy: MATCHED_BY[kind],
+    unmatched: headers.filter((h) => !Object.values(used).includes(h.key)).map((h) => h.label), rows: out.slice(0, 200),
+  };
+}
+
+export async function commit(ctx, kind, text, opts = {}) {
+  const { headers, rows } = read(text);
+  const used = matchColumns(kind, headers, opts.mapping);
+  const keys = await existingKeys(ctx, kind);
+  let created = 0, updated = 0, skipped = 0;
   const errors = [];
   for (const [i, raw] of rows.entries()) {
-    const v = validate(kind, raw);
+    const v = validate(kind, raw, used);
     if (!v.data) { errors.push({ row: i + 2, message: v.errors.join('; ') }); continue; }
-    if (isDuplicate(kind, v.data, keys)) { skipped += 1; continue; }
+    const match = findMatch(kind, v.data, keys);
+    const action = actionOf(match, opts.update);
+    if (action === 'skip' || action === 'repeat') { skipped += 1; continue; }
     try {
-      if (kind === 'products') await createProduct(ctx, v.data);
-      else if (kind === 'vendors') await createVendor(ctx, v.data);
-      else {
-        const { openingBalance, creditLimit, creditDays, ...c } = v.data;
-        const cust = await customers.create(ctx, c);
-        if (openingBalance || creditLimit || creditDays) await BillingProfile.create({ tenantId: ctx.tenantId, customerId: cust._id, openingBalance: openingBalance || 0, creditLimit: creditLimit || 0, creditDays: creditDays || 0 });
-      }
-      created += 1;
+      if (action === 'update') { await updateRow(ctx, kind, match, v.data, Object.keys(v.display)); updated += 1; }
+      else { await createRow(ctx, kind, v.data); created += 1; }
     } catch (err) {
       errors.push({ row: i + 2, message: err.message || 'Could not save this row' });
     }
   }
-  await audit(ctx, `${kind === 'products' ? 'product' : kind === 'vendors' ? 'vendor' : 'customer'}.import`, { entity: kind, summary: `Imported ${created} ${kind} (${skipped} duplicates skipped, ${errors.length} rows with errors)` });
+  const noun = kind === 'products' ? 'product' : kind === 'vendors' ? 'vendor' : 'customer';
+  await audit(ctx, `${noun}.import`, { entity: kind, summary: `Imported ${kind}: ${created} added, ${updated} updated, ${skipped} skipped, ${errors.length} rows with errors` });
   emitToTenant(ctx.tenantId, 'changed', { entity: kind === 'customers' ? 'customer' : kind });
-  return { created, skipped, invalid: errors.length, errors: errors.slice(0, 500) };
+  return { created, updated, skipped, invalid: errors.length, errors: errors.slice(0, 500) };
 }
 
 const TEMPLATES = {

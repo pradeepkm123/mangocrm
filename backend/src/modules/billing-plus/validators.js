@@ -16,6 +16,14 @@ export const listQuery = z.object({
   q: optStr(100), status: optStr(30), from: ymd.optional(), to: ymd.optional(), vendorId: id.optional(), category: optStr(60),
   accountId: id.optional(), page: z.coerce.number().optional(), limit: z.coerce.number().optional(),
 });
+/** The purchase list: a status tab, the filter panel (amount in rupees, bill #, vendor), sorting and the tab counts and totals. */
+const listAmount = z.union([z.literal(''), z.coerce.number().min(0).max(1e10)]).optional();
+export const purchaseListQuery = listQuery.extend({
+  tab: z.enum(['all', 'unpaid', 'partial', 'paid', 'overdue', 'cancelled']).optional(),
+  amountMin: listAmount, amountMax: listAmount, number: optStr(60), vendor: optStr(100),
+  sort: z.enum(['amount', '-amount', 'status', '-status', 'number', '-number', 'vendor', '-vendor', 'date', '-date']).optional(),
+  summary: z.enum(['true', 'false', '1', '0']).optional(),
+});
 
 const vendorBase = {
   name: str(140).min(1, 'Name is required'), company: optStr(140), contactPerson: optStr(100), phone: optPhone, email: optEmail, gstin,
@@ -44,6 +52,8 @@ const expenseBase = {
   date: date.optional(), category: str(60).min(1, 'Choose a category'), payee: optStr(140), description: optStr(500), amount: positiveRupees,
   gstRate: gstRate.optional(), interState: z.boolean().optional(), supplierGstin: gstin, vendorId: optId, mode: z.enum(MODES).optional(),
   accountId: optId, reference: optStr(120), receiptIds: z.array(id).max(5).optional(),
+  gstIncluded: z.boolean().optional(), // amount is the bill total, GST included
+  paidById: optId, // staff member who paid
 };
 export const expense = { create: z.object(expenseBase), update: z.object(expenseBase).partial() };
 export const categories = z.object({ categories: z.array(str(60).min(1)).min(1).max(60) });
@@ -69,7 +79,19 @@ export const timelineQuery = z.object({
 export const fileAccount = z.object({ accountId: id });
 
 export const inventory = {
-  list: z.object({ q: optStr(100), stock: z.enum(['in', 'low', 'out']).optional(), category: optStr(80), brand: optStr(80) }),
+  list: z.object({
+    q: optStr(100), stock: z.enum(['in', 'low', 'out', 'positive']).optional(), category: optStr(80), brand: optStr(80),
+    sort: z.enum(['name', 'qty', 'updated', 'value', 'saleValue']).optional(),
+    page: z.coerce.number().int().min(1).max(10000).optional(), limit: z.coerce.number().int().min(1).max(200).optional(),
+  }),
+  // Stock timeline across products (product-detail.js).
+  timeline: z.object({
+    q: optStr(100), productId: optId,
+    kind: z.enum(['opening', 'purchase', 'sale', 'sale_return', 'purchase_return', 'job_issue', 'job_return', 'adjustment', 'transfer']).optional(),
+    page: z.coerce.number().int().min(1).max(10000).optional(), limit: z.coerce.number().int().min(1).max(100).optional(),
+  }),
+  detail: z.object({ moves: z.coerce.number().int().min(1).max(500).optional() }),
+  facets: z.object({ active: z.enum(['true', 'false']).optional() }),
   adjust: z.object({
     productId: id, mode: z.enum(['add', 'remove', 'set']), qty: z.coerce.number().min(0).max(1e7), reason: str(300).min(2, 'Give a reason'),
     unitCost: rupees.optional(),
@@ -98,7 +120,12 @@ export const settings = z.object({
   credit: z.object({ enforceLimit: z.boolean().optional(), blockOverdue: z.boolean().optional(), defaultDays: z.coerce.number().int().min(0).max(365).optional(), graceDays: z.coerce.number().int().min(0).max(90).optional() }).optional(),
 });
 
-export const csvBody = z.object({ csv: z.string().min(1, 'The file is empty').max(900_000, 'The file is too large (max ~5,000 rows)') });
+export const csvBody = z.object({
+  csv: z.string().min(1, 'The file is empty').max(900_000, 'The file is too large (max ~5,000 rows)'),
+  // field → the file's column heading to read it from ('' = this file does not have it)
+  mapping: z.record(z.string().regex(/^[a-zA-Z]{1,40}$/), z.string().max(120)).optional(),
+  update: z.boolean().optional(), // update records that already exist instead of skipping them
+});
 export const reportQuery = z.object({ from: ymd.optional(), to: ymd.optional(), format: z.enum(['json', 'csv']).optional() });
 export const pdfQuery = z.object({ template: z.enum(['classic', 'modern', 'thermal']).optional() });
 export const insightsQuery = z.object({ from: ymd.optional(), to: ymd.optional() });

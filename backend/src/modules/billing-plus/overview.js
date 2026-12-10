@@ -5,7 +5,7 @@ import { docCounts } from '../../services/billing.service.js';
 import { CreditApproval, Expense, Purchase, Vendor } from './model.js';
 import { customerBalances, vendorBalances } from './balances.js';
 import { listAccounts } from './accounts.js';
-import { addDaysYmd, istStart, monthKeys, ymdBounds } from './util.js';
+import { istStart, monthKeys, ymdBounds } from './util.js';
 
 const OPEN = { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } };
 const DUE = { $max: [0, { $subtract: [{ $subtract: ['$totals.grandTotal', '$amountPaid'] }, { $ifNull: ['$amountCredited', 0] }] }] };
@@ -57,6 +57,16 @@ export async function overview(ctx) {
       out.trend = trend;
     }));
   }
+  if (can(ctx, 'billing.view')) {
+    // Quotations dated this month: how many were won (approved or turned into an invoice), lost or still open.
+    jobs.push(BillingDoc.aggregate([
+      { $match: { ...t, type: 'quotation', status: { $ne: 'Cancelled' }, date: { $gte: month.from, $lt: month.to } } },
+      { $group: { _id: { $switch: { branches: [{ case: { $in: ['$status', ['Approved', 'Converted']] }, then: 'won' }, { case: { $eq: ['$status', 'Rejected'] }, then: 'lost' }], default: 'open' } }, n: { $sum: 1 }, v: { $sum: '$totals.grandTotal' } } },
+    ]).then((rows) => {
+      const g = (k) => rows.find((r) => r._id === k) || { n: 0, v: 0 };
+      out.quotes = { n: rows.reduce((x, r) => x + r.n, 0), quoted: rows.reduce((x, r) => x + r.v, 0), won: g('won').n, wonAmount: g('won').v, lost: g('lost').n, open: g('open').n };
+    }));
+  }
   if (can(ctx, 'purchases.view')) {
     jobs.push(Promise.all([
       vendorBalances(ctx),
@@ -80,47 +90,6 @@ export async function overview(ctx) {
   if (can(ctx, 'billing.approve')) jobs.push(CreditApproval.countDocuments({ tenantId: ctx.tenantId, status: 'pending' }).then((n) => { out.pendingApprovals = n; }));
   await Promise.all(jobs);
   return out;
-}
-
-/** Insights for a period (default: the last 12 months) compared with the period before it. */
-export async function insights(ctx, q) {
-  const today = localDate();
-  const toYmd = q.to || today;
-  const keys = monthKeys(toYmd, 12);
-  const b = ymdBounds({ from: q.from || `${keys[0]}-01`, to: toYmd });
-  const days = Math.max(1, Math.round((b.to - b.from) / 864e5));
-  const prevFrom = new Date(b.from.getTime() - days * 864e5);
-  const t = { tenantId: ctx.tenantId, deletedAt: null };
-  const sales = { $match: { ...t, type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: b.from, $lt: b.to } } };
-  const SIGN = { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] };
-  const sumIn = (from, to) => Promise.all([
-    BillingDoc.aggregate([{ $match: { ...t, type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
-    Payment.aggregate([{ $match: { ...t, receivedAt: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$amount' } } }]),
-    can(ctx, 'purchases.view') ? Purchase.aggregate([{ $match: { ...t, status: { $ne: 'Cancelled' }, date: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' } } }]) : [],
-    can(ctx, 'expenses.view') ? Expense.aggregate([{ $match: { ...t, date: { $gte: from, $lt: to } } }, { $group: { _id: null, v: { $sum: '$total' } } }]) : [],
-  ]).then(([s, r, p, e]) => ({ sales: s[0]?.v || 0, invoices: s[0]?.n || 0, received: r[0]?.v || 0, purchases: p[0]?.v || 0, expenses: e[0]?.v || 0 }));
-  const [cur, prev, series, topProducts, topCustomers, balances] = await Promise.all([
-    sumIn(b.from, b.to), sumIn(prevFrom, b.from),
-    monthly(ctx, monthKeys(toYmd, Math.min(24, Math.max(1, Math.ceil(days / 30.4)))), { purchases: can(ctx, 'purchases.view'), expenses: can(ctx, 'expenses.view') }),
-    BillingDoc.aggregate([sales, { $unwind: '$items' }, { $group: { _id: { $toLower: { $trim: { input: '$items.name' } } }, name: { $first: '$items.name' }, amount: { $sum: { $multiply: ['$items.taxable', SIGN] } }, units: { $sum: { $multiply: ['$items.qty', SIGN] } }, orders: { $addToSet: '$_id' } } }, { $project: { name: 1, amount: 1, units: 1, orders: { $size: '$orders' } } }, { $sort: { amount: -1 } }, { $limit: 8 }]),
-    BillingDoc.aggregate([sales, { $group: { _id: '$customerId', name: { $first: '$customerSnapshot.name' }, amount: { $sum: { $multiply: ['$totals.grandTotal', SIGN] } }, invoices: { $sum: { $cond: [{ $eq: ['$type', 'invoice'] }, 1, 0] } } } }, { $sort: { amount: -1 } }, { $limit: 8 }]),
-    customerBalances(ctx),
-  ]);
-  const receivable = [...balances.values()].reduce((a, r) => a + Math.max(0, r.balance), 0);
-  const pct = (a, z) => (z ? Math.round(((a - z) / Math.abs(z)) * 1000) / 10 : null);
-  return {
-    from: b.fromYmd, to: b.toYmd, previous: { from: addDaysYmd(b.fromYmd, -days), to: addDaysYmd(b.fromYmd, -1), ...prev },
-    totals: cur,
-    change: { sales: pct(cur.sales, prev.sales), received: pct(cur.received, prev.received), purchases: pct(cur.purchases, prev.purchases), expenses: pct(cur.expenses, prev.expenses) },
-    collectionEfficiency: cur.sales ? Math.round((cur.received / cur.sales) * 1000) / 10 : null,
-    dso: cur.sales ? Math.round(receivable / (cur.sales / days)) : null,
-    avgInvoice: cur.invoices ? Math.round(cur.sales / cur.invoices) : 0,
-    receivable,
-    series,
-    topProducts: topProducts.map((p) => ({ name: p.name, amount: p.amount, units: p.units, orders: p.orders })),
-    topCustomers: topCustomers.map((c) => ({ id: String(c._id), name: c.name, amount: c.amount, invoices: c.invoices })),
-    show: { purchases: can(ctx, 'purchases.view'), expenses: can(ctx, 'expenses.view') },
-  };
 }
 
 /** Counts for the billing tabs (only the ones the caller can open). */

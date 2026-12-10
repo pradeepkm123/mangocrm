@@ -5,7 +5,7 @@ import * as billing from '../../services/billing.service.js';
 import { BillingProfile, Vendor, Purchase, VendorPayment, Expense, BillingAccount, AccountEntry } from './model.js';
 import { SETTINGS_KEY, DEFAULT_EXPENSE_CATEGORIES } from './settings.js';
 import { createVendor } from './parties.js';
-import { createPurchase, payVendor } from './purchases.js';
+import { cancelPurchase, createPurchase, payVendor } from './purchases.js';
 import { createExpense } from './expenses.js';
 import { addEntry, createAccount } from './accounts.js';
 import { timeline, backdate, rebalanceStock, ago, inBranch } from '../../scripts/demo-kit.js';
@@ -161,10 +161,15 @@ export async function seed({ users, ctxFor }) {
     }
   }
 
-  // Expenses in several categories, paid from cash and bank.
-  for (const [days, category, payee, description, rupees, mode, gstRate, supplierGstin] of EXPENSES) {
+  // Expenses in several categories, paid from cash and bank. Who paid: the driver fills the van, the
+  // technicians pay their own fares (to be reimbursed), the office pays the rest. Bills that show GST in
+  // their total (fuel stations, shops) are entered as the total with GST included.
+  const payer = (category) => (category === 'Fuel' ? users.staff : category === 'Travel & conveyance' ? users.tech : users.admin);
+  for (const [i, [days, category, payee, description, rupees, mode, gstRate, supplierGstin]] of EXPENSES.entries()) {
     const account = mode === 'Cash' ? cash : bank;
-    await step(ago(days, 12), () => createExpense(ctx, { date: ago(days, 12), category, payee, description, amount: R(rupees), gstRate, supplierGstin, mode, accountId: String(account._id) }));
+    const included = !!gstRate && (category === 'Office supplies' || category === 'Repairs & maintenance' || i % 4 === 0);
+    const amount = included ? R(Math.round(rupees * (1 + gstRate / 100))) : R(rupees);
+    await step(ago(days, 12), () => createExpense(ctx, { date: ago(days, 12), category, payee, description, amount, gstRate, gstIncluded: included, supplierGstin, mode, accountId: String(account._id), paidById: payer(category) ? String(payer(category)._id) : undefined }));
   }
 
   // Money in / transfer entries.
@@ -174,6 +179,9 @@ export async function seed({ users, ctxFor }) {
 
   // A fresh invoice and challan that take goods out, and a credit note that brings one back.
   const custs = await Customer.find(t).sort({ createdAt: 1 }).limit(9);
+  // Some customers take goods at a site or godown, not at the billing address (printed as Ship to).
+  const SHIP = ['Site office, Plot 14, SIPCOT Industrial Park, Sriperumbudur', 'Warehouse 3, Red Hills Road, Puzhal, Chennai', 'New branch (under fit-out), 22 Avinashi Road, Coimbatore'];
+  for (const [i, c] of [custs[4], custs[5], custs[7]].entries()) if (c) await Customer.updateOne({ _id: c._id }, { $set: { shippingAddress: SHIP[i] } });
   if (custs.length >= 6 && P['CAM-D2'] && P['NVR-8']) {
     const c5 = custs[5];
     const c4 = custs[4];
@@ -209,6 +217,52 @@ export async function seed({ users, ctxFor }) {
       type: 'invoice', saveAs: 'final', customerId: String(c3._id), date: ago(1, 15), reference: 'PO 7781',
       items: [line(P['CAM-D2'], 2, P['CAM-D2'].price)], otherCharges: { label: 'Delivery', amount: R(350) }, roundOff: false,
     })));
+    // Repeat buyers: three customers came back for more work this month (Insights › Customers).
+    const REPEAT = [
+      [0, 26, 'CCTV health check visit', 1800], [0, 9, 'Camera relocation, 2 points', 2400],
+      [2, 21, 'Network rack dressing', 3500], [2, 6, 'DVR to NVR migration labour', 4200],
+      [1, 13, 'Biometric device configuration', 1500], [1, 4, 'Annual maintenance visit', 2000],
+    ];
+    const repeatInvs = [];
+    for (const [ci, days, label, rupees] of REPEAT) {
+      const c = custs[ci];
+      const inv = await inBranch(tenantId, c.branchId, () => step(ago(days, 12), () => billing.createDoc(ctx, { type: 'invoice', saveAs: 'final', customerId: String(c._id), date: ago(days, 12), items: [{ name: label, qty: 1, unit: 'Job', unitPrice: R(rupees), gstRate: 18, hsn: '998719' }] })));
+      if (days > 8) await step(ago(days - 2, 16), () => billing.recordPayment(ctx, { docId: String(inv._id), amount: inv.totals.grandTotal, mode: 'UPI', accountId: String(bank._id), receivedAt: ago(days - 2, 16) }));
+      repeatInvs.push([c, inv, days]);
+    }
+
+    // Every list tab has rows: a draft invoice, a draft and a cancelled credit note, a cancelled purchase,
+    // and delivery details (by transport, or collected at the counter) on recent invoices.
+    await inBranch(tenantId, c3.branchId, () => step(ago(0, 10), () => billing.createDoc(ctx, {
+      type: 'invoice', saveAs: 'draft', customerId: String(c3._id), date: ago(0, 10), reference: 'Draft · waiting for the PO',
+      items: [{ name: 'NVR storage upgrade, 4 TB', qty: 1, unit: 'Job', unitPrice: R(2500), gstRate: 18, hsn: '998719' }],
+    })));
+    const [[cA, invA], , [cB, invB]] = repeatInvs;
+    await inBranch(tenantId, cA.branchId, () => step(ago(5, 11), () => billing.createDoc(ctx, {
+      type: 'credit_note', customerId: String(cA._id), againstDocId: String(invA._id), date: ago(5, 11),
+      items: [{ name: 'Discount on visit (agreed on call)', qty: 1, unit: 'Job', unitPrice: R(300), gstRate: 18, hsn: '998719' }], notes: `Draft · against ${invA.number}, waiting for approval`,
+    })));
+    const wrongCn = await inBranch(tenantId, cB.branchId, () => step(ago(15, 12), () => billing.createDoc(ctx, {
+      type: 'credit_note', issue: true, customerId: String(cB._id), againstDocId: String(invB._id), date: ago(15, 12),
+      items: [{ name: 'Rate correction', qty: 1, unit: 'Job', unitPrice: R(500), gstRate: 18, hsn: '998719' }], notes: `Against ${invB.number}: raised by mistake, cancelled`,
+    })));
+    await tl.at(ago(15, 13), () => billing.setDocStatus(ctx, wrongCn._id, { status: 'Cancelled' }));
+    if (P['CAM-D2'] && V.sv) {
+      const wrongBill = await step(ago(11, 11), () => createPurchase(ctx, { vendorId: String(V.sv._id), billNo: 'SV/DUP-118', date: ago(11, 11), items: [line(P['CAM-D2'], 2, P['CAM-D2'].purchasePrice || Math.round(P['CAM-D2'].price * 0.7))], notes: 'Entered twice by mistake' }));
+      await tl.at(ago(11, 12), () => cancelPurchase(ctx, wrongBill._id));
+    }
+    const recent = await BillingDoc.find({ ...t, type: 'invoice', status: { $in: ['Paid', 'Partially Paid', 'Unpaid'] } }).sort({ date: -1 }).limit(8);
+    const DELIVERY = [
+      { vehicle: 'TN 09 BX 4471', driver: 'Ramesh', driverPhone: '9840000009' },
+      { vehicle: 'TN 22 AK 1190', driver: 'Selvam', driverPhone: '9840011190' },
+      { deliveredTo: 'Customer collected at the counter' },
+      { vehicle: 'TN 09 BX 4471', driver: 'Ramesh', driverPhone: '9840000009', deliveredTo: 'Site supervisor' },
+      { deliveredTo: 'Office manager (picked up)' },
+    ];
+    for (const [i, d] of DELIVERY.entries()) {
+      const doc = recent[i];
+      if (doc) await tl.at(new Date(doc.date.getTime() + 5 * 3600e3), () => billing.setDelivery(ctx, doc._id, { ...d, deliveredAt: new Date(doc.date.getTime() + 5 * 3600e3) }));
+    }
     await BillingProfile.create({ ...t, customerId: custs[0]._id, creditLimit: R(50000), creditDays: 15 });
     await BillingProfile.create({ ...t, customerId: custs[1]._id, openingBalance: R(8500), creditDays: 30 });
   }

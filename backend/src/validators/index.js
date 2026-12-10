@@ -103,7 +103,7 @@ const customerBase = {
   branchId: optId,
   name: str(140).min(1, 'Name is required'), company: optStr(140), email: optEmail, phone: optPhone, whatsapp: optPhone,
   gstin: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined)),
-  address: optStr(500), city: optStr(80), state: optStr(80), tags, custom, ownerId: optId,
+  address: optStr(500), shippingAddress: optStr(500), city: optStr(80), state: optStr(80), tags, custom, ownerId: optId,
   pincode: z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('').transform(() => undefined)),
 };
 export const customer = {
@@ -137,6 +137,9 @@ const productBase = {
   gstRate: z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate').optional(), active: z.boolean().optional(),
   brand: optStr(80), description: optStr(1000), purchasePrice: rupees.optional(), trackStock: z.boolean().optional(),
   lowStockAt: z.coerce.number().min(0).max(1e7).optional(), photoId: optId,
+  // kind 'service' never tracks stock. priceInclGst / purchaseInclGst: the price above was typed with GST
+  // (the server keeps it as typed and stores the price without GST).
+  kind: z.enum(['product', 'service']).optional(), priceInclGst: z.boolean().optional(), purchaseInclGst: z.boolean().optional(),
 };
 export const product = {
   // openingStock: initial quantity for a stock-tracked product (logged as an 'opening' stock move).
