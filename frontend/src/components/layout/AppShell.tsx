@@ -19,7 +19,7 @@ import { PlanBanner } from '@/features/plan/PlanBanner'
 import { BackupReminder } from '@/features/backup/Backup'
 import { PageBoundary } from '@/components/PageBoundary'
 import { BranchSwitcher } from '@/features/settings/Branches'
-import { BrandMark } from './Brand'
+import { BrandMark, Wordmark } from './Brand'
 
 /** Brand mark. `light` is the white tile used on the violet rail. */
 export function Logo({ size = 36, light = false }: { size?: number; light?: boolean }) {
@@ -74,7 +74,7 @@ function Sidebar() {
       <div className="flex min-h-0 flex-1 flex-col rounded-[30px] bg-sb px-3 py-5 shadow-[0_18px_40px_color-mix(in_srgb,var(--sb)_32%,transparent)]">
         <div className={cn('mb-6 flex items-center gap-2.5', collapsed ? 'justify-center' : 'px-1.5')}>
           <Logo light size={40} />
-          {!collapsed && <span className="truncate text-[15px] font-extrabold tracking-tight text-white">{APP_NAME}</span>}
+          {!collapsed && <Wordmark onDark className="truncate text-[16px]" />}
         </div>
         <nav ref={rail} className="-mx-1 flex flex-1 flex-col gap-1.5 overflow-y-auto px-1 py-1 [scrollbar-width:none]" aria-label="Main">
           {items.map((n) => {

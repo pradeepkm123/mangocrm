@@ -6,10 +6,10 @@ import { z } from 'zod'
 import { toast } from 'sonner'
 import { BellRing, CalendarClock, Check, CheckCircle2, FileText, MapPin, Plus, Target } from 'lucide-react'
 import { post } from '@/lib/api'
-import { APP_NAME } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
 import { Logo } from '@/components/layout/AppShell'
+import { BRAND_TAGLINE, Wordmark } from '@/components/layout/Brand'
 import { LineArt } from '@/components/ui/art'
 import { applyServerErrors } from '../shared'
 import { useSession } from './session'
@@ -27,9 +27,12 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
     <div className="min-h-full bg-bg md:bg-frame md:p-4">
       <div className="mx-auto grid min-h-[100vh] max-w-[1320px] overflow-hidden md:min-h-[calc(100vh-32px)] md:rounded-[36px] md:bg-bg md:shadow-[0_30px_80px_rgba(60,60,140,0.12)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <aside className="relative m-4 hidden flex-col justify-between gap-7 overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex">
-          <div className="flex items-center gap-2.5">
-            <Logo light size={42} />
-            <span className="text-lg font-extrabold tracking-tight">{APP_NAME}</span>
+          <div className="flex items-center gap-3">
+            <Logo light size={46} />
+            <div>
+              <Wordmark onDark className="block text-[22px] leading-none" />
+              <small className="mt-1.5 block text-[12px] font-semibold leading-none text-white/75">{BRAND_TAGLINE}</small>
+            </div>
           </div>
           <div>
             <h2 className="max-w-md text-[38px] font-extrabold leading-[1.12] tracking-tight">Everything your team does, in one place.</h2>
@@ -51,7 +54,7 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
           <div className="w-full max-w-[420px]">
             <div className="mb-8 flex items-center gap-2.5 lg:hidden">
               <Logo size={40} />
-              <span className="text-xl font-extrabold tracking-tight">{APP_NAME}</span>
+              <Wordmark className="text-xl" />
             </div>
             <h1 className="text-[30px] font-extrabold leading-tight tracking-tight">{title}</h1>
             {subtitle && <p className="mt-1.5 text-[14px] text-dim">{subtitle}</p>}
