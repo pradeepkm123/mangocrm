@@ -1,16 +1,21 @@
-import { Tenant, Role } from '../models/index.js';
-import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES } from '../config/permissions.js';
+import { Tenant, Role, User } from '../models/index.js';
+import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES, RETIRED_ROLES } from '../config/permissions.js';
 import { logger } from '../utils/logger.js';
 
 const X = { crossTenant: true };
+
+/** The built-in role a retired one that people still have is closest to (its starting checklist in Roles & features). */
+const RETIRED_WORKS_LIKE = { sales_manager: 'sales_admin', team_leader: 'sales_admin', support_executive: 'branch_admin', read_only: 'staff' };
 
 /**
  * Upgrades organizations created before the current permission catalogue version:
  * - grants each system role the permissions added for it in later versions,
  *   without removing anything an administrator changed;
- * - Super Admin gets every permission, Read-only every `.view` permission;
+ * - Super Admin gets every permission;
  * - creates system roles that did not exist yet (e.g. Support staff, Admin staff, Sales admin);
- * - gives renamed system roles their new default name, unless an administrator renamed them.
+ * - gives renamed system roles their new default name, unless an administrator renamed them;
+ * - retires the dropped built-in roles (RETIRED_ROLES): deleted where nobody has them, otherwise kept
+ *   as the company's own role (same features and reach) so nobody loses access.
  * Idempotent: each tenant records the version it was upgraded to.
  */
 export async function upgradeTenantRoles() {
@@ -29,11 +34,17 @@ export async function upgradeTenantRoles() {
       }
       let add = [];
       if (def.key === 'tenant_admin') add = ALL_PERMISSIONS;
-      else if (def.key === 'read_only') add = ALL_PERMISSIONS.filter((p) => p.endsWith('.view'));
       else for (const [v, byRole] of Object.entries(ROLE_ADDITIONS)) if (Number(v) > version) add.push(...(byRole[def.key] || []));
       if (add.length) await Role.updateOne({ _id: existing._id, tenantId: t._id }, { $addToSet: { permissions: { $each: add } } }).setOptions(X);
       if (RENAMED_ROLES[def.key] && existing.name === RENAMED_ROLES[def.key]) {
         await Role.updateOne({ _id: existing._id, tenantId: t._id }, { $set: { name: def.name } }).setOptions(X);
+      }
+    }
+    for (const r of roles.filter((x) => RETIRED_ROLES.includes(x.key))) {
+      if (await User.exists({ tenantId: t._id, roleId: r._id }).setOptions(X)) {
+        await Role.updateOne({ _id: r._id, tenantId: t._id }, { $set: { system: false, worksLike: RETIRED_WORKS_LIKE[r.key] } }).setOptions(X);
+      } else {
+        await Role.deleteOne({ _id: r._id, tenantId: t._id }).setOptions(X);
       }
     }
     await Tenant.updateOne({ _id: t._id }, { $set: { 'settings.permVersion': PERM_VERSION } }).setOptions(X);

@@ -20,6 +20,11 @@ const ist = (ymd, hhmm, ss = '00') => new Date(`${ymd}T${hhmm}:${ss}+05:30`);
 
 const setPlan = (org, plan) => Tenant.updateOne({ _id: org.user.tenantId }, { $set: { plan } }).setOptions(X);
 const board = (who, period = 'yesterday') => api.get(`${V1}/champions?period=${period}`).set(who.auth);
+/** Opens Champions to one member (Team → their features), as the Super Admin would. */
+async function openChampions(org, member) {
+  const now = (await api.get(`${V1}/users/${member.id}/features`).set(org.auth)).body.data.effective;
+  expect((await api.put(`${V1}/users/${member.id}/features`).set(org.auth).send({ permissions: [...now, 'champions.view'] })).status).toBe(200);
+}
 const cat = (data, key) => data.categories.find((c) => c.key === key);
 const rowsOf = (data, key) => (cat(data, key)?.rows || []).map((r) => ({ id: r.user.id, rank: r.rank, tier: r.tier, value: r.value }));
 
@@ -70,6 +75,9 @@ describe('champions', () => {
     await setPlan(B, 'enterprise');
     [s1, s2, tech, sup, staff, gone] = await Promise.all(['sales_executive', 'sales_executive', 'technician', 'support_executive', 'staff', 'sales_executive'].map((k) => addMember(A, k)));
     bUser = await addMember(B, 'sales_executive');
+    // Champions is the Super Admin's and Admin staff's by default; these members are given it.
+    for (const m of [s1, sup, staff]) await openChampions(A, m);
+    await openChampions(B, bUser);
     tA = new mongoose.Types.ObjectId(A.user.tenantId);
     const tB = new mongoose.Types.ObjectId(B.user.tenantId);
     today = ymdIST();
@@ -199,8 +207,10 @@ describe('champions', () => {
     await setPlan(B, 'enterprise');
   });
 
-  it('is open to every signed-in member and checks the period', async () => {
+  it('is for the Super Admin, Admin staff and whoever is given it, and checks the period', async () => {
     expect((await api.get(`${V1}/champions`)).status).toBe(401);
+    expect((await board(A)).status).toBe(200);
+    for (const m of [s2, tech]) expect((await board(m)).status).toBe(403);
     expect((await board(staff)).status).toBe(200);
     expect((await api.get(`${V1}/champions`).set(staff.auth)).body.data.period).toBe('yesterday');
     expect((await board(staff, 'week')).status).toBe(422);

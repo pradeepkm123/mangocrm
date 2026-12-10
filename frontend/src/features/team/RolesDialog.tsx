@@ -120,7 +120,8 @@ export function RolesDialog({ open, onOpenChange }: { open: boolean; onOpenChang
     setReady(true)
   }, [open, data, ready])
 
-  const systemRoles = useMemo(() => (data?.roles || []).filter((r) => r.system), [data])
+  // The five built-ins to tune. The Super Admin always has every feature, so it is not listed.
+  const systemRoles = useMemo(() => (data?.roles || []).filter((r) => r.system && r.key !== 'tenant_admin'), [data])
   const customRoles = useMemo(() => (data?.roles || []).filter((r) => !r.system), [data])
   const nameOf = (key: string) => systemRoles.find((r) => r.key === key)?.name || key
   const upd = (id: string, p: Partial<Draft>) => setDrafts((d) => ({ ...d, [id]: { ...d[id], ...p } }))

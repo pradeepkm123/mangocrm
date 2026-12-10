@@ -69,8 +69,9 @@ test('a branch admin works only in their branch and cannot create accounts or ch
   await signIn(page, 'admin.avadi@demo.local')
   const h = { headers: { authorization: (await authed).headers().authorization } }
 
-  await test.step('the branch chip is fixed to Avadi', async () => {
-    await expect(page.getByLabel('Branch: Avadi').first()).toBeVisible()
+  await test.step('no branch switcher, and everything stays in Avadi', async () => {
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Branch' })).toHaveCount(0)
     const users = (await (await page.request.get('/api/v1/users', h)).json()).data as { branchId?: { name: string } }[]
     expect(users.length).toBe(10) // admin, sales admin, 6 sales staff, technician, support staff
     expect(users.every((u) => u.branchId?.name === 'Avadi')).toBe(true)

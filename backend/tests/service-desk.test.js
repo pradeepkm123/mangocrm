@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { useTestApp, api, newOrg, addMember, setOrgPlan } from './helpers.js';
 import { Service, Payment, Tenant } from '../src/models/index.js';
 import { resolveRange } from '../src/services/helpers.js';
 
@@ -30,6 +30,7 @@ describe('dashboard service desk', () => {
 
   beforeAll(async () => {
     org = await newOrg('Desk');
+    await setOrgPlan(org, 'enterprise'); // six people: more than a trial's five
     [t1, t2, helper, dispatcher, sales] = await Promise.all([
       addMember(org, 'technician'), addMember(org, 'technician'), addMember(org, 'technician'), addMember(org, 'support_executive'), addMember(org, 'sales_executive'),
     ]);

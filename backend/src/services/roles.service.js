@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { User, Role } from '../models/index.js';
-import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLE_SCOPE, permissionCatalog, isAdminRole } from '../config/permissions.js';
+import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLES, SYSTEM_ROLE_SCOPE, permissionCatalog, isAdminRole } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { findScoped } from './helpers.js';
@@ -21,6 +21,9 @@ import { effectivePermissions, overridesFor, OVERRIDE_FIELDS } from './access.se
 const clean = (list) => [...new Set((list || []).filter((p) => ALL_PERMISSIONS.includes(p)))].sort();
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 const WORKS_LIKE = Object.keys(STANDARD_PERMISSIONS).filter((k) => k !== 'tenant_admin');
+/** Built-ins in their own order (Super Admin, Admin staff, Sales admin, Sales staff, Technician staff, Support staff). */
+const BUILT_IN_ORDER = SYSTEM_ROLES.map((r) => r.key);
+const builtInRank = (r) => (r.system ? BUILT_IN_ORDER.indexOf(r.key) : BUILT_IN_ORDER.length);
 
 /** Permissions the caller would hand out that they do not hold: refused (no escalation through roles). */
 function assertCanGrant(ctx, keys, what) {
@@ -29,7 +32,8 @@ function assertCanGrant(ctx, keys, what) {
 }
 
 export async function listRoles(ctx) {
-  const roles = await Role.find({ tenantId: ctx.tenantId }).sort({ system: -1, createdAt: 1, name: 1 });
+  // Built-ins first in their own order, then the company's roles oldest first (a stable sort keeps that).
+  const roles = (await Role.find({ tenantId: ctx.tenantId }).sort({ system: -1, createdAt: 1, name: 1 })).sort((a, b) => builtInRank(a) - builtInRank(b));
   const counts = await User.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null } }, { $group: { _id: '$roleId', n: { $sum: 1 } } }]);
   const m = new Map(counts.map((c) => [String(c._id), c.n]));
   return {

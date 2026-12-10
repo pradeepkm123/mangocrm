@@ -15,6 +15,7 @@ The spec is generated from the router itself: request bodies come from the Zod v
 | Error envelope | `{ "error": { "code", "message", "details?" } }`. 422 `VALIDATION_ERROR` includes `details.fieldErrors`; 409 `DUPLICATE` includes the duplicates; 401, 403, 404 |
 | Money | Request bodies take **rupees** (decimals allowed). Responses return **paise** (integers) |
 | Tenancy | The tenant always comes from the token. Any `tenantId` in a body or query is ignored |
+| Branch | The Super Admin may send `X-Branch: <branchId>` to narrow lists to one branch (new records join it). It is ignored for everyone else: Admin staff and Sales admin always work in their home branch, other roles see what their scope allows |
 | Scope | List and detail endpoints filter by the role's scope: `all`, `team` (own records plus direct reports') or `own` |
 | Rate limit | 600 requests per minute per IP on `/api`; 30 requests per 15 minutes on the sign-in, registration and password endpoints |
 
@@ -42,6 +43,7 @@ This table is a map. The OpenAPI spec at `/api/v1/openapi.json` is the complete,
 | Photos | `PUT\|DELETE /users/me/photo` · `PUT\|DELETE /users/:id/photo` (needs `team.edit`) |
 | Push | `GET /push/key` · `POST /push/subscribe` · `/push/unsubscribe` · `/push/test` |
 | Notes & reminders | `GET\|POST /notes` (day, q, user=me\|sent\|<userId>) · `GET\|PATCH\|DELETE /notes/:id` · `POST /reminders/parse` (text → title, date, time) |
+| Champions (`champions.view`: the Super Admin and Admin staff by default) | `GET /champions?period=yesterday\|month\|last_month` (the leaderboard; people of the viewed branch, an Admin staff's own branch) |
 | Data controls | `POST /account/delete` (password; erases your details, keeps work records; refused for the last Tenant Admin) · `GET\|POST /data/wipe` (Tenant Admin; categories with counts; `what[]`, password, `confirm: "DELETE"`) · `POST /data/delete-organization` (Tenant Admin; password, `confirm` = organization name; logins stop, purge after 30 days) |
 | Backup (`settings.manage`) | `GET /backup/status` (last backup, month-end `due`, tables) · `GET /backup/download?files=0\|1` (ZIP: `backup.xlsx`, `data/<table>.json` in Extended JSON, `organization.json`, optional `files/`; no passwords, sessions or secrets; 429 `BACKUP_RUNNING` if one is in progress) |
 | Plan & subscription (`settings.manage`; 404 while the platform owner has plans & billing off, the default) | `GET /subscription` (entitlement, prices, invoices, open request) · `POST /subscription/order` (Razorpay order; 409 `PAYMENTS_NOT_CONFIGURED` without keys) · `POST /subscription/verify` (checkout signature) · `POST /subscription/request` · `DELETE /subscription/request/:id` · `GET /subscription/invoices/:id` · `POST /subscription/webhook` (Razorpay, no session, `X-Razorpay-Signature`) |

@@ -37,7 +37,7 @@ const PROJECTS = [
     tasks: [['Confirm camera count with the facilities team', 'manager', 2, []], ['Prepare material list', 'tech', 4, []]],
   },
   {
-    key: 'cbe', code: 'CBE', from: 'lead', by: 'manager', owner: 'suresh', created: 12, steps: [['In progress', 10]],
+    key: 'cbe', code: 'CBE', from: 'lead', by: 'suresh', owner: 'suresh', created: 12, steps: [['In progress', 10]],
     start: -10, end: 6, members: ['divya', 'prakash', 'senthil', 'bala'],
     scopeNotes: 'Cameras for the shop floor, stores and parking with an 8-channel recorder; remote viewing for the owner.',
     tasks: [
@@ -51,7 +51,7 @@ const PROJECTS = [
     unread: { divya: 3 * DAY_MIN },
   },
   {
-    key: 'mdu', code: 'MDU', from: 'lead', by: 'manager', owner: 'meenakshi', created: 35, steps: [['In progress', 33], ['Completed', 12]],
+    key: 'mdu', code: 'MDU', from: 'lead', by: 'meenakshi', owner: 'meenakshi', created: 35, steps: [['In progress', 33], ['Completed', 12]],
     start: -33, end: -12, members: ['ganesh', 'karuppasamy'],
     scopeNotes: 'Biometric attendance and access control for the main entrance and staff room.',
     tasks: [
@@ -74,7 +74,7 @@ const PROJECTS = [
     ],
   },
   {
-    key: 'hold', code: 'CHN', from: 'service', by: 'manager', owner: 'leader', created: 9, steps: [['In progress', 8], ['On hold', 4]],
+    key: 'hold', code: 'CHN', from: 'service', by: 'support', owner: 'leader', created: 9, steps: [['In progress', 8], ['On hold', 4]],
     start: -8, end: 10, members: [],
     scopeNotes: 'On hold: the customer’s electrician has to finish the new power points before the cameras can be shifted.',
     tasks: [['Site inspection', null, -7, [['done', 7]]], ['Shift cameras to the new wall', null, 6, [['doing', 5]]], ['Test recording and handover', 'leader', 10, []]],

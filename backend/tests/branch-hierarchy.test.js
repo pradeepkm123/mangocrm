@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { LEGACY_ROLES } from './legacy-roles.js';
 
 useTestApp();
 
@@ -24,10 +25,16 @@ async function company(name) {
 }
 
 describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
-  it('ships the Admin staff and Sales admin roles held to a branch, and the renamed built-ins', async () => {
+  it('ships only the Super Admin and five built-ins: Admin staff, Sales admin, Sales staff, Technician staff, Support staff', async () => {
     const org = await newOrg('Roles');
     const roles = (await api.get(`${V}/roles`).set(org.auth)).body.data.roles;
     const by = Object.fromEntries(roles.map((r) => [r.key, r]));
+    expect(roles.filter((r) => r.system).map((r) => r.name).sort()).toEqual(['Admin staff', 'Sales admin', 'Sales staff', 'Super Admin', 'Support staff', 'Technician staff']);
+    expect(roles.filter((r) => !r.system)).toEqual([]);
+    // Champions: the Super Admin and Admin staff by default.
+    expect(by.tenant_admin.permissions).toContain('champions.view');
+    expect(by.branch_admin.permissions).toContain('champions.view');
+    for (const k of ['sales_admin', 'sales_executive', 'technician', 'staff']) expect(by[k].permissions, k).not.toContain('champions.view');
     expect(by.tenant_admin.name).toBe('Super Admin');
     expect(by.branch_admin).toMatchObject({ name: 'Admin staff', scope: 'branch' });
     expect(by.sales_admin).toMatchObject({ name: 'Sales admin', scope: 'branch' });
@@ -51,7 +58,8 @@ describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
       expect(res.status, key).toBe(403);
     }
     // A company-wide role would let a new member see every branch.
-    const wide = await api.post(`${V}/users`).set(admin.auth).send({ name: 'Wide', email: `w${phone()}@example.com`, roleId: await roleId(org, 'sales_manager'), password: 'Passw0rd!' });
+    const allRole = (await api.post(`${V}/roles`).set(org.auth).send(LEGACY_ROLES.sales_manager)).body.data.id;
+    const wide = await api.post(`${V}/users`).set(admin.auth).send({ name: 'Wide', email: `w${phone()}@example.com`, roleId: allRole, password: 'Passw0rd!' });
     expect(wide.status).toBe(403);
   });
 
@@ -240,5 +248,61 @@ describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
     expect(by.technician.name).toBe('Engineers'); // chosen by the company, kept
     expect(by.branch_admin).toMatchObject({ name: 'Admin staff', scope: 'branch', system: true });
     expect(by.sales_admin).toMatchObject({ name: 'Sales admin', scope: 'branch', system: true });
+  });
+
+  it('upgrades an existing company: retires the extra built-ins, keeping the ones people have as its own roles', async () => {
+    const a = await newOrg('OlderCo');
+    const { Role, Tenant, User } = await import('../src/models/index.js');
+    const X = { crossTenant: true };
+    const t = a.user.tenantId;
+    const old = (key) => ({ ...LEGACY_ROLES[key], key, tenantId: t, system: true });
+    const [manager] = await Role.insertMany(['sales_manager', 'team_leader', 'support_executive', 'read_only'].map(old));
+    const m = await addMember(a, 'sales_executive');
+    await User.updateOne({ _id: m.id }, { $set: { roleId: manager._id } }).setOptions(X);
+    await Role.updateOne({ tenantId: t, key: 'branch_admin' }, { $pull: { permissions: 'champions.view' } }).setOptions(X);
+    await Tenant.updateOne({ _id: t }, { $set: { 'settings.permVersion': 5 } });
+    const { upgradeTenantRoles } = await import('../src/services/migrations.service.js');
+    expect(await upgradeTenantRoles()).toBeGreaterThanOrEqual(1);
+    const by = Object.fromEntries((await Role.find({ tenantId: t }).setOptions(X).lean()).map((r) => [r.key, r]));
+    // Nobody had these: gone.
+    for (const k of ['team_leader', 'support_executive', 'read_only']) expect(by[k], k).toBeUndefined();
+    // Someone has this one: now the company's own role, with the same features and reach.
+    expect(by.sales_manager).toMatchObject({ name: 'Sales Manager', system: false, scope: 'all', worksLike: 'sales_admin' });
+    expect(by.sales_manager.permissions.sort()).toEqual([...LEGACY_ROLES.sales_manager.permissions].sort());
+    expect((await api.get(`${V}/leads`).set(m.auth)).status).toBe(200);
+    expect(by.branch_admin.permissions).toContain('champions.view');
+    expect(by.tenant_admin.permissions).toContain('champions.view');
+  });
+
+  it('shows Champions to the Super Admin and Admin staff (their branch), and lets only the Super Admin switch branches', async () => {
+    const { org, avadi, guindy, admin, salesA, salesG } = await company('Leaders');
+    for (const who of [salesA, salesG]) {
+      expect((await api.post(`${V}/leads`).set(who.auth).send({ firstName: 'Board', phone: phone() })).status).toBe(201);
+    }
+    const leaders = async (auth, branch) => {
+      const q = api.get(`${V}/champions?period=month`).set(auth);
+      const r = await (branch ? q.set('X-Branch', branch) : q);
+      expect(r.status).toBe(200);
+      return r.body.data.categories.find((c) => c.key === 'leads').rows.map((x) => x.user.id).sort();
+    };
+    expect(await leaders(org.auth)).toEqual([salesA.id, salesG.id].sort());
+    expect(await leaders(org.auth, guindy)).toEqual([salesG.id]);
+    expect(await leaders(admin.auth)).toEqual([salesA.id]); // their branch only
+    expect(await leaders(admin.auth, guindy)).toEqual([salesA.id]); // no way out of it
+    expect((await api.get(`${V}/champions`).set(salesA.auth)).status).toBe(403);
+
+    // X-Branch counts for the Super Admin only: anyone else sees what their role reaches, and what
+    // they add joins their own branch.
+    const allRole = (await api.post(`${V}/roles`).set(org.auth).send(LEGACY_ROLES.sales_manager)).body.data.id;
+    const email = `all${phone()}@example.com`;
+    expect((await api.post(`${V}/users`).set(org.auth).send({ name: 'All Seer', email, roleId: allRole, branchId: avadi, password: 'Passw0rd!' })).status).toBe(201);
+    const wide = await login(email);
+    const branchOf = (l) => (typeof l.branchId === 'string' ? l.branchId : l.branchId?.id);
+    const seen = (await api.get(`${V}/leads?limit=100`).set(wide).set('X-Branch', guindy)).body.data;
+    expect(new Set(seen.map(branchOf))).toEqual(new Set([avadi, guindy]));
+    const made = await api.post(`${V}/leads`).set(wide).set('X-Branch', guindy).send({ firstName: 'Mine', phone: phone() });
+    expect(branchOf(made.body.data)).toBe(avadi);
+    const narrowed = (await api.get(`${V}/leads?limit=100`).set(org.auth).set('X-Branch', guindy)).body.data;
+    expect(new Set(narrowed.map(branchOf))).toEqual(new Set([guindy]));
   });
 });

@@ -200,7 +200,8 @@ export async function seed({ tenant, users, ctxFor }) {
     if (c) mark(c._id, { createdAt: at, updatedAt: at });
   }
 
-  // Calling lists from the sales manager: Chennai enquiries for Sneha, Coimbatore ones for Divya.
+  // Calling lists from each branch's lead: Chennai enquiries for Sneha (Arjun, Sales admin), Coimbatore
+  // ones for Divya (Suresh, who runs Coimbatore).
   const lists = [
     ['sales2', 'CHN', 'New enquiries – call this week', 'Introduce the AMC offer and book site visits.', 4, [['interested', 'Site visit on Friday'], ['not_reachable'], ['called', 'Will decide next month']]],
     ['divya', 'CBE', 'Coimbatore follow-ups – December', 'Old enquiries from the Coimbatore expo. Offer the festive discount.', 2, [['called', 'Sent prices on WhatsApp'], ['not_interested', 'Bought from a local shop'], ['interested', 'Wants 8 cameras, visit on Monday'], ['not_reachable']]],
@@ -213,7 +214,8 @@ export async function seed({ tenant, users, ctxFor }) {
     const open = await Lead.find({ tenantId, stage: { $in: ['New Enquiry', 'Contacted', 'Site Visit'] }, phone: { $nin: [null, ''] }, ...(branch ? { branchId: branch._id } : {}) }).sort({ leadNo: 1 }).limit(6).select('_id');
     if (!open.length) continue;
     const createdAt = ago(daysAgo, 9, 30);
-    const list = await tl.at(createdAt, () => L.create(manager, { name, description, assigneeId: String(u._id), leadIds: open.map((l) => String(l._id)) }));
+    const by = code === 'CHN' ? manager : await ctxFor(person('suresh') || users.admin);
+    const list = await tl.at(createdAt, () => L.create(by, { name, description, assigneeId: String(u._id), leadIds: open.map((l) => String(l._id)) }));
     listRows.push([list.id, { createdAt, updatedAt: createdAt }]);
     const uctx = await ctxFor(u);
     for (const [k, [status, note]] of updates.entries()) {

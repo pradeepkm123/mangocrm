@@ -186,6 +186,8 @@ export default function TodoPage() {
   const [champions, setChampions] = useState(false)
   const notesRef = useRef<DayNotesHandle>(null)
   const seeLeads = allowed(profile, { perm: 'leads.view', feature: 'leads' })
+  // Champions: the Super Admin and Admin staff by default (Roles & features can give it to others).
+  const seeChampions = can('champions.view')
 
   /** Opens a lead from a follow-up card. Today it goes to the lead's page; the lead side panel will hook in here. */
   // Follow-ups open in the lead side panel (mounted once in App.tsx); the panel links to the full page.
@@ -198,7 +200,7 @@ export default function TodoPage() {
     setSp((p) => { const n = new URLSearchParams(p); n.delete('say'); return n }, { replace: true })
   }, [say]) // eslint-disable-line react-hooks/exhaustive-deps
   // Yesterday's champions open by themselves once a day (not on top of another dialog).
-  useChampionsOnceADay(() => setChampions(true), !say && !speak && !voice && !form.open)
+  useChampionsOnceADay(() => setChampions(true), seeChampions && !say && !speak && !voice && !form.open)
 
   // The strip shows 31 days from 3 days ago; a date picked further away moves the strip to it.
   const defaultFrom = addDays(today, -3)
@@ -301,8 +303,8 @@ export default function TodoPage() {
   return (
     <div className="page-in">
       <div className="mb-5 mt-1">
-        <ChampionsChip onOpen={() => setChampions(true)} />
-        <div className="mt-3 flex flex-wrap items-start justify-between gap-3">
+        {seeChampions && <ChampionsChip onOpen={() => setChampions(true)} />}
+        <div className={`flex flex-wrap items-start justify-between gap-3 ${seeChampions ? 'mt-3' : ''}`}>
           <div className="min-w-0">
             <div className="kick">To-do list</div>
             <h1 className="page-title mt-0.5 text-[28px] font-extrabold leading-[1.12] tracking-tight md:text-[34px]">
@@ -483,7 +485,7 @@ export default function TodoPage() {
       <SpeakReminder open={speak} onOpenChange={setSpeak} />
       <VoiceMessage open={voice} onOpenChange={setVoice} date={date} />
       <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} date={date} />
-      <ChampionsDialog open={champions} onOpenChange={setChampions} />
+      {seeChampions && <ChampionsDialog open={champions} onOpenChange={setChampions} />}
     </div>
   )
 }

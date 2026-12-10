@@ -21,10 +21,12 @@ describe('demo data for notes, to-dos and roles', () => {
     const tenantId = admin.tenantId;
     const today = localDate();
 
-    const marketing = await Role.findOne({ tenantId, name: 'Marketing Executive' });
-    expect(marketing.worksLike).toBe('sales_executive');
-    expect(marketing.scope).toBe('own');
-    expect(await User.countDocuments({ tenantId, roleId: marketing._id })).toBe(1);
+    // Only the built-in roles: no role of the company's own until it adds one.
+    expect(await Role.countDocuments({ tenantId, system: false })).toBe(0);
+    const nisha = await User.findOne({ tenantId, email: 'marketing@demo.local' });
+    expect((await Role.findOne({ tenantId, _id: nisha.roleId })).key).toBe('sales_executive');
+    expect(nisha.permGrants).toEqual(expect.arrayContaining(['whatsapp.bulk', 'leads.export']));
+    expect(nisha.permRevokes).toEqual(['billing.create']);
     expect(await User.countDocuments({ tenantId, $or: [{ 'permGrants.0': { $exists: true } }, { 'permRevokes.0': { $exists: true } }] })).toBeGreaterThanOrEqual(2);
 
     const tasks = await Task.find({ tenantId });

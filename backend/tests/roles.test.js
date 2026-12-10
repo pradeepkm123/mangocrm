@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { LEGACY_ROLES } from './legacy-roles.js';
 
 useTestApp();
 
 const rolesOf = async (org) => (await api.get('/api/v1/roles').set(org.auth)).body.data;
-const roleBy = async (org, key) => (await rolesOf(org)).roles.find((r) => r.key === key);
+// A built-in role by key, or a retired one (helpers.addMember adds those as the company's own role) by name.
+const roleBy = async (org, key) => (await rolesOf(org)).roles.find((r) => r.key === key || (LEGACY_ROLES[key] && r.name === LEGACY_ROLES[key].name));
 const me = async (m) => (await api.get('/api/v1/auth/me').set(m.auth)).body.data;
 const features = async (org, id) => (await api.get(`/api/v1/users/${id}/features`).set(org.auth)).body.data;
 const lead = (org, firstName, assigneeId) => api.post('/api/v1/leads').set(org.auth).send({ firstName, phone: `98${String(Math.floor(Math.random() * 1e8)).padStart(8, '0')}`, assigneeId });
@@ -61,7 +63,7 @@ describe('per-person features', () => {
     const org = await newOrg('Move');
     const s = await addMember(org, 'sales_executive');
     await api.put(`/api/v1/users/${s.id}/features`).set(org.auth).send({ permissions: ['leads.view', 'leads.export'] });
-    const tl = await roleBy(org, 'team_leader');
+    const tl = await roleBy(org, 'technician');
     expect((await api.patch(`/api/v1/users/${s.id}`).set(org.auth).send({ roleId: tl.id })).status).toBe(200);
     const f = await features(org, s.id);
     expect(f.grants).toEqual([]);
@@ -141,16 +143,18 @@ describe('saving roles: "also give these features to people who already have the
 
   it('creates a custom role that works like a built-in one (data scope and starting checklist), and deletes it when empty', async () => {
     const org = await newOrg('Custom');
-    const r = await saveRoles(org, { create: [{ name: 'Marketing Executive', worksLike: 'sales_executive' }, { name: 'Zone Lead', worksLike: 'team_leader' }] });
+    const r = await saveRoles(org, { create: [{ name: 'Marketing Executive', worksLike: 'sales_executive' }, { name: 'Zone Lead', worksLike: 'branch_admin' }] });
     expect(r.status).toBe(200);
     const mk = r.body.data.roles.find((x) => x.name === 'Marketing Executive');
     const se = r.body.data.roles.find((x) => x.key === 'sales_executive');
     expect(mk.scope).toBe('own');
     expect(mk.worksLike).toBe('sales_executive');
     expect([...mk.permissions].sort()).toEqual([...se.permissions].sort());
-    expect(r.body.data.roles.find((x) => x.name === 'Zone Lead').scope).toBe('team');
+    expect(r.body.data.roles.find((x) => x.name === 'Zone Lead').scope).toBe('branch');
     expect((await saveRoles(org, { create: [{ name: 'marketing executive', worksLike: 'staff' }] })).status).toBe(409);
     expect((await saveRoles(org, { create: [{ name: 'Boss', worksLike: 'tenant_admin' }] })).status).toBe(400);
+    // Only the five built-ins can be worked like; the retired ones are gone.
+    expect((await saveRoles(org, { create: [{ name: 'Old Lead', worksLike: 'team_leader' }] })).status).toBe(400);
 
     // A person in the custom role sees only their own leads (works like Sales Executive).
     const m = await addMember(org, mk.key);

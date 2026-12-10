@@ -50,13 +50,13 @@ const addDays = (n) => localDate('Asia/Kolkata', new Date(Date.now() + n * 864e5
 /** The nine original demo logins (keys of the users map handed to module seeds). */
 const ORIGINAL = [
   ['admin', 'Priya Raman', null, 'tenant_admin', '9840000001'],
-  ['manager', 'Arjun Mehta', 'manager@demo.local', 'sales_manager', '9840000002'],
-  ['leader', 'Kavya Iyer', 'leader@demo.local', 'team_leader', '9840000003'],
+  ['manager', 'Arjun Mehta', 'manager@demo.local', 'sales_admin', '9840000002'],
+  ['leader', 'Kavya Iyer', 'leader@demo.local', 'sales_admin', '9840000003'],
   ['sales', 'Rahul Verma', 'sales@demo.local', 'sales_executive', '9840000004'],
   ['sales2', 'Sneha Pillai', 'sales2@demo.local', 'sales_executive', '9840000005'],
   ['tech', 'Murugan K', 'tech@demo.local', 'technician', '9840000006'],
   ['tech2', 'Imran Shaikh', 'tech2@demo.local', 'technician', '9840000007'],
-  ['support', 'Deepa S', 'support@demo.local', 'support_executive', '9840000008'],
+  ['support', 'Deepa S', 'support@demo.local', 'branch_admin', '9840000008'],
   ['staff', 'Ramesh Driver', 'staff@demo.local', 'staff', '9840000009'],
 ];
 

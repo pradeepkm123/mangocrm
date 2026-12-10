@@ -34,6 +34,8 @@ export const MODULES = {
   inventory: ['view', 'adjust'],
   vendors: ['view', 'create', 'edit', 'delete'],
   accounts: ['view', 'manage'],
+  // The Champions leaderboard on the To-do page: the Super Admin and Admin staff by default.
+  champions: ['view'],
 };
 
 export const ALL_PERMISSIONS = Object.entries(MODULES).flatMap(([m, acts]) => acts.map((a) => `${m}.${a}`));
@@ -44,11 +46,10 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
 /**
  * Permissions introduced after the first release, granted to each system role by default.
  * Keyed by catalogue version so existing organizations can be upgraded once at boot
- * (see services/migrations.service.js). Super Admin always gets every permission and
- * Read-only every `.view` permission, so they are not listed.
+ * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 5;
+export const PERM_VERSION = 6;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -75,7 +76,20 @@ export const ROLE_ADDITIONS = {
   // Branch hierarchy: the Admin staff and Sales admin roles are new system roles (created by the
   // upgrade with their full set below); nothing is added to the existing ones.
   5: {},
+  // Champions leaderboard: Admin staff (the Super Admin gets every permission). The four retired
+  // built-in roles leave (see RETIRED_ROLES).
+  6: {
+    branch_admin: ['champions.view'],
+  },
 };
+
+/**
+ * Built-in roles that were dropped: the built-ins are Admin staff, Sales admin, Sales staff,
+ * Technician staff and Support staff (plus the Super Admin); anything else is a role the company adds
+ * itself (Roles & features → Add role). The upgrade deletes these from a company where nobody has
+ * them, and turns them into the company's own roles where people do, so nobody loses access.
+ */
+export const RETIRED_ROLES = ['sales_manager', 'team_leader', 'support_executive', 'read_only'];
 
 /**
  * Default names that changed with the branch hierarchy. The upgrade renames a system role only while
@@ -127,20 +141,8 @@ const BASE_ROLES = [
     ],
   },
   {
-    key: 'sales_manager', name: 'Sales Manager', scope: 'all',
-    permissions: without(pick('dashboard', 'leads', 'customers', 'services', 'billing', 'products', 'payments', 'tasks', 'reports', 'team.view'), 'billing.delete'),
-  },
-  {
-    key: 'team_leader', name: 'Team Leader', scope: 'team',
-    permissions: without(pick('dashboard', 'leads', 'customers', 'services', 'tasks', 'reports.view', 'billing.view', 'products.view', 'team.view'), 'leads.delete', 'customers.delete', 'services.delete'),
-  },
-  {
     key: 'sales_executive', name: 'Sales staff', scope: 'own',
     permissions: ['dashboard.view', 'leads.view', 'leads.create', 'leads.edit', 'customers.view', 'customers.create', 'customers.edit', 'tasks.view', 'tasks.create', 'tasks.edit', 'billing.view', 'billing.create', 'products.view'],
-  },
-  {
-    key: 'support_executive', name: 'Support Executive', scope: 'all',
-    permissions: ['dashboard.view', 'customers.view', 'customers.create', 'customers.edit', 'services.view', 'services.create', 'services.edit', 'services.assign', 'tasks.view', 'tasks.create', 'tasks.edit', 'payments.view'],
   },
   {
     key: 'technician', name: 'Technician staff', scope: 'own',
@@ -148,14 +150,10 @@ const BASE_ROLES = [
   },
   // Support staff (drivers, cleaners, office assistants…): attendance, leave, own salary, holidays, chat.
   { key: 'staff', name: 'Support staff', scope: 'own', permissions: [] },
-  {
-    key: 'read_only', name: 'Read-only User', scope: 'all',
-    permissions: ALL_PERMISSIONS.filter((p) => p.endsWith('.view')),
-  },
 ];
 
 export const SYSTEM_ROLES = BASE_ROLES.map((r) => (
-  r.key === 'tenant_admin' || r.key === 'read_only' ? r : { ...r, permissions: [...new Set([...r.permissions, ...additions(r.key)])] }
+  r.key === 'tenant_admin' ? r : { ...r, permissions: [...new Set([...r.permissions, ...additions(r.key)])] }
 ));
 
 /** Shipped defaults per system role ("Reset to standard" in Roles & features). */
@@ -274,6 +272,7 @@ export const PERMISSION_META = {
   'calls.view': { group: 'Features', label: 'Call leads — phone calls from the Android app come in as leads', feature: 'leads' },
   'calls.view_team': { group: 'Features', label: 'Call leads — see the team’s calls', feature: 'leads' },
   'mail.use': { group: 'Features', label: 'My email — send quotations and messages from my own mailbox', feature: 'whatsapp' },
+  'champions.view': { group: 'Features', label: 'Champions — the leaderboard of who did the most (on the To-do list)' },
   // ---- Administration ----
   'team.create': { group: 'Administration', label: 'Add team members' },
   'team.edit': { group: 'Administration', label: 'Edit team members and reset passwords' },

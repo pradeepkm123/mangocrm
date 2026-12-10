@@ -18,10 +18,14 @@ export async function signIn(page: Page, email: string) {
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').and(page.locator('input')).fill(PASSWORD)
   const champions = page.waitForResponse(isYesterdaysChampions, { timeout: 15_000 }).catch(() => null)
+  const me = page.waitForResponse((r) => r.url().endsWith('/api/v1/auth/me') && r.ok())
   await page.getByRole('button', { name: /sign in/i }).click()
   await page.waitForURL((u) => u.pathname !== '/' && !u.pathname.startsWith('/login'))
-  // Someone whose home is the To-do page (a technician) meets yesterday's champions on landing.
-  if (new URL(page.url()).pathname === '/todo') await closeChampions(page, await champions)
+  // Someone whose home is the To-do page meets yesterday's champions on landing, if Champions is
+  // theirs (the Super Admin and Admin staff by default).
+  if (new URL(page.url()).pathname !== '/todo') return
+  const { permissions } = (await (await me).json()).data as { permissions: string[] }
+  if (permissions.includes('champions.view')) await closeChampions(page, await champions)
 }
 
 /**

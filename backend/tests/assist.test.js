@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { useTestApp, api, newOrg, addMember, setOrgPlan } from './helpers.js';
 
 useTestApp();
 
@@ -26,6 +26,7 @@ describe('help summary · access', () => {
   let org, sales, sales2, tech, staff, support;
   beforeAll(async () => {
     org = await newOrg('Assist');
+    await setOrgPlan(org, 'enterprise'); // six people: more than a trial's five
     [sales, sales2, tech, staff, support] = await Promise.all([
       addMember(org, 'sales_executive'), addMember(org, 'sales_executive'), addMember(org, 'technician'), addMember(org, 'staff'), addMember(org, 'support_executive'),
     ]);

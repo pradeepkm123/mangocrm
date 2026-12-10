@@ -39,12 +39,14 @@ npm run dev
 
 | User | Role |
 |---|---|
-| `admin@demo.local` | Tenant Admin |
-| `manager@demo.local` | Sales Manager |
-| `leader@demo.local` | Team Leader |
-| `sales@demo.local` / `sales2@demo.local` | Sales Executive |
-| `tech@demo.local` / `tech2@demo.local` | Technician |
-| `support@demo.local` | Support Executive |
+| `admin@demo.local` | Super Admin (sees Champions and switches branches) |
+| `support@demo.local`, `admin.avadi@demo.local` | Admin staff (sees Champions; works in their branch) |
+| `manager@demo.local` / `leader@demo.local`, `salesadmin.avadi@demo.local` | Sales admin |
+| `sales@demo.local` / `sales2@demo.local` | Sales staff |
+| `tech@demo.local` / `tech2@demo.local` | Technician staff |
+| `staff@demo.local` | Support staff |
+
+The built-in roles are Admin staff, Sales admin, Sales staff, Technician staff and Support staff, plus the Super Admin. Any other role (a manager, say) is one the company adds in Team → Roles & features.
 
 The platform super admin (Companies console) is created from `SUPERADMIN_EMAIL` and `SUPERADMIN_PASSWORD`. In the console, **Plan prices & invoices** sets the prices, trial length and the seller printed on subscription invoices. Online plan payments need `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` (and `RAZORPAY_WEBHOOK_SECRET` for the webhook at `/api/v1/subscription/webhook`). Without them, organizations send renewal requests, which the owner records once paid.
 

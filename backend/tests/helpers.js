@@ -2,6 +2,7 @@ import { beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
+import { LEGACY_ROLES } from './legacy-roles.js';
 
 let rs;
 export let app;
@@ -24,6 +25,12 @@ export function useTestApp() {
     await mongoose.disconnect();
     await rs?.stop();
   });
+}
+
+/** Puts an organization on a plan, e.g. enterprise for more than the trial's five users. */
+export async function setOrgPlan(org, plan) {
+  const { Tenant } = await import('../src/models/index.js');
+  await Tenant.updateOne({ _id: org.user.tenantId }, { $set: { plan } }).setOptions({ crossTenant: true });
 }
 
 /** Sets platform switches, e.g. { selfSignup, plans }. */
@@ -51,10 +58,26 @@ export async function newOrg(name = 'Org') {
   return { token, email, user: res.body.data.user, cookie: res.headers['set-cookie'], auth: { Authorization: `Bearer ${token}` } };
 }
 
-/** Adds a user with the given system role key to the org and logs them in. */
+/**
+ * A retired built-in role (see legacy-roles.js), added to the organization as its own role the way an
+ * administrator would (POST /roles), once per organization.
+ */
+const legacyMade = new Map();
+function legacyRole(org, roleKey) {
+  const k = `${org.user.tenantId}:${roleKey}`;
+  if (!legacyMade.has(k)) {
+    legacyMade.set(k, api.post('/api/v1/roles').set(org.auth).send(LEGACY_ROLES[roleKey]).then((r) => {
+      if (r.status !== 201) throw new Error(`legacy role ${roleKey} failed ${r.status} ${JSON.stringify(r.body)}`);
+      return r.body.data;
+    }));
+  }
+  return legacyMade.get(k);
+}
+
+/** Adds a member with a built-in role, or one of the retired ones (sales_manager, team_leader, support_executive, read_only), and logs them in. */
 export async function addMember(org, roleKey, extra = {}) {
   const roles = await api.get('/api/v1/roles').set(org.auth);
-  const role = roles.body.data.roles.find((r) => r.key === roleKey);
+  const role = roles.body.data.roles.find((r) => r.key === roleKey) || (LEGACY_ROLES[roleKey] ? await legacyRole(org, roleKey) : undefined);
   n += 1;
   const email = `${roleKey}${n}-${Date.now()}@example.com`;
   const created = await api.post('/api/v1/users').set(org.auth).send({ name: `${roleKey} ${n}`, email, roleId: role.id, password: 'Passw0rd!', ...extra });

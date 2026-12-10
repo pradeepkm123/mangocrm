@@ -504,7 +504,8 @@ async function seedBilling({ R, tl, tenantId, people, ctxOf, branchId, custRows,
       }), t0);
     });
     const send = (step, when) => add(d, when, step, () => billing.setDocStatus(manager, s.q._id, { status: 'Sent' }));
-    const approve = (step, when) => add(d, when, step, async () => { await billing.setDocStatus(manager, s.q._id, { status: 'Approved' }); s.approvedAt = when; docRows.push([s.q._id, t0, { approvedAt: when }]); });
+    // Quotations are approved by the Super Admin (the managing director).
+    const approve = (step, when) => add(d, when, step, async () => { await billing.setDocStatus(admin, s.q._id, { status: 'Approved' }); s.approvedAt = when; docRows.push([s.q._id, t0, { approvedAt: when }]); });
     const toInvoice = (step, when, src = 'q') => add(d, when, step, async () => {
       const inv = await billing.convertDoc(manager, s[src]._id, { to: 'invoice' }, { creditCheck: true });
       inv.date = when; inv.dueDate = new Date(when.getTime() + 15 * DAY_MS);
@@ -521,7 +522,7 @@ async function seedBilling({ R, tl, tenantId, people, ctxOf, branchId, custRows,
       case 'quote-draft': case 'quote-draft-old': createQuote(); break;
       case 'quote-sent': createQuote(); send(2, at(0.1, 2)); break;
       case 'quote-approved': createQuote(); send(2, at(0.1, 2)); approve(3, at(2, 4)); break;
-      case 'quote-rejected': createQuote(); send(2, at(0.1, 2)); add(d, at(6, 8), 3, () => billing.setDocStatus(manager, s.q._id, { status: 'Rejected' })); break;
+      case 'quote-rejected': createQuote(); send(2, at(0.1, 2)); add(d, at(6, 8), 3, () => billing.setDocStatus(admin, s.q._id, { status: 'Rejected' })); break;
       case 'quote-cancelled': createQuote(); add(d, at(1, 2), 2, () => billing.setDocStatus(manager, s.q._id, { status: 'Cancelled' })); break;
       case 'quote-invoice-paid': case 'quote-invoice-partial': case 'quote-invoice-unpaid': {
         createQuote(); send(2, at(0.1, 6)); approve(3, at(2.5, 6)); toInvoice(4, at(4, 6));

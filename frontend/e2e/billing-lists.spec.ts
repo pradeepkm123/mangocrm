@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { test, expect, signIn } from './fixtures'
+import { test, expect, signIn, PASSWORD } from './fixtures'
 
 /**
  * Billing Desk lists (invoices, quotations, purchases): status tabs with live counts, search,
@@ -262,18 +262,30 @@ test.describe('Billing Desk lists', () => {
   })
 
   test('someone who may only view bills gets no create, export, payment or edit actions', async ({ page }) => {
-    await signIn(page, 'leader@demo.local')
-    const unpaid = nextList(page, '/billing/docs', (u) => u.searchParams.get('tab') === 'unpaid')
-    await page.goto('/billing?tab=invoice&period=all&show=unpaid')
-    const u = await unpaid
-    await expect(page.getByRole('tablist', { name: 'Invoices by status' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Create invoice' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Export' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /^Record payment for/ })).toHaveCount(0)
-    test.skip(!u.meta.total, 'No unpaid invoices in the demo data')
-    const number = (await rows(page).first().locator('td').nth(2).locator('b').textContent())!.trim()
-    await rows(page).first().getByRole('button', { name: `More actions for ${number}` }).click()
-    await expect(page.getByRole('menuitem', { name: 'Download PDF' })).toBeVisible()
-    for (const item of ['Edit', 'Duplicate', 'Credit note', 'Cancel invoice']) await expect(page.getByRole('menuitem', { name: item, exact: true })).toHaveCount(0)
+    // A Sales admin (Kavya) narrowed to viewing bills for this test (Team → her features), then put back.
+    const login = await page.request.post('/api/v1/auth/login', { data: { email: 'admin@demo.local', password: PASSWORD } })
+    const admin = { authorization: `Bearer ${(await login.json()).data.accessToken}` }
+    const people = (await (await page.request.get('/api/v1/users?q=leader%40demo.local', { headers: admin })).json()).data as { id: string; email: string }[]
+    const kavya = people.find((p) => p.email === 'leader@demo.local')!.id
+    const now = (await (await page.request.get(`/api/v1/users/${kavya}/features`, { headers: admin })).json()).data.effective as string[]
+    const actions = ['billing.create', 'billing.edit', 'billing.delete', 'billing.export', 'billing.approve', 'payments.create', 'payments.delete']
+    expect((await page.request.put(`/api/v1/users/${kavya}/features`, { headers: admin, data: { permissions: now.filter((p) => !actions.includes(p)) } })).status()).toBe(200)
+    try {
+      await signIn(page, 'leader@demo.local')
+      const unpaid = nextList(page, '/billing/docs', (u) => u.searchParams.get('tab') === 'unpaid')
+      await page.goto('/billing?tab=invoice&period=all&show=unpaid')
+      const u = await unpaid
+      await expect(page.getByRole('tablist', { name: 'Invoices by status' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Create invoice' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Export' })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: /^Record payment for/ })).toHaveCount(0)
+      test.skip(!u.meta.total, 'No unpaid invoices in the demo data')
+      const number = (await rows(page).first().locator('td').nth(2).locator('b').textContent())!.trim()
+      await rows(page).first().getByRole('button', { name: `More actions for ${number}` }).click()
+      await expect(page.getByRole('menuitem', { name: 'Download PDF' })).toBeVisible()
+      for (const item of ['Edit', 'Duplicate', 'Credit note', 'Cancel invoice']) await expect(page.getByRole('menuitem', { name: item, exact: true })).toHaveCount(0)
+    } finally {
+      await page.request.put(`/api/v1/users/${kavya}/features`, { headers: admin, data: { reset: true } })
+    }
   })
 })

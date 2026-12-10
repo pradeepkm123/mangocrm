@@ -154,7 +154,8 @@ export async function champions(ctx, { period = 'yesterday', now = new Date() } 
 
   const ids = [...new Set(tallies.flatMap((m) => [...m.keys()]))];
   const people = ids.length
-    ? await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $in: ids } }).select('name title roleId photoFileId').populate({ path: 'roleId', select: 'name' })
+    // The people of the branch being viewed: an Admin staff's own branch, or the one the Super Admin picked.
+    ? await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $in: ids }, ...(ctx.branchId ? { branchId: ctx.branchId } : {}) }).select('name title roleId photoFileId').populate({ path: 'roleId', select: 'name' })
     : [];
   const byId = new Map(people.map((u) => [String(u._id), u]));
   const me = String(ctx.userId);

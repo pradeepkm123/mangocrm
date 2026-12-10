@@ -76,8 +76,8 @@ export async function contextForUser(user) {
 }
 
 /**
- * The branch picked in the topbar switcher arrives as the X-Branch header. It is honoured only if it
- * is an active branch of the caller's own tenant; anything else means "all branches".
+ * The branch picked in the topbar switcher arrives as the X-Branch header. It is honoured only for
+ * the Super Admin, and only if it is an active branch of their own tenant; anything else means "all branches".
  */
 async function viewedBranch(req, tenantId) {
   const id = req.get('x-branch');
@@ -95,8 +95,10 @@ export async function requireAuth(req, _res, next) {
     if (!token) throw ApiError.unauthorized();
     req.ctx = await buildContext(token);
     req.ctx.ip = req.ip;
-    // A branch-held user always works in their home branch, whatever X-Branch says.
-    req.ctx.branchId = req.ctx.branchLocked ? req.ctx.homeBranchId : await viewedBranch(req, req.ctx.tenantId);
+    // A branch-held user always works in their home branch, whatever X-Branch says. Only the Super
+    // Admin switches branches (the topbar switcher is theirs alone); everyone else sees what their
+    // role's scope allows and adds records to their own branch.
+    req.ctx.branchId = req.ctx.branchLocked ? req.ctx.homeBranchId : req.ctx.roleKey === 'tenant_admin' ? await viewedBranch(req, req.ctx.tenantId) : null;
     const store = {
       tenantId: req.ctx.tenantId, branchId: req.ctx.branchId,
       createBranchId: req.ctx.branchId || req.ctx.homeBranchId, branchLocked: Boolean(req.ctx.branchLocked),

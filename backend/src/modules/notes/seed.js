@@ -1,13 +1,12 @@
 import { User, Role, Task } from '../../models/index.js';
-import { STANDARD_PERMISSIONS } from '../../config/permissions.js';
 import { Note } from './model.js';
 import { localDate } from '../../services/helpers.js';
 import { effectivePermissions } from '../../services/access.service.js';
 
 /**
  * Demo data for notes, the to-do list and Roles & features:
- * - a custom role "Marketing Executive" (works like Sales Executive) with one person in it;
- * - two one-person feature overrides;
+ * - no roles of the company's own (the five built-ins are enough until the company adds one);
+ * - three one-person feature overrides, one of them a marketing executive on the Sales staff role;
  * - notes for several people (pinned, checklists, a reminder time, notes written for someone else);
  * - to-dos for every person who has a to-do list: overdue, today, upcoming and done, of every type.
  * Voice messages are not seeded: they need real recordings.
@@ -47,18 +46,14 @@ export async function seedPeople({ tenant, users = {} }) {
   const tenantId = tenant._id;
   const id = (u) => u?._id;
 
-  // ---- Roles & features: a custom role with a person, and two one-person overrides ----
-  const roles = await Role.find({ tenantId });
-  let marketing = roles.find((r) => r.name === 'Marketing Executive');
-  if (!marketing) {
-    const base = roles.find((r) => r.key === 'sales_executive')?.permissions || STANDARD_PERMISSIONS.sales_executive;
-    const permissions = [...new Set([...base.filter((p) => p !== 'billing.create'), 'leads.export', 'whatsapp.bulk', 'whatsapp.templates', 'customers.export'])];
-    marketing = await Role.create({ tenantId, key: 'custom_marketing', name: 'Marketing Executive', system: false, worksLike: 'sales_executive', scope: 'own', permissions });
-  }
+  // ---- Roles & features: one-person overrides on the built-in roles ----
+  const salesStaff = await Role.findOne({ tenantId, key: 'sales_executive' });
   const admin = id(users.admin) && await User.findOne({ tenantId, _id: users.admin._id }).select('passwordHash');
   if (admin?.passwordHash && !(await User.exists({ email: 'marketing@demo.local' }).setOptions({ crossTenant: true }))) {
     await User.create({
-      tenantId, name: 'Nisha Fernandes', email: 'marketing@demo.local', phone: '9840000023', title: 'Marketing Executive', roleId: marketing._id,
+      // Sales staff who runs the campaigns: bulk WhatsApp, templates and exports, but no invoices.
+      tenantId, name: 'Nisha Fernandes', email: 'marketing@demo.local', phone: '9840000023', title: 'Marketing Executive', roleId: salesStaff._id,
+      permGrants: ['customers.export', 'leads.export', 'whatsapp.bulk', 'whatsapp.templates'], permRevokes: ['billing.create'],
       managerId: id(users.manager) || null, branchId: users.branches?.[0]?._id || null, passwordHash: admin.passwordHash, emailVerified: true, status: 'active',
     });
   }
