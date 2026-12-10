@@ -57,6 +57,7 @@ export default function SettingsPage() {
   const can = useCan()
   const canMail = useCanMail()
   const whatsapp = useAuth((s) => !!s.profile && (s.profile.platformRole === 'superadmin' || s.profile.features.includes('whatsapp'))) && can('whatsapp.manage')
+  const plans = useAuth((s) => s.profile?.plans !== false)
   const { hash } = useLocation()
   const { data, error, refetch } = useQuery({ queryKey: ['org'], queryFn: () => get<Org>('/settings/organization') })
   const [v, setV] = useState<OrgSettings & { name: string }>({ name: '' })
@@ -103,7 +104,7 @@ export default function SettingsPage() {
   const s = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setV({ ...v, [k]: e.target.value })
   return (
     <div className="page-in">
-      <PageHeader kicker="Organization" title="Settings" subtitle={<>Plan: <Badge tone="accent">{data.planInfo.name}</Badge> · <Link to="/plan" className="font-bold text-accent hover:underline">Plan & billing</Link></>} actions={<Button loading={save.isPending} onClick={() => save.mutate()}>Save settings</Button>} />
+      <PageHeader kicker="Organization" title="Settings" subtitle={plans ? <>Plan: <Badge tone="accent">{data.planInfo.name}</Badge> · <Link to="/plan" className="font-bold text-accent hover:underline">Plan & billing</Link></> : 'Company details, GST, branches, lists and backups'} actions={<Button loading={save.isPending} onClick={() => save.mutate()}>Save settings</Button>} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="Business & GST details" className="lg:row-span-2">
           <div className="grid gap-4 sm:grid-cols-2">

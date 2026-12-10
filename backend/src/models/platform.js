@@ -101,6 +101,9 @@ const platformConfigSchema = new Schema({
   // Self sign-up from the sign-in page ("Create an organization"). Off: companies are created only by
   // the platform owner, and people get accounts only from their Super Admin. Turn on to sell openly.
   selfSignup: { type: Boolean, default: false },
+  // Plans & billing for companies (trials, plan limits, renewals, the Plan & billing page). Off: no
+  // limits at all — every module, any number of users, nothing expires. Turn on to sell plans.
+  plans: { type: Boolean, default: false },
 }, { timestamps: true, minimize: false });
 platformConfigSchema.set('toJSON', { versionKey: false, transform(_d, ret) { delete ret._id; delete ret.invoiceSeq; return ret; } });
 export const PlatformConfig = model('PlatformConfig', platformConfigSchema);

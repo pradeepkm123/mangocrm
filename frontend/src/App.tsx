@@ -135,14 +135,18 @@ export default function App() {
               </Gate>
             }
           />
-          {moduleRoutes.map(({ path, perm, feature, element: El }) => (
+          {moduleRoutes.map(({ path, perm, feature, when, element: El }) => (
             <Route
               key={path}
               path={path}
               element={
-                <Gate perm={perm} feature={feature}>
-                  <El />
-                </Gate>
+                when && profile && !when(profile) ? (
+                  <Navigate to="/" replace />
+                ) : (
+                  <Gate perm={perm} feature={feature}>
+                    <El />
+                  </Gate>
+                )
               }
             />
           ))}

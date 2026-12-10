@@ -11,7 +11,10 @@ export type Profile = {
   permissions: string[]
   /** Plan features: leads, service, billing, attendance, field, whatsapp, automation, ai. */
   features: string[]
-  /** Plan period (null for the platform owner). kind 'none' = assigned plan with no end date. */
+  /** Plans & billing on for the platform. Off (the default): no Plan & billing page, trial strip or limits. */
+  plans?: boolean
+  /** Plan period (null for the platform owner). kind 'none' = assigned plan with no end date;
+   *  'unlimited' = plans & billing are off, so everything is on and nothing ends. */
   subscription?: PlanState | null
   platformRole: 'superadmin' | null
   /** Held to their home branch (role scope 'branch'): the branch switcher cannot widen what they see. */
@@ -19,7 +22,7 @@ export type Profile = {
 }
 
 export type PlanState = {
-  kind: 'trial' | 'paid' | 'free' | 'none'
+  kind: 'trial' | 'paid' | 'free' | 'none' | 'unlimited'
   /** What the plan was before it ended (free after expiry). */
   was: 'trial' | 'paid' | null
   plan: string

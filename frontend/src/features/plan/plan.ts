@@ -44,7 +44,7 @@ export type Invoice = Payment & {
 
 export const monthsLabel = (m: number) => (m === 12 ? '1 year' : `${m} month${m > 1 ? 's' : ''}`)
 
-export const KIND_LABEL: Record<PlanState['kind'], string> = { trial: 'Free trial', paid: 'Paid plan', free: 'Free plan', none: 'Plan' }
+export const KIND_LABEL: Record<PlanState['kind'], string> = { trial: 'Free trial', paid: 'Paid plan', free: 'Free plan', none: 'Plan', unlimited: 'No plan limits' }
 
 /**
  * Same arithmetic as the server's quote (backend/src/modules/subscription/pricing.js), for showing

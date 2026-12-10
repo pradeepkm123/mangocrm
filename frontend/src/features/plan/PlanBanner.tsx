@@ -16,7 +16,8 @@ const SOON_DAYS = 4
 export function PlanBanner() {
   const profile = useAuth((s) => s.profile)
   const s = profile?.subscription
-  const admin = !!profile?.permissions.includes('settings.manage') && profile.platformRole !== 'superadmin'
+  // Only while the platform sells plans: with plans & billing off nothing ends, so nothing to renew.
+  const admin = !!profile?.permissions.includes('settings.manage') && profile.platformRole !== 'superadmin' && profile.plans !== false
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const [soon, setSoon] = useState(false)

@@ -297,6 +297,7 @@ export async function remindExpiry(tenantId, now = new Date()) {
   const tenant = await Tenant.findById(tenantId);
   if (!tenant?.subscription?.until || tenant.status !== 'active') return;
   const ent = entitlement(tenant, await platformConfig(), todayIst(now));
+  if (ent.kind === 'unlimited') return; // plans & billing are off: nothing ends
   const key = ent.expired ? `${ent.until}:ended` : [7, 3, 1, 0].includes(ent.daysLeft) ? `${ent.until}:${ent.daysLeft}` : null;
   if (!key || tenant.subscription.remindedFor === key) return;
   const what = (ent.expired ? ent.was : ent.kind) === 'trial' ? 'Your free trial' : 'Your plan';

@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { useTestApp, api, newOrg, addMember, setPlans } from './helpers.js';
 import env from '../src/config/env.js';
-import { Tenant, User, Notification } from '../src/models/index.js';
+import { Tenant, User, Notification, PlatformConfig } from '../src/models/index.js';
 import { quote } from '../src/modules/subscription/pricing.js';
 import { rzp } from '../src/modules/subscription/razorpay.js';
 import { remindExpiry } from '../src/modules/subscription/service.js';
 import { entitlement, addMonths, addDays, todayIst, clearPlatformConfigCache } from '../src/services/plan.service.js';
+import { FEATURES } from '../src/config/permissions.js';
 
 useTestApp();
 
@@ -204,6 +205,52 @@ describe('platform owner', () => {
     // New sign-ups get the owner's trial length.
     const b = await newOrg('ShortTrial');
     expect((await api.get('/api/v1/auth/me').set(b.auth)).body.data.subscription.until).toBe(addDays(today, 6));
+  });
+});
+
+describe('plans & billing switched off (the CRM runs one company)', () => {
+  it('is off on a fresh platform', () => {
+    expect(new PlatformConfig().plans).toBe(false);
+  });
+
+  it('gives every company everything: no trial end, no module or user limits', () => {
+    const e = entitlement({ plan: 'trial', subscription: { until: '2026-01-01', seats: 2 } }, { ...cfg, plans: false }, '2026-12-10');
+    expect(e).toMatchObject({ kind: 'unlimited', expired: false, all: true, until: null, daysLeft: null, seats: Infinity });
+    expect(e.modules).toEqual([...FEATURES]);
+    // The same company with plans on is on the free plan.
+    expect(entitlement({ plan: 'trial', subscription: { until: '2026-01-01' } }, cfg, '2026-12-10').kind).toBe('free');
+  });
+
+  it('hides the Plan & billing API and lifts every limit until the owner switches plans on', async () => {
+    const o = await owner();
+    const a = await newOrg('OwnCompany');
+    await setTenant(a, { 'subscription.until': addDays(today, -30), 'subscription.seats': 1 });
+    await setPlans(false);
+    try {
+      const me = (await api.get('/api/v1/auth/me').set(a.auth)).body.data;
+      expect(me.plans).toBe(false);
+      expect(me.subscription).toMatchObject({ kind: 'unlimited', expired: false, all: true });
+      expect(me.features.sort()).toEqual([...FEATURES].sort());
+      expect((await api.get('/api/v1/leads').set(a.auth)).status).toBe(200);
+      // The company's own plan page and renewals are gone.
+      expect((await api.get('/api/v1/subscription').set(a.auth)).status).toBe(404);
+      expect((await api.post('/api/v1/subscription/request').set(a.auth).send({ modules: ['all'], months: 1, seats: 5 })).status).toBe(404);
+      // Any number of users.
+      await addMember(a, 'sales_executive');
+      await addMember(a, 'sales_executive');
+      // Nothing ends, so nobody is reminded.
+      await remindExpiry(a.user.tenantId);
+      expect(await Notification.countDocuments({ userId: a.user.id, type: 'plan' }).setOptions(X)).toBe(0);
+      // The platform owner sees the switch and turns it on.
+      expect((await api.get('/api/v1/platform/tenants').set(o.auth)).body.totals.plans).toBe(false);
+      expect((await api.put('/api/v1/platform/plan-config').set(a.auth).send({ plans: true })).status).toBe(403);
+      expect((await setPrices(o, { plans: true })).plans).toBe(true);
+      expect((await api.get('/api/v1/auth/me').set(a.auth)).body.data).toMatchObject({ plans: true, subscription: { kind: 'free', expired: true } });
+      expect((await api.get('/api/v1/subscription').set(a.auth)).status).toBe(200);
+      expect((await api.get('/api/v1/leads').set(a.auth)).status).toBe(402);
+    } finally {
+      await setPlans(true);
+    }
   });
 });
 

@@ -23,6 +23,8 @@ type Config = {
   seller: { name?: string; gstin?: string; address?: string; state?: string; email?: string; phone?: string }
   invoicePrefix: string
   selfSignup: boolean
+  /** Plans & billing for companies: trials, plan limits, renewals and their Plan & billing page. */
+  plans: boolean
   online: boolean
   webhook: boolean
 }
@@ -38,7 +40,8 @@ export const PLAN_OPTIONS = [
 const FEATURE_LABEL: Record<string, string> = { leads: 'Leads & sales', service: 'Service desk', billing: 'GST billing', attendance: 'Attendance & payroll', field: 'Field sales', whatsapp: 'WhatsApp & mail', automation: 'Automation', ai: 'AI assistant' }
 
 export function planSummary(e: Entitlement) {
-  return `${KIND_LABEL[e.kind]}${e.until ? ` · ${e.expired ? 'ended' : 'till'} ${fmtDay(e.until)}` : ''} · ${e.seats} users`
+  // Seats come back null when there is no limit (plans & billing off).
+  return `${KIND_LABEL[e.kind]}${e.until ? ` · ${e.expired ? 'ended' : 'till'} ${fmtDay(e.until)}` : ''} · ${e.seats == null ? 'any number of' : e.seats} users`
 }
 
 /** Renewal requests from organizations without online payment: record the payment or decline. */
@@ -145,15 +148,17 @@ export function ManagePlanDialog({ tenant, onClose }: { tenant: { id: string; na
 
 const rupeeField = (paise?: number) => (paise ? toRupees(paise) : '')
 
-/** Platform prices, trial length, free-plan size, self sign-up, and the seller printed on subscription invoices. */
+/** Self sign-up, whether plans are sold at all, and (while they are) prices, trial length, free-plan size and the seller on subscription invoices. */
 export function PlanSettingsSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
   const { data } = useQuery({ queryKey: ['platform', 'plan-config'], queryFn: () => get<Config>('/platform/plan-config'), enabled: open })
   const [f, setF] = useState<Record<string, string>>({})
   const [signup, setSignup] = useState(false)
+  const [selling, setSelling] = useState(false)
   useEffect(() => {
     if (!data) return
     setSignup(Boolean(data.selfSignup))
+    setSelling(Boolean(data.plans))
     setF({
       perModule: rupeeField(data.pricing.perModule), attendance: rupeeField(data.pricing.attendance), wholeCrm: rupeeField(data.pricing.wholeCrm),
       gstRate: String(data.pricing.gstRate), months: data.pricing.months.join(', '), freeUsers: String(data.freeUsers), trialDays: String(data.trialDays),
@@ -169,12 +174,13 @@ export function PlanSettingsSheet({ open, onOpenChange }: { open: boolean; onOpe
       seller: { name: f.name, gstin: f.gstin.toUpperCase(), address: f.address, state: f.state, email: f.email, phone: f.phone },
       invoicePrefix: f.invoicePrefix,
       selfSignup: signup,
+      plans: selling,
     }),
-    onSuccess: () => { toast.success('Plan settings saved'); qc.invalidateQueries({ queryKey: ['platform'] }); qc.invalidateQueries({ queryKey: ['auth-options'] }); onOpenChange(false) },
+    onSuccess: () => { toast.success('Settings saved'); qc.invalidateQueries({ queryKey: ['platform'] }); qc.invalidateQueries({ queryKey: ['auth-options'] }); onOpenChange(false) },
     onError: errMsg,
   })
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Sign-up, prices & invoices" description="Who can create a company, and plan prices per user per month, before GST." footer={<Button loading={m.isPending} disabled={!data} onClick={() => m.mutate()}>Save</Button>}>
+    <Sheet open={open} onOpenChange={onOpenChange} title="Sign-up & plans" description={selling ? 'Who can create a company, and plan prices per user per month, before GST.' : 'Who can create a company, and whether you sell plans.'} footer={<Button loading={m.isPending} disabled={!data} onClick={() => m.mutate()}>Save</Button>}>
       {!data ? <Empty title="Loading…" /> : (
         <div className="grid gap-3">
           <div className="rounded-xl border border-line px-3 py-3">
@@ -182,9 +188,18 @@ export function PlanSettingsSheet({ open, onOpenChange }: { open: boolean; onOpe
               checked={signup}
               onChange={setSignup}
               label="Let new companies sign up on their own"
-              hint={signup ? 'On: the sign-in page offers “Create an organization”, and each new company starts its trial.' : 'Off: only you add companies (New company), and each company’s Super Admin creates its people’s accounts. Turn on when you start selling.'}
+              hint={signup ? `On: the sign-in page offers “Create an organization”${selling ? ', and each new company starts its trial' : ''}.` : 'Off: only you add companies (New company), and each company’s Super Admin creates its people’s accounts. Turn on when you start selling.'}
             />
           </div>
+          <div className="rounded-xl border border-line px-3 py-3">
+            <Switch
+              checked={selling}
+              onChange={setSelling}
+              label="Sell plans to companies (Plan & billing)"
+              hint={selling ? 'On: trials, plan limits and renewals apply, and each company’s admin sees Plan & billing. A company whose trial has ended drops to the free plan until you set its plan.' : 'Off: no trials, plan limits or renewals. Every company has the whole CRM for any number of users, and Plan & billing is hidden. Turn on when you start selling.'}
+            />
+          </div>
+          {selling && <>
           <div className="rounded-xl border border-line px-3 py-2 text-[13px]">
             Online payment: <Badge tone={data.online ? 'ok' : 'neutral'}>{data.online ? 'Razorpay on' : 'off'}</Badge>
             {data.online && <> · Webhook: <Badge tone={data.webhook ? 'ok' : 'warn'}>{data.webhook ? 'on' : 'not set'}</Badge></>}
@@ -213,6 +228,7 @@ export function PlanSettingsSheet({ open, onOpenChange }: { open: boolean; onOpe
             <Field label="WhatsApp / phone"><Input type="tel" value={f.phone ?? ''} onChange={set('phone')} /></Field>
           </div>
           <Field label="Invoice number prefix" hint="e.g. SUB → SUB/2026-27/0001"><Input maxLength={10} value={f.invoicePrefix ?? ''} onChange={set('invoicePrefix')} /></Field>
+          </>}
         </div>
       )}
     </Sheet>

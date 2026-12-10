@@ -16,8 +16,9 @@ export function useTestApp() {
     const { createApp } = await import('../src/app.js');
     app = createApp();
     api = request(app);
-    // Tests create their organizations through self sign-up, which a fresh platform has off.
-    await setSignup(true);
+    // Tests create their organizations through self sign-up, which a fresh platform has off, and
+    // most of them check plan limits, which a fresh platform also has off (no plans & billing).
+    await setPlatform({ selfSignup: true, plans: true });
   });
   afterAll(async () => {
     await mongoose.disconnect();
@@ -25,13 +26,19 @@ export function useTestApp() {
   });
 }
 
-/** Opens or closes self sign-up ("Create an organization") on the platform. */
-export async function setSignup(open) {
+/** Sets platform switches, e.g. { selfSignup, plans }. */
+export async function setPlatform($set) {
   const { PlatformConfig } = await import('../src/models/index.js');
   const { clearPlatformConfigCache } = await import('../src/services/plan.service.js');
-  await PlatformConfig.updateOne({ key: 'main' }, { $set: { selfSignup: open } }, { upsert: true });
+  await PlatformConfig.updateOne({ key: 'main' }, { $set }, { upsert: true });
   clearPlatformConfigCache();
 }
+
+/** Opens or closes self sign-up ("Create an organization") on the platform. */
+export const setSignup = (open) => setPlatform({ selfSignup: open });
+
+/** Switches plans & billing (trials, plan limits, renewals) on or off for the platform. */
+export const setPlans = (on) => setPlatform({ plans: on });
 
 let n = 0;
 /** Registers a fresh organization and returns its admin's token + helpers. */

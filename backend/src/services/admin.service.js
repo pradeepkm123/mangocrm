@@ -5,7 +5,7 @@ import { assertId } from '../middleware/auth.js';
 import { parsePaging, pageMeta, escapeRegex } from '../utils/query.js';
 import { audit } from './audit.service.js';
 import { lastMonths, resolveRange } from './helpers.js';
-import { entitlement, platformConfig } from './plan.service.js';
+import { entitlement, platformConfig, plansOn } from './plan.service.js';
 
 // ---------- Organization settings (tenant admin) ----------
 export async function getOrg(ctx) {
@@ -84,7 +84,7 @@ export async function platformTenants(q) {
     entitlement: entitlement(t, cfg),
     usage: { users: u.get(String(t._id)) || 0, leads: l.get(String(t._id)) || 0, services: s.get(String(t._id)) || 0, documents: d.get(String(t._id)) || 0 },
   }));
-  const totals = { companies: everyPlan.length, activeUsers, paid: everyPlan.filter((t) => entitlement(t, cfg).kind === 'paid').length };
+  const totals = { companies: everyPlan.length, activeUsers, paid: everyPlan.filter((t) => entitlement(t, cfg).kind === 'paid').length, plans: plansOn(cfg) };
   return { data, totals, meta: pageMeta(total, paging) };
 }
 

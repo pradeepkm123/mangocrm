@@ -477,7 +477,7 @@ export function PromoCard() {
   const installEvent = usePwa((s) => s.installEvent)
   const [speak, setSpeak] = useState(false)
   const s = profile?.subscription
-  const admin = profile?.permissions.includes('settings.manage') && profile.platformRole !== 'superadmin'
+  const admin = profile?.permissions.includes('settings.manage') && profile.platformRole !== 'superadmin' && profile.plans !== false
   let card: { title: string; body: string; cta: string; icon: typeof Gift; go: () => void } | null = null
   if (admin && s && (s.kind === 'trial' || s.kind === 'free' || (s.daysLeft != null && s.daysLeft <= 14))) {
     card = { title: s.kind === 'paid' ? 'Renew your plan' : 'Choose your plan', body: 'Keep leads, service, GST billing and field sales on for your whole team.', cta: 'See plans', icon: Gift, go: () => navigate('/plan?renew=1') }

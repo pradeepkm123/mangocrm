@@ -9,12 +9,13 @@ test.describe('plan & billing', () => {
     void problems
     test.skip(!OWNER_EMAIL || !OWNER_PASSWORD, 'Set E2E_OWNER_EMAIL and E2E_OWNER_PASSWORD to the platform owner login')
     const org = `E2E Plan ${Date.now() % 1e6}`
-    // Self sign-up is off unless the platform owner opens it: open it for this run, then put it back.
+    // Self sign-up and plans & billing are off unless the platform owner turns them on: turn both
+    // on for this run, then put them back.
     const login = await page.request.post('/api/v1/auth/login', { data: { email: OWNER_EMAIL, password: OWNER_PASSWORD } })
     const ownerAuth = { authorization: `Bearer ${(await login.json()).data.accessToken}` }
     const config = async (data?: object) => (await (data ? page.request.put('/api/v1/platform/plan-config', { headers: ownerAuth, data }) : page.request.get('/api/v1/platform/plan-config', { headers: ownerAuth }))).json()
-    const wasOpen = (await config()).data.selfSignup as boolean
-    await config({ selfSignup: true })
+    const was = (await config()).data as { selfSignup: boolean; plans: boolean }
+    await config({ selfSignup: true, plans: true })
     try {
       await page.goto('/register')
       await page.getByLabel('Business name').fill(org)
@@ -63,7 +64,7 @@ test.describe('plan & billing', () => {
       await expect(page.getByText('CRM subscription — Whole CRM')).toBeVisible()
       await expect(page.getByText('Total paid')).toBeVisible()
     } finally {
-      await config({ selfSignup: wasOpen })
+      await config({ selfSignup: was.selfSignup, plans: was.plans })
     }
   })
 })

@@ -8,7 +8,7 @@ import { SYSTEM_ROLES, DEFAULT_LEAD_SOURCES, PLANS } from '../config/permissions
 import { ApiError } from '../utils/errors.js';
 import { sendMail } from '../utils/mailer.js';
 import { audit } from './audit.service.js';
-import { addDays, entitlement, platformConfig, todayIst } from './plan.service.js';
+import { addDays, entitlement, platformConfig, plansOn, todayIst } from './plan.service.js';
 
 const X = { crossTenant: true }; // lookups by globally-unique keys (email, token hash) before tenant is known
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -271,6 +271,8 @@ export async function profile(ctx) {
     user: user.toJSON(),
     tenant: { id: String(tenant._id), name: tenant.name, slug: tenant.slug, plan: tenant.plan, planInfo: PLANS[tenant.plan], settings: tenant.settings },
     // Plan period for the banner and Plan page (kind, until, daysLeft, expired, seats).
+    // Plans & billing switched on for the platform; off = no Plan & billing page, banners or limits.
+    plans: plansOn(cfg),
     subscription: ctx.platformRole === 'superadmin' ? null : { kind: ent.kind, was: ent.was, plan: ent.plan, until: ent.until, daysLeft: ent.daysLeft, expired: ent.expired, seats: ent.seats, all: ent.all },
     role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: ctx.scope, worksLike: ctx.roleWorksLike || null },
     permissions: [...ctx.permissions],

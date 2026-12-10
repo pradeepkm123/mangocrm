@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 import type { NavItem } from '@/components/layout/nav'
+import type { Profile } from '@/lib/types'
 
 /**
  * Feature module registry. Each folder in src/features may contain a `module.ts` whose default
@@ -12,9 +13,9 @@ import type { NavItem } from '@/components/layout/nav'
  *   } satisfies ModuleDef
  *
  * `perm` (any of) and `feature` are checked by the route gate exactly like the sidebar; the API
- * enforces the same rules.
+ * enforces the same rules. `when` hides a route for some profiles (it sends them home), like a nav item's.
  */
-export type ModuleRoute = { path: string; perm?: string | string[]; feature?: string; element: ComponentType }
+export type ModuleRoute = { path: string; perm?: string | string[]; feature?: string; when?: (p: Profile) => boolean; element: ComponentType }
 export type ModuleDef = { nav?: NavItem[]; routes?: ModuleRoute[] }
 
 const found = import.meta.glob<{ default: ModuleDef }>('./features/*/module.ts', { eager: true })

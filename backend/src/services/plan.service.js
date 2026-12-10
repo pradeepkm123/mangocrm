@@ -4,18 +4,24 @@ import { FEATURES, PLANS } from '../config/permissions.js';
 /** Today in India (YYYY-MM-DD). Kept here rather than imported, to avoid an auth → helpers import cycle. */
 export const todayIst = (d = new Date()) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
+/** Whether plans & billing are switched on for the platform (off by default: no plan limits). */
+export const plansOn = (cfg = {}) => cfg.plans !== false;
+
 /**
  * What an organization may use right now, from its plan and subscription period.
+ * With plans & billing switched off (cfg.plans === false, the platform default) nothing is limited.
  *
  *  kind     trial | paid | free | none (no end date: assigned by the platform owner, never expires)
+ *           | unlimited (plans & billing are off)
  *  until    last included day (YYYY-MM-DD, IST) or null
  *  expired  the trial or paid period has ended, so only the free plan applies
  *  modules  plan features (FEATURES keys) that are on
  *  seats    how many active users the organization may have
  */
 export function entitlement(tenant, cfg = {}, today = todayIst()) {
-  const sub = tenant.subscription || {};
   const plan = PLANS[tenant.plan] ? tenant.plan : 'free';
+  if (!plansOn(cfg)) return { plan, kind: 'unlimited', was: null, until: null, daysLeft: null, expired: false, modules: [...FEATURES], all: true, seats: Infinity };
+  const sub = tenant.subscription || {};
   const until = sub.until || null;
   const expired = Boolean(until && until < today);
   const freeUsers = cfg.freeUsers || PLANS.free.maxUsers;

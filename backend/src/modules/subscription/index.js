@@ -3,10 +3,10 @@ import { FEATURES, PLANS, SELLABLE } from '../../config/permissions.js';
 import { PlatformConfig } from '../../models/index.js';
 import { requirePerm, requireSuperAdmin } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
-import { ok } from '../../utils/errors.js';
+import { ApiError, ok } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { fields } from '../../validators/index.js';
-import { clearPlatformConfigCache } from '../../services/plan.service.js';
+import { clearPlatformConfigCache, platformConfig, plansOn } from '../../services/plan.service.js';
 import { SubscriptionPayment } from './model.js';
 import { webhookSignatureValid } from './razorpay.js';
 import * as svc from './service.js';
@@ -42,6 +42,7 @@ const configBody = z.object({
   }).optional(),
   invoicePrefix: z.string().trim().regex(/^[A-Za-z0-9-]{1,10}$/, 'Letters, numbers and - only').optional(),
   selfSignup: z.boolean().optional(),
+  plans: z.boolean().optional(),
 });
 const setPlanBody = z.object({
   plan: z.enum(Object.keys(PLANS)),
@@ -54,6 +55,10 @@ const rejectBody = z.object({ reason: str(300).optional() });
 const renewalsQuery = z.object({ status: z.enum(['requested', 'paid', 'created', 'failed', 'cancelled', 'rejected', 'all']).optional() });
 
 const admin = requirePerm('settings.manage');
+/** A company's own plan pages exist only while the platform sells plans. */
+const plansOnly = async (_req, _res, next) => {
+  try { return plansOn(await platformConfig()) ? next() : next(ApiError.notFound('Plans and billing are switched off')); } catch (e) { return next(e); }
+};
 
 export default {
   key: 'subscription',
@@ -76,12 +81,12 @@ export default {
   },
 
   routes(r) {
-    r.get('/subscription', admin, async (req, res) => ok(res, await svc.overview(req.ctx)));
-    r.post('/subscription/order', admin, validate({ body: planBody }), async (req, res) => ok(res, await svc.createOrder(req.ctx, req.body), undefined, 201));
-    r.post('/subscription/verify', admin, validate({ body: verifyBody }), async (req, res) => ok(res, await svc.verify(req.ctx, req.body)));
-    r.post('/subscription/request', admin, validate({ body: planBody }), async (req, res) => ok(res, await svc.requestRenewal(req.ctx, req.body), undefined, 201));
-    r.delete('/subscription/request/:id', admin, async (req, res) => ok(res, await svc.cancelRequest(req.ctx, req.params.id)));
-    r.get('/subscription/invoices/:id', admin, async (req, res) => ok(res, await svc.invoice(req.ctx, req.params.id)));
+    r.get('/subscription', admin, plansOnly, async (req, res) => ok(res, await svc.overview(req.ctx)));
+    r.post('/subscription/order', admin, plansOnly, validate({ body: planBody }), async (req, res) => ok(res, await svc.createOrder(req.ctx, req.body), undefined, 201));
+    r.post('/subscription/verify', admin, plansOnly, validate({ body: verifyBody }), async (req, res) => ok(res, await svc.verify(req.ctx, req.body)));
+    r.post('/subscription/request', admin, plansOnly, validate({ body: planBody }), async (req, res) => ok(res, await svc.requestRenewal(req.ctx, req.body), undefined, 201));
+    r.delete('/subscription/request/:id', admin, plansOnly, async (req, res) => ok(res, await svc.cancelRequest(req.ctx, req.params.id)));
+    r.get('/subscription/invoices/:id', admin, plansOnly, async (req, res) => ok(res, await svc.invoice(req.ctx, req.params.id)));
 
     // Platform owner
     r.get('/platform/plan-config', requireSuperAdmin, async (_req, res) => ok(res, await svc.getConfig()));
