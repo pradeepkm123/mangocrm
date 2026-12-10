@@ -171,6 +171,21 @@ describe('renewal requests', () => {
 });
 
 describe('platform owner', () => {
+  it('opens and closes self sign-up; the sign-in page reads it', async () => {
+    const o = await owner();
+    const a = await newOrg('Signup');
+    expect((await api.put('/api/v1/platform/plan-config').set(a.auth).send({ selfSignup: false })).status).toBe(403);
+    try {
+      expect((await setPrices(o, { selfSignup: false })).selfSignup).toBe(false);
+      expect((await api.get('/api/v1/auth/options')).body.data.selfSignup).toBe(false);
+      const r = await api.post('/api/v1/auth/register').send({ organization: 'Late Co', name: 'Lee Tee', email: `late${Date.now()}@example.com`, password: 'Passw0rd!' });
+      expect(r.status).toBe(403);
+    } finally {
+      expect((await setPrices(o, { selfSignup: true })).selfSignup).toBe(true);
+    }
+    expect((await api.get('/api/v1/auth/options')).body.data.selfSignup).toBe(true);
+  });
+
   it('sets prices and plans; others cannot', async () => {
     const o = await owner();
     const a = await newOrg('Owned');

@@ -16,11 +16,21 @@ export function useTestApp() {
     const { createApp } = await import('../src/app.js');
     app = createApp();
     api = request(app);
+    // Tests create their organizations through self sign-up, which a fresh platform has off.
+    await setSignup(true);
   });
   afterAll(async () => {
     await mongoose.disconnect();
     await rs?.stop();
   });
+}
+
+/** Opens or closes self sign-up ("Create an organization") on the platform. */
+export async function setSignup(open) {
+  const { PlatformConfig } = await import('../src/models/index.js');
+  const { clearPlatformConfigCache } = await import('../src/services/plan.service.js');
+  await PlatformConfig.updateOne({ key: 'main' }, { $set: { selfSignup: open } }, { upsert: true });
+  clearPlatformConfigCache();
 }
 
 let n = 0;

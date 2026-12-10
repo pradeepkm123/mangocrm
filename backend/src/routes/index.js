@@ -46,7 +46,8 @@ const csrfHeader = (req, _res, next) => (req.get('x-requested-with') === 'crm' ?
 r.get('/health', (_req, res) => res.json({ status: 'ok', db: mongoose.connection.readyState === 1 ? 'up' : 'down', time: new Date().toISOString() }));
 
 // ---------- Auth ----------
-r.post('/auth/register', authLimiter, validate({ body: V.auth.register }), A.register);
+r.get('/auth/options', A.options);
+r.post('/auth/register', authLimiter, A.signupGate, validate({ body: V.auth.register }), A.register);
 r.post('/auth/login', authLimiter, validate({ body: V.auth.login }), A.login);
 r.post('/auth/refresh', csrfHeader, A.refresh);
 r.post('/auth/logout', csrfHeader, A.logout);

@@ -117,6 +117,7 @@ export async function people(ctx) {
 }
 
 export async function createUser(ctx, input) {
+  if (!isSuperAdmin(ctx)) throw ApiError.forbidden('Only the Super Admin can create user accounts');
   const tenant = await Tenant.findById(ctx.tenantId);
   const ent = entitlement(tenant, await platformConfig());
   const count = await User.countDocuments({ tenantId: ctx.tenantId, status: { $ne: 'disabled' } });
@@ -199,6 +200,7 @@ export async function resetUserPassword(ctx, id) {
 }
 
 export async function resendInvite(ctx, id) {
+  if (!isSuperAdmin(ctx)) throw ApiError.forbidden('Only the Super Admin can create user accounts');
   const user = await managedMember(ctx, id);
   if (user.status !== 'invited') throw ApiError.badRequest('This user has already joined');
   return createInvite(user);

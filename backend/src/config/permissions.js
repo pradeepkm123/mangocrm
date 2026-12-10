@@ -97,8 +97,9 @@ const additions = (key) => Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] |
  *   team   → own records + records of users who report to this user
  *   own    → only records the user owns / is assigned to
  *
- * Hierarchy: the Super Admin (tenant_admin) runs the whole company and is the only one who adds,
- * changes or removes admins; an Admin staff runs one branch and adds that branch's staff.
+ * Hierarchy: the Super Admin (tenant_admin) runs the whole company and is the only one who creates
+ * user accounts (see SUPER_ADMIN_ONLY) or changes and removes admins; an Admin staff runs one branch
+ * and looks after that branch's staff.
  */
 const BRANCH_DESK = ['attendance.view_team', 'leave.approve', 'field.use', 'field.view_team', 'calls.view', 'calls.view_team', 'lead_lists.manage', 'mail.use', 'whatsapp.view', 'whatsapp.send', 'whatsapp.bulk'];
 const BASE_ROLES = [
@@ -108,7 +109,7 @@ const BASE_ROLES = [
     key: 'branch_admin', name: 'Admin staff', scope: 'branch',
     permissions: [
       ...without(pick('dashboard', 'leads', 'customers', 'services', 'billing', 'payments', 'tasks', 'reports', 'projects', 'warranty'), 'billing.delete'),
-      'team.view', 'team.create', 'team.edit',
+      'team.view', 'team.edit',
       ...SELF_SERVICE, ...BRANCH_DESK, 'whatsapp.templates',
       'products.view', 'materials.use', 'materials.approve', 'purchases.view', 'purchases.create', 'expenses.view', 'expenses.create', 'expenses.edit',
       'inventory.view', 'vendors.view', 'accounts.view',
@@ -162,6 +163,13 @@ export const STANDARD_PERMISSIONS = Object.fromEntries(SYSTEM_ROLES.map((r) => [
 export const SYSTEM_ROLE_SCOPE = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.scope]));
 
 /** Admin-level roles: the Super Admin and anyone who runs a branch. Only a Super Admin assigns or manages them. */
+/**
+ * Powers only the Super Admin holds: creating user accounts (adding a member, resending an invite).
+ * No other role, custom role or one-person grant can carry them (access.service drops them), and the
+ * Roles & features checklist does not offer them.
+ */
+export const SUPER_ADMIN_ONLY = ['team.create'];
+
 export const isAdminRole = (role) => Boolean(role) && (role.key === 'tenant_admin' || role.scope === 'branch');
 
 /**
@@ -282,8 +290,9 @@ export const PERMISSION_META = {
 /** The checklist: every enforced key, grouped and ordered. Keys without metadata go under "Other". */
 export function permissionCatalog() {
   const order = Object.keys(PERMISSION_META);
-  const known = ALL_PERMISSIONS.filter((k) => PERMISSION_META[k]).sort((a, b) => order.indexOf(a) - order.indexOf(b));
-  const other = ALL_PERMISSIONS.filter((k) => !PERMISSION_META[k]);
+  const offered = ALL_PERMISSIONS.filter((k) => !SUPER_ADMIN_ONLY.includes(k));
+  const known = offered.filter((k) => PERMISSION_META[k]).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  const other = offered.filter((k) => !PERMISSION_META[k]);
   const items = [
     ...known.map((key) => ({ key, ...PERMISSION_META[key] })),
     ...other.map((key) => ({ key, group: 'Other', label: key })),

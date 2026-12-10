@@ -11,6 +11,7 @@ import { Checkbox, Field, Input, Select } from '@/components/ui/form'
 import { Badge, Empty, Panel } from '@/components/ui/misc'
 import type { PlanState } from '@/lib/types'
 import { errMsg } from '../shared'
+import { Switch } from '../team/RolesDialog'
 import { KIND_LABEL, fmtDay, monthsLabel, type Payment } from '../plan/plan'
 
 export type Entitlement = PlanState & { modules: string[] }
@@ -21,6 +22,7 @@ type Config = {
   trialDays: number
   seller: { name?: string; gstin?: string; address?: string; state?: string; email?: string; phone?: string }
   invoicePrefix: string
+  selfSignup: boolean
   online: boolean
   webhook: boolean
 }
@@ -143,13 +145,15 @@ export function ManagePlanDialog({ tenant, onClose }: { tenant: { id: string; na
 
 const rupeeField = (paise?: number) => (paise ? toRupees(paise) : '')
 
-/** Platform prices, trial length, free-plan size, and the seller printed on subscription invoices. */
+/** Platform prices, trial length, free-plan size, self sign-up, and the seller printed on subscription invoices. */
 export function PlanSettingsSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
   const { data } = useQuery({ queryKey: ['platform', 'plan-config'], queryFn: () => get<Config>('/platform/plan-config'), enabled: open })
   const [f, setF] = useState<Record<string, string>>({})
+  const [signup, setSignup] = useState(false)
   useEffect(() => {
     if (!data) return
+    setSignup(Boolean(data.selfSignup))
     setF({
       perModule: rupeeField(data.pricing.perModule), attendance: rupeeField(data.pricing.attendance), wholeCrm: rupeeField(data.pricing.wholeCrm),
       gstRate: String(data.pricing.gstRate), months: data.pricing.months.join(', '), freeUsers: String(data.freeUsers), trialDays: String(data.trialDays),
@@ -164,14 +168,23 @@ export function PlanSettingsSheet({ open, onOpenChange }: { open: boolean; onOpe
       freeUsers: Number(f.freeUsers), trialDays: Number(f.trialDays),
       seller: { name: f.name, gstin: f.gstin.toUpperCase(), address: f.address, state: f.state, email: f.email, phone: f.phone },
       invoicePrefix: f.invoicePrefix,
+      selfSignup: signup,
     }),
-    onSuccess: () => { toast.success('Plan settings saved'); qc.invalidateQueries({ queryKey: ['platform'] }); onOpenChange(false) },
+    onSuccess: () => { toast.success('Plan settings saved'); qc.invalidateQueries({ queryKey: ['platform'] }); qc.invalidateQueries({ queryKey: ['auth-options'] }); onOpenChange(false) },
     onError: errMsg,
   })
   return (
-    <Sheet open={open} onOpenChange={onOpenChange} title="Plan prices & invoices" description="Prices are per user per month, before GST." footer={<Button loading={m.isPending} disabled={!data} onClick={() => m.mutate()}>Save</Button>}>
+    <Sheet open={open} onOpenChange={onOpenChange} title="Sign-up, prices & invoices" description="Who can create a company, and plan prices per user per month, before GST." footer={<Button loading={m.isPending} disabled={!data} onClick={() => m.mutate()}>Save</Button>}>
       {!data ? <Empty title="Loading…" /> : (
         <div className="grid gap-3">
+          <div className="rounded-xl border border-line px-3 py-3">
+            <Switch
+              checked={signup}
+              onChange={setSignup}
+              label="Let new companies sign up on their own"
+              hint={signup ? 'On: the sign-in page offers “Create an organization”, and each new company starts its trial.' : 'Off: only you add companies (New company), and each company’s Super Admin creates its people’s accounts. Turn on when you start selling.'}
+            />
+          </div>
           <div className="rounded-xl border border-line px-3 py-2 text-[13px]">
             Online payment: <Badge tone={data.online ? 'ok' : 'neutral'}>{data.online ? 'Razorpay on' : 'off'}</Badge>
             {data.online && <> · Webhook: <Badge tone={data.webhook ? 'ok' : 'warn'}>{data.webhook ? 'on' : 'not set'}</Badge></>}

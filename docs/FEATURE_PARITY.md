@@ -11,7 +11,7 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | Area | Reference / spec | Status | Notes |
 |---|---|---|---|
 | **Platform** | | | |
-| Organization sign-up, login, logout | ✓ | ✅ | Registration runs in a transaction; the org admin gets the Tenant Admin role |
+| Organization sign-up, login, logout | ✓ | ✅ | Registration runs in a transaction; the org admin gets the Tenant Admin role. Self sign-up is a platform owner's switch, off by default: companies are then added by the owner, and only each company's Super Admin creates user accounts |
 | Access + refresh tokens, rotation, reuse detection | spec | ✅ | Refresh token is an HttpOnly cookie scoped to `/api/v1/auth`. If a rotated token is reused, the whole session family is revoked |
 | Email verification, forgot/reset password, invitations | spec | ✅ | Real email only when `SMTP_URL` is set. Otherwise it reports `emailDelivered:false` and never pretends to send |
 | Account lockout, login history, active sessions, sign out everywhere | spec | ✅ | Locks after 5 failed attempts |

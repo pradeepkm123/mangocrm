@@ -20,6 +20,12 @@ function sendSession(res, { user, accessToken, refreshToken }, extra = {}, statu
   return ok(res, { accessToken, user: user.toJSON(), ...extra }, undefined, status);
 }
 
+/** What the sign-in page may offer before anyone signs in. */
+export async function options(_req, res) { return ok(res, { selfSignup: await auth.signupOpen() }); }
+/** Closed sign-up is refused before the form is even read. */
+export async function signupGate(_req, _res, next) {
+  try { return (await auth.signupOpen()) ? next() : next(auth.signupClosed()); } catch (e) { return next(e); }
+}
 export async function register(req, res) {
   const r = await auth.registerOrganization(req.body, meta(req));
   return sendSession(res, r, { emailDelivered: r.emailDelivered, devVerifyLink: r.devVerifyLink }, 201);

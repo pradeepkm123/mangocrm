@@ -34,18 +34,19 @@ describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
     expect(by.sales_executive.name).toBe('Sales staff');
     expect(by.technician.name).toBe('Technician staff');
     expect(by.staff.name).toBe('Support staff');
-    expect(by.branch_admin.permissions).toEqual(expect.arrayContaining(['team.view', 'team.create', 'team.edit', 'leads.view']));
+    expect(by.branch_admin.permissions).toEqual(expect.arrayContaining(['team.view', 'team.edit', 'leads.view']));
+    expect(by.branch_admin.permissions).not.toContain('team.create'); // only the Super Admin creates accounts
     expect(by.branch_admin.permissions).not.toContain('roles.manage');
     expect(by.branch_admin.permissions).not.toContain('settings.manage');
   });
 
-  it('needs a branch for a branch admin, and only the Super Admin adds admins', async () => {
+  it('needs a branch for a branch admin, and only the Super Admin creates accounts', async () => {
     const { org, avadi, admin } = await company('Admins');
     const r = await api.post(`${V}/users`).set(org.auth).send({ name: 'No Branch', email: `nb${phone()}@example.com`, roleId: await roleId(org, 'branch_admin'), password: 'Passw0rd!' });
     expect(r.status).toBe(400);
     expect(r.body.error.message).toMatch(/branch this admin runs/);
 
-    for (const key of ['tenant_admin', 'branch_admin', 'sales_admin']) {
+    for (const key of ['tenant_admin', 'branch_admin', 'sales_admin', 'sales_executive', 'staff']) {
       const res = await api.post(`${V}/users`).set(admin.auth).send({ name: `Want ${key}`, email: `${key}${phone()}@example.com`, roleId: await roleId(org, key), branchId: avadi, password: 'Passw0rd!' });
       expect(res.status, key).toBe(403);
     }
@@ -54,13 +55,13 @@ describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
     expect(wide.status).toBe(403);
   });
 
-  it('lets a branch admin add, list, edit and reset only their own branch people', async () => {
+  it('lets a branch admin list, edit and reset only their own branch people; the Super Admin adds them', async () => {
     const { org, avadi, guindy, admin, salesA, salesG } = await company('Desk');
     const sales = await roleId(org, 'sales_executive');
-    // Asking for another branch is refused; leaving it out puts the person in the admin's branch.
-    const other = await api.post(`${V}/users`).set(admin.auth).send({ name: 'Elsewhere', email: `e${phone()}@example.com`, roleId: sales, branchId: guindy, password: 'Passw0rd!' });
-    expect(other.status).toBe(403);
-    const added = await api.post(`${V}/users`).set(admin.auth).send({ name: 'Avadi Sales Two', email: `a2${phone()}@example.com`, roleId: sales, password: 'Passw0rd!' });
+    // Even for their own branch, a branch admin cannot create an account.
+    const own = await api.post(`${V}/users`).set(admin.auth).send({ name: 'Avadi Sales Two', email: `a2${phone()}@example.com`, roleId: sales, password: 'Passw0rd!' });
+    expect(own.status).toBe(403);
+    const added = await api.post(`${V}/users`).set(org.auth).send({ name: 'Avadi Sales Two', email: `a2${phone()}@example.com`, roleId: sales, branchId: avadi, password: 'Passw0rd!' });
     expect(added.status).toBe(201);
     expect(String(added.body.data.user.branchId)).toBe(avadi);
 
@@ -79,6 +80,21 @@ describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
     const reset = await api.post(`${V}/users/${salesA.id}/reset-password`).set(admin.auth);
     expect(reset.status).toBe(200);
     expect(reset.body.data.temporaryPassword).toMatch(/^.{10,}$/);
+  });
+
+  it('never lets anyone but the Super Admin create accounts, not even by a one-person grant', async () => {
+    const { org, avadi, admin } = await company('Grant');
+    const mine = (await api.get(`${V}/auth/me`).set(admin.auth)).body.data.permissions;
+    expect(mine).not.toContain('team.create');
+    // The Super Admin ticks "Add team members" for the branch admin through the API: it does not stick.
+    await api.put(`${V}/users/${admin.id}/features`).set(org.auth).send({ permissions: [...mine, 'team.create'] });
+    expect((await api.get(`${V}/auth/me`).set(admin.auth)).body.data.permissions).not.toContain('team.create');
+    const r = await api.post(`${V}/users`).set(admin.auth).send({ name: 'Granted', email: `g${phone()}@example.com`, roleId: await roleId(org, 'sales_executive'), branchId: avadi, password: 'Passw0rd!' });
+    expect(r.status).toBe(403);
+    // Nor is it offered in Roles & features.
+    const catalog = (await api.get(`${V}/roles`).set(org.auth)).body.data.catalog.items.map((i) => i.key);
+    expect(catalog).not.toContain('team.create');
+    expect((await api.get(`${V}/auth/me`).set(org.auth)).body.data.permissions).toContain('team.create');
   });
 
   it('keeps admins for the Super Admin: a branch admin cannot change, reset or remove another admin', async () => {

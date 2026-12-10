@@ -1,4 +1,4 @@
-import { ALL_PERMISSIONS } from '../config/permissions.js';
+import { ALL_PERMISSIONS, SUPER_ADMIN_ONLY } from '../config/permissions.js';
 import { Role, User } from '../models/index.js';
 
 /**
@@ -12,6 +12,7 @@ export function effectivePermissions(role, user) {
   if (!role || role.key === 'tenant_admin') return base;
   for (const p of user?.permGrants || []) if (ALL_PERMISSIONS.includes(p)) base.add(p);
   for (const p of user?.permRevokes || []) base.delete(p);
+  for (const p of SUPER_ADMIN_ONLY) base.delete(p); // whatever a role or grant says
   return base;
 }
 

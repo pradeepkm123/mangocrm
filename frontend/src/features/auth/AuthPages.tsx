@@ -14,6 +14,8 @@ import { LineArt } from '@/components/ui/art'
 import { applyServerErrors } from '../shared'
 import { useSession } from './session'
 import { StoryFooter, WorkspaceStory } from './WorkspaceStory'
+import { SignupClosed, SignupHint } from './signup'
+import { useSignupOpen } from './useSignupOpen'
 
 const FEATURES = [
   { title: 'Never miss a follow-up', sub: 'Reminders for every lead', icon: Target, a: BellRing, b: Check },
@@ -88,14 +90,7 @@ export function LoginPage() {
     <AuthCard
       title="Sign in"
       subtitle="Welcome back. Sign in to your workspace."
-      footer={
-        <>
-          New here?{' '}
-          <Link to="/register" className="font-bold text-accent">
-            Create an organization
-          </Link>
-        </>
-      }
+      footer={<SignupHint />}
     >
       <form className="space-y-4" onSubmit={submit} noValidate>
         <Field label="Email" error={errors.email?.message} htmlFor="email">
@@ -126,6 +121,7 @@ export function LoginPage() {
 export function RegisterPage() {
   const { start } = useSession()
   const navigate = useNavigate()
+  const open = useSignupOpen()
   const schema = z.object({
     organization: z.string().trim().min(2, 'Enter your business name').max(120),
     name: z.string().trim().min(2, 'Enter your name').max(100),
@@ -145,6 +141,18 @@ export function RegisterPage() {
       applyServerErrors(e, setError)
     }
   })
+  if (open !== true) {
+    // Closed (the usual case): accounts come from the Super Admin. Asking: hold the form back.
+    return open === false ? (
+      <AuthCard title="Accounts come from your Super Admin" subtitle="This workspace doesn’t take sign-ups.">
+        <SignupClosed />
+      </AuthCard>
+    ) : (
+      <AuthCard title="Create your organization">
+        <div className="h-64 animate-pulse rounded-2xl bg-s2" />
+      </AuthCard>
+    )
+  }
   return (
     <AuthCard
       title="Create your organization"

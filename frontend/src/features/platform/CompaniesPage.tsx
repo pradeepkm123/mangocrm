@@ -37,7 +37,7 @@ export default function CompaniesPage() {
         kicker="Platform owner"
         title="Companies"
         subtitle="Every company on the platform — users, plan and status."
-        actions={<><Button variant="secondary" onClick={() => setSettings(true)}><Settings2 className="h-4 w-4" /> Plan prices & invoices</Button><Button onClick={() => setNewCo(true)}><Plus className="h-4 w-4" /> New company</Button></>}
+        actions={<><Button variant="secondary" onClick={() => setSettings(true)}><Settings2 className="h-4 w-4" /> Sign-up, prices & invoices</Button><Button onClick={() => setNewCo(true)}><Plus className="h-4 w-4" /> New company</Button></>}
       />
       {totals && (
         <div className="mb-4 grid grid-cols-3 gap-2.5">

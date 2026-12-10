@@ -89,7 +89,15 @@ export async function createOrganization({ organization, name, email, password, 
   return user;
 }
 
+/** Whether anyone may create an organization from the sign-in page (a platform setting, off by default). */
+export async function signupOpen() {
+  return Boolean((await platformConfig()).selfSignup);
+}
+
+export const signupClosed = () => new ApiError(403, 'SIGNUP_CLOSED', 'New organizations cannot sign up here. Ask your Super Admin to create your account.');
+
 export async function registerOrganization({ organization, name, email, password, phone }, meta) {
+  if (!(await signupOpen())) throw signupClosed();
   const user = await createOrganization({ organization, name, email, password, phone });
 
   const token = await createOneTimeToken(user, 'verify_email', 48);

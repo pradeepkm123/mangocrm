@@ -41,6 +41,7 @@ const configBody = z.object({
     email: email.or(z.literal('')).optional(), phone: phone.or(z.literal('')).optional(),
   }).optional(),
   invoicePrefix: z.string().trim().regex(/^[A-Za-z0-9-]{1,10}$/, 'Letters, numbers and - only').optional(),
+  selfSignup: z.boolean().optional(),
 });
 const setPlanBody = z.object({
   plan: z.enum(Object.keys(PLANS)),

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { useTestApp, api, newOrg } from './helpers.js';
+import { useTestApp, api, newOrg, setSignup } from './helpers.js';
+import { PlatformConfig } from '../src/models/index.js';
 
 useTestApp();
 const cookieVal = (setCookie) => (setCookie || []).find((c) => c.startsWith('rt='))?.split(';')[0];
@@ -14,6 +15,23 @@ describe('authentication', () => {
     expect(me.body.data.role.key).toBe('tenant_admin');
     expect(me.body.data.permissions).toContain('leads.delete');
     expect(me.body.data.user.passwordHash).toBeUndefined();
+  });
+
+  it('keeps self sign-up closed unless the platform owner opens it', async () => {
+    expect(new PlatformConfig().selfSignup).toBe(false); // a fresh platform starts closed
+    await setSignup(false);
+    try {
+      expect((await api.get('/api/v1/auth/options')).body.data).toEqual({ selfSignup: false });
+      const email = `closed${Date.now()}@example.com`;
+      const r = await api.post('/api/v1/auth/register').send({ organization: 'Closed Co', name: 'Cee Dee', email, password: 'Passw0rd!' });
+      expect(r.status).toBe(403);
+      expect(r.body.error.code).toBe('SIGNUP_CLOSED');
+      expect((await api.post('/api/v1/auth/login').send({ email, password: 'Passw0rd!' })).status).toBe(401); // nothing was created
+      expect((await api.post('/api/v1/auth/register').send({})).body.error.code).toBe('SIGNUP_CLOSED'); // before the form is read
+    } finally {
+      await setSignup(true);
+    }
+    expect((await api.get('/api/v1/auth/options')).body.data).toEqual({ selfSignup: true });
   });
 
   it('rejects duplicate registration and weak passwords', async () => {

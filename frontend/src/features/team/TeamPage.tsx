@@ -67,7 +67,7 @@ export default function TeamPage() {
       <PageHeader
         kicker="People"
         title="Team"
-        subtitle={superAdmin && branches.length ? 'You run every branch: add each branch’s admin, and they add their own staff' : locked ? 'The people of your branch, their roles and their sign-ins' : 'Members, roles and permissions, and sign-in activity'}
+        subtitle={superAdmin && branches.length ? 'You run every branch and create every account: each branch’s admin and its staff' : locked ? 'The people of your branch, their roles and their sign-ins' : 'Members, roles and permissions, and sign-in activity'}
         actions={<>
           {can('team.create') && <Button size="sm" onClick={() => setAdd({})}><UserPlus className="h-4 w-4" /> Add member</Button>}
           {can('roles.manage') && <RolesButton />}

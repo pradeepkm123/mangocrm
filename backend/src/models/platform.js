@@ -98,6 +98,9 @@ const platformConfigSchema = new Schema({
   seller: { name: String, gstin: String, address: String, state: String, email: String, phone: String },
   invoicePrefix: { type: String, default: 'SUB', maxlength: 10 },
   invoiceSeq: { type: Number, default: 0 },
+  // Self sign-up from the sign-in page ("Create an organization"). Off: companies are created only by
+  // the platform owner, and people get accounts only from their Super Admin. Turn on to sell openly.
+  selfSignup: { type: Boolean, default: false },
 }, { timestamps: true, minimize: false });
 platformConfigSchema.set('toJSON', { versionKey: false, transform(_d, ret) { delete ret._id; delete ret.invoiceSeq; return ret; } });
 export const PlatformConfig = model('PlatformConfig', platformConfigSchema);

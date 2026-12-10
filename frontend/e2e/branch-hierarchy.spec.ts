@@ -62,7 +62,7 @@ test('the Super Admin sees every branch with its admin and staff, and the userna
   })
 })
 
-test('a branch admin works only in their branch and cannot add or change admins', async ({ page, problems }) => {
+test('a branch admin works only in their branch and cannot create accounts or change admins', async ({ page, problems }) => {
   void problems
   test.setTimeout(90_000)
   const authed = token(page)
@@ -81,20 +81,16 @@ test('a branch admin works only in their branch and cannot add or change admins'
     expect(leads.every((l) => !l.branchId || (typeof l.branchId === 'string' ? l.branchId : l.branchId.id) === avadi[0].id)).toBe(true)
   })
 
-  await test.step('Team shows the branch; admins are locked; Add member offers staff roles only', async () => {
+  await test.step('Team shows the branch; admins are locked; only the Super Admin creates accounts', async () => {
     await page.goto('/team')
     await expect(page.getByText('The people of your branch', { exact: false })).toBeVisible()
     await expect(page.getByText('10 members')).toBeVisible()
     await expect(page.getByTitle('Only the Super Admin manages admins').first()).toBeVisible()
-    await page.getByRole('button', { name: 'Add member' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Add team member' })
-    const roles = await dialog.getByLabel('Role').locator('option').allTextContents()
-    expect(roles).toContain('Sales staff')
-    expect(roles).not.toContain('Admin staff')
-    expect(roles).not.toContain('Sales admin')
-    expect(roles).not.toContain('Super Admin')
-    await expect(dialog.getByLabel('Branch')).toHaveValue('Avadi')
-    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(page.getByRole('button', { name: 'Add member' })).toHaveCount(0)
+    const me = (await (await page.request.get('/api/v1/auth/me', h)).json()).data as { permissions: string[] }
+    expect(me.permissions).not.toContain('team.create')
+    const add = await page.request.post('/api/v1/users', { ...h, data: { name: 'Not Allowed', email: `na${Date.now()}@example.com`, roleId: '0'.repeat(24) } })
+    expect(add.status()).toBe(403)
   })
 
   await test.step('My branch shows only Avadi', async () => {

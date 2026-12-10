@@ -25,7 +25,7 @@ This table is a map. The OpenAPI spec at `/api/v1/openapi.json` is the complete,
 | Group | Endpoints |
 |---|---|
 | Health | `GET /health` |
-| Auth | `POST /auth/register` · `login` · `refresh` · `logout` · `logout-all` · `verify-email` · `resend-verification` · `forgot-password` · `reset-password` · `accept-invite` · `change-password` · `GET /auth/me` · `sessions` · `login-history` (`?all=1` lists the whole team, needs `team.view`) |
+| Auth | `GET /auth/options` (public: is self sign-up open?) · `POST /auth/register` (403 `SIGNUP_CLOSED` unless the platform owner opened sign-up) · `login` · `refresh` · `logout` · `logout-all` · `verify-email` · `resend-verification` · `forgot-password` · `reset-password` · `accept-invite` · `change-password` · `GET /auth/me` · `sessions` · `login-history` (`?all=1` lists the whole team, needs `team.view`) |
 | Me | `PATCH /users/me` |
 | Dashboard & reports | `GET /dashboard?range=today\|yesterday\|week\|month\|quarter\|year\|custom&from&to` · `GET /reports?range` · `GET /reports/performance?range` |
 | Search & notifications | `GET /search?q` · `GET /notifications` · `POST /notifications/read` · `POST /notifications/:id/read` |
