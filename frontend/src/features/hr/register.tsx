@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AlertTriangle, ChevronDown, Lock, MapPin } from 'lucide-react'
+import { AlertTriangle, CalendarSync, ChevronDown, Lock, MapPin, MapPinned, Palmtree, Sunrise } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
 import { cn, fmtDateTime } from '@/lib/utils'
 import { useCan } from '@/store/auth'
@@ -10,6 +10,7 @@ import { Field, Input, Select, Textarea } from '@/components/ui/form'
 import { Badge, ErrorState, KV, SkeletonRows } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
 import type { Day, Punch, RegisterRes, Summary } from './types'
+import type { ApplyKind } from './apply'
 import { CODE, LATE, MonthNav, SLOT, Stat, WAITING, dayLabel, distText, hm, num, rulesLine, t12, useServerErrors } from './ui'
 
 const PENDING: Record<string, string> = { leave: 'leave', permission: 'permission', weekoff: 'week-off change', attendance: 'attendance request' }
@@ -252,7 +253,12 @@ function CorrectionForm({ day, userId, onDone }: { day: Day; userId: string; onD
   )
 }
 
-export function DayDialog({ day, userId, name, locked, today, onClose }: { day: Day | null; userId: string; name: string; locked: boolean; today: string; onClose: () => void }) {
+/** What the signed-in person can ask for from a day of their own calendar. */
+export type DayActions = { onApply?: (kind: ApplyKind, date: string) => void; onRequest?: (date: string) => void }
+const REQUEST_DAYS_BACK = 30
+const daysBefore = (a: string, b: string) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 864e5)
+
+export function DayDialog({ day, userId, name, locked, today, onClose, onApply, onRequest }: { day: Day | null; userId: string; name: string; locked: boolean; today: string; onClose: () => void } & DayActions) {
   const can = useCan()
   const [fixing, setFixing] = useState(false)
   const close = () => {
@@ -262,6 +268,10 @@ export function DayDialog({ day, userId, name, locked, today, onClose }: { day: 
   if (!day) return null
   const c = CODE[day.code]
   const canFix = can('attendance.manage') && day.date <= today
+  // Ask for a day ahead (leave, permission, week-off swap); a recent day not fully punched gets a check in / out request.
+  const ahead = !!onApply && day.date >= today && !day.off && day.code !== 'leave'
+  const missing = !!onRequest && day.date <= today && daysBefore(day.date, today) <= REQUEST_DAYS_BACK && !(day.in && day.out) && !day.off && day.code !== 'leave' && day.code !== 'na'
+  const act = (fn: () => void) => { close(); fn() }
   return (
     <Dialog open onOpenChange={(o) => !o && close()} title={dayLabel(day.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} description={name}>
       <div className="flex flex-wrap items-center gap-2">
@@ -306,6 +316,21 @@ export function DayDialog({ day, userId, name, locked, today, onClose }: { day: 
           </ul>
         </div>
       )}
+      {(ahead || missing) && (
+        <div className="mt-4 rounded-2xl border border-line p-3">
+          <b className="block text-[13px]">{ahead ? 'Ask for this day' : day.in ? 'Forgot to check out?' : 'Forgot to check in, or at a customer site?'}</b>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {ahead && (
+              <>
+                <Button size="sm" variant="secondary" onClick={() => act(() => onApply!('leave', day.date))}><Palmtree className="h-3.5 w-3.5" /> Leave</Button>
+                <Button size="sm" variant="secondary" onClick={() => act(() => onApply!('permission', day.date))}><Sunrise className="h-3.5 w-3.5" /> Permission</Button>
+                <Button size="sm" variant="secondary" onClick={() => act(() => onApply!('weekoff', day.date))}><CalendarSync className="h-3.5 w-3.5" /> Week off on this day</Button>
+              </>
+            )}
+            {missing && <Button size="sm" variant="secondary" onClick={() => act(() => onRequest!(day.date))}><MapPinned className="h-3.5 w-3.5" /> Check in / out request</Button>}
+          </div>
+        </div>
+      )}
       {canFix && locked && (
         <p className="mt-4 flex items-center gap-1.5 text-[13px] text-dim"><Lock className="h-4 w-4" /> Payroll for this month is finalised. Reopen it in Payroll to correct this day.</p>
       )}
@@ -320,8 +345,12 @@ export const registerKey = (userId: string | undefined, month: string) => ['atte
 export const useRegister = (userId: string | undefined, month: string) =>
   useQuery({ queryKey: registerKey(userId, month), queryFn: () => get<RegisterRes>(`/attendance/register${qs({ month, userId })}`) })
 
-/** One person's month: rules, tiles, calendar, legend and daily log. `userId` omitted = the signed-in user. */
-export function RegisterView({ userId, month, onMonth, extra }: { userId?: string; month: string; onMonth: (m: string) => void; extra?: ReactNode }) {
+/**
+ * One person's month: rules, tiles, calendar, legend and daily log. `userId` omitted = the signed-in
+ * user. `onChangeWeek` adds "Change this week" by the week-off; `onApply` / `onRequest` let a day of
+ * the person's own calendar open the apply and check in / out request dialogs.
+ */
+export function RegisterView({ userId, month, onMonth, extra, onChangeWeek, onApply, onRequest }: { userId?: string; month: string; onMonth: (m: string) => void; extra?: ReactNode; onChangeWeek?: () => void } & DayActions) {
   const [pick, setPick] = useState<string | null>(null)
   const q = useRegister(userId, month)
   const d = q.data
@@ -337,13 +366,16 @@ export function RegisterView({ userId, month, onMonth, extra }: { userId?: strin
         <>
           <p className="text-[13px] font-semibold text-dim">
             {rulesLine(d.rules)}
+            {onChangeWeek && d.rules.weeklyOff.length > 0 && (
+              <button type="button" onClick={onChangeWeek} className="ml-2 font-bold text-accent underline-offset-2 hover:underline">Change this week</button>
+            )}
             {d.personal && <Badge tone="accent" className="ml-2">Own shift</Badge>}
           </p>
           <SummaryStats s={d.summary} />
           <Calendar days={d.days} today={d.today} onPick={(x) => setPick(x.date)} />
           <Legend />
           <DailyLog days={d.days} />
-          <DayDialog day={d.days.find((x) => x.date === pick) || null} userId={d.user.id} name={d.user.name} locked={d.locked} today={d.today} onClose={() => setPick(null)} />
+          <DayDialog day={d.days.find((x) => x.date === pick) || null} userId={d.user.id} name={d.user.name} locked={d.locked} today={d.today} onClose={() => setPick(null)} onApply={onApply} onRequest={onRequest} />
         </>
       )}
     </div>

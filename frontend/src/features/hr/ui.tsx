@@ -1,12 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
-import { Camera, ChevronLeft, ChevronRight, Loader2, MapPin, Phone, Trash2, X } from 'lucide-react'
+import { CalendarSync, Camera, ChevronLeft, ChevronRight, Loader2, MapPin, MapPinned, Palmtree, Phone, Sunrise, Sunset, Trash2, X } from 'lucide-react'
 import { ApiError, del, post } from '@/lib/api'
 import { mapsLink } from '@/lib/geo'
 import { uploadPhoto } from '@/lib/files'
 import type { FileRef } from '@/lib/types'
 import { cn, fmtDateTime, ymd } from '@/lib/utils'
+import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Avatar, Badge, type Tone } from '@/components/ui/misc'
 import { Field } from '@/components/ui/form'
@@ -148,19 +150,28 @@ export const reqTitle = (r: LeaveReq) =>
     : r.kind === 'weekoff'
       ? 'Week-off change'
       : r.kind === 'attendance'
-        ? `Attendance request · ${r.site?.type === 'out' ? 'check-out' : 'check-in'}`
+        ? `Attendance request · ${PUNCH[r.site?.type || 'in']}`
         : `${r.leaveType || 'Leave'}${r.half ? ` · ${r.half} half` : ''}`
+const PUNCH = { in: 'check-in', out: 'check-out', both: 'check-in & check-out' } as const
 export const reqWhen = (r: LeaveReq) => {
   if (r.kind === 'permission') return `${dayLabel(r.from)} · ${t12(r.fromTime)} – ${t12(r.toTime)}`
   if (r.kind === 'weekoff') return `Off ${dayLabel(r.from)} · work ${r.workDate ? dayLabel(r.workDate) : '—'} instead`
-  if (r.kind === 'attendance') return `${dayLabel(r.from)} · ${t12(r.site?.time)}`
+  if (r.kind === 'attendance') return r.site?.type === 'both' ? `${dayLabel(r.from)} · in ${t12(r.site.time)} · out ${t12(r.site.outTime)}` : `${dayLabel(r.from)} · ${t12(r.site?.time)}`
   return r.from === r.to ? dayLabel(r.from) : `${dayLabel(r.from)} – ${dayLabel(r.to)}`
+}
+/** Leave, morning / evening permission, week-off change, attendance request. */
+export function ReqIcon({ r, className }: { r: LeaveReq; className?: string }) {
+  if (r.kind === 'permission') return r.slot === 'evening' ? <Sunset className={className} aria-hidden /> : <Sunrise className={className} aria-hidden />
+  if (r.kind === 'weekoff') return <CalendarSync className={className} aria-hidden />
+  if (r.kind === 'attendance') return <MapPinned className={className} aria-hidden />
+  return <Palmtree className={className} aria-hidden />
 }
 
 /** A leave / permission / week-off / attendance request with the actions the caller may take. */
 export function RequestCard({ r, showPerson }: { r: LeaveReq; showPerson?: boolean }) {
   const qc = useQueryClient()
   const confirm = useConfirm()
+  const can = useCan()
   const act = useMutation({
     mutationFn: ({ path, body }: { path: string; body: unknown; msg: string }) => (path === 'delete' ? del(`/leave/${r.id}`) : post(`/leave/${r.id}/${path}`, body)),
     onSuccess: (_d, v) => {
@@ -204,7 +215,11 @@ export function RequestCard({ r, showPerson }: { r: LeaveReq; showPerson?: boole
   return (
     <div className="rounded-2xl border border-line p-3">
       <div className="flex flex-wrap items-start gap-2">
-        {showPerson ? <Avatar name={person.name} src={person.photoUrl} size="sm" /> : <span className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: reqColor(r) }} />}
+        {showPerson ? <Avatar name={person.name} src={person.photoUrl} size="sm" /> : (
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl" style={{ background: `color-mix(in srgb, ${reqColor(r)} 13%, var(--surface))`, color: reqColor(r) }}>
+            <ReqIcon r={r} className="h-[18px] w-[18px]" />
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           <b className="block text-[13.5px]">{showPerson ? `${person.name} · ` : ''}<span style={showPerson ? { color: reqColor(r) } : undefined}>{reqTitle(r)}</span></b>
           <span className="block text-xs text-dim">
@@ -218,7 +233,8 @@ export function RequestCard({ r, showPerson }: { r: LeaveReq; showPerson?: boole
       {s && (
         <div className="mt-2 space-y-0.5 rounded-xl bg-s2 px-3 py-2 text-[12.5px]">
           <span className="flex items-center gap-1.5 font-semibold"><MapPin className="h-3.5 w-3.5 shrink-0 text-accent" /><span className="min-w-0 break-words">{s.place}</span></span>
-          {s.distanceM != null && <span className="block text-dim">{distText(s.distanceM)} from {s.officeName || 'the office'}</span>}
+          {s.customerId && can('customers.view') && <Link to={`/customers/${s.customerId}`} className="block font-bold text-accent hover:underline">Open customer</Link>}
+          {s.distanceM != null && <span className="block text-dim">Pin {distText(s.distanceM)} from {s.officeName || 'the office'}{s.outside === false ? ' (inside the office radius)' : ''}</span>}
           {s.phone && <a href={`tel:${s.phone}`} className="flex items-center gap-1.5 text-dim hover:text-accent"><Phone className="h-3 w-3" />{s.phone}</a>}
           {s.lat != null && s.lng != null && (
             <a href={mapsLink({ lat: s.lat, lng: s.lng })} target="_blank" rel="noreferrer" className="block font-bold text-accent hover:underline">

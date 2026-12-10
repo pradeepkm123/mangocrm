@@ -83,7 +83,11 @@ export type Summary = {
 
 export type PersonRef = { id: string; name: string; title?: string | null; role?: string | null; branchId?: string | null; photoUrl?: string | null }
 
-export type SiteInfo = { type: 'in' | 'out'; at: string; time?: string; place?: string; phone?: string; lat?: number; lng?: number; accuracy?: number; distanceM?: number; officeName?: string }
+/** An attendance request's punch: `both` = a check-in (`time`) and a check-out (`outTime`) of the same day. */
+export type SiteInfo = {
+  type: 'in' | 'out' | 'both'; at: string; time?: string; outTime?: string | null; customerId?: string; place?: string; phone?: string
+  lat?: number; lng?: number; accuracy?: number; distanceM?: number; officeName?: string; outside?: boolean
+}
 
 export type LeaveReq = {
   id: string
@@ -131,7 +135,7 @@ export type AttSettings = {
 export type Rules = { shiftStart: string; shiftEnd: string; graceMinutes: number; halfDayHours: number; weeklyOff: number[]; lateAfter: string }
 export type PersonalRules = Partial<Pick<Rules, 'shiftStart' | 'shiftEnd' | 'graceMinutes' | 'weeklyOff'>>
 
-export type SiteRequestBrief = { id: string; type: 'in' | 'out'; time: string; place: string; status: LeaveReq['status']; decidedByName: string | null }
+export type SiteRequestBrief = { id: string; type: SiteInfo['type']; time: string; outTime: string | null; place: string; status: LeaveReq['status']; decidedByName: string | null }
 
 export type TodayRes = {
   date: string
