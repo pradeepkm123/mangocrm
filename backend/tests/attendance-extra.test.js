@@ -202,6 +202,119 @@ describe('attendance requests from outside the office', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+describe('attendance request form: a customer site, or a forgotten check-in or check-out', () => {
+  let org, tech, staff, other, customer;
+  const istNow = () => new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+  const fromMin = (n) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+  /** A working day (not a Sunday) about `n` days back. */
+  const back = (n) => { let d = addDays(today, -n); while (dow(d) === 0) d = addDays(d, -1); return d; };
+  const ask = (who, body) => api.post(`${V}/attendance/requests`).set(who.auth).send({ ...SITE, reason: 'Camera installation at the customer site', ...body });
+  const decide = (id, status = 'approved') => api.post(`${V}/leave/${id}/decide`).set(org.auth).send({ status });
+
+  beforeAll(async () => {
+    org = await newOrg('SiteForm');
+    await setOffice(org);
+    tech = await addMember(org, 'technician');
+    staff = await addMember(org, 'staff');
+    other = await newOrg('SiteFormOther');
+    const c = await api.post(`${V}/customers`).set(org.auth).send({ name: 'Aravind Stores', phone: '9884243797', city: 'Kumbakonam' });
+    expect(c.status).toBe(201);
+    customer = c.body.data;
+  });
+
+  it('sends a whole day with the customer from the CRM; approving makes both punches and deleting takes them away', async () => {
+    const d = back(3);
+    const r = await ask(tech, { date: d, checkIn: '10:05', checkOut: '18:45', customerId: customer.id });
+    expect(r.status).toBe(201);
+    expect(r.body.data).toMatchObject({ kind: 'attendance', status: 'pending', from: d, to: d });
+    expect(r.body.data.site).toMatchObject({ type: 'both', time: '10:05', outTime: '18:45', place: 'Aravind Stores, Kumbakonam', phone: customer.phone, customerId: customer.id, officeName: 'HQ', outside: true });
+    // The approver is told the day, both times, the customer and how far the pin is from the office.
+    const asked = (await api.get(`${V}/notifications`).set(org.auth)).body.data.items.find((n) => n.type === 'leave.request' && n.body.includes('Aravind'));
+    expect(asked.body).toMatch(/Attendance request \(check-in & check-out\) · .+ in 10:05, out 18:45 at Aravind Stores, Kumbakonam \(\d+\.\d km from HQ\) — Camera installation at the customer site$/);
+    expect(dayOf(await register(tech, { month: monthOf(d) }), d).pending).toContain('attendance');
+    // One request per punch and day.
+    expect((await ask(tech, { date: d, checkIn: '10:00', place: 'Again' })).status).toBe(409);
+    expect((await ask(tech, { date: d, checkOut: '19:00', place: 'Again' })).status).toBe(409);
+
+    expect((await api.post(`${V}/leave/${r.body.data.id}/decide`).set(other.auth).send({ status: 'approved' })).status).toBe(404);
+    expect((await decide(r.body.data.id)).status).toBe(200);
+    const day = dayOf(await register(tech, { month: monthOf(d) }), d);
+    expect(day).toMatchObject({ in: '10:05', out: '18:45', late: true, site: { place: 'Aravind Stores, Kumbakonam', in: true, out: true } });
+    expect(day.checkIn).toMatchObject({ by: 'request', requestId: r.body.data.id });
+    expect(day.checkOut).toMatchObject({ by: 'request', requestId: r.body.data.id });
+    expect(day.corrections.at(-1).reason).toBe('Attendance request approved (check-in and check-out at Aravind Stores, Kumbakonam)');
+
+    expect((await api.delete(`${V}/leave/${r.body.data.id}`).set(org.auth)).status).toBe(204);
+    const gone = dayOf(await register(tech, { month: monthOf(d) }), d);
+    expect(gone).toMatchObject({ in: null, out: null, site: null });
+  });
+
+  it('a forgotten check-out: only after the day’s check-in, never twice; a check-out alone needs a check-in', async () => {
+    const d = back(5);
+    expect((await api.post(`${V}/attendance/corrections`).set(org.auth).send({ userId: tech.id, date: d, checkIn: '09:20', reason: 'Punch from the register' })).status).toBe(200);
+    const early = await ask(tech, { date: d, checkOut: '09:00', place: 'Head office' });
+    expect(early.status).toBe(400);
+    expect(early.body.error.message).toBe('The check-out must be after your check-in at 9:20 am');
+    const twice = await ask(tech, { date: d, checkIn: '09:10', place: 'Head office' });
+    expect(twice.status).toBe(409);
+    expect(twice.body.error.message).toBe('You have already checked in that day at 9:20 am. Fill only the check-out time.');
+
+    // From the office itself: not outside.
+    const r = await ask(tech, { date: d, checkOut: '18:30', place: 'Head office', lat: 13.0605, lng: 80.2497, accuracy: 10, reason: 'Forgot to check out' });
+    expect(r.status).toBe(201);
+    expect(r.body.data.site).toMatchObject({ type: 'out', time: '18:30', outTime: null, outside: false });
+    expect((await ask(tech, { date: d, checkOut: '18:40', place: 'Head office' })).status).toBe(409);
+    expect((await decide(r.body.data.id)).status).toBe(200);
+    const day = dayOf(await register(tech, { month: monthOf(d) }), d);
+    expect(day).toMatchObject({ in: '09:20', out: '18:30', outside: false });
+
+    const none = await ask(tech, { date: back(7), checkOut: '18:00', place: 'Head office' });
+    expect(none.status).toBe(400);
+    expect(none.body.error.message).toBe('There is no check-in that day. Fill the check-in time too.');
+  });
+
+  it('checks the date, the times and the customer', async () => {
+    expect((await ask(tech, { date: addDays(today, 1), checkIn: '09:30', place: 'Site' })).status).toBe(400);
+    expect((await ask(tech, { date: addDays(today, -31), checkIn: '09:30', place: 'Site' })).status).toBe(400);
+    expect((await ask(tech, { date: back(9), checkIn: '18:00', checkOut: '09:30', place: 'Site' })).status).toBe(400);
+    expect((await ask(tech, { date: back(9), place: 'Site' })).status).toBe(422); // no time
+    expect((await ask(tech, { date: back(9), checkIn: '09:30' })).status).toBe(422); // no customer or place
+    expect((await ask(tech, { type: 'in', date: back(9), checkIn: '09:30', place: 'Site' })).status).toBe(422); // not both kinds
+    expect((await ask(tech, { date: back(9), checkIn: '09:30', lat: undefined, lng: undefined, place: 'Site' })).status).toBe(422); // the pin
+    const nowMin = toMin(istNow());
+    if (nowMin < 23 * 60) expect((await ask(tech, { date: today, checkIn: fromMin(nowMin + 30), place: 'Site' })).status).toBe(400);
+    // A customer of another organization, or picking customers without customers.view.
+    const theirs = (await api.post(`${V}/customers`).set(other.auth).send({ name: 'Elsewhere Ltd', phone: '9876501234' })).body.data;
+    expect((await ask(tech, { date: back(9), checkIn: '09:30', customerId: theirs.id })).status).toBe(400);
+    expect((await ask(staff, { date: back(9), checkIn: '09:30', customerId: customer.id })).status).toBe(403);
+    // Typing the place works for everyone, and the applicant can cancel while it waits.
+    const typed = await ask(staff, { date: back(9), checkIn: '09:30', place: 'New customer site, Srirangam' });
+    expect(typed.status).toBe(201);
+    expect(typed.body.data.site).toMatchObject({ type: 'in', place: 'New customer site, Srirangam' });
+    expect(typed.body.data.site.customerId).toBeUndefined();
+    expect((await api.post(`${V}/leave/${typed.body.data.id}/cancel`).set(staff.auth).send({})).body.data.status).toBe('cancelled');
+    // No office set up: still possible from the form, with no distance.
+    const plain = await newOrg('SiteFormNoOffice');
+    const free = await ask(plain, { date: back(9), checkIn: '09:30', checkOut: '18:00', place: 'Customer site' });
+    expect(free.status).toBe(201);
+    expect(free.body.data.site).toMatchObject({ type: 'both', outside: false });
+    expect(free.body.data.site.officeName).toBeUndefined();
+  });
+
+  it('shows today’s whole-day request with both times on Today and the team board', async () => {
+    const nowMin = toMin(istNow());
+    if (nowMin < 120) return; // too early in the day for two past times
+    const r = await ask(tech, { date: today, checkIn: fromMin(nowMin - 90), checkOut: fromMin(nowMin - 20), customerId: customer.id });
+    expect(r.status).toBe(201);
+    const t = await api.get(`${V}/attendance/today`).set(tech.auth);
+    expect(t.body.data.siteRequests.at(-1)).toMatchObject({ type: 'both', time: fromMin(nowMin - 90), outTime: fromMin(nowMin - 20), status: 'pending', place: 'Aravind Stores, Kumbakonam' });
+    const board = await api.get(`${V}/attendance/board`).set(org.auth);
+    expect(board.body.data.people.find((p) => p.user.id === tech.id).site).toMatchObject({ status: 'pending', place: 'Aravind Stores, Kumbakonam', time: fromMin(nowMin - 90) });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 describe('management overview, ranking and CSV', () => {
   let org, late, steady, leader;
   beforeAll(async () => {
@@ -354,6 +467,25 @@ describe('demo seed', () => {
     const byMail = async (e) => User.findOne({ tenantId, email: e }).setOptions({ crossTenant: true });
     const users = { admin: owner };
     for (const k of ['manager', 'leader', 'sales', 'sales2', 'tech', 'tech2', 'support', 'staff']) users[k] = await byMail(`${k}@demo.local`);
+    // The admin's own month: requests decided by the sales manager, a whole day at a CRM customer's
+    // site sent afterwards, and a recent day checked in without a check-out.
+    const mine = reqs.filter((r) => String(r.userId) === String(owner._id));
+    expect(new Set(mine.map((r) => r.status))).toEqual(new Set(['approved', 'rejected', 'pending']));
+    expect(new Set(mine.map((r) => r.kind))).toEqual(new Set(['leave', 'permission', 'attendance']));
+    expect(mine.filter((r) => r.decidedBy).every((r) => String(r.decidedBy) === String(admin._id) && r.decidedByName === admin.name)).toBe(true);
+    const siteDay = mine.find((r) => r.kind === 'attendance' && r.site.type === 'both');
+    expect(siteDay.site.customerId).toBeTruthy();
+    const siteRec = await Attendance.findOne({ ...q, userId: owner._id, date: siteDay.from });
+    expect([siteRec.checkIn.requestId?.toString(), siteRec.checkOut.requestId?.toString()]).toEqual([String(siteDay._id), String(siteDay._id)]);
+    expect(reqs.some((r) => r.kind === 'attendance' && r.site.type === 'both' && r.status === 'pending')).toBe(true);
+    const open = await Attendance.find({ ...q, userId: owner._id, date: { $gte: addDays(today, -9), $lt: today }, 'checkIn.at': { $exists: true }, 'checkOut.at': { $exists: false } });
+    expect(open.length).toBeGreaterThanOrEqual(1);
+    // Sent before the day (leave and permissions) or right after the punch (site requests); decided after being sent.
+    const show = (r) => `${r.kind} ${r.from} "${r.reason}" sent ${r.createdAt.toISOString()} decided ${r.decidedAt?.toISOString()}`;
+    expect(reqs.filter((r) => r.kind !== 'attendance' && r.createdAt >= new Date(`${r.from}T00:00:00+05:30`)).map(show)).toEqual([]);
+    expect(reqs.filter((r) => r.kind === 'attendance' && r.createdAt < r.site.at).map(show)).toEqual([]);
+    expect(reqs.filter((r) => r.decidedAt && !(r.decidedAt > r.createdAt && r.decidedAt <= new Date())).map(show)).toEqual([]);
+
     const again = await runWithTenant(tenantId, () => seedAttendance({ ctx, users }));
     expect(again).toMatchObject({ requests: 0, grants: 0 });
     expect(await LeaveRequest.countDocuments(q)).toBe(reqs.length);

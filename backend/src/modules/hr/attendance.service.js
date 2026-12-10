@@ -125,38 +125,57 @@ export async function checkOut(ctx, input) {
   return today(ctx);
 }
 
+/** The check-in and check-out an attendance request asks for (`both` carries the two). */
+export const siteInAt = (s) => (s?.type === 'out' ? null : s?.at || null);
+export const siteOutAt = (s) => (s?.type === 'out' ? s.at : s?.type === 'both' ? s.outAt : null);
+
 /**
- * Approving an attendance request turns it into the punch it asked for (marked `by: 'request'`,
- * outside the office, with the place). Refused when the day already has that punch.
+ * Approving an attendance request turns it into the punches it asked for (marked `by: 'request'`,
+ * with the place and the pin). Refused when the day already has that punch.
  */
 export async function applySitePunch(ctx, req) {
   const s = req.site;
   const user = await User.findOne({ tenantId: ctx.tenantId, _id: req.userId }).select('name');
   const rules = await rulesFor(ctx, req.userId);
   const rec = (await Attendance.findOne({ tenantId: ctx.tenantId, userId: req.userId, date: req.from })) || new Attendance({ tenantId: ctx.tenantId, userId: req.userId, date: req.from });
-  const punch = { at: s.at, lat: s.lat, lng: s.lng, accuracy: s.accuracy, distanceM: s.distanceM, officeName: s.officeName, outside: true, by: 'request', place: s.place, requestId: req._id };
+  const pin = { lat: s.lat, lng: s.lng, accuracy: s.accuracy, distanceM: s.distanceM, officeName: s.officeName, outside: s.outside ?? true, by: 'request', place: s.place, requestId: req._id };
   const who = user?.name || 'This person';
-  if (s.type === 'in') {
+  const inAt = siteInAt(s), outAt = siteOutAt(s);
+  const changes = {};
+  if (inAt) {
     if (rec.checkIn?.at) throw ApiError.conflict(`${who} already checked in at ${istHM(rec.checkIn.at)} that day. Reject this request instead.`);
-    rec.checkIn = punch;
-    Object.assign(rec, lateInfo(rules, istHM(s.at)));
-  } else {
+    rec.checkIn = { at: inAt, ...pin };
+    Object.assign(rec, lateInfo(rules, istHM(inAt)));
+    changes.in = { from: null, to: istHM(inAt) };
+  }
+  if (outAt) {
     if (!rec.checkIn?.at) throw ApiError.conflict(`${who} has no check-in that day yet. Approve the check-in request first.`);
     if (rec.checkOut?.at) throw ApiError.conflict(`${who} already checked out at ${istHM(rec.checkOut.at)} that day. Reject this request instead.`);
-    if (s.at <= rec.checkIn.at) throw ApiError.conflict('This check-out is before the check-in of that day');
-    rec.checkOut = punch;
+    if (outAt <= rec.checkIn.at) throw ApiError.conflict('This check-out is before the check-in of that day');
+    rec.checkOut = { at: outAt, ...pin };
+    changes.out = { from: null, to: istHM(outAt) };
   }
-  rec.corrections.push({ by: ctx.userId, byName: ctx.userName, reason: `Attendance request approved (${s.type === 'in' ? 'check-in' : 'check-out'} at ${s.place})`, changes: { [s.type]: { from: null, to: istHM(s.at) } } });
+  const what = inAt && outAt ? 'check-in and check-out' : inAt ? 'check-in' : 'check-out';
+  rec.corrections.push({ by: ctx.userId, byName: ctx.userName, reason: `Attendance request approved (${what} at ${s.place})`, changes });
   await rec.save();
 }
 
-/** Deleting an approved attendance request removes the punch it created (if still there). */
+/** Deleting an approved attendance request removes the punches it created (if still there). */
 export async function removeSitePunch(ctx, req) {
   const rec = await Attendance.findOne({ tenantId: ctx.tenantId, userId: req.userId, date: req.from });
-  const key = req.site?.type === 'in' ? 'checkIn' : 'checkOut';
-  if (!rec || String(rec[key]?.requestId || '') !== String(req._id)) return;
-  if (key === 'checkIn') { rec.checkIn = undefined; rec.checkOut = undefined; rec.late = false; rec.lateMinutes = 0; } else rec.checkOut = undefined;
-  rec.corrections.push({ by: ctx.userId, byName: ctx.userName, reason: 'Attendance request deleted', changes: { [req.site.type]: { from: istHM(req.site.at), to: null } } });
+  if (!rec) return;
+  const fromThis = (p) => String(p?.requestId || '') === String(req._id);
+  const changes = {};
+  if (fromThis(rec.checkIn)) {
+    // No check-in, no check-out: the day's check-out goes with it.
+    changes.in = { from: istHM(rec.checkIn.at), to: null };
+    if (rec.checkOut?.at) changes.out = { from: istHM(rec.checkOut.at), to: null };
+    rec.checkIn = undefined; rec.checkOut = undefined; rec.late = false; rec.lateMinutes = 0;
+  } else if (fromThis(rec.checkOut)) {
+    changes.out = { from: istHM(rec.checkOut.at), to: null };
+    rec.checkOut = undefined;
+  } else return;
+  rec.corrections.push({ by: ctx.userId, byName: ctx.userName, reason: 'Attendance request deleted', changes });
   await rec.save();
 }
 
@@ -176,7 +195,10 @@ export async function today(ctx) {
     date, now: new Date(), day,
     checkIn: punchPublic(rec?.checkIn), checkOut: punchPublic(rec?.checkOut), selfies,
     settings, rules: ruleView(effectiveRules(settings, period.rules(ctx.userId))), pendingRequests: pending,
-    siteRequests: siteRequests.map((r) => ({ id: String(r._id), type: r.site.type, time: istHM(r.site.at), place: r.site.place, status: r.status, decidedByName: r.decidedByName || null })),
+    siteRequests: siteRequests.map((r) => ({
+      id: String(r._id), type: r.site.type, time: istHM(r.site.at), outTime: r.site.outAt ? istHM(r.site.outAt) : null,
+      place: r.site.place, status: r.status, decidedByName: r.decidedByName || null,
+    })),
   };
 }
 
@@ -363,7 +385,7 @@ export async function board(ctx, { date } = {}) {
     else if (d.off || d.code === 'na') group = 'off';
     else if (d.code === 'today') group = afterShift ? 'absent' : 'notIn';
     else group = 'absent';
-    const siteReq = period.leaves(u._id).find((l) => l.kind === 'attendance' && l.from === day && l.site?.type === 'in');
+    const siteReq = period.leaves(u._id).find((l) => l.kind === 'attendance' && l.from === day && siteInAt(l.site));
     const site = siteReq
       ? { place: siteReq.site.place || null, time: istHM(siteReq.site.at), status: siteReq.status, distanceM: siteReq.site.distanceM ?? null, requestId: String(siteReq._id) }
       : d.site?.in ? { place: d.site.place, time: d.in, status: 'approved', distanceM: d.distanceM, requestId: null } : null;

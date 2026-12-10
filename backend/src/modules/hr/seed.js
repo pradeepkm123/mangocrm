@@ -12,7 +12,8 @@ const OFFICE = { id: 'hq', name: 'Head office, Anna Salai', lat: 13.0604, lng: 8
  */
 export async function seed({ users, ctxFor }) {
   const ctx = await ctxFor(users.admin);
-  const settings = { ...ATT_DEFAULTS, offices: [OFFICE], geofence: 'flag', selfie: 'optional', shiftStart: '09:30', shiftEnd: '18:30', graceMinutes: 15, halfDayHours: 4, weeklyOff: [0] };
+  const leaveTypes = [...ATT_DEFAULTS.leaveTypes.slice(0, 2), { name: 'Emergency Leave', paid: true }, ...ATT_DEFAULTS.leaveTypes.slice(2)];
+  const settings = { ...ATT_DEFAULTS, offices: [OFFICE], geofence: 'flag', selfie: 'optional', shiftStart: '09:30', shiftEnd: '18:30', graceMinutes: 15, halfDayHours: 4, weeklyOff: [0], leaveTypes };
   await setSetting(ctx, ATT_KEY, settings);
 
   await seedAttendance({ ctx, users });

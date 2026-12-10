@@ -47,16 +47,29 @@ export const monthQuery = z.object({ month: month.optional(), userId: id.optiona
 export const teamExport = z.object({ month: month.optional(), sort: z.enum(['best', 'late', 'absent', 'hours']).optional() });
 export const dateQuery = z.object({ date: ymd.optional() });
 
-/** A check-in or check-out made outside the office radius, sent for approval. */
+/**
+ * Attendance request, sent for approval with the location pin, the customer and a reason.
+ * - From the check-in button outside the office radius: `type`, a punch now.
+ * - From the request form (at a customer site, or forgot to check in / out): `date` (today or the
+ *   last 30 days) with a check-in and/or check-out time.
+ * The customer is picked from the CRM (`customerId`) or typed (`place`).
+ */
 export const siteRequest = z.object({
-  type: z.enum(['in', 'out']),
+  type: z.enum(['in', 'out']).optional(),
+  date: ymd.optional(),
+  checkIn: optHm,
+  checkOut: optHm,
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   accuracy: z.number().min(0).max(100000).optional(),
-  place: str(120).min(2, 'Write where you are, e.g. the customer’s name or area'),
+  customerId: id.optional(),
+  place: optStr(120),
   phone: fields.optPhone,
   reason: str(300).min(3, 'Write the reason'),
-});
+})
+  .refine((v) => v.type || v.checkIn || v.checkOut, { message: 'Fill the check-in or the check-out time', path: ['checkIn'] })
+  .refine((v) => !v.type || (!v.date && !v.checkIn && !v.checkOut), { message: 'Send either a punch now or a date with times', path: ['type'] })
+  .refine((v) => v.customerId || (v.place || '').length >= 2, { message: 'Pick the customer or type the place, e.g. the customer’s name or area', path: ['place'] });
 
 /** One person's own shift rules; null clears them (back to the organization's). */
 export const personRules = z.object({

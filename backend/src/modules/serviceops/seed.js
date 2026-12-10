@@ -556,7 +556,9 @@ async function awayToday(tenantId, admin) {
     if (busy || punched || asked) continue;
     await LeaveRequest.create({
       tenantId, userId: u._id, kind: 'leave', leaveType: 'Casual Leave', paid: true, from: today, to: today, days: 1,
-      reason: 'Family function in the village', status: 'approved', decidedBy: admin.userId, decidedByName: admin.userName, decidedAt: new Date(),
+      reason: 'Family function in the village', status: 'approved', decidedBy: admin.userId, decidedByName: admin.userName,
+      // Asked yesterday evening, approved soon after.
+      createdAt: new Date(`${day(-1)}T18:40:00+05:30`), decidedAt: new Date(`${day(-1)}T19:15:00+05:30`),
     });
     return;
   }
@@ -578,7 +580,8 @@ async function permissionToday(tenantId, admin) {
     if (asked) continue;
     await LeaveRequest.create({
       tenantId, userId: u._id, kind: 'permission', slot: h < 13 ? 'morning' : 'evening', from: today, to: today, fromTime: hm(h), toTime: hm(h + 2), days: 0,
-      reason: 'Bank work for a home loan', status: 'approved', decidedBy: admin.userId, decidedByName: admin.userName, decidedAt: new Date(),
+      reason: 'Bank work for a home loan', status: 'approved', decidedBy: admin.userId, decidedByName: admin.userName,
+      createdAt: new Date(`${day(-1)}T20:10:00+05:30`), decidedAt: new Date(`${day(-1)}T20:45:00+05:30`),
     });
     return;
   }

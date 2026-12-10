@@ -1,4 +1,4 @@
-import { User, Role } from '../../models/index.js';
+import { User, Role, Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId } from '../../middleware/auth.js';
 import { assertTenantUser } from '../../services/helpers.js';
@@ -9,7 +9,7 @@ import { effectivePermissions, OVERRIDE_FIELDS, permissionFilter } from '../../s
 import { Attendance, LeaveRequest, CompanyLeave } from './models.js';
 import {
   attSettings, daysBetween, monthsBetween, monthBounds, monthOf, assertOpen, visibleIds, inScope, toMin, todayYmd, istHM,
-  rulesFor, workingDaysFor, usualOffsInWeek, weekStart, addDays, permissionSlot, nearestOffice, isOutside, fmtDistance,
+  rulesFor, workingDaysFor, usualOffsInWeek, weekStart, addDays, permissionSlot, nearestOffice, isOutside, fmtDistance, atIST,
 } from './calendar.js';
 import { applySitePunch, removeSitePunch } from './attendance.service.js';
 
@@ -17,16 +17,20 @@ const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'attend
 const same = (a, b) => String(a) === String(b);
 const fmt = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 const fmtDay = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+/** "14:05" → "2:05 pm". */
+const ampm = (hm) => { const [h, m] = hm.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };
+const PUNCHES = { in: 'check-in', out: 'check-out', both: 'check-in & check-out' };
+const siteTimes = (s) => (s?.type === 'both' ? `in ${istHM(s.at)}, out ${istHM(s.outAt)}` : `${s?.type === 'out' ? 'out' : 'in'} ${istHM(s.at)}`);
 const when = (l) => {
   if (l.kind === 'permission') return `${fmt(l.from)} ${l.fromTime}–${l.toTime}`;
   if (l.kind === 'weekoff') return `off ${fmtDay(l.from)}, work ${fmtDay(l.workDate)}`;
-  if (l.kind === 'attendance') return `${fmt(l.from)} ${l.site?.type === 'out' ? 'out' : 'in'} ${istHM(l.site.at)} at ${l.site.place}`;
+  if (l.kind === 'attendance') return `${fmt(l.from)} ${siteTimes(l.site)} at ${l.site.place}`;
   return l.from === l.to ? `${fmt(l.from)}${l.half ? ` (${l.half} half)` : ''}` : `${fmt(l.from)} – ${fmt(l.to)}`;
 };
 const what = (l) => ({
   permission: `${l.slot === 'morning' ? 'Morning' : l.slot === 'evening' ? 'Evening' : ''} permission`.trim().replace(/^p/, 'P'),
   weekoff: 'Week-off change',
-  attendance: `Attendance request (${l.site?.type === 'out' ? 'check-out' : 'check-in'})`,
+  attendance: `Attendance request (${PUNCHES[l.site?.type] || 'check-in'})`,
 }[l.kind] || l.leaveType || 'Leave');
 
 /**
@@ -68,7 +72,7 @@ function dto(ctx, l) {
   o.canDecide = (l.status === 'pending' || (l.status === 'approved' && !!l.cancelRequest?.at)) && canDecide(ctx, l);
   o.mine = same(l.userId?._id || l.userId, ctx.userId);
   o.canDelete = can(ctx, 'attendance.manage');
-  if (l.site?.at) o.site = { ...o.site, time: istHM(l.site.at) };
+  if (l.site?.at) o.site = { ...o.site, time: istHM(l.site.at), outTime: l.site.outAt ? istHM(l.site.outAt) : null };
   return o;
 }
 
@@ -147,37 +151,78 @@ export async function apply(ctx, { userId, ...input }) {
   return dto(ctx, req);
 }
 
+/** How many days back an attendance request may go (older days: the admin corrects them). */
+export const REQUEST_DAYS_BACK = 30;
+
+/** The customer picked for an attendance request: needs customers.view, like the CRM's own picker. */
+async function siteCustomer(ctx, id) {
+  if (!can(ctx, 'customers.view')) throw ApiError.forbidden('You cannot see customers. Type the place instead.');
+  const c = await Customer.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).select('name city phone');
+  if (!c) throw ApiError.badRequest('Customer not found in your organization');
+  return c;
+}
+
 /**
- * Attendance request: a check-in or check-out outside the office radius. It becomes the punch once
- * an approver accepts it (see applySitePunch); until then the day shows as waiting for approval.
+ * Attendance request. It becomes the punch once an approver accepts it (see applySitePunch); until
+ * then the day shows as waiting for approval.
+ * - `type`: a punch now from outside the office radius (the check-in button offers it).
+ * - `date` + `checkIn` / `checkOut`: from the request form — at a customer site, or forgot to check
+ *   in or out (today or the last 30 days). Both times make one request for the whole day.
+ * The location pin is kept with the distance from the nearest office; the customer comes from the
+ * CRM (`customerId`) or is typed (`place`).
  */
 export async function requestSite(ctx, input) {
   const settings = await attSettings(ctx);
   const offices = settings.offices || [];
-  if (!offices.length) throw ApiError.badRequest('Your organization has not set an office location. Check in normally.');
-  const verb = input.type === 'in' ? 'check in' : 'check out';
-  const near = nearestOffice(offices, input);
-  if (!isOutside(near, input.accuracy)) throw ApiError.badRequest(`You are within ${near.office.radius} m of ${near.office.name}. ${verb[0].toUpperCase()}${verb.slice(1)} normally.`);
-  const date = todayYmd();
-  const [rec, todays] = await Promise.all([
+  const near = offices.length ? nearestOffice(offices, input) : null;
+  const customer = input.customerId ? await siteCustomer(ctx, input.customerId) : null;
+  const place = input.place || [customer?.name, customer?.city].filter(Boolean).join(', ');
+  const phone = input.phone || customer?.phone || undefined;
+  const today = todayYmd();
+  let date, type, at, outAt;
+  if (input.type) {
+    if (!near) throw ApiError.badRequest('Your organization has not set an office location. Check in normally.');
+    const verb = input.type === 'in' ? 'check in' : 'check out';
+    if (!isOutside(near, input.accuracy)) throw ApiError.badRequest(`You are within ${near.office.radius} m of ${near.office.name}. ${verb[0].toUpperCase()}${verb.slice(1)} normally.`);
+    date = today; type = input.type; at = new Date();
+  } else {
+    date = input.date || today;
+    if (date > today) throw ApiError.badRequest('Pick today or an earlier day');
+    if (date < addDays(today, -REQUEST_DAYS_BACK)) throw ApiError.badRequest(`Send attendance requests for the last ${REQUEST_DAYS_BACK} days only. Ask your admin to correct older days.`);
+    if (input.checkIn && input.checkOut && toMin(input.checkOut) <= toMin(input.checkIn)) throw ApiError.badRequest('The check-out time must be after the check-in time');
+    const nowMin = toMin(istHM(new Date()));
+    if (date === today && [input.checkIn, input.checkOut].some((t) => t && toMin(t) > nowMin + 5)) throw ApiError.badRequest('That time has not come yet. Fill a time up to now.');
+    type = input.checkIn && input.checkOut ? 'both' : input.checkIn ? 'in' : 'out';
+    at = atIST(date, input.checkIn || input.checkOut);
+    if (type === 'both') outAt = atIST(date, input.checkOut);
+  }
+  const day = date === today ? 'today' : 'that day';
+  const [rec, sameDay] = await Promise.all([
     Attendance.findOne({ tenantId: ctx.tenantId, userId: ctx.userId, date }),
     LeaveRequest.find({ tenantId: ctx.tenantId, userId: ctx.userId, kind: 'attendance', from: date, status: { $in: ['pending', 'approved'] } }),
   ]);
-  const has = (t) => todays.some((r) => r.site?.type === t);
-  if (input.type === 'in') {
-    if (rec?.checkIn?.at) throw ApiError.conflict('You have already checked in today');
-    if (has('in')) throw ApiError.conflict('Your check-in request for today is already sent');
-  } else {
-    if (rec?.checkOut?.at) throw ApiError.conflict('You have already checked out today');
-    if (!rec?.checkIn?.at && !has('in')) throw ApiError.badRequest('Check in first');
-    if (has('out')) throw ApiError.conflict('Your check-out request for today is already sent');
+  const has = (t) => sameDay.some((r) => r.site?.type === t || r.site?.type === 'both');
+  const wantsIn = type !== 'out', wantsOut = type !== 'in';
+  if (wantsIn) {
+    if (rec?.checkIn?.at) throw ApiError.conflict(`You have already checked in ${day}${input.type ? '' : ` at ${ampm(istHM(rec.checkIn.at))}. Fill only the check-out time.`}`);
+    if (has('in')) throw ApiError.conflict(`Your check-in request for ${day} is already sent`);
+  }
+  if (wantsOut) {
+    if (rec?.checkOut?.at) throw ApiError.conflict(`You have already checked out ${day}${input.type ? '' : ` at ${ampm(istHM(rec.checkOut.at))}`}`);
+    if (has('out')) throw ApiError.conflict(`Your check-out request for ${day} is already sent`);
+    if (!wantsIn && !rec?.checkIn?.at && !has('in')) throw ApiError.badRequest(input.type ? 'Check in first' : `There is no check-in ${day}. Fill the check-in time too.`);
+    if (!wantsIn && rec?.checkIn?.at && at <= rec.checkIn.at) throw ApiError.badRequest(`The check-out must be after your check-in at ${ampm(istHM(rec.checkIn.at))}`);
   }
   await assertOpen(ctx, [monthOf(date)]);
   const req = await LeaveRequest.create({
     tenantId: ctx.tenantId, userId: ctx.userId, kind: 'attendance', from: date, to: date, days: 0, reason: input.reason,
-    site: { type: input.type, at: new Date(), place: input.place, phone: input.phone, lat: input.lat, lng: input.lng, accuracy: input.accuracy, distanceM: near.distanceM, officeName: near.office.name },
+    site: {
+      type, at, outAt, customerId: customer?._id, place, phone, lat: input.lat, lng: input.lng, accuracy: input.accuracy,
+      ...(near ? { distanceM: near.distanceM, officeName: near.office.name, outside: isOutside(near, input.accuracy) } : { outside: false }),
+    },
   });
-  await audit(ctx, 'attendance.request', { entity: 'LeaveRequest', entityId: req._id, summary: `Asked to ${verb} at ${input.place}, ${fmtDistance(near.distanceM)} from ${near.office.name}` });
+  const far = near ? `, ${fmtDistance(near.distanceM)} from ${near.office.name}` : '';
+  await audit(ctx, 'attendance.request', { entity: 'LeaveRequest', entityId: req._id, summary: `Asked for a ${PUNCHES[type]} on ${fmt(date)} (${siteTimes(req.site)}) at ${place}${far}` });
   await tellApprovers(ctx, req, `Attendance request from ${ctx.userName}`);
   changed(ctx);
   return dto(ctx, req);

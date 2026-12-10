@@ -1,4 +1,4 @@
-import { User } from '../../models/index.js';
+import { User, Customer } from '../../models/index.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { Holiday } from '../holidays/model.js';
 import { Attendance, LeaveRequest, CompanyLeave, HrProfile } from './models.js';
@@ -35,9 +35,12 @@ const key = (...parts) => parts.map(String).join('|');
 /**
  * Demo attendance for every active person of the organization, from the 1st of last month to
  * today: punches inside the office radius (about one in ten late, a few absences, check-outs on
- * past days), attendance requests from customer sites (approved, waiting, rejected), leave in
- * every status including half days, morning and evening permissions, week-off changes, two
- * special-leave grants and personal shift rules for a few people.
+ * past days), attendance requests from customer sites (approved, waiting, rejected; single punches
+ * and whole days sent afterwards, linked to CRM customers), leave in every status including half
+ * days, morning and evening permissions, week-off changes, two special-leave grants and personal
+ * shift rules for a few people. The admin has their own month too: leave, permissions and a site
+ * day decided by the sales manager, one waiting, and a day they forgot to check out. Requests
+ * carry the time they were sent and decided.
  *
  * Safe to run again: existing days and requests are kept, nothing is duplicated. Missing pieces
  * (no people, no office, no users map) are skipped rather than failing.
@@ -79,8 +82,13 @@ export async function seedAttendance({ ctx, users = {} }) {
   const usualWorking = (u, d) => !holidayFor(u, d) && !(rulesOf(u).weeklyOff || []).includes(dow(d)) && !(joinOf(u) && d < joinOf(u));
   const workingBetween = (u, from, to) => { const out = []; for (let d = from; d <= to; d = addDays(d, 1)) if (usualWorking(u, d)) out.push(d); return out; };
 
-  // The admin decides; the other people get the requests.
+  // The admin decides; the other people get the requests. The admin's own are decided by the sales manager.
   const decider = { decidedBy: ctx.userId, decidedByName: ctx.userName || 'Admin', decidedAt: new Date() };
+  const me = people.find((p) => String(p._id) === String(ctx.userId)) || null;
+  const md = users.manager ? people.find((p) => String(p._id) === String(users.manager._id)) : null;
+  const mdDecides = md ? { decidedBy: md._id, decidedByName: md.name, decidedAt: new Date() } : decider;
+  // Customers near the office, for site days picked from the CRM.
+  const nearby = await Customer.find({ tenantId: tid, city: /chennai/i }).sort({ createdAt: 1 }).limit(4).select('name city phone');
   const others = people.filter((p) => String(p._id) !== String(ctx.userId));
   const team = others.length ? others : people;
   const pick = (i) => team[i % team.length];
@@ -99,6 +107,12 @@ export async function seedAttendance({ ctx, users = {} }) {
     return null;
   };
   const todayFree = (u) => usualWorking(u, today) && claim(u, today);
+  /** A working day of the person between two dates, at a fraction of them, not used by another request. */
+  const dayBetween = (u, from, to, frac) => {
+    const list = u && to >= from ? workingBetween(u, from, to) : [];
+    for (let i = Math.floor(frac * Math.max(0, list.length - 1)), n = 0; n < list.length; i = (i + 1) % list.length, n++) if (claim(u, list[i])) return list[i];
+    return null;
+  };
 
   // ---------- Leave, permission and week-off requests ----------
   const reqs = [];
@@ -149,6 +163,33 @@ export async function seedAttendance({ ctx, users = {} }) {
     swap(weekStart(addDays(today, 7)), { status: 'pending' }, 'Cousin’s engagement — I can cover my week-off instead');
   }
 
+  // ---------- The admin's own requests (My attendance → My requests / Other requests) ----------
+  const forgotOut = new Set(); // person|date: checked in and forgot to check out, no request yet
+  const monthStart = monthBounds(month).from, yesterday = addDays(today, -1), lastEnd = addDays(monthStart, -1);
+  if (me) {
+    const ok = { status: 'approved', ...mdDecides };
+    const no = (note) => ({ status: 'rejected', ...mdDecides, decisionNote: note });
+    const r = shift(me);
+    // This month: two days of leave in a row, and a morning permission ahead (waiting).
+    const sick = dayBetween(me, monthStart, yesterday, 0.15);
+    if (sick) {
+      leave(me, sick, null, typeOf('Sick Leave', 1), 'Fever and body pain', ok);
+      const next = workingBetween(me, addDays(sick, 1), yesterday)[0];
+      if (next && claim(me, next)) leave(me, next, null, typeOf('Emergency Leave', 2), 'Family emergency at home', ok);
+    }
+    permission(me, futureDay(me, 1), r.shiftStart, fromMin(toMin(r.shiftStart) + 120), 'Bank work in the morning');
+    // Last month: approved and rejected leave and permissions.
+    leave(me, dayBetween(me, start, lastEnd, 0.88), null, typeOf('Casual Leave'), 'Personal leave — kids’ health issues', ok);
+    permission(me, dayBetween(me, start, lastEnd, 0.82), r.shiftStart, fromMin(toMin(r.shiftStart) + 120), 'Bank work', ok);
+    permission(me, dayBetween(me, start, lastEnd, 0.74), fromMin(toMin(r.shiftEnd) - 90), r.shiftEnd, 'Karthigai Deepam pooja at home', ok);
+    permission(me, dayBetween(me, start, lastEnd, 0.66), fromMin(toMin(r.shiftEnd) - 150), fromMin(toMin(r.shiftEnd) - 30), 'Need to leave early for a family visit', no('Stock audit that evening — please pick another day'));
+    leave(me, dayBetween(me, start, lastEnd, 0.5), null, typeOf('Sick Leave', 1), 'Health check-up at the hospital', ok);
+    leave(me, dayBetween(me, start, lastEnd, 0.38), null, typeOf('Sick Leave', 1), 'Not feeling well', no('Client review meeting that day — please take it next week'));
+    // A recent day with a check-in and no check-out: what an attendance request is for.
+    const open = dayBetween(me, addDays(today, -9), yesterday, 0.5);
+    if (open) forgotOut.add(key(me._id, open));
+  }
+
   // ---------- Attendance requests from customer sites ----------
   const site = (u, date, type, hm, s, status) => {
     if (!u || !date) return null;
@@ -156,11 +197,24 @@ export async function seedAttendance({ ctx, users = {} }) {
     const m = Math.round(distanceM(office, s));
     const doc = {
       userId: u._id, kind: 'attendance', from: date, to: date, days: 0, reason: type === 'in' ? 'Installation at the customer site from the morning' : 'Finished the service call at the customer site',
-      site: { type, at, place: s.place, phone: s.phone, lat: s.lat, lng: s.lng, accuracy: 9 + (m % 12), distanceM: m, officeName: office.name },
+      site: { type, at, place: s.place, phone: s.phone, lat: s.lat, lng: s.lng, accuracy: 9 + (m % 12), distanceM: m, officeName: office.name, outside: true },
       ...status,
     };
     reqs.push(doc);
     return doc;
+  };
+  /** A whole day at a customer's site, sent afterwards: check-in and check-out in one request. */
+  const siteDay = (u, date, inHm, outHm, s, c, reason, status) => {
+    if (!u || !date) return;
+    const m = Math.round(distanceM(office, s));
+    reqs.push({
+      userId: u._id, kind: 'attendance', from: date, to: date, days: 0, reason,
+      site: {
+        type: 'both', at: atIST(date, inHm), outAt: atIST(date, outHm), customerId: c?._id, place: c ? [c.name, c.city].filter(Boolean).join(', ') : s.place,
+        phone: c?.phone || s.phone, lat: s.lat, lng: s.lng, accuracy: 9 + (m % 12), distanceM: m, officeName: office.name, outside: true,
+      },
+      ...status,
+    });
   };
   const siteFolk = [users.tech, users.tech2].filter((u) => u && team.some((p) => String(p._id) === String(u._id)));
   while (siteFolk.length < 3 && team.length > siteFolk.length) {
@@ -191,6 +245,31 @@ export async function seedAttendance({ ctx, users = {} }) {
     const hm = fromMin(toMin(rulesOf(s3).shiftStart) + 15);
     site(s3, lateEnough(hm) && todayFree(s3) ? today : recent(s3), 'in', hm, SITES[5], { status: 'pending' });
   }
+
+  // Whole days at a customer's site sent afterwards: the admin's (approved by the sales manager) and a technician's (waiting).
+  if (me) {
+    const r = shift(me);
+    siteDay(me, dayBetween(me, monthStart, yesterday, 0.6) || dayBetween(me, start, lastEnd, 0.95), fromMin(toMin(r.shiftStart) + 5), fromMin(toMin(r.shiftEnd) - 10), SITES[1], nearby[0],
+      'Forgot to check in and out — whole day at the customer site for the camera installation', { status: 'approved', ...mdDecides });
+  }
+  if (s1) {
+    const r = shift(s1);
+    siteDay(s1, recent(s1), fromMin(toMin(r.shiftStart) - 5), fromMin(toMin(r.shiftEnd) + 20), SITES[3], nearby[1], 'At the customer site all day for the DVR replacement — forgot to check in and out', { status: 'pending' });
+  }
+
+  // When each request was sent (a day or so before its date; site punches right away, whole days
+  // that evening) and decided (a few hours later), never after now.
+  const nowMs = Date.now();
+  reqs.forEach((r, i) => {
+    const sent = r.kind === 'attendance'
+      ? (r.site.outAt || r.site.at).getTime() + 60e3 * (r.site.outAt ? 40 + (i * 23) % 120 : 2 + (i % 9))
+      : atIST(addDays(r.from, -1 - (i % 3)), fromMin(8 * 60 + ((i * 97) % 760))).getTime();
+    r.createdAt = new Date(Math.min(sent, nowMs - 60e3));
+    if (r.decidedBy) {
+      const sentMs = r.createdAt.getTime();
+      r.decidedAt = new Date(Math.max(sentMs + 60e3, Math.min(sentMs + 60e3 * (15 + ((i * 53) % 300)), nowMs - 60e3)));
+    }
+  });
 
   // Insert what is not already there (same person, kind and reason — on a later run the dates may differ).
   const ids = people.map((p) => p._id);
@@ -240,19 +319,20 @@ export async function seedAttendance({ ctx, users = {} }) {
       const morning = mine.find((r) => r.kind === 'permission' && r.from === d && (r.slot || permissionSlot(rules, r.fromTime)) === 'morning');
       const evening = mine.find((r) => r.kind === 'permission' && r.from === d && (r.slot || permissionSlot(rules, r.fromTime)) === 'evening');
       const earlyGrant = myGrants.find((g) => g.kind === 'permission' && g.from <= d && g.to >= d);
-      const siteIn = mine.find((r) => r.kind === 'attendance' && r.from === d && r.site.type === 'in');
-      const siteOut = mine.find((r) => r.kind === 'attendance' && r.from === d && r.site.type === 'out');
+      const siteIn = mine.find((r) => r.kind === 'attendance' && r.from === d && r.site.type !== 'out');
+      const siteOut = mine.find((r) => r.kind === 'attendance' && r.from === d && r.site.type !== 'in');
+      const forgot = forgotOut.has(key(u._id, d));
       const pendingSite = saved.some((r) => r.kind === 'attendance' && r.status === 'pending' && String(r.userId) === String(u._id) && r.from === d);
       if (pendingSite) continue; // waiting for approval: no punch yet
 
       const r = noise(ui + 1, di + 1);
       const isToday = d === today;
-      if (!isToday && r < 0.05 && !siteIn && !siteOut && !swapWork) continue; // absent
+      if (!isToday && r < 0.05 && !siteIn && !siteOut && !swapWork && !forgot) continue; // absent
       let inMin = r > 0.9 ? lateAfter + 4 + Math.floor(noise(ui, di) * 38) : startMin - 25 + Math.floor(noise(di, ui) * (25 + Number(rules.graceMinutes || 0)));
       if (half?.half === 'first') inMin = toMin('13:30') + Math.floor(noise(ui, di + 1) * 20);
       if (morning) inMin = toMin(morning.toTime) - 10 + Math.floor(noise(ui, di + 2) * 15);
       if (siteIn) inMin = toMin(istHM(siteIn.site.at));
-      if (isToday && (nowMin < inMin || (r < 0.2 && !siteIn))) continue; // not in yet today
+      if (isToday && (nowMin < inMin || (r < 0.2 && !siteIn && u !== me))) continue; // not in yet today (the demo admin is, once the shift has begun)
 
       let outMin = endMin - 5 + Math.floor(noise(ui + 3, di) * 45);
       if (half?.half === 'second') outMin = toMin('13:15') + Math.floor(noise(ui, di + 4) * 20);
@@ -265,14 +345,14 @@ export async function seedAttendance({ ctx, users = {} }) {
         const p = { lat: office.lat + dLat, lng: office.lng + dLng };
         return { at: atIST(d, fromMin(m)), ...p, accuracy: 8 + Math.floor(noise(m, di) * 25), distanceM: Math.round(distanceM(office, p)), officeName: office.name, outside: false, by: 'self' };
       };
-      const fromSite = (req) => ({
-        at: req.site.at, lat: req.site.lat, lng: req.site.lng, accuracy: req.site.accuracy, distanceM: req.site.distanceM, officeName: req.site.officeName,
+      const fromSite = (req, out = false) => ({
+        at: out && req.site.type === 'both' ? req.site.outAt : req.site.at, lat: req.site.lat, lng: req.site.lng, accuracy: req.site.accuracy, distanceM: req.site.distanceM, officeName: req.site.officeName,
         outside: true, by: 'request', place: req.site.place, requestId: req._id,
       });
       const doc = { tenantId: tid, userId: u._id, date: d, checkIn: siteIn ? fromSite(siteIn) : punch(inMin), ...lateInfo(rules, fromMin(inMin)) };
       const lastOut = d !== today || nowMin > outMin + 5;
-      if (siteOut) doc.checkOut = fromSite(siteOut);
-      else if (lastOut && d !== today && !(r > 0.075 && r < 0.085)) doc.checkOut = punch(Math.max(outMin, inMin + 30)); // a few days without a check-out
+      if (siteOut) doc.checkOut = fromSite(siteOut, true);
+      else if (lastOut && d !== today && !forgot && !(r > 0.075 && r < 0.085)) doc.checkOut = punch(Math.max(outMin, inMin + 30)); // a few days without a check-out
       ops.push({ updateOne: { filter: { tenantId: tid, userId: u._id, date: d }, update: { $setOnInsert: doc }, upsert: true } });
     }
   }

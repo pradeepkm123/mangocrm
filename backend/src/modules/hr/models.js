@@ -122,14 +122,16 @@ export const Attendance = model('Attendance', attendanceSchema);
  * - leave: a date range, optional half day;
  * - permission: a few hours on one date (morning = come in late, evening = leave early);
  * - weekoff: take `from` off instead of the usual week-off `workDate` of the same Monday–Sunday week;
- * - attendance: a check-in or check-out made outside the office radius (`site`), which becomes a
- *   punch once approved.
+ * - attendance: a check-in and/or check-out (`site`) from a customer site or forgotten at the
+ *   office, with the location pin and the customer; it becomes the punch once approved.
  * Cancelling an approved request needs approval again: `cancelRequest` holds the ask while the
  * request stays approved; approving it moves the request to `cancelled`.
  */
 const siteSchema = new Schema({
-  type: { type: String, enum: ['in', 'out'], required: true },
-  at: { type: Date, required: true },
+  type: { type: String, enum: ['in', 'out', 'both'], required: true }, // both = a check-in and a check-out of the same day
+  at: { type: Date, required: true }, // the check-in (in / both) or the check-out (out)
+  outAt: Date, // both: the check-out
+  customerId: { type: ObjectId, ref: 'Customer' }, // the customer visited, when picked from the CRM
   place: { type: String, maxlength: 120 },
   phone: { type: String, maxlength: 20 },
   lat: Number,
@@ -137,6 +139,7 @@ const siteSchema = new Schema({
   accuracy: Number,
   distanceM: Number,
   officeName: String,
+  outside: Boolean, // the pin was beyond the office radius (unset on older requests: they always were)
 }, { _id: false });
 
 const leaveSchema = new Schema({
