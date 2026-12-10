@@ -106,6 +106,8 @@ r.post('/leads/:id/convert', P('leads.edit', 'customers.create'), validate({ bod
 // Find or create the lead's customer (by phone / email, like convert) without changing its stage.
 r.post('/leads/:id/customer', P('leads.edit', 'customers.create'), lead.customer);
 r.delete('/leads/:id', P('leads.delete'), lead.remove);
+r.put('/leads/:id/site', P('leads.edit'), validate({ body: V.lead.site }), lead.pinSite);
+r.delete('/leads/:id/site', P('leads.edit'), lead.clearSite);
 
 // ---------- Customers ----------
 r.get('/customers', P('customers.view'), customer.list);

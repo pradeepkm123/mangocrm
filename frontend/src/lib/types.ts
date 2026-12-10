@@ -93,6 +93,8 @@ export type Lead = {
   history?: History[]
   convertedAt?: string
   customerId?: { id: Id; name: string } | null
+  /** The site, pinned on a site visit. */
+  siteLocation?: { lat: number; lng: number; accuracy?: number; at?: string; byName?: string } | null
   createdAt: string
   updatedAt: string
 }

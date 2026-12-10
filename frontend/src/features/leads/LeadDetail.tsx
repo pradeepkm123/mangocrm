@@ -2,8 +2,9 @@ import { lazy, Suspense, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, CalendarPlus, Check, FileText, MapPin, MapPinned, MessageCircle, Pencil, Phone, Trash2, UserCheck } from 'lucide-react'
-import { del, get } from '@/lib/api'
+import { ArrowLeft, CalendarPlus, Check, Crosshair, FileText, MapPin, MapPinned, MessageCircle, Pencil, Phone, Trash2, UserCheck, X } from 'lucide-react'
+import { del, get, put } from '@/lib/api'
+import { getPosition } from '@/lib/geo'
 import { LEAD_STAGES, STAGE_COLOR, type Lead } from '@/lib/types'
 import { cn, fmtDateTime, fmtYmd, inr } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
@@ -125,6 +126,7 @@ export default function LeadDetail() {
               <KV k="WhatsApp" v={lead.whatsapp} />
               <KV k="Email" v={lead.email} />
               <KV k="Location" v={lead.location} />
+              <SiteLocation lead={lead} />
               <KV k="Source" v={lead.source} />
               <KV k="Interested in" v={lead.interest} />
               <KV k="Expected value" v={inr(lead.value)} />
@@ -205,6 +207,53 @@ function StageStepper({ lead }: { lead: Lead }) {
           </button>
         )
       })}
+    </div>
+  )
+}
+
+/**
+ * Site location: on a site visit the visitor pins where the site is from their phone, so the
+ * technician (and the next visit) gets directions. Shows the pin with a Maps link, Re-pin and Remove.
+ */
+function SiteLocation({ lead }: { lead: Lead }) {
+  const can = useCan()
+  const confirm = useConfirm()
+  const refresh = useLeadRefresh(lead.id)
+  const [locating, setLocating] = useState(false)
+  const pin = useMutation({ mutationFn: (b: { lat: number; lng: number; accuracy?: number }) => put(`/leads/${lead.id}/site`, b), onSuccess: () => { toast.success('Site location saved'); refresh() }, onError: errMsg })
+  const clear = useMutation({ mutationFn: () => del(`/leads/${lead.id}/site`), onSuccess: () => { toast.success('Site location removed'); refresh() }, onError: errMsg })
+  const loc = lead.siteLocation?.lat != null ? lead.siteLocation : null
+  const edit = can('leads.edit')
+  const pinHere = async () => {
+    setLocating(true)
+    try {
+      const p = await getPosition()
+      pin.mutate({ lat: p.lat, lng: p.lng, accuracy: p.accuracy })
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setLocating(false)
+    }
+  }
+  return (
+    <div className="col-span-2 sm:col-span-3">
+      <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Site location</dt>
+      <dd className="mt-0.5 flex flex-wrap items-center gap-2 text-[13.5px] font-semibold">
+        {loc ? (
+          <>
+            <a href={`https://www.google.com/maps/dir/?api=1&destination=${loc.lat},${loc.lng}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">
+              <MapPin className="h-3.5 w-3.5" /> Directions in Maps
+            </a>
+            <span className="text-xs font-normal text-faint">{[`${loc.lat.toFixed(5)}, ${loc.lng.toFixed(5)}`, loc.accuracy ? `±${Math.round(loc.accuracy)} m` : null, loc.byName && `by ${loc.byName}`, loc.at && fmtDateTime(loc.at)].filter(Boolean).join(' · ')}</span>
+          </>
+        ) : <span className="text-dim">Not pinned yet{edit ? ' — pin it when you are at the site' : ''}</span>}
+        {edit && (
+          <span className="flex gap-1">
+            <Button size="sm" variant="soft" loading={locating || pin.isPending} onClick={pinHere}><Crosshair className="h-4 w-4" /> {loc ? 'Re-pin here' : 'Pin my current location'}</Button>
+            {loc && <Button size="sm" variant="ghost" aria-label="Remove the site location" loading={clear.isPending} onClick={async () => (await confirm({ title: 'Remove the site location?', confirm: 'Remove' })).ok && clear.mutate()}><X className="h-4 w-4" /></Button>}
+          </span>
+        )}
+      </dd>
     </div>
   )
 }

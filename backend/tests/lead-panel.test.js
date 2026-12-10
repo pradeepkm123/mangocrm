@@ -218,3 +218,23 @@ describe('lead panel: field visits at a lead', () => {
     expect(theirs.body.data.plans).toHaveLength(0);
   });
 });
+
+describe('lead site location', () => {
+  it('is pinned on a site visit, noted, kept to the caller scope, and can be removed', async () => {
+    const org = await newOrg('SitePin');
+    const sales = await addMember(org, 'sales_executive');
+    const other = await addMember(org, 'sales_executive');
+    const mine = (await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Pinned', phone: '9811100001', assigneeId: sales.id })).body.data;
+    const pin = await api.put(`/api/v1/leads/${mine.id}/site`).set(sales.auth).send({ lat: 13.0418, lng: 80.2341, accuracy: 18 });
+    expect(pin.status).toBe(200);
+    expect(pin.body.data.siteLocation).toMatchObject({ lat: 13.0418, lng: 80.2341, accuracy: 18, source: 'manual' });
+    const lead = (await api.get(`/api/v1/leads/${mine.id}`).set(sales.auth)).body.data;
+    expect(lead.siteLocation).toMatchObject({ lat: 13.0418, lng: 80.2341, byName: expect.any(String) });
+    expect(lead.notes.at(-1).text).toMatch(/^Site location pinned \(13\.04180, 80\.23410, ±18 m\)$/);
+    // Out of range, and someone else's lead.
+    expect((await api.put(`/api/v1/leads/${mine.id}/site`).set(sales.auth).send({ lat: 123, lng: 80 })).status).toBe(422);
+    expect((await api.put(`/api/v1/leads/${mine.id}/site`).set(other.auth).send({ lat: 13, lng: 80 })).status).toBe(404);
+    expect((await api.delete(`/api/v1/leads/${mine.id}/site`).set(sales.auth)).status).toBe(200);
+    expect((await api.get(`/api/v1/leads/${mine.id}`).set(sales.auth)).body.data.siteLocation).toBeFalsy();
+  });
+});

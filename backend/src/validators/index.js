@@ -89,6 +89,7 @@ export const lead = {
   update: z.object(leadBase).partial(),
   stage: z.object({ stage: z.enum(LEAD_STAGES), note: optStr(500), lostReason: optStr(300) }),
   note: z.object({ text: str(5000).min(1) }),
+  site: z.object({ lat: z.coerce.number().min(-90).max(90), lng: z.coerce.number().min(-180).max(180), accuracy: z.coerce.number().min(0).max(100000).optional() }),
   bulk: z.object({ ids: z.array(id).min(1).max(500), action: z.enum(['assign', 'stage', 'delete']), assigneeId: optId, stage: z.enum(LEAD_STAGES).optional() }),
   convert: z.object({ customerId: optId, createService: z.boolean().optional(), issueType: optStr(100) }),
   list: z.object({

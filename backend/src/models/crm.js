@@ -50,6 +50,9 @@ customerSchema.index({ tenantId: 1, email: 1 });
 customerSchema.index({ tenantId: 1, name: 1 });
 export const Customer = model('Customer', customerSchema);
 
+// A pinned map point: who set it and how ('start' = GPS at work start, 'manual' / 'pin' = pinned by hand, 'link' = from a maps link).
+const geoSchema = new Schema({ lat: Number, lng: Number, accuracy: Number, at: Date, by: { type: ObjectId, ref: 'User' }, byName: String, source: String }, { _id: false });
+
 // ---------- Lead ----------
 const leadSchema = new Schema({
   leadNo: { type: Number, required: true },
@@ -79,6 +82,7 @@ const leadSchema = new Schema({
   convertedAt: Date,
   customerId: { type: ObjectId, ref: 'Customer' },
   stageChangedAt: { type: Date, default: Date.now },
+  siteLocation: geoSchema, // the site, pinned on a site visit (sales staff's phone GPS)
 }, { timestamps: true });
 applyCommon(leadSchema);
 leadSchema.plugin(branchPlugin);
@@ -91,8 +95,6 @@ leadSchema.virtual('name').get(function name() { return [this.firstName, this.la
 export const Lead = model('Lead', leadSchema);
 
 // ---------- Service ticket / Job ----------
-// `byName` / `source` record who set a site pin and how ('start' = GPS at work start, 'pin' = pinned by hand).
-const geoSchema = new Schema({ lat: Number, lng: Number, accuracy: Number, at: Date, by: { type: ObjectId, ref: 'User' }, byName: String, source: String }, { _id: false });
 const PHOTO_STAGES = ['before', 'after', 'report'];
 const jobPhotoSchema = new Schema({ fileId: { type: ObjectId, ref: 'FileObject' }, stage: { type: String, enum: PHOTO_STAGES }, by: { type: ObjectId, ref: 'User' }, at: { type: Date, default: Date.now } }, { _id: false });
 

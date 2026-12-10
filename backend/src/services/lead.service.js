@@ -172,6 +172,29 @@ export async function addNote(ctx, id, text) {
   return lead.notes[lead.notes.length - 1];
 }
 
+/**
+ * Site location: the site pinned on a site visit from the visitor's phone (or cleared). Kept on the
+ * lead, noted in its notes, so the technician or the next visitor gets directions.
+ */
+export async function pinSite(ctx, id, { lat, lng, accuracy }) {
+  const lead = await findScoped(Lead, ctx, id, SCOPE);
+  lead.siteLocation = { lat, lng, accuracy, at: new Date(), by: ctx.userId, byName: ctx.userName, source: 'manual' };
+  lead.notes.push({ text: `Site location pinned (${lat.toFixed(5)}, ${lng.toFixed(5)}${accuracy ? `, ±${Math.round(accuracy)} m` : ''})`, by: ctx.userId, byName: ctx.userName });
+  await lead.save();
+  await audit(ctx, 'lead.site_pin', { entity: 'Lead', entityId: lead._id, summary: `Pinned the site of lead #${lead.leadNo} ${leadName(lead)}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'lead' });
+  return { siteLocation: lead.siteLocation };
+}
+
+export async function clearSite(ctx, id) {
+  const lead = await findScoped(Lead, ctx, id, SCOPE);
+  lead.siteLocation = undefined;
+  await lead.save();
+  await audit(ctx, 'lead.site_clear', { entity: 'Lead', entityId: lead._id, summary: `Removed the site pin of lead #${lead.leadNo} ${leadName(lead)}` });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'lead' });
+  return { siteLocation: null };
+}
+
 export async function remove(ctx, id) {
   const lead = await findScoped(Lead, ctx, id, SCOPE);
   lead.deletedAt = new Date();
