@@ -13,6 +13,7 @@ import { Logo } from '@/components/layout/AppShell'
 import { LineArt } from '@/components/ui/art'
 import { applyServerErrors } from '../shared'
 import { useSession } from './session'
+import { StoryFooter, WorkspaceStory } from './WorkspaceStory'
 
 const FEATURES = [
   { title: 'Never miss a follow-up', sub: 'Reminders for every lead', icon: Target, a: BellRing, b: Check },
@@ -25,7 +26,7 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
   return (
     <div className="min-h-full bg-bg md:bg-frame md:p-4">
       <div className="mx-auto grid min-h-[100vh] max-w-[1320px] overflow-hidden md:min-h-[calc(100vh-32px)] md:rounded-[36px] md:bg-bg md:shadow-[0_30px_80px_rgba(60,60,140,0.12)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <aside className="relative m-4 hidden flex-col justify-between overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex">
+        <aside className="relative m-4 hidden flex-col justify-between gap-7 overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex">
           <div className="flex items-center gap-2.5">
             <Logo light size={42} />
             <span className="text-lg font-extrabold tracking-tight">{APP_NAME}</span>
@@ -34,7 +35,8 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
             <h2 className="max-w-md text-[38px] font-extrabold leading-[1.12] tracking-tight">Everything your team does, in one place.</h2>
             <p className="mt-3 max-w-md text-[15px] leading-relaxed text-white/80">Leads, service jobs, GST billing, attendance and team chat — on any phone or computer.</p>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <WorkspaceStory />
+          <div className="grid grid-cols-3 gap-3 [@media(max-height:860px)]:hidden">
             {FEATURES.map((f) => (
               <div key={f.title} className="rounded-[22px] bg-white p-4 text-[#17173c] shadow-[0_16px_36px_rgba(20,20,70,0.22)] [--art:#17173c]">
                 <LineArt icon={f.icon} a={f.a} b={f.b} className="mx-auto origin-top scale-[0.72] -mb-6" />
@@ -43,6 +45,7 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
               </div>
             ))}
           </div>
+          <StoryFooter />
         </aside>
         <main className="flex items-center justify-center px-5 py-10 md:px-10">
           <div className="w-full max-w-[420px]">

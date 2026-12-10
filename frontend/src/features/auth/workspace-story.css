@@ -1,0 +1,152 @@
+/*
+ * "One connected workspace" on the sign-in panel (WorkspaceStory.tsx). One 15 s loop:
+ *  0–3 s   the dashboard comes alive: chart bars grow, the donut fills and turns, the glow spreads
+ *  3 s     "New lead captured" floats in       (the New leads tile lights up)
+ *  6 s     "Invoice created" slides in from the right (Revenue lights up)
+ *  9 s     "Team checked in" rises from below  (Tasks lights up)
+ *  12 s    "All up to date" pops in; every card is out together
+ *  14–15 s the cards and bars settle back and the loop starts again
+ * The resting styles are the finished picture, which is what people who ask for less motion see.
+ */
+/* The stage and its progress line (in the panel's footer, outside the stage) share one loop. */
+.mf-story,
+.mf-progress {
+  --loop: 15s;
+}
+.mf-story {
+  transform-origin: center;
+}
+.mf-story[data-paused] *,
+.mf-progress[data-paused] > span {
+  animation-play-state: paused !important;
+}
+
+.mf-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.2) 1px, transparent 1.5px);
+  background-size: 18px 18px;
+  mask-image: radial-gradient(ellipse at center, #000 25%, transparent 72%);
+}
+.mf-glow {
+  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0));
+  animation: mf-glow var(--loop) ease-in-out infinite both;
+}
+.mf-orbit {
+  transform: rotate(-6deg);
+  animation: mf-orbit var(--loop) ease-in-out infinite both;
+}
+
+/* The dashboard floats in 3D. */
+.mf-dash {
+  transform: rotateX(6deg) rotateY(-7deg);
+  transform-style: preserve-3d;
+  animation: mf-float 7.5s ease-in-out infinite;
+}
+.mf-bar {
+  transform-origin: bottom;
+  animation: mf-bar var(--loop) cubic-bezier(0.2, 0.8, 0.2, 1) infinite both;
+}
+.mf-donut {
+  transform: rotate(-60deg);
+  animation: mf-turn var(--loop) cubic-bezier(0.3, 0.7, 0.2, 1) infinite both;
+}
+.mf-donut-arc {
+  stroke-dashoffset: calc(var(--ring) * 0.22);
+  animation: mf-fill var(--loop) cubic-bezier(0.3, 0.7, 0.2, 1) infinite both;
+}
+.mf-tile {
+  animation: mf-pulse var(--loop) ease-out infinite both;
+}
+
+/* The cards: each arrives in its own moment, all leave together. */
+.mf-lead { animation: mf-lead var(--loop) cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+.mf-invoice { animation: mf-invoice var(--loop) cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+.mf-team { animation: mf-team var(--loop) cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+.mf-done { animation: mf-done var(--loop) cubic-bezier(0.2, 0.8, 0.2, 1) infinite both; }
+.mf-bob { animation: mf-bob 4.6s ease-in-out infinite; }
+.mf-invoice .mf-bob { animation-delay: -1.2s; }
+.mf-team .mf-bob { animation-delay: -2.4s; }
+.mf-done .mf-bob { animation-delay: -3.4s; }
+.mf-done .mf-note-icon { animation: mf-ping var(--loop) ease-out infinite both; }
+
+.mf-progress > span {
+  animation: mf-progress var(--loop) linear infinite both;
+}
+
+@keyframes mf-float {
+  0%, 100% { transform: rotateX(6deg) rotateY(-7deg) translateY(0); }
+  50% { transform: rotateX(3deg) rotateY(-3deg) translateY(-8px); }
+}
+@keyframes mf-glow {
+  0% { transform: scale(0.7); opacity: 0.35; }
+  20% { transform: scale(1.08); opacity: 0.9; }
+  90% { transform: scale(1); opacity: 0.8; }
+  100% { transform: scale(0.7); opacity: 0.35; }
+}
+@keyframes mf-orbit {
+  0%, 100% { transform: rotate(-6deg) scale(0.97); }
+  50% { transform: rotate(-3deg) scale(1); }
+}
+@keyframes mf-bar {
+  0% { transform: scaleY(0.06); }
+  14%, 94% { transform: scaleY(1); }
+  100% { transform: scaleY(0.06); }
+}
+@keyframes mf-fill {
+  0%, 3% { stroke-dashoffset: var(--ring); }
+  18%, 94% { stroke-dashoffset: calc(var(--ring) * 0.22); }
+  100% { stroke-dashoffset: var(--ring); }
+}
+@keyframes mf-turn {
+  0%, 3% { transform: rotate(-110deg); }
+  18%, 94% { transform: rotate(-60deg); }
+  100% { transform: rotate(-110deg); }
+}
+@keyframes mf-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(95, 92, 232, 0); border-color: #eceef8; }
+  3% { box-shadow: 0 0 0 4px rgba(95, 92, 232, 0.18); border-color: rgba(95, 92, 232, 0.55); }
+  10%, 100% { box-shadow: 0 0 0 0 rgba(95, 92, 232, 0); border-color: #eceef8; }
+}
+@keyframes mf-lead {
+  0%, 20% { opacity: 0; transform: translate(-16px, 10px) scale(0.94); }
+  24%, 93% { opacity: 1; transform: none; }
+  98%, 100% { opacity: 0; transform: translateY(-8px) scale(0.98); }
+}
+@keyframes mf-invoice {
+  0%, 40% { opacity: 0; transform: translateX(34px); }
+  44%, 93% { opacity: 1; transform: none; }
+  98%, 100% { opacity: 0; transform: translateY(-8px) scale(0.98); }
+}
+@keyframes mf-team {
+  0%, 60% { opacity: 0; transform: translateY(20px); }
+  64%, 93% { opacity: 1; transform: none; }
+  98%, 100% { opacity: 0; transform: translateY(-8px) scale(0.98); }
+}
+@keyframes mf-done {
+  0%, 80% { opacity: 0; transform: scale(0.82); }
+  83.5% { opacity: 1; transform: scale(1.05); }
+  86%, 93% { opacity: 1; transform: none; }
+  98%, 100% { opacity: 0; transform: translateY(-8px) scale(0.98); }
+}
+@keyframes mf-ping {
+  0%, 82% { box-shadow: 0 0 0 0 rgba(95, 92, 232, 0.45); }
+  90%, 100% { box-shadow: 0 0 0 10px rgba(95, 92, 232, 0); }
+}
+@keyframes mf-bob {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -4px; }
+}
+@keyframes mf-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
+/* Less motion: the finished picture, still, and no progress or pause controls. */
+@media (prefers-reduced-motion: reduce) {
+  .mf-story *,
+  .mf-progress > span {
+    animation: none !important;
+  }
+  .mf-motion {
+    display: none !important;
+  }
+}
