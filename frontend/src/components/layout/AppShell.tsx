@@ -19,16 +19,11 @@ import { PlanBanner } from '@/features/plan/PlanBanner'
 import { BackupReminder } from '@/features/backup/Backup'
 import { PageBoundary } from '@/components/PageBoundary'
 import { BranchSwitcher } from '@/features/settings/Branches'
+import { BrandMark } from './Brand'
 
 /** Brand mark. `light` is the white tile used on the violet rail. */
 export function Logo({ size = 36, light = false }: { size?: number; light?: boolean }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden>
-      <rect width="64" height="64" rx="18" fill={light ? '#fff' : 'var(--accent)'} />
-      <circle cx="32" cy="32" r="13" fill="none" stroke={light ? 'var(--accent)' : '#fff'} strokeWidth="5" />
-      <circle cx="48" cy="18" r="6" fill="var(--accent-2)" />
-    </svg>
-  )
+  return <BrandMark size={size} light={light} />
 }
 
 /**

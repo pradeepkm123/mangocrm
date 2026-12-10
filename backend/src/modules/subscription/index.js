@@ -99,7 +99,7 @@ export default {
   async seed() {
     const cfg = await PlatformConfig.findOne({ key: 'main' });
     if (cfg?.pricing?.wholeCrm || cfg?.pricing?.perModule) return;
-    await PlatformConfig.updateOne({ key: 'main' }, { $set: { 'pricing.perModule': 29900, 'pricing.attendance': 10000, 'pricing.wholeCrm': 49900, 'seller.name': 'Orbit CRM' } }, { upsert: true });
+    await PlatformConfig.updateOne({ key: 'main' }, { $set: { 'pricing.perModule': 29900, 'pricing.attendance': 10000, 'pricing.wholeCrm': 49900, 'seller.name': 'Mango CRM' } }, { upsert: true });
     clearPlatformConfigCache();
   },
 };

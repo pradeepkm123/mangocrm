@@ -1,6 +1,6 @@
 /* Service worker: installable app shell, offline fallback for navigations, and web push.
  * API calls are never cached — data always comes from the server. */
-const SHELL = 'shell-v1'
+const SHELL = 'shell-v2'
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(SHELL).then((c) => c.addAll(['/', '/manifest.webmanifest', '/icon-192.png'])).then(() => self.skipWaiting()))
