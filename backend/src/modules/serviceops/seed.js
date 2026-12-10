@@ -18,6 +18,7 @@ import { Attendance, LeaveRequest } from '../hr/models.js';
 import { due } from './common.js';
 import { Chat } from '../chat/model.js';
 import { writeHistory } from '../chat/seed.js';
+import { inBranch } from '../../scripts/demo-kit.js';
 
 const day = (n) => localDate('Asia/Kolkata', new Date(Date.now() + n * 864e5));
 const at = (n, hhmm) => new Date(`${day(n)}T${hhmm}:00+05:30`);
@@ -77,7 +78,17 @@ export async function seedPeople({ tenant, users = {} }) {
 }
 
 /** Demo data: technician jobs in every workflow state, re-allocations, materials, issues, collections, ratings, report settings and warranty cases. */
-export async function seed({ tenant, users, ctxFor }) {
+/**
+ * The jobs are filed in the company's first branch from the start, as its office would file them, so the
+ * alerts sent while they are worked reach that branch's people and organization-wide roles only.
+ */
+export async function seed(args) {
+  const Branch = mongoose.models.Branch;
+  const first = Branch && await Branch.findOne({ tenantId: args.tenant._id, active: true }).sort({ createdAt: 1 });
+  return first ? inBranch(args.tenant._id, first._id, () => seedJobs(args)) : seedJobs(args);
+}
+
+async function seedJobs({ tenant, users, ctxFor }) {
   const crew = await technicians(tenant._id);
   const [T1 = users.tech, T2 = users.tech2] = crew;
   const T3 = crew[2] || users.staff || users.support; // helper on a few jobs

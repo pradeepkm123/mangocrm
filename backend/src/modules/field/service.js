@@ -1,7 +1,7 @@
 import { User, Customer, Lead } from '../../models/index.js';
 import { userHasPermission, permissionFilter } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
-import { can, assertId, scopeFilter } from '../../middleware/auth.js';
+import { can, assertId, scopeFilter, scopeIds } from '../../middleware/auth.js';
 import { findScoped, localDate, toCsv } from '../../services/helpers.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
@@ -38,9 +38,7 @@ export async function updateSettings(ctx, data) {
 /** User ids whose field data the caller may see; null means everyone in the tenant. */
 export function teamScope(ctx) {
   if (!can(ctx, 'field.view_team')) return [ctx.userId];
-  if (ctx.scope === 'all') return null;
-  if (ctx.scope === 'team') return [ctx.userId, ...ctx.teamIds];
-  return [ctx.userId];
+  return scopeIds(ctx);
 }
 const inScope = (ids, id) => !ids || ids.some((x) => String(x) === String(id));
 
@@ -368,8 +366,9 @@ async function createTarget(ctx, c) {
 
 /** Would the caller's lead scope include this lead? */
 function leadVisible(ctx, l) {
-  if (ctx.scope === 'all') return true;
-  const ids = (ctx.scope === 'team' ? [ctx.userId, ...ctx.teamIds] : [ctx.userId]).map(String);
+  const list = scopeIds(ctx);
+  if (!list) return true;
+  const ids = list.map(String);
   return LEAD_SCOPE.some((f) => l[f] && ids.includes(String(l[f])));
 }
 
@@ -383,7 +382,7 @@ export async function targets(ctx, { q, phone }) {
   const [cs, ls] = await Promise.all([
     can(ctx, 'customers.view') ? Customer.find({ tenantId: ctx.tenantId, $or: [{ name: rx }, { company: rx }, { phone: rx }, { city: rx }] }).sort({ updatedAt: -1 }).limit(8).select('name company phone address city') : [],
     can(ctx, 'leads.view')
-      ? Lead.find({ tenantId: ctx.tenantId, ...scopeFilter(ctx, LEAD_SCOPE), $or: [{ firstName: rx }, { lastName: rx }, { company: rx }, { phone: rx }, { location: rx }] }).sort({ updatedAt: -1 }).limit(8).select('leadNo firstName lastName company phone location stage')
+      ? Lead.find({ tenantId: ctx.tenantId, $and: [scopeFilter(ctx, LEAD_SCOPE), { $or: [{ firstName: rx }, { lastName: rx }, { company: rx }, { phone: rx }, { location: rx }] }] }).sort({ updatedAt: -1 }).limit(8).select('leadNo firstName lastName company phone location stage')
       : [],
   ]);
   const visits = await FieldVisit.aggregate([

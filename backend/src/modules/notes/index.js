@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { Note } from './model.js';
 import { parseReminder } from './reminder-parser.js';
 import { seed, seedPeople } from './seed.js';
-import { can, assertId } from '../../middleware/auth.js';
+import { can, assertId, inScope } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { assertTenantUser, localDate } from '../../services/helpers.js';
 import { notify } from '../../services/notification.service.js';
@@ -36,9 +36,8 @@ const listQuery = z.object({ day: ymd.optional(), q: str(100).optional(), user: 
 function canManage(ctx, userId) {
   if (String(userId) === String(ctx.userId)) return true;
   if (!can(ctx, 'tasks.assign')) return false;
-  if (ctx.scope === 'all') return true;
-  if (ctx.scope === 'team') return ctx.teamIds.some((t) => String(t) === String(userId));
-  return false;
+  if (ctx.scope === 'own') return false;
+  return inScope(ctx, userId);
 }
 
 /** A note is visible to its owner, its author, and managers of its owner. */

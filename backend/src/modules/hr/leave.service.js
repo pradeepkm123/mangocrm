@@ -40,7 +40,7 @@ const what = (l) => ({
 export function canDecide(ctx, req) {
   if (!can(ctx, 'leave.approve')) return false;
   if (same(req.userId?._id || req.userId, ctx.userId)) return can(ctx, 'attendance.manage');
-  return can(ctx, 'attendance.manage') || ctx.scope === 'all' || (ctx.scope === 'team' && ctx.teamIds.some((id) => same(id, req.userId?._id || req.userId)));
+  return can(ctx, 'attendance.manage') || inScope(ctx, req.userId?._id || req.userId);
 }
 
 /** Active people who should hear about a new request: the applicant's manager and organization-wide approvers. */

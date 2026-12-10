@@ -39,10 +39,18 @@ export async function contextForUser(user) {
   if (!tenant) throw ApiError.unauthorized();
   if (tenant.status !== 'active' && user.platformRole !== 'superadmin') throw ApiError.forbidden(tenant.status === 'deletion_requested' ? 'This organization has been deleted' : 'Your organization is suspended');
 
+  // Scope 'branch' (Admin staff, Sales admin): everyone whose home branch is mine, and only that branch.
+  // Without a home branch there is no branch to hold, so the role falls back to the person's own records.
+  const homeBranchId = user.branchId || null;
+  let scope = role?.scope || 'own';
+  if (scope === 'branch' && !homeBranchId) scope = 'own';
   let teamIds = [];
-  if (role?.scope === 'team') {
+  if (scope === 'team') {
     const reports = await User.find({ tenantId: user.tenantId, managerId: user._id }).select('_id');
     teamIds = reports.map((r) => r._id);
+  } else if (scope === 'branch') {
+    const mates = await User.find({ tenantId: user.tenantId, branchId: homeBranchId, _id: { $ne: user._id } }).select('_id');
+    teamIds = mates.map((r) => r._id);
   }
   return {
     userId: user._id,
@@ -57,11 +65,13 @@ export async function contextForUser(user) {
     roleName: role?.name,
     roleKey: role?.key,
     roleWorksLike: role?.worksLike || null,
-    scope: role?.scope || 'own',
+    scope,
     permissions: effectivePermissions(role, user),
     platformRole: user.platformRole,
     teamIds,
-    homeBranchId: user.branchId || null,
+    homeBranchId,
+    // Held to the home branch: the topbar switcher cannot widen what they see.
+    branchLocked: scope === 'branch',
   };
 }
 
@@ -85,8 +95,12 @@ export async function requireAuth(req, _res, next) {
     if (!token) throw ApiError.unauthorized();
     req.ctx = await buildContext(token);
     req.ctx.ip = req.ip;
-    req.ctx.branchId = await viewedBranch(req, req.ctx.tenantId);
-    const store = { tenantId: req.ctx.tenantId, branchId: req.ctx.branchId, createBranchId: req.ctx.branchId || req.ctx.homeBranchId };
+    // A branch-held user always works in their home branch, whatever X-Branch says.
+    req.ctx.branchId = req.ctx.branchLocked ? req.ctx.homeBranchId : await viewedBranch(req, req.ctx.tenantId);
+    const store = {
+      tenantId: req.ctx.tenantId, branchId: req.ctx.branchId,
+      createBranchId: req.ctx.branchId || req.ctx.homeBranchId, branchLocked: Boolean(req.ctx.branchLocked),
+    };
     tenantStore.run(store, () => next());
   } catch (e) { next(e); }
 }
@@ -116,12 +130,28 @@ export const requireSuperAdmin = (req, _res, next) =>
   req.ctx?.platformRole === 'superadmin' ? next() : next(ApiError.forbidden('Platform super admin only'));
 
 /**
+ * The people whose records the caller sees: null for everyone (scope all); otherwise the caller plus
+ * their reports (team) or everyone of their home branch (branch); the caller alone (own).
+ */
+export function scopeIds(ctx) {
+  if (ctx.scope === 'all') return null;
+  return ctx.scope === 'team' || ctx.scope === 'branch' ? [ctx.userId, ...(ctx.teamIds || [])] : [ctx.userId];
+}
+
+/** True when the caller may see records of this person (assignee, owner, technician…). */
+export function inScope(ctx, userId) {
+  const ids = scopeIds(ctx);
+  return !ids || ids.some((x) => String(x) === String(userId?._id || userId));
+}
+
+/**
  * Record-level visibility filter derived from the role's scope.
  * `fields` lists the user-reference fields that grant visibility (e.g. assigneeId, ownerId).
+ * Branch-held callers are also narrowed to their branch on branch-tagged models (branchPlugin).
  */
 export function scopeFilter(ctx, fields) {
-  if (ctx.scope === 'all') return {};
-  const ids = ctx.scope === 'team' ? [ctx.userId, ...ctx.teamIds] : [ctx.userId];
+  const ids = scopeIds(ctx);
+  if (!ids) return {};
   return { $or: fields.map((f) => ({ [f]: { $in: ids } })) };
 }
 

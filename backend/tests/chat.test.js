@@ -307,7 +307,7 @@ describe('mentions, roles and voice duration', () => {
     // Only members other than the sender can be tagged.
     expect(m.body.data.mentions).toEqual([{ id: a.id, name: expect.stringMatching(/^sales_executive/) }]);
     // The sender's role is shown with their name.
-    expect(m.body.data.userRole).toBe('Tenant Admin');
+    expect(m.body.data.userRole).toBe('Super Admin');
     const tagged = await notificationsOf(a, 'chat.mention');
     expect(tagged).toHaveLength(1);
     expect(tagged[0]).toMatchObject({ title: `${org.user.name} mentioned you in Ops`, link: `/chat?c=${g.id}` });

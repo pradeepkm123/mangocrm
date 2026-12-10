@@ -165,6 +165,8 @@ r.delete('/payments/:id', P('payments.delete'), bill.removePayment);
 // ---------- Team, roles, settings, audit ----------
 r.get('/users/people', users.people);
 r.get('/users', P('team.view'), users.list);
+r.get('/users/hierarchy', P('team.view'), users.hierarchy);
+r.get('/users/logins', P('team.view'), users.logins);
 r.post('/users', P('team.create'), validate({ body: V.user.create }), users.create);
 r.patch('/users/:id', P('team.edit'), validate({ body: V.user.update }), users.update);
 r.post('/users/:id/reset-password', P('team.edit'), users.resetPassword);

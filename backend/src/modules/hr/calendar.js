@@ -1,7 +1,7 @@
 import { User, Role } from '../../models/index.js';
 import { getSetting } from '../../services/settings.service.js';
 import { localDate } from '../../services/helpers.js';
-import { can, assertId } from '../../middleware/auth.js';
+import { can, assertId, scopeIds } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
 import { currentBranchId } from '../../utils/tenantContext.js';
 import { Holiday } from '../holidays/model.js';
@@ -133,9 +133,8 @@ export const usualOffsInWeek = (rules, ymd) => {
 // ---------- Visibility ----------
 /** User ids whose attendance the caller may see (null = everyone in the organization). */
 export function visibleIds(ctx) {
-  if (can(ctx, 'attendance.manage') || ctx.scope === 'all') return null;
-  if (ctx.scope === 'team') return [ctx.userId, ...ctx.teamIds];
-  return [ctx.userId];
+  if (can(ctx, 'attendance.manage')) return null;
+  return scopeIds(ctx);
 }
 export const inScope = (ctx, userId) => {
   const ids = visibleIds(ctx);

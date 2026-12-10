@@ -11,4 +11,6 @@ export const currentTenantId = () => tenantStore.getStore()?.tenantId;
 export const currentBranchId = () => tenantStore.getStore()?.branchId || null;
 /** Branch given to records created in this request: the viewed branch, else the user's own branch. */
 export const creationBranchId = () => tenantStore.getStore()?.createBranchId || null;
+/** True for someone held to their home branch (role scope 'branch'): branchId is then always that branch. */
+export const branchLocked = () => Boolean(tenantStore.getStore()?.branchLocked);
 export const runWithTenant = (tenantId, fn) => tenantStore.run({ tenantId }, fn);

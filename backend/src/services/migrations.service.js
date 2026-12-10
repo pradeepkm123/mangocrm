@@ -1,5 +1,5 @@
 import { Tenant, Role } from '../models/index.js';
-import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, SYSTEM_ROLES } from '../config/permissions.js';
+import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES } from '../config/permissions.js';
 import { logger } from '../utils/logger.js';
 
 const X = { crossTenant: true };
@@ -8,8 +8,9 @@ const X = { crossTenant: true };
  * Upgrades organizations created before the current permission catalogue version:
  * - grants each system role the permissions added for it in later versions,
  *   without removing anything an administrator changed;
- * - Tenant Admin gets every permission, Read-only every `.view` permission;
- * - creates system roles that did not exist yet (e.g. Staff).
+ * - Super Admin gets every permission, Read-only every `.view` permission;
+ * - creates system roles that did not exist yet (e.g. Support staff, Admin staff, Sales admin);
+ * - gives renamed system roles their new default name, unless an administrator renamed them.
  * Idempotent: each tenant records the version it was upgraded to.
  */
 export async function upgradeTenantRoles() {
@@ -31,6 +32,9 @@ export async function upgradeTenantRoles() {
       else if (def.key === 'read_only') add = ALL_PERMISSIONS.filter((p) => p.endsWith('.view'));
       else for (const [v, byRole] of Object.entries(ROLE_ADDITIONS)) if (Number(v) > version) add.push(...(byRole[def.key] || []));
       if (add.length) await Role.updateOne({ _id: existing._id, tenantId: t._id }, { $addToSet: { permissions: { $each: add } } }).setOptions(X);
+      if (RENAMED_ROLES[def.key] && existing.name === RENAMED_ROLES[def.key]) {
+        await Role.updateOne({ _id: existing._id, tenantId: t._id }, { $set: { name: def.name } }).setOptions(X);
+      }
     }
     await Tenant.updateOne({ _id: t._id }, { $set: { 'settings.permVersion': PERM_VERSION } }).setOptions(X);
     logger.info({ tenant: String(t._id), from: version, to: PERM_VERSION }, 'Upgraded system roles');

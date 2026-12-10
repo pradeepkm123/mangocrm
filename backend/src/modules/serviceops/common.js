@@ -1,5 +1,5 @@
 import { Service, User } from '../../models/index.js';
-import { permissionFilter } from '../../services/access.service.js';
+import { permissionFilter, branchAudience } from '../../services/access.service.js';
 import { SCOPE } from '../../services/service.service.js';
 import { findScoped, localDate } from '../../services/helpers.js';
 import { can } from '../../middleware/auth.js';
@@ -35,10 +35,13 @@ export function assertOpen(s, msg = 'This ticket is closed') {
 
 export const history = (ctx, s, note) => s.history.push({ from: s.status, to: s.status, by: ctx.userId, byName: ctx.userName, note });
 
-/** Active users whose effective permissions include `perm` (for "needs your decision" notifications). */
-export async function usersWithPerm(ctx, perm, { exclude = [] } = {}) {
+/**
+ * Active users whose effective permissions include `perm` (for "needs your decision" notifications).
+ * With `branchId` (the record's branch), only people who work in that branch or cover every branch.
+ */
+export async function usersWithPerm(ctx, perm, { exclude = [], branchId = null } = {}) {
   const skip = new Set(exclude.filter(Boolean).map(String));
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, perm)) }).select('_id name').limit(50);
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', $and: [await permissionFilter(ctx.tenantId, perm), await branchAudience(ctx.tenantId, branchId)] }).select('_id name').limit(50);
   return users.filter((u) => !skip.has(String(u._id)));
 }
 

@@ -45,7 +45,7 @@ export const user = {
 };
 
 const permList = z.array(z.enum(ALL_PERMISSIONS)).max(ALL_PERMISSIONS.length);
-const scope = z.enum(['all', 'team', 'own']);
+const scope = z.enum(['all', 'branch', 'team', 'own']);
 const roleKey = z.string().regex(/^[a-z_]{2,40}$/, 'Pick a role');
 export const role = {
   upsert: z.object({ name: str(60).min(2), scope, permissions: permList }),

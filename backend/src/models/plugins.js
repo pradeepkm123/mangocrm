@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { currentTenantId, currentBranchId, creationBranchId } from '../utils/tenantContext.js';
+import { currentTenantId, currentBranchId, creationBranchId, branchLocked } from '../utils/tenantContext.js';
 import { ApiError } from '../utils/errors.js';
 
 const GUARDED_OPS = [
@@ -45,8 +45,10 @@ export function tenantPlugin(schema) {
  * - Adds an optional branchId; a new record without one takes the request's branch (the branch
  *   being viewed, else the creator's own branch).
  * - While a user views one branch (topbar switcher), list reads (find / countDocuments) show that
- *   branch's records plus untagged ones. Reads by _id are never narrowed, so links across branches
+ *   branch's records plus untagged ones. Reads by _id are not narrowed, so links across branches
  *   keep working; `.setOptions({ allBranches: true })` opts out. Aggregates add `branchMatch()`.
+ * - A user held to their home branch (role scope 'branch') is narrowed everywhere: lists, reads by
+ *   id and single-record writes (the allBranches opt-out stays for cross-branch counts and checks).
  */
 export function branchPlugin(schema) {
   schema.add({ branchId: { type: mongoose.Schema.Types.ObjectId, ref: 'Branch', default: null, index: true } });
@@ -54,7 +56,23 @@ export function branchPlugin(schema) {
     const b = currentBranchId();
     if (!b || this.getOptions().allBranches) return;
     const f = this.getFilter();
-    if ('branchId' in f || '_id' in f) return;
+    if ('branchId' in f) return;
+    // Look-ups by id (links, populate) cross branches, except for someone held to their branch.
+    if ('_id' in f && !branchLocked()) return;
+    this.where({ branchId: { $in: [b, null] } });
+  });
+  // Someone held to their branch (Admin staff, Sales admin) cannot open, change or delete another
+  // branch's record by its id either: single-record reads and writes are narrowed the same way.
+  schema.pre(['findOne', 'findOneAndUpdate', 'findOneAndDelete', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany'], function holdToBranch() {
+    const b = currentBranchId();
+    if (!b || !branchLocked() || this.getOptions().allBranches) return;
+    const f = this.getFilter();
+    if (f && f.branchId !== undefined) {
+      // An explicit branch must still be theirs (or untagged).
+      const ok = [String(b), 'null'];
+      const vals = f.branchId && typeof f.branchId === 'object' && Array.isArray(f.branchId.$in) ? f.branchId.$in : [f.branchId];
+      if (vals.every((v) => ok.includes(String(v)))) return;
+    }
     this.where({ branchId: { $in: [b, null] } });
   });
   schema.pre('validate', async function tagBranch() {
@@ -62,6 +80,10 @@ export function branchPlugin(schema) {
       const b = creationBranchId();
       if (b) this.branchId = b;
       return;
+    }
+    // Someone held to their branch cannot file or move a record into another branch.
+    if (this.branchId && this.isModified('branchId') && branchLocked() && String(this.branchId) !== String(currentBranchId())) {
+      throw ApiError.forbidden('You can only work in your own branch');
     }
     // A branch chosen by hand must be a branch of the same company.
     if (this.branchId && this.isModified('branchId')) {

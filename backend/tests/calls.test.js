@@ -245,7 +245,7 @@ describe('missed calls, capture toggles and SIM tracking', () => {
     expect((await byNumber(sales, '9811100003'))[0].simSlot).toBeUndefined();
     const dev = (await api.get('/api/v1/calls/devices').set(sales.auth)).body.data;
     expect(dev).toHaveLength(1); // staff see only their own phones
-    expect(dev[0]).toMatchObject({ deviceModel: 'Redmi Note 12', lastBatch: { received: 3, created: 3 }, stale: false, user: { id: sales.id, track: 'all', role: 'Sales Executive' } });
+    expect(dev[0]).toMatchObject({ deviceModel: 'Redmi Note 12', lastBatch: { received: 3, created: 3 }, stale: false, user: { id: sales.id, track: 'all', role: 'Sales staff' } });
     expect([...dev[0].sims].sort()).toEqual(['SIM 1 (Jio)', 'SIM 2']);
     expect((await api.get('/api/v1/calls/ingest').set(device(tA))).body.data.device.deviceModel).toBe('Redmi Note 12');
     expect((await upload(tA, [{ number: '9811100004', direction: 'incoming', startedAt: minsAgo(87), simSlot: 0 }])).status).toBe(422);

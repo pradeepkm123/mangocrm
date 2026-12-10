@@ -4,7 +4,7 @@ import { Role, User } from '../models/index.js';
 /**
  * Effective permissions of one person:
  *   role permissions + the person's grants − the person's revokes.
- * The Tenant Admin role is never narrowed: it keeps every permission whatever overrides say, so an
+ * The Super Admin role is never narrowed: it keeps every permission whatever overrides say, so an
  * organization always has someone who can fix roles. Unknown keys are ignored.
  */
 export function effectivePermissions(role, user) {
@@ -29,7 +29,7 @@ export const OVERRIDE_FIELDS = 'roleId permGrants permRevokes';
 
 /**
  * Mongo filter for users whose EFFECTIVE permissions include `perm`: their role has it and they have not
- * had it removed, or it was given to them personally. Tenant Admins always keep it (overrides never narrow
+ * had it removed, or it was given to them personally. Super Admins always keep it (overrides never narrow
  * them, and a personal grant on top of that role changes nothing). Combine with other conditions via $and.
  */
 export async function permissionFilter(tenantId, perm, { crossTenant = false } = {}) {
@@ -45,6 +45,17 @@ export async function permissionFilter(tenantId, perm, { crossTenant = false } =
       { roleId: { $nin: admin.map((r) => r._id) }, permGrants: perm },
     ],
   };
+}
+
+/**
+ * Who may hear about a record filed in `branchId`: people whose role covers every branch (the Super
+ * Admin and other organization-wide roles), and everyone else only for records of their own branch
+ * (or of none). Put it next to permissionFilter, inside `$and`, when telling people about a record.
+ */
+export async function branchAudience(tenantId, branchId, { crossTenant = false } = {}) {
+  if (!branchId) return {};
+  const wide = await Role.find({ tenantId, scope: 'all' }).select('_id').setOptions({ crossTenant });
+  return { $or: [{ roleId: { $in: wide.map((r) => r._id) } }, { branchId: { $in: [branchId._id || branchId, null] } }] };
 }
 
 /**

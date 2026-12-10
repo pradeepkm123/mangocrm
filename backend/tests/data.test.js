@@ -43,7 +43,7 @@ describe('delete my account', () => {
     const a = await newOrg('LastAdmin');
     const r = await api.post('/api/v1/account/delete').set(a.auth).send({ password: PW });
     expect(r.status).toBe(400);
-    expect(r.body.error.message).toMatch(/only Tenant Admin/);
+    expect(r.body.error.message).toMatch(/only Super Admin/);
   });
 });
 

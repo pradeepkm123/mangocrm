@@ -663,13 +663,24 @@ export function overdueDigest({ tenantId, now = new Date() }) {
 async function digest(tenantId, now) {
   const ctx = { tenantId };
   const day = localDate('Asia/Kolkata', now);
-  const late = await WarrantyCase.find({ tenantId, status: 'With partner', expectedBackOn: { $lt: day } }).populate({ path: 'partnerId', select: 'name' }).select('caseNo item partnerId expectedBackOn').limit(50);
+  const late = await WarrantyCase.find({ tenantId, status: 'With partner', expectedBackOn: { $lt: day } }).populate({ path: 'partnerId', select: 'name' }).select('caseNo item partnerId expectedBackOn branchId').limit(50);
   if (!late.length) return 0;
   const sent = await getSetting(ctx, 'warranty.alerts', {});
   if (sent.digestOn === day) return 0;
   await setSetting(ctx, 'warranty.alerts', { digestOn: day });
-  const body = late.slice(0, 5).map((c) => `#${c.caseNo} ${c.item} (${c.partnerId?.name || 'vendor'}, due ${c.expectedBackOn})`).join('; ');
+  // Each person hears about the cases of the branches they work in (all of them for organization-wide roles).
   const users = await usersWithPerm(ctx, 'warranty.edit');
-  for (const u of users) await notify(tenantId, u._id, { type: 'warranty.overdue', title: `${late.length} warranty case(s) overdue with W&S vendors`, body, link: '/warranty?tab=overdue' });
-  return users.length;
+  const audience = new Map();
+  for (const b of new Set(late.filter((c) => c.branchId).map((c) => String(c.branchId)))) {
+    audience.set(b, new Set((await usersWithPerm(ctx, 'warranty.edit', { branchId: b })).map((u) => String(u._id))));
+  }
+  let told = 0;
+  for (const u of users) {
+    const mine = late.filter((c) => !c.branchId || audience.get(String(c.branchId))?.has(String(u._id)));
+    if (!mine.length) continue;
+    const body = mine.slice(0, 5).map((c) => `#${c.caseNo} ${c.item} (${c.partnerId?.name || 'vendor'}, due ${c.expectedBackOn})`).join('; ');
+    await notify(tenantId, u._id, { type: 'warranty.overdue', title: `${mine.length} warranty case(s) overdue with W&S vendors`, body, link: '/warranty?tab=overdue' });
+    told += 1;
+  }
+  return told;
 }

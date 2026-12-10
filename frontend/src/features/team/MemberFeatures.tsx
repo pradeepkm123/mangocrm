@@ -23,7 +23,7 @@ type Features = {
 /**
  * One person's features, shown in their edit dialog for people with roles.manage: what they inherit
  * from their role, what was added or removed for them only, and "Reset to role". The server applies
- * the same rules (never yourself, never a Tenant Admin, never more than you hold).
+ * the same rules (never yourself, never a Super Admin, never more than you hold).
  */
 export function MemberFeatures({ member }: { member: Member }) {
   const can = useCan()
@@ -63,7 +63,7 @@ export function MemberFeatures({ member }: { member: Member }) {
           {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !f || !roles.data ? <SkeletonRows rows={3} /> : (
             <>
               <p className="mb-3 text-[13px] text-dim">
-                {locked === 'admin' ? 'A Tenant Admin always has every feature.'
+                {locked === 'admin' ? 'A Super Admin always has every feature.'
                   : locked === 'self' ? 'You can’t change your own features. Another administrator can.'
                   : <>Ticked features come from the <b>{f.role?.name}</b> role unless marked. Changes here apply to {member.name} only.</>}
               </p>

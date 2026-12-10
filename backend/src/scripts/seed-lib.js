@@ -16,6 +16,7 @@ import { BRANCHES, STAFF, ORIGINAL_STAFF } from './demo-data.js';
 import { populateCore, EXTRA_SOURCES } from './demo-core.js';
 import { rng, settleAuditTimes } from './demo-kit.js';
 import { showcaseLeads } from './demo-leads.js';
+import { seedBranchHierarchy } from './demo-branches.js';
 
 const X = { crossTenant: true };
 
@@ -134,6 +135,18 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
         logger.error({ err, module: m.key }, 'module demo people seed failed');
       }
     }
+    // The branch hierarchy: Avadi, Guindy and Saidapet, each with its Admin staff, Sales admin, sales
+    // staff (6, 10, 15), technician and support staff, and the branch's own records. It runs after the
+    // people modules add and before the module seeds, so attendance, payroll, notes and the bell cover them too.
+    try {
+      for (const error of await seedBranchHierarchy({ tenant, people: byKey, ctxFor, R: rng(20261210), hash, roles: R })) {
+        failures.push({ module: 'branches', error });
+        logger.error({ module: 'branches', error }, 'demo seed: a branch hierarchy part failed');
+      }
+    } catch (err) {
+      failures.push({ module: 'branches', error: err?.message || String(err) });
+      logger.error({ err }, 'demo seed: branch hierarchy failed');
+    }
     // Feature modules add their own demo data.
     for (const m of modules) {
       if (!m.seed) continue;
@@ -179,6 +192,6 @@ async function populateDemo({ tenant, users, people, ctxFor, email, password }) 
     await tasks.create(ctx, { title, date: addDays(i - 1), time: `${String(10 + i).padStart(2, '0')}:00`, type: pick(['Call', 'Task', 'Meeting', 'Follow-up'], i), priority: pick(['High', 'Normal', 'Low'], i), assigneeId: String(i % 2 ? people.manager._id : people.admin._id), related: i < 2 ? { kind: 'lead', id: String(allLeads[i].id) } : undefined });
   }
 
-  logger.info({ email, password: process.env.DEMO_PASSWORD ? '(DEMO_PASSWORD)' : password, others: 'manager@ / leader@ / sales@ / tech@ / support@demo.local and 13 more (see Team)' }, 'Demo organization seeded');
+  logger.info({ email, password: process.env.DEMO_PASSWORD ? '(DEMO_PASSWORD)' : password, others: 'manager@ / leader@ / sales@ / tech@ / support@demo.local, 13 more, and the Avadi / Guindy / Saidapet branch logins such as admin.avadi@demo.local (see Team)' }, 'Demo organization seeded');
   return { email, password, problems: core.problems };
 }

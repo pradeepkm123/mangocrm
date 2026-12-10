@@ -142,7 +142,7 @@ export function RegisterPage() {
   return (
     <AuthCard
       title="Create your organization"
-      subtitle="You’ll be the Tenant Admin. Invite your team after signing up."
+      subtitle="You’ll be the Super Admin. Add your branches and their admins after signing up."
       footer={
         <>
           Already have an account?{' '}

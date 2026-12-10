@@ -118,7 +118,7 @@ describe('staff report', () => {
     expect(s).toMatchObject({ leads: 2, converted: 1, calls: { n: 2, minutes: 3 }, visits: 1, fieldDays: 1, km: 12.5, travel: { allowance: 6250, petrol: 3000, total: 9250 } });
     expect(s.quotations).toEqual({ n: 1, value: quote.totals.grandTotal });
     expect(s.invoices).toEqual({ n: 1, value: invoice.totals.grandTotal });
-    expect(s.role).toBe('Sales Executive');
+    expect(s.role).toBe('Sales staff');
 
     const t = rowOf(d, tech.id);
     expect(t).toMatchObject({ servicesDone: 1, servicesOpen: 1, servicesBilled: 140000, ticketsMade: 0 });
@@ -173,7 +173,7 @@ describe('staff report', () => {
 
   it('opens one person with the records behind the figures', async () => {
     const t = (await api.get(`${V1}/staff-report/people/${tech.id}`).query(q).set(A.auth)).body.data;
-    expect(t.person).toMatchObject({ id: tech.id, role: 'Technician' });
+    expect(t.person).toMatchObject({ id: tech.id, role: 'Technician staff' });
     expect(t.services.map((s) => [s.ticketNo, s.status, s.role])).toEqual(expect.arrayContaining([[7001, 'Awaiting Payment', 'Technician'], [7002, 'Assigned', 'Technician']]));
     expect(t.services.find((s) => s.ticketNo === 7001)).toMatchObject({ customer: 'Report Customer', amount: 140000 });
     const yAtt = t.attendance.find((a) => a.date === y);

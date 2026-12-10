@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { applyCommon } from '../../models/plugins.js';
+import { applyCommon, branchPlugin } from '../../models/plugins.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -175,6 +175,8 @@ const creditApprovalSchema = new Schema({
   docId: { type: ObjectId, ref: 'BillingDoc' }, // invoice that used the approval
 }, { timestamps: true });
 applyCommon(creditApprovalSchema, { soft: false });
+// Filed in the customer's branch: only that branch's approvers (and organization-wide ones) see and decide it.
+creditApprovalSchema.plugin(branchPlugin);
 creditApprovalSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
 creditApprovalSchema.index({ tenantId: 1, customerId: 1, status: 1 });
 export const CreditApproval = model('CreditApproval', creditApprovalSchema);

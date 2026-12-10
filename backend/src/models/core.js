@@ -11,7 +11,7 @@ const tenantSchema = new Schema({
   name: { type: String, required: true, trim: true, maxlength: 120 },
   slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
   status: { type: String, enum: ['active', 'suspended', 'deletion_requested'], default: 'active' },
-  // Set when a Tenant Admin deletes the organization: logins stop at once and the data is purged
+  // Set when a Super Admin deletes the organization: logins stop at once and the data is purged
   // after 30 days, unless the platform owner restores it first (see modules/data).
   deletionRequestedAt: Date,
   deletionRequestedBy: { type: ObjectId, ref: 'User' },
@@ -53,7 +53,7 @@ const roleSchema = new Schema({
   key: { type: String, required: true },
   name: { type: String, required: true, trim: true, maxlength: 60 },
   system: { type: Boolean, default: false },
-  scope: { type: String, enum: ['all', 'team', 'own'], default: 'own' },
+  scope: { type: String, enum: ['all', 'branch', 'team', 'own'], default: 'own' },
   permissions: [{ type: String }],
   // Custom roles: the system role they work like (data scope and starting checklist), e.g. sales_executive.
   worksLike: { type: String, default: null },

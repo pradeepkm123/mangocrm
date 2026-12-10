@@ -88,7 +88,7 @@ async function usersById(ctx, ids) {
 }
 
 /**
- * The desk on every service ticket's chat: the company's admins (Tenant Admin, or a role that works
+ * The desk on every service ticket's chat: the company's admins (Super Admin, or a role that works
  * like it, whatever their home branch) and the ticket branch's service desk — people based in that
  * branch (or in no branch) who can assign tickets, by role or by a personal grant.
  */
@@ -307,7 +307,7 @@ export async function people(ctx, { q } = {}) {
 
 export async function openDm(ctx, userId) {
   if (sid(userId) === sid(ctx.userId)) throw ApiError.badRequest('Choose someone else to message');
-  const other = await assertTenantUser(ctx, userId, 'This person');
+  const other = await assertTenantUser(ctx, userId, 'This person', { anyBranch: true });
   const dmKey = [sid(ctx.userId), sid(other._id)].sort().join(':');
   let chat = await Chat.findOne({ tenantId: ctx.tenantId, dmKey });
   if (!chat) {

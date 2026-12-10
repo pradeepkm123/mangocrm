@@ -44,11 +44,11 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
 /**
  * Permissions introduced after the first release, granted to each system role by default.
  * Keyed by catalogue version so existing organizations can be upgraded once at boot
- * (see services/migrations.service.js). Tenant Admin always gets every permission and
+ * (see services/migrations.service.js). Super Admin always gets every permission and
  * Read-only every `.view` permission, so they are not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 4;
+export const PERM_VERSION = 5;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -69,20 +69,62 @@ export const ROLE_ADDITIONS = {
   3: {
     technician: ['warranty.create'],
   },
-  // settings.lists (Settings → Lead sources, interests & call reasons): Tenant Admin only by default.
-  // The upgrade gives Tenant Admin every permission, so no other system role is listed here.
+  // settings.lists (Settings → Lead sources, interests & call reasons): Super Admin only by default.
+  // The upgrade gives the Super Admin every permission, so no other system role is listed here.
   4: {},
+  // Branch hierarchy: the Admin staff and Sales admin roles are new system roles (created by the
+  // upgrade with their full set below); nothing is added to the existing ones.
+  5: {},
+};
+
+/**
+ * Default names that changed with the branch hierarchy. The upgrade renames a system role only while
+ * it still carries the old default name, so a name an administrator chose is kept.
+ */
+export const RENAMED_ROLES = {
+  tenant_admin: 'Tenant Admin',
+  sales_executive: 'Sales Executive',
+  technician: 'Technician',
+  staff: 'Staff',
 };
 const additions = (key) => Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] || []);
 
 /**
  * System roles created for every tenant. `scope` controls record visibility:
- *   all  → every record in the tenant
- *   team → own records + records of users who report to this user
- *   own  → only records the user owns / is assigned to
+ *   all    → every record in the tenant, in every branch
+ *   branch → records of everyone whose home branch is the user's, held to that branch (the topbar
+ *            switcher cannot widen it; other branches' records are not found even by id)
+ *   team   → own records + records of users who report to this user
+ *   own    → only records the user owns / is assigned to
+ *
+ * Hierarchy: the Super Admin (tenant_admin) runs the whole company and is the only one who adds,
+ * changes or removes admins; an Admin staff runs one branch and adds that branch's staff.
  */
+const BRANCH_DESK = ['attendance.view_team', 'leave.approve', 'field.use', 'field.view_team', 'calls.view', 'calls.view_team', 'lead_lists.manage', 'mail.use', 'whatsapp.view', 'whatsapp.send', 'whatsapp.bulk'];
 const BASE_ROLES = [
-  { key: 'tenant_admin', name: 'Tenant Admin', scope: 'all', permissions: ALL_PERMISSIONS },
+  { key: 'tenant_admin', name: 'Super Admin', scope: 'all', permissions: ALL_PERMISSIONS },
+  {
+    // Runs one branch: its people, leads, customers, services, billing and reports.
+    key: 'branch_admin', name: 'Admin staff', scope: 'branch',
+    permissions: [
+      ...without(pick('dashboard', 'leads', 'customers', 'services', 'billing', 'payments', 'tasks', 'reports', 'projects', 'warranty'), 'billing.delete'),
+      'team.view', 'team.create', 'team.edit',
+      ...SELF_SERVICE, ...BRANCH_DESK, 'whatsapp.templates',
+      'products.view', 'materials.use', 'materials.approve', 'purchases.view', 'purchases.create', 'expenses.view', 'expenses.create', 'expenses.edit',
+      'inventory.view', 'vendors.view', 'accounts.view',
+    ],
+  },
+  {
+    // Runs one branch's sales: its leads, follow-ups, quotations and sales staff.
+    key: 'sales_admin', name: 'Sales admin', scope: 'branch',
+    permissions: [
+      ...without(pick('dashboard', 'leads', 'tasks'), 'leads.delete'),
+      'customers.view', 'customers.create', 'customers.edit', 'customers.export',
+      'billing.view', 'billing.create', 'billing.edit', 'products.view', 'payments.view', 'payments.create',
+      'reports.view', 'team.view', 'projects.view', 'projects.create', 'projects.edit',
+      ...SELF_SERVICE, ...BRANCH_DESK, 'inventory.view',
+    ],
+  },
   {
     key: 'sales_manager', name: 'Sales Manager', scope: 'all',
     permissions: without(pick('dashboard', 'leads', 'customers', 'services', 'billing', 'products', 'payments', 'tasks', 'reports', 'team.view'), 'billing.delete'),
@@ -92,7 +134,7 @@ const BASE_ROLES = [
     permissions: without(pick('dashboard', 'leads', 'customers', 'services', 'tasks', 'reports.view', 'billing.view', 'products.view', 'team.view'), 'leads.delete', 'customers.delete', 'services.delete'),
   },
   {
-    key: 'sales_executive', name: 'Sales Executive', scope: 'own',
+    key: 'sales_executive', name: 'Sales staff', scope: 'own',
     permissions: ['dashboard.view', 'leads.view', 'leads.create', 'leads.edit', 'customers.view', 'customers.create', 'customers.edit', 'tasks.view', 'tasks.create', 'tasks.edit', 'billing.view', 'billing.create', 'products.view'],
   },
   {
@@ -100,11 +142,11 @@ const BASE_ROLES = [
     permissions: ['dashboard.view', 'customers.view', 'customers.create', 'customers.edit', 'services.view', 'services.create', 'services.edit', 'services.assign', 'tasks.view', 'tasks.create', 'tasks.edit', 'payments.view'],
   },
   {
-    key: 'technician', name: 'Technician', scope: 'own',
+    key: 'technician', name: 'Technician staff', scope: 'own',
     permissions: ['services.view', 'services.edit', 'tasks.view', 'tasks.create', 'tasks.edit', 'customers.view'],
   },
-  // Support staff (drivers, office assistants…): attendance, leave, own salary, holidays, chat.
-  { key: 'staff', name: 'Staff', scope: 'own', permissions: [] },
+  // Support staff (drivers, cleaners, office assistants…): attendance, leave, own salary, holidays, chat.
+  { key: 'staff', name: 'Support staff', scope: 'own', permissions: [] },
   {
     key: 'read_only', name: 'Read-only User', scope: 'all',
     permissions: ALL_PERMISSIONS.filter((p) => p.endsWith('.view')),
@@ -118,6 +160,9 @@ export const SYSTEM_ROLES = BASE_ROLES.map((r) => (
 /** Shipped defaults per system role ("Reset to standard" in Roles & features). */
 export const STANDARD_PERMISSIONS = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.permissions]));
 export const SYSTEM_ROLE_SCOPE = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.scope]));
+
+/** Admin-level roles: the Super Admin and anyone who runs a branch. Only a Super Admin assigns or manages them. */
+export const isAdminRole = (role) => Boolean(role) && (role.key === 'tenant_admin' || role.scope === 'branch');
 
 /**
  * Roles & features checklist. Each permission key gets a plain label and a group; the dialog shows

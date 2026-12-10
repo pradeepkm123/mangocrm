@@ -162,7 +162,7 @@ export async function reallocate(ctx, id, { technicianId, helperId, items = [], 
     }
   }
   if (added.length && issued < added.length) {
-    await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: work form for ${tech.name}`, link: `/services/${s._id}` }, { exclude: [ctx.userId] });
+    await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: work form for ${tech.name}`, link: `/services/${s._id}` }, { exclude: [ctx.userId], branchId: s.branchId });
   }
 
   for (const u of [tech, helper].filter(Boolean)) {

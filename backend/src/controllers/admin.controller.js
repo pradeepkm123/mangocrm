@@ -10,6 +10,8 @@ import { ok } from '../utils/errors.js';
 
 export const users = {
   list: async (req, res) => ok(res, await team.listUsers(req.ctx)),
+  hierarchy: async (req, res) => ok(res, await team.hierarchy(req.ctx)),
+  logins: async (req, res) => ok(res, await team.logins(req.ctx)),
   people: async (req, res) => ok(res, await team.people(req.ctx)),
   create: async (req, res) => ok(res, await team.createUser(req.ctx, req.body), undefined, 201),
   update: async (req, res) => ok(res, await team.updateUser(req.ctx, req.params.id, req.body)),

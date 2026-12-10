@@ -34,7 +34,8 @@ const body = z.object({ name: str(80).min(1), code: optStr(12), phone: optPhone,
 const patch = body.partial();
 
 async function list(ctx) {
-  const rows = await Branch.find({ tenantId: ctx.tenantId }).sort({ active: -1, name: 1 }).lean();
+  // Someone held to a branch sees only theirs.
+  const rows = await Branch.find({ tenantId: ctx.tenantId, ...(ctx.branchLocked ? { _id: ctx.homeBranchId } : {}) }).sort({ active: -1, name: 1 }).lean();
   const counts = await mongoose.models.User.aggregate([
     { $match: { tenantId: ctx.tenantId, deletedAt: null, status: { $ne: 'disabled' }, branchId: { $ne: null } } },
     { $group: { _id: '$branchId', n: { $sum: 1 } } },

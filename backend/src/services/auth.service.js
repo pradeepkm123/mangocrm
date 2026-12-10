@@ -62,7 +62,7 @@ async function consumeToken(token, purpose) {
 const devLink = (path) => (env.isProd ? undefined : `${env.APP_URL}${path}`);
 
 /**
- * Creates an organization with the system roles and its first Tenant Admin, in one transaction.
+ * Creates an organization with the system roles and its first Super Admin, in one transaction.
  * Used by self sign-up and by the platform owner's "New company".
  */
 export async function createOrganization({ organization, name, email, password, phone, emailVerified = false }) {
@@ -268,6 +268,8 @@ export async function profile(ctx) {
     permissions: [...ctx.permissions],
     features: [...(ctx.features || [])],
     platformRole: ctx.platformRole,
+    // Held to the home branch (role scope 'branch'): the branch switcher shows that branch only.
+    branchLocked: Boolean(ctx.branchLocked),
   };
 }
 
@@ -279,5 +281,7 @@ export async function sessions(ctx) {
 export async function loginHistory(ctx, { all } = {}) {
   const filter = { tenantId: ctx.tenantId };
   if (!all) filter.userId = ctx.userId;
+  // Someone held to a branch sees the sign-ins of their own branch's people only.
+  else if (ctx.branchLocked) filter.userId = { $in: [ctx.userId, ...(ctx.teamIds || [])] };
   return LoginEvent.find(filter).sort({ createdAt: -1 }).limit(100);
 }

@@ -21,7 +21,7 @@ const CORE_WIPES = [
   { key: 'todos', label: 'To-do tasks', models: ['Task'] },
   { key: 'notifications', label: 'Notifications', models: ['Notification'] },
   { key: 'notes', label: 'Notes', models: ['Note'] },
-  { key: 'users', label: 'All staff logins — every Tenant Admin login stays', models: [], special: 'users' },
+  { key: 'users', label: 'All staff logins — every Super Admin login stays', models: [], special: 'users' },
 ];
 
 export async function wipeCategories() {
@@ -85,7 +85,7 @@ export async function deleteMyAccount(ctx, { password }) {
   const admins = await adminRoleIds(ctx.tenantId);
   if (admins.some((id) => String(id) === String(user.roleId))) {
     const others = await User.countDocuments({ tenantId: ctx.tenantId, roleId: { $in: admins }, status: 'active', _id: { $ne: user._id } });
-    if (!others) throw ApiError.badRequest('You are the only Tenant Admin. Make someone else an admin first, or delete the whole organization in Settings.');
+    if (!others) throw ApiError.badRequest('You are the only Super Admin. Make someone else an admin first, or delete the whole organization in Settings.');
   }
   const openJobs = await Service.countDocuments({ tenantId: ctx.tenantId, technicianId: user._id, status: { $in: ['Assigned', 'In Progress', 'Work Pending'] } });
   const name = user.name;
@@ -101,7 +101,7 @@ export async function deleteMyAccount(ctx, { password }) {
 // ---------- Delete old data ----------
 
 export async function wipeCounts(ctx) {
-  if (!isTenantAdmin(ctx)) throw ApiError.forbidden('Only a Tenant Admin can delete data');
+  if (!isTenantAdmin(ctx)) throw ApiError.forbidden('Only a Super Admin can delete data');
   const cats = await wipeCategories();
   const admins = await adminRoleIds(ctx.tenantId);
   return Promise.all(cats.map(async (c) => ({
@@ -113,9 +113,9 @@ export async function wipeCounts(ctx) {
   })));
 }
 
-/** Deletes the chosen categories for good. Tenant Admin only, with password and "DELETE". */
+/** Deletes the chosen categories for good. Super Admin only, with password and "DELETE". */
 export async function wipe(ctx, { what, password }) {
-  if (!isTenantAdmin(ctx)) throw ApiError.forbidden('Only a Tenant Admin can delete data');
+  if (!isTenantAdmin(ctx)) throw ApiError.forbidden('Only a Super Admin can delete data');
   await checkPassword(ctx, password);
   const cats = (await wipeCategories()).filter((c) => what.includes(c.key));
   if (!cats.length) throw ApiError.badRequest('Choose what to delete');
@@ -149,7 +149,7 @@ export async function wipe(ctx, { what, password }) {
 // ---------- Delete the organization ----------
 
 export async function requestCompanyDeletion(ctx, { password, confirm }) {
-  if (!isTenantAdmin(ctx)) throw ApiError.forbidden('Only a Tenant Admin can delete the organization');
+  if (!isTenantAdmin(ctx)) throw ApiError.forbidden('Only a Super Admin can delete the organization');
   if (ctx.platformRole === 'superadmin') throw ApiError.badRequest('The platform organization cannot be deleted');
   await checkPassword(ctx, password);
   const tenant = await Tenant.findById(ctx.tenantId);

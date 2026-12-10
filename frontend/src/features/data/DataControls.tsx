@@ -39,7 +39,7 @@ export function DeleteAccountPanel() {
   const admin = profile.role.key === 'tenant_admin'
   return (
     <Panel title={admin ? 'Delete my login only' : 'Delete my account'} actions={<Button size="sm" variant="danger" onClick={() => setOpen(true)}><Trash2 className="h-4 w-4" /> Delete…</Button>}>
-      <p className="text-[13px] text-dim">Removes your login and erases your name, phone, email and photo. Work records stay with {profile.tenant.name} as “Deleted user”.{admin ? ' Another Tenant Admin must remain. To delete the whole company account instead, use Settings → Delete my account.' : ''}</p>
+      <p className="text-[13px] text-dim">Removes your login and erases your name, phone, email and photo. Work records stay with {profile.tenant.name} as “Deleted user”.{admin ? ' Another Super Admin must remain. To delete the whole company account instead, use Settings → Delete my account.' : ''}</p>
       <Dialog open={open} onOpenChange={(o) => { setOpen(o); if (!o) setPassword('') }} title="Delete my account" description="This cannot be undone."
         footer={<><Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button><Button variant="danger" loading={m.isPending} disabled={!password} onClick={() => m.mutate()}>Delete my account</Button></>}>
         <p className="mb-3 text-[13.5px]">Your login is removed now. Your name, phone, email and photo are erased. Work records stay with your organization as “Deleted user”.</p>
@@ -49,14 +49,14 @@ export function DeleteAccountPanel() {
   )
 }
 
-// ---------- Settings: delete old data, delete the company account (Tenant Admin only) ----------
+// ---------- Settings: delete old data, delete the company account (Super Admin only) ----------
 
 type WipeCat = { key: string; label: string; count: number }
 
 /** Matches PURGE_AFTER_DAYS in the backend data module. */
 const PURGE_DAYS = 30
 
-/** Only a Tenant Admin may wipe data or delete the company; the API checks the role and the password again. */
+/** Only a Super Admin may wipe data or delete the company; the API checks the role and the password again. */
 function useTenantAdmin() {
   const profile = useAuth((s) => s.profile)
   return profile?.role.key === 'tenant_admin' && profile.platformRole !== 'superadmin' ? profile : null
@@ -74,7 +74,7 @@ export function DeleteOldDataPanel({ className }: { className?: string }) {
   )
 }
 
-/** Settings → Delete my account: for a Tenant Admin this deletes the whole company account. */
+/** Settings → Delete my account: for a Super Admin this deletes the whole company account. */
 export function DeleteCompanyPanel({ className }: { className?: string }) {
   const admin = useTenantAdmin()
   const [open, setOpen] = useState(false)
@@ -93,12 +93,12 @@ export function DeleteCompanyPanel({ className }: { className?: string }) {
       {open && <CloseDialog name={admin.tenant.name} onClose={() => setOpen(false)} />}
       <Dialog open={how} onOpenChange={setHow} title="How deletion works" footer={<Button variant="secondary" onClick={() => setHow(false)}>Close</Button>}>
         <ul className="list-disc space-y-2 pl-5 text-[13.5px]">
-          <li>Only a Tenant Admin can delete the company account. You confirm with your password and by typing the company name.</li>
+          <li>Only a Super Admin can delete the company account. You confirm with your password and by typing the company name.</li>
           <li>Everyone’s login stops at once, including yours, and every device is signed out.</li>
           <li>The data is kept for {PURGE_DAYS} days in case it was a mistake. In that time the service provider can restore the company on request.</li>
           <li>After {PURGE_DAYS} days everything is erased for good: leads, customers, tickets, bills, payments, attendance, chats, files and photos, and every staff login. It cannot be recovered.</li>
           <li>Download a backup first (Settings → Backup) if you want to keep a copy.</li>
-          <li>To remove only your own login and keep the company, use Profile → Delete my login only. Another Tenant Admin must remain.</li>
+          <li>To remove only your own login and keep the company, use Profile → Delete my login only. Another Super Admin must remain.</li>
           <li>To clear old records but keep the company, use Delete old data instead.</li>
         </ul>
       </Dialog>
@@ -166,7 +166,7 @@ export function NewCompanyDialog({ open, onOpenChange }: { open: boolean; onOpen
     onError: errMsg,
   })
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="New company" description="Creates a separate organization with its own data and its Tenant Admin login. It starts on the trial."
+    <Dialog open={open} onOpenChange={onOpenChange} title="New company" description="Creates a separate organization with its own data and its Super Admin login. It starts on the trial."
       footer={<><Button variant="ghost" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!f.name || !f.ownerName || !f.email || !f.password} onClick={() => m.mutate()}>Create company</Button></>}>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Company name" className="sm:col-span-2"><Input value={f.name} onChange={set('name')} /></Field>

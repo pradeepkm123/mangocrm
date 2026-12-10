@@ -320,7 +320,7 @@ export async function requestDiscount(ctx, id, { amount, reason }) {
   s.discountRequest = { amount, reason, status: 'pending', requestedBy: ctx.userId, requestedByName: ctx.userName, requestedAt: new Date() };
   history(ctx, s, `Discount of ${rupeesText(amount)} requested: ${reason}`);
   await s.save();
-  await notifyPerm(ctx, 'services.assign', { type: 'service.discount', title: `Discount request on #${s.ticketNo}: ${rupeesText(amount)}`, body: `${ctx.userName}: ${reason}`, link: `/services/${s._id}` }, { exclude: [ctx.userId] });
+  await notifyPerm(ctx, 'services.assign', { type: 'service.discount', title: `Discount request on #${s.ticketNo}: ${rupeesText(amount)}`, body: `${ctx.userName}: ${reason}`, link: `/services/${s._id}` }, { exclude: [ctx.userId], branchId: s.branchId });
   changed(ctx);
   return desk.get(ctx, id);
 }
@@ -407,7 +407,7 @@ export async function done(ctx, id, { resolution, billing: billingMode }) {
   const to = due(s) <= 0 && !open && !office ? 'Resolved' : 'Awaiting Payment';
   const note = [raised.length ? `Work done — ${raised.length} material item(s) not returned` : 'Work done', office ? 'sent to the office for billing' : null].filter(Boolean).join('; ');
   await desk.changeStatus(ctx, id, { status: to, note, resolution });
-  if (office) await notifyPerm(ctx, 'billing.create', { type: 'service.billing', title: `Ticket #${s.ticketNo} is ready for billing`, body: s.issueType || s.kind, link: `/services?tab=billing` }, { exclude: [ctx.userId] });
+  if (office) await notifyPerm(ctx, 'billing.create', { type: 'service.billing', title: `Ticket #${s.ticketNo} is ready for billing`, body: s.issueType || s.kind, link: `/services?tab=billing` }, { exclude: [ctx.userId], branchId: s.branchId });
   return { service: await desk.get(ctx, id), issues: raised.length, status: to };
 }
 
@@ -472,7 +472,7 @@ export async function settle(ctx, id, { amount, mode, reference, note, accountId
       resolved = true;
     }
   }
-  if (!office) await notifyPerm(ctx, 'payments.create', { type: 'service.collection', title: `${ctx.userName} collected ${rupeesText(amount)} (${mode})`, body: `Ticket #${s.ticketNo}`, link: '/payments?tab=collections' }, { exclude: [ctx.userId] });
+  if (!office) await notifyPerm(ctx, 'payments.create', { type: 'service.collection', title: `${ctx.userName} collected ${rupeesText(amount)} (${mode})`, body: `Ticket #${s.ticketNo}`, link: '/payments?tab=collections' }, { exclude: [ctx.userId], branchId: s.branchId });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'collections' });
   changed(ctx);
   return { payment, resolved, message, service: await desk.get(ctx, id) };

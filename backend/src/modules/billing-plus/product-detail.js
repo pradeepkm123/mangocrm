@@ -1,6 +1,6 @@
 import { BillingDoc, Customer, Product, Service, StockMove, User } from '../../models/index.js';
 import { branchMatch } from '../../models/plugins.js';
-import { assertId, can } from '../../middleware/auth.js';
+import { assertId, can, scopeIds } from '../../middleware/auth.js';
 import { findScoped } from '../../services/helpers.js';
 import { grossOf, productsOut } from '../../services/billing.service.js';
 import { escapeRegex, pageMeta, parsePaging } from '../../utils/query.js';
@@ -54,8 +54,9 @@ function priceOut(p, net, gross, flag) {
 
 /** Is a ticket inside the user's record scope (same rule as scopeFilter on technician, helper, creator)? */
 function inScope(ctx, t) {
-  if (ctx.scope === 'all') return true;
-  const ids = new Set((ctx.scope === 'team' ? [ctx.userId, ...(ctx.teamIds || [])] : [ctx.userId]).map(String));
+  const list = scopeIds(ctx);
+  if (!list) return true;
+  const ids = new Set(list.map(String));
   return [t.technicianId, t.helperId, t.createdBy].some((u) => u && ids.has(String(u)));
 }
 

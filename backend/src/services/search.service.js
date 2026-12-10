@@ -14,13 +14,13 @@ export async function search(ctx, q) {
   const t = { tenantId: ctx.tenantId };
   const tasks = [];
 
-  if (can(ctx, 'leads.view')) tasks.push(Lead.find({ ...t, ...scopeFilter(ctx, ['assigneeId', 'ownerId']), $or: [{ firstName: rx }, { lastName: rx }, { company: rx }, { phone: rx }, { email: rx }, ...(num ? [{ leadNo: num }] : [])] })
+  if (can(ctx, 'leads.view')) tasks.push(Lead.find({ ...t, $and: [scopeFilter(ctx, ['assigneeId', 'ownerId']), { $or: [{ firstName: rx }, { lastName: rx }, { company: rx }, { phone: rx }, { email: rx }, ...(num ? [{ leadNo: num }] : [])] }] })
     .limit(6).select('leadNo firstName lastName company phone stage')
     .then((r) => r.map((l) => ({ kind: 'lead', id: String(l._id), title: [l.firstName, l.lastName].filter(Boolean).join(' '), sub: [`#${l.leadNo}`, l.company, l.phone, l.stage].filter(Boolean).join(' · '), link: `/leads/${l._id}` }))));
   if (can(ctx, 'customers.view')) tasks.push(Customer.find({ ...t, $or: [{ name: rx }, { company: rx }, { phone: rx }, { email: rx }, { gstin: rx }] })
     .limit(6).select('name company phone')
     .then((r) => r.map((c) => ({ kind: 'customer', id: String(c._id), title: c.name, sub: [c.company, c.phone].filter(Boolean).join(' · '), link: `/customers/${c._id}` }))));
-  if (can(ctx, 'services.view')) tasks.push(Service.find({ ...t, ...scopeFilter(ctx, ['technicianId', 'helperId', 'createdBy']), $or: [{ issueType: rx }, { description: rx }, ...(num ? [{ ticketNo: num }] : [])] })
+  if (can(ctx, 'services.view')) tasks.push(Service.find({ ...t, $and: [scopeFilter(ctx, ['technicianId', 'helperId', 'createdBy']), { $or: [{ issueType: rx }, { description: rx }, ...(num ? [{ ticketNo: num }] : [])] }] })
     .limit(6).select('ticketNo issueType status kind').populate({ path: 'customerId', select: 'name' })
     .then((r) => r.map((s) => ({ kind: 'service', id: String(s._id), title: `#${s.ticketNo} ${s.customerId?.name || ''}`, sub: [s.kind, s.issueType, s.status].filter(Boolean).join(' · '), link: `/services/${s._id}` }))));
   if (can(ctx, 'billing.view')) tasks.push(BillingDoc.find({ ...t, $or: [{ number: rx }, { 'customerSnapshot.name': rx }] })

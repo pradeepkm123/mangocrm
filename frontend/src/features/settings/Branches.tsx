@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Building2, ChevronDown, Check, Pencil, Trash2 } from 'lucide-react'
+import { Building2, ChevronDown, Check, Lock, Pencil, Trash2 } from 'lucide-react'
 import { del, get, patch, post } from '@/lib/api'
 import { useBranch } from '@/store/branch'
-import { useCan } from '@/store/auth'
+import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select } from '@/components/ui/form'
 import { Badge, Panel } from '@/components/ui/misc'
@@ -28,19 +28,39 @@ export function useBranchName() {
   return (id?: string | null) => (id ? data?.find((b) => b.id === id)?.name || '' : '')
 }
 
-/** Topbar switcher: "All branches" or one branch. Narrows every list; new records join that branch. */
+/**
+ * Topbar switcher: "All branches" or one branch. Narrows every list; new records join that branch.
+ * Someone held to their branch (Admin staff, Sales admin) sees their branch as a fixed chip: the API
+ * keeps them in it whatever is picked, so the menu is not offered.
+ */
 export function BranchSwitcher({ className }: { className?: string }) {
   const { data } = useBranches()
   const { branchId, setBranch } = useBranch()
+  const profile = useAuth((s) => s.profile)
+  const locked = !!profile?.branchLocked
+  const home = profile?.user.branchId || null
   const qc = useQueryClient()
   const active = (data || []).filter((b) => b.active)
   const current = active.find((b) => b.id === branchId)
 
-  // Forget a branch that was switched off, deleted, or belongs to another company.
+  // Forget a branch that was switched off, deleted, or belongs to another company; a branch-held
+  // user always works in their home branch.
   useEffect(() => {
+    if (locked) { if (home && branchId !== home) setBranch(home); return }
     if (data && branchId && !current) setBranch(null)
-  }, [data, branchId, current, setBranch])
+  }, [data, branchId, current, setBranch, locked, home])
 
+  if (locked) {
+    const name = (data || []).find((b) => b.id === home)?.name
+    if (!name) return null
+    return (
+      <span className={cn('flex h-10 items-center gap-1.5 rounded-full bg-surface px-3.5 text-[13px] font-semibold text-fg shadow-sm', className)} title="You work in this branch only" aria-label={`Branch: ${name}`}>
+        <Building2 className="h-4 w-4 text-accent" />
+        <span className="max-w-[9rem] truncate">{name}</span>
+        <Lock className="h-3.5 w-3.5 text-faint" />
+      </span>
+    )
+  }
   if (!active.length) return null
   const pick = (id: string | null) => {
     if (id === branchId) return

@@ -72,7 +72,7 @@ export async function request(ctx, id, { items }) {
   }
   history(ctx, s, `Material requested: ${items.map((i) => `${i.name || 'item'} × ${i.qty}`).join(', ')}`.slice(0, 500));
   await s.save();
-  await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: ${s.materials.slice(-items.length).map((m) => `${m.name} × ${m.requested}`).join(', ')}`, link: `/services/${s._id}` }, { exclude: [ctx.userId] });
+  await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: ${s.materials.slice(-items.length).map((m) => `${m.name} × ${m.requested}`).join(', ')}`, link: `/services/${s._id}` }, { exclude: [ctx.userId], branchId: s.branchId });
   changed(ctx);
   return s;
 }
@@ -259,7 +259,7 @@ export async function raiseIssues(ctx, s) {
   if (created.length) {
     const body = created.map((i) => `${i.name} × ${i.qty}`).join(', ');
     for (const u of [s.technicianId, s.helperId].filter(Boolean)) await notify(ctx.tenantId, u, { type: 'materials.issue', title: `Return or explain material from #${s.ticketNo}`, body, link: '/issues' });
-    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Material outstanding on #${s.ticketNo}`, body, link: '/issues' }, { exclude: [ctx.userId] });
+    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Material outstanding on #${s.ticketNo}`, body, link: '/issues' }, { exclude: [ctx.userId], branchId: s.branchId });
     emitToTenant(ctx.tenantId, 'changed', { entity: 'materials' });
   }
   return created;
@@ -312,7 +312,8 @@ export async function giveReason(ctx, id, { kind, note }) {
   issue.history.push({ text: `Reason: ${kind.replace('_', ' ')} — ${note}`, by: ctx.userId, byName: ctx.userName });
   await issue.save();
   if (issue.status === 'awaiting_decision') {
-    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Decision needed: ${issue.name} from #${issue.ticketNo}`, body: note, link: '/issues' }, { exclude: [ctx.userId] });
+    const ticket = await Service.findOne({ tenantId: ctx.tenantId, _id: issue.serviceId }).setOptions({ allBranches: true }).select('branchId').lean();
+    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Decision needed: ${issue.name} from #${issue.ticketNo}`, body: note, link: '/issues' }, { exclude: [ctx.userId], branchId: ticket?.branchId });
   }
   emitToTenant(ctx.tenantId, 'changed', { entity: 'materials' });
   return issue.populate(ISSUE_POP);

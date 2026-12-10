@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Lead, Customer, User, Tenant, Service, nextSeq } from '../models/index.js';
-import { permissionFilter } from './access.service.js';
+import { permissionFilter, branchAudience } from './access.service.js';
+import { creationBranchId } from '../utils/tenantContext.js';
 import { LEAD_STAGES, OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, parseSort, pageMeta } from '../utils/query.js';
@@ -86,11 +87,11 @@ export async function findDuplicates(ctx, { phone, email, excludeId }) {
   return Lead.find(f).limit(5).select('leadNo firstName lastName phone email stage');
 }
 
-/** Round-robin auto assignment across active users whose role can view leads. */
-async function autoAssignee(tenantId) {
+/** Round-robin auto assignment across active users whose role can work leads in the lead's branch. */
+async function autoAssignee(tenantId, branchId) {
   const tenant = await Tenant.findById(tenantId);
   if (tenant?.settings?.leadAutoAssign !== 'round_robin') return null;
-  const users = await User.find({ tenantId, status: 'active', ...(await permissionFilter(tenantId, 'leads.edit')) }).sort({ createdAt: 1 }).select('_id');
+  const users = await User.find({ tenantId, status: 'active', $and: [await permissionFilter(tenantId, 'leads.edit'), await branchAudience(tenantId, branchId)] }).sort({ createdAt: 1 }).select('_id');
   if (!users.length) return null;
   const t = await Tenant.findOneAndUpdate({ _id: tenantId }, { $inc: { 'settings.rrCursor': 1 } }, { returnDocument: 'after' });
   return users[(t.settings.rrCursor - 1) % users.length]._id;
@@ -104,7 +105,7 @@ export async function create(ctx, input, { skipDuplicateCheck = false } = {}) {
   }
   if (data.assigneeId && !can(ctx, 'leads.assign')) data.assigneeId = ctx.userId;
   if (data.assigneeId) await assertTenantUser(ctx, data.assigneeId, 'Assignee');
-  else data.assigneeId = (await autoAssignee(ctx.tenantId)) || ctx.userId;
+  else data.assigneeId = (await autoAssignee(ctx.tenantId, data.branchId || creationBranchId())) || ctx.userId;
 
   const leadNo = await nextSeq(ctx.tenantId, 'lead');
   const lead = await Lead.create({

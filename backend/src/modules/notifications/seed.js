@@ -34,12 +34,15 @@ export async function seedNotifications({ tenant, now = new Date() }) {
   const inWindow = (at) => at instanceof Date && !Number.isNaN(at.getTime()) && at < now - MIN && now - at < WINDOW;
 
   const [users, roles] = await Promise.all([
-    User.find({ tenantId, status: 'active', platformRole: { $ne: 'superadmin' } }).select('name roleId').lean(),
-    Role.find({ tenantId }).select('permissions').lean(),
+    User.find({ tenantId, status: 'active', platformRole: { $ne: 'superadmin' } }).select('name roleId branchId managerId').lean(),
+    Role.find({ tenantId }).select('permissions scope').lean(),
   ]);
   if (!users.length) return 0;
   const permsOf = new Map(roles.map((r) => [String(r._id), new Set(r.permissions || [])]));
   const withPerm = (p) => users.filter((u) => permsOf.get(String(u.roleId))?.has(p));
+  // As in the app: a record's notices go to people of its branch and to organization-wide roles.
+  const wide = new Set(roles.filter((r) => r.scope === 'all').map((r) => String(r._id)));
+  const sees = (u, branchId) => !branchId || !u.branchId || wide.has(String(u.roleId)) || String(u.branchId) === String(branchId);
   const known = new Set(users.map((u) => String(u._id)));
 
   // userId → category → notifications. Categories are interleaved so each person sees a mix.
@@ -65,7 +68,7 @@ export async function seedNotifications({ tenant, now = new Date() }) {
     const who = s.customerId?.company || s.customerId?.name || 'the customer';
     const link = `/services/${s._id}`;
     const no = `#${s.ticketNo}`;
-    const toOffice = (n) => office.filter((u) => String(u._id) !== String(tech._id)).forEach((u) => add(u._id, 'work', n));
+    const toOffice = (n) => office.filter((u) => String(u._id) !== String(tech._id) && sees(u, s.branchId)).forEach((u) => add(u._id, 'work', n));
     if (['In Progress', 'Work Pending', 'Awaiting Payment', 'Resolved'].includes(s.status)) {
       toOffice({ type: 'service.started', title: 'Work started', body: `${tech.name} started ${no} (${who}).`, link });
     }
@@ -85,17 +88,17 @@ export async function seedNotifications({ tenant, now = new Date() }) {
     const p = paid.get(String(s._id));
     if (!p || p.mode !== 'Cash' || !s.technicianId?.name) continue;
     for (const u of cashiers) {
-      if (String(u._id) !== String(s.technicianId._id)) add(u._id, 'money', { type: 'service.collection', title: `${s.technicianId.name} collected ${rs(p.amount)} (Cash)`, body: `Ticket #${s.ticketNo} — confirm once the cash is handed over.`, link: '/payments' });
+      if (String(u._id) !== String(s.technicianId._id) && sees(u, s.branchId)) add(u._id, 'money', { type: 'service.collection', title: `${s.technicianId.name} collected ${rs(p.amount)} (Cash)`, body: `Ticket #${s.ticketNo} — confirm once the cash is handed over.`, link: '/payments' });
     }
   }
 
   // ---------- Leads ----------
-  const leads = await Lead.find({ tenantId }).sort({ createdAt: -1 }).limit(40).select('leadNo firstName lastName company source interest assigneeId followUp stage').lean();
+  const leads = await Lead.find({ tenantId }).sort({ createdAt: -1 }).limit(40).select('leadNo firstName lastName company source interest assigneeId followUp stage branchId').lean();
   for (const l of leads) {
     const detail = [l.source && `source: ${l.source}`, l.interest].filter(Boolean).join(' · ');
     if (l.assigneeId) add(l.assigneeId, 'leads', { type: 'lead.assigned', title: 'New lead assigned to you', body: `#${l.leadNo} ${leadName(l)}${detail ? ` · ${detail}` : ''}`, link: `/leads/${l._id}` });
     if (l.stage === 'New Enquiry') {
-      for (const u of withPerm('leads.assign')) if (String(u._id) !== String(l.assigneeId)) add(u._id, 'leads', { type: 'lead.new', title: 'New lead', body: `#${l.leadNo} ${leadName(l)}${detail ? ` · ${detail}` : ''}`, link: `/leads/${l._id}` });
+      for (const u of withPerm('leads.assign')) if (String(u._id) !== String(l.assigneeId) && sees(u, l.branchId)) add(u._id, 'leads', { type: 'lead.new', title: 'New lead', body: `#${l.leadNo} ${leadName(l)}${detail ? ` · ${detail}` : ''}`, link: `/leads/${l._id}` });
     }
   }
   const dueToday = new Map();
@@ -120,7 +123,9 @@ export async function seedNotifications({ tenant, now = new Date() }) {
       }
       if (r.status === 'pending') {
         const applicant = users.find((u) => String(u._id) === String(r.userId));
-        for (const u of approvers) if (String(u._id) !== String(r.userId)) add(u._id, 'hr', { type: 'leave.request', title: `${what} request`, body: `${applicant?.name || 'A team member'} · ${when(r)} — ${r.reason}`, link: '/attendance?tab=requests', at: r.createdAt });
+        // The applicant's manager and organization-wide approvers, as the app tells them.
+        const decides = (u) => String(u._id) === String(applicant?.managerId) || wide.has(String(u.roleId)) || permsOf.get(String(u.roleId))?.has('attendance.manage');
+        for (const u of approvers) if (String(u._id) !== String(r.userId) && decides(u)) add(u._id, 'hr', { type: 'leave.request', title: `${what} request`, body: `${applicant?.name || 'A team member'} · ${when(r)} — ${r.reason}`, link: '/attendance?tab=requests', at: r.createdAt });
       }
     }
   }

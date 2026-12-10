@@ -55,8 +55,8 @@ async function linkAuth(req, res, next) {
     const user = await User.findOne({ feedTokenHash: sha256(token) }).setOptions({ crossTenant: true });
     if (!user) return text(res, 401, 'This link no longer works. Open your profile in the CRM to get the new link.');
     const ctx = await contextForUser(user);
-    req.ctx = { ...ctx, ip: req.ip, link: true };
-    tenantStore.run({ tenantId: ctx.tenantId, branchId: null, createBranchId: ctx.homeBranchId }, () => next());
+    req.ctx = { ...ctx, ip: req.ip, link: true, branchId: ctx.branchLocked ? ctx.homeBranchId : null };
+    tenantStore.run({ tenantId: ctx.tenantId, branchId: req.ctx.branchId, createBranchId: ctx.homeBranchId, branchLocked: Boolean(ctx.branchLocked) }, () => next());
   } catch (e) {
     text(res, e.status || 401, e.status ? e.message : 'This link cannot be used right now.');
   }

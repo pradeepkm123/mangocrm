@@ -1,16 +1,21 @@
 export type Id = string
 export type Ref = { id: Id; name: string; phone?: string } | null
 
+/** Record visibility of a role: everything, their branch only (branch admins), own + reports, or own. */
+export type RoleScope = 'all' | 'branch' | 'team' | 'own'
+
 export type Profile = {
-  user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string; notifySound?: boolean } }
+  user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; branchId?: Id | null; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string; notifySound?: boolean } }
   tenant: { id: Id; name: string; slug: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
-  role: { id: Id; name: string; key: string; scope: 'all' | 'team' | 'own'; worksLike?: string | null }
+  role: { id: Id; name: string; key: string; scope: RoleScope; worksLike?: string | null }
   permissions: string[]
   /** Plan features: leads, service, billing, attendance, field, whatsapp, automation, ai. */
   features: string[]
   /** Plan period (null for the platform owner). kind 'none' = assigned plan with no end date. */
   subscription?: PlanState | null
   platformRole: 'superadmin' | null
+  /** Held to their home branch (role scope 'branch'): the branch switcher cannot widen what they see. */
+  branchLocked?: boolean
 }
 
 export type PlanState = {
@@ -253,14 +258,14 @@ export type Member = {
   status: 'invited' | 'active' | 'disabled'
   roleId: { id: Id; name: string; key: string; scope: string }
   managerId?: { id: Id; name: string } | null
-  branchId?: { id: Id; name: string } | null
+  branchId?: { id: Id; name: string; code?: string | null } | null
   lastLoginAt?: string
   /** One-person feature overrides on top of the role (Roles & features). */
   permGrants?: string[]
   permRevokes?: string[]
 }
 
-export type Role = { id: Id; key: string; name: string; system: boolean; scope: 'all' | 'team' | 'own'; permissions: string[]; users: number; worksLike?: string | null }
+export type Role = { id: Id; key: string; name: string; system: boolean; scope: RoleScope; permissions: string[]; users: number; worksLike?: string | null }
 
 export type Notification = { id: Id; type: string; title: string; body?: string; link?: string; readAt?: string | null; createdAt: string }
 export type AuditEntry = { id: Id; userName?: string; action: string; entity?: string; entityId?: Id; summary?: string; createdAt: string; changes?: unknown }

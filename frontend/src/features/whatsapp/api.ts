@@ -146,7 +146,7 @@ export type Template = {
 }
 export type TemplateList = { items: Template[]; counts: Partial<Record<TplStatus, number>>; syncErrors: { wabaId?: string; error: string }[] }
 /** Someone who can see a number's chats; manages / scope / managerId tell who would see a chat. */
-export type Person = { id: string; name: string; role?: string; manages?: boolean; scope?: 'all' | 'team' | 'own'; managerId?: string | null }
+export type Person = { id: string; name: string; role?: string; manages?: boolean; scope?: 'all' | 'branch' | 'team' | 'own'; managerId?: string | null }
 /** Everyone handling a chat, main person first. */
 export const handlersOf = (t: Pick<Thread, 'assignee' | 'helpers'>) => [...(t.assignee ? [t.assignee] : []), ...(t.helpers || [])]
 

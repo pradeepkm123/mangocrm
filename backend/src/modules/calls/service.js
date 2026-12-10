@@ -2,7 +2,7 @@ import { User, Tenant, Setting } from '../../models/index.js';
 import { userHasPermission, permissionFilter } from '../../services/access.service.js';
 import { entitlement, platformConfig } from '../../services/plan.service.js';
 import { ApiError } from '../../utils/errors.js';
-import { can, assertId, scopeFilter } from '../../middleware/auth.js';
+import { can, assertId, scopeFilter, inScope } from '../../middleware/auth.js';
 import { resolveRange, toCsv } from '../../services/helpers.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { audit } from '../../services/audit.service.js';
@@ -87,8 +87,7 @@ async function tracksOf(ctx, userIds) {
 export async function setTrack(ctx, userId, { track }) {
   const u = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(userId) }).select('name');
   if (!u) throw ApiError.notFound('Person not found');
-  const ids = ctx.scope === 'all' ? null : ctx.scope === 'team' ? [ctx.userId, ...(ctx.teamIds || [])] : [ctx.userId];
-  if (ids && !ids.some((x) => String(x) === String(u._id))) throw ApiError.forbidden('You can only change tracking for your own team');
+  if (!inScope(ctx, u._id)) throw ApiError.forbidden('You can only change tracking for your own team');
   await setSetting(ctx, TRACK_KEY, { track }, { userId: u._id });
   await audit(ctx, 'calls.track', { entity: 'User', entityId: u._id, summary: `Call leads for ${u.name} now come from ${TRACK_LABEL[track]}` });
   if (String(u._id) !== String(ctx.userId)) {
@@ -106,8 +105,7 @@ async function whoFilter(ctx, userId) {
     const u = await User.exists({ tenantId: ctx.tenantId, _id: assertId(userId) });
     if (!u) throw ApiError.notFound('Person not found');
     if (!can(ctx, 'calls.view_team')) throw ApiError.forbidden('You can only see your own calls');
-    const ids = ctx.scope === 'all' ? null : ctx.scope === 'team' ? [ctx.userId, ...ctx.teamIds] : [ctx.userId];
-    if (ids && !ids.some((x) => String(x) === String(userId))) throw ApiError.forbidden('You can only see calls of your own team');
+    if (!inScope(ctx, userId)) throw ApiError.forbidden('You can only see calls of your own team');
     return { userId: assertId(userId) };
   }
   if (userId) return { userId: ctx.userId };

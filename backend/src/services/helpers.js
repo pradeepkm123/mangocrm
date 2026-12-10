@@ -12,10 +12,13 @@ export async function findScoped(Model, ctx, id, scopeFields = []) {
 }
 
 /** Ensure a referenced user exists, is active and belongs to the same tenant. */
-export async function assertTenantUser(ctx, userId, label = 'User') {
+export async function assertTenantUser(ctx, userId, label = 'User', { anyBranch = false } = {}) {
   if (!userId) return null;
-  const u = await User.findOne({ _id: assertId(userId), tenantId: ctx.tenantId, status: 'active' }).select('_id name');
-  if (!u) throw ApiError.badRequest(`${label} is not an active member of your organization`);
+  // Someone held to their branch (Admin staff, Sales admin) picks people of that branch only; a direct
+  // message (`anyBranch`) can still reach anyone in the organization.
+  const held = Boolean(ctx.branchLocked && ctx.homeBranchId && !anyBranch);
+  const u = await User.findOne({ _id: assertId(userId), tenantId: ctx.tenantId, status: 'active', ...(held ? { branchId: ctx.homeBranchId } : {}) }).select('_id name');
+  if (!u) throw ApiError.badRequest(`${label} is not an active member of your ${held ? 'branch' : 'organization'}`);
   return u;
 }
 

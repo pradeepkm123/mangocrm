@@ -1,5 +1,5 @@
 import { Customer, User } from '../../models/index.js';
-import { permissionFilter } from '../../services/access.service.js';
+import { permissionFilter, branchAudience } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId, can } from '../../middleware/auth.js';
 import { localDate, resolveRange } from '../../services/helpers.js';
@@ -70,19 +70,21 @@ export async function markApprovalUsed(approval, doc, session) {
   await approval.save({ session });
 }
 
-async function approvers(ctx) {
-  return User.find({ tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, 'billing.approve')) }).select('_id');
+/** People who may approve credit for a customer of `branchId`: that branch's approvers and organization-wide ones. */
+async function approvers(ctx, branchId) {
+  return User.find({ tenantId: ctx.tenantId, status: 'active', $and: [await permissionFilter(ctx.tenantId, 'billing.approve'), await branchAudience(ctx.tenantId, branchId)] }).select('_id');
 }
 
 export async function requestApproval(ctx, { customerId, amount = 0, note }) {
   const c = await creditCheck(ctx, customerId, amount);
   if (!c.blocked) return { notNeeded: true, credit: c };
   if (c.pending) return { already: true, credit: c };
+  const customer = await Customer.findOne({ tenantId: ctx.tenantId, _id: assertId(c.customerId) }).select('branchId').lean();
   const a = await CreditApproval.create({
-    tenantId: ctx.tenantId, customerId: assertId(c.customerId), customerName: c.customerName, amount, outstanding: c.outstanding,
+    tenantId: ctx.tenantId, branchId: customer?.branchId || null, customerId: assertId(c.customerId), customerName: c.customerName, amount, outstanding: c.outstanding,
     creditLimit: c.creditLimit, overdue: c.overdue.amount, note, requestedBy: ctx.userId, requestedByName: ctx.userName,
   });
-  for (const u of await approvers(ctx)) {
+  for (const u of await approvers(ctx, a.branchId)) {
     if (String(u._id) === String(ctx.userId)) continue;
     await notify(ctx.tenantId, u._id, { type: 'billing.credit_request', title: `Credit approval needed: ${c.customerName}`, body: `${ctx.userName} wants to invoice ₹${(amount / 100).toLocaleString('en-IN')} (outstanding ₹${(c.outstanding / 100).toLocaleString('en-IN')})${note ? ` — ${note}` : ''}`, link: '/billing?tab=invoice&approvals=1' });
   }

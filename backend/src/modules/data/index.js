@@ -10,8 +10,8 @@ import * as svc from './service.js';
 /**
  * Data controls that cannot be undone:
  * - Delete my account (anyone; erases personal details, keeps work records)
- * - Delete old data by category (Tenant Admin, password + "DELETE")
- * - Delete the organization (Tenant Admin, password + its name): logins stop now, data is purged
+ * - Delete old data by category (Super Admin, password + "DELETE")
+ * - Delete the organization (Super Admin, password + its name): logins stop now, data is purged
  *   after 30 days unless the platform owner restores it
  * - Platform owner: new company, restore, delete for good
  */

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { User, Role } from '../models/index.js';
-import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLE_SCOPE, permissionCatalog } from '../config/permissions.js';
+import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLE_SCOPE, permissionCatalog, isAdminRole } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { findScoped } from './helpers.js';
@@ -15,7 +15,7 @@ import { effectivePermissions, overridesFor, OVERRIDE_FIELDS } from './access.se
  *   automatically) or gives everyone with the role the new set (overrides on the changed
  *   features are cleared).
  * - Nobody can hand out a permission they do not hold themselves, nor change their own features.
- * - The Tenant Admin role is locked to every permission.
+ * - The Super Admin role is locked to every permission.
  */
 
 const clean = (list) => [...new Set((list || []).filter((p) => ALL_PERMISSIONS.includes(p)))].sort();
@@ -99,7 +99,7 @@ export async function saveRoles(ctx, { roles = [], create = [], remove = [], app
       scope = SYSTEM_ROLE_SCOPE[role.key];
     }
     if (role.key === 'tenant_admin') {
-      if (!sameSet(before, after) || scope !== role.scope) throw ApiError.badRequest('The Tenant Admin role always has every feature');
+      if (!sameSet(before, after) || scope !== role.scope) throw ApiError.badRequest('The Super Admin role always has every feature');
       continue;
     }
     let worksLike = role.worksLike;
@@ -190,7 +190,7 @@ export async function createRole(ctx, data) {
 /** PUT /roles/:id: one role. Existing members get the new set unless applyToExisting is false. */
 export async function updateRole(ctx, id, data) {
   const role = await findScoped(Role, ctx, id);
-  if (role.key === 'tenant_admin') throw ApiError.badRequest('The Tenant Admin role always has every permission');
+  if (role.key === 'tenant_admin') throw ApiError.badRequest('The Super Admin role always has every permission');
   await saveRoles(ctx, { roles: [{ id: String(role._id), name: data.name, scope: data.scope, permissions: data.permissions }], applyToExisting: data.applyToExisting ?? true });
   return Role.findOne({ tenantId: ctx.tenantId, _id: role._id });
 }
@@ -206,7 +206,9 @@ export async function removeRole(ctx, id) {
 // ---------------- One person's features ----------------
 
 async function loadMember(ctx, id) {
-  const user = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).select(`name status platformRole ${OVERRIDE_FIELDS}`);
+  // Someone held to a branch only reaches the people of their branch.
+  const mine = ctx.branchLocked ? { branchId: ctx.homeBranchId } : {};
+  const user = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(id), ...mine }).select(`name status platformRole ${OVERRIDE_FIELDS}`);
   if (!user) throw ApiError.notFound('User not found');
   const role = await Role.findOne({ tenantId: ctx.tenantId, _id: user.roleId });
   return { user, role };
@@ -234,13 +236,14 @@ export async function memberFeatures(ctx, id) {
 /**
  * Set one person's features: `permissions` is the full set they should have (stored as grants and
  * revokes against their role), or `reset` to follow the role again. Only roles.manage (route), never
- * for oneself, never for a Tenant Admin, and never handing out what the caller does not hold.
+ * for oneself, never for a Super Admin, and never handing out what the caller does not hold.
  */
 export async function setMemberFeatures(ctx, id, { permissions, reset }) {
   const { user, role } = await loadMember(ctx, id);
   if (String(user._id) === String(ctx.userId)) throw ApiError.forbidden('You cannot change your own features. Ask another administrator.');
   if (!role) throw ApiError.badRequest('This person has no role');
-  if (role.key === 'tenant_admin') throw ApiError.badRequest('A Tenant Admin always has every feature');
+  if (role.key === 'tenant_admin') throw ApiError.badRequest('A Super Admin always has every feature');
+  if (isAdminRole(role) && ctx.roleKey !== 'tenant_admin') throw ApiError.forbidden('Only the Super Admin can change an admin');
   const current = effectivePermissions(role, user);
   const next = reset ? { permGrants: [], permRevokes: [] } : overridesFor(clean(role.permissions), clean(permissions));
   const wanted = effectivePermissions(role, next);
