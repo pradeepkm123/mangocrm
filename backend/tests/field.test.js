@@ -426,6 +426,14 @@ describe('field dashboard, petrol, hand-noted km and plans', () => {
     expect(b.trend).toHaveLength(7);
     expect(b.trend.at(-1)).toEqual({ date: today(), visits: 2 });
     expect(b.trend[0].date).toBe(daysAgo(6));
+    // Live today, how the visits went and the latest visits come from the same day's records.
+    expect(b.live.atSite + b.live.moving + b.live.ended + b.live.notStarted).toBe(b.totals.staff);
+    expect(b.live.atSite + b.live.moving).toBeGreaterThanOrEqual(1);
+    expect(b.outcomes.reduce((s, o) => s + o.count, 0)).toBe(2);
+    expect(b.latest).toHaveLength(2);
+    expect(b.latest.every((x) => x.user.id === rep2.id && x.user.name)).toBe(true);
+    expect(new Date(b.latest[0].at).getTime()).toBeGreaterThanOrEqual(new Date(b.latest[1].at).getTime());
+    expect(team.visits).toBeUndefined(); // the team view keeps its shape
 
     // Overdue is counted for the dashboard's people.
     const { FieldPlan } = await import('../src/modules/field/model.js');

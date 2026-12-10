@@ -112,6 +112,12 @@ export type Dashboard = {
   totals: TeamTotals
   plans: { total: number; visited: number; pending: number; overdue: number; items: Plan[] }
   rows: TeamRow[]
+  /** Live today: people at a site, on the move, done for the day, not started. */
+  live?: { atSite: number; moving: number; ended: number; notStarted: number }
+  /** How the day's visits went: count per recorded outcome ("In progress" while still on site). */
+  outcomes?: { outcome: string; count: number }[]
+  /** The day's latest visits, newest first. */
+  latest?: { id: string; user: { id: string; name: string }; target: { kind: 'customer' | 'lead'; id: string | null; label: string }; at: string; outAt: string | null; outcome: string | null; createdHere: boolean }[]
   trend: { date: string; visits: number }[]
 }
 

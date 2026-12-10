@@ -505,13 +505,33 @@ async function dayRows(ctx, d, staff) {
   return {
     rows,
     totals: { staff: rows.length, onField: rows.filter((r) => r.status !== 'not_started').length, visits: sum('visits'), created: sum('created'), km: round1(sum('km')), allowance: sum('allowance'), petrol: sum('petrol'), claim: sum('claim') },
+    visits,
   };
+}
+
+/** Live today: how many people are at a site, on the move, done for the day, or not started. */
+const liveOf = (rows) => ({
+  atSite: rows.filter((r) => r.status === 'at_site').length,
+  moving: rows.filter((r) => r.status === 'active').length,
+  ended: rows.filter((r) => r.status === 'ended').length,
+  notStarted: rows.filter((r) => r.status === 'not_started').length,
+});
+
+/** How the day's visits went: visits per recorded outcome, the ones still open, and those with none recorded. */
+function outcomesOf(visits) {
+  const by = new Map();
+  for (const v of visits) {
+    const k = !v.checkOut?.at ? 'In progress' : (v.outcome || '').trim() || 'Not recorded';
+    by.set(k, (by.get(k) || 0) + 1);
+  }
+  return [...by].map(([outcome, count]) => ({ outcome, count })).sort((a, b) => b.count - a.count || a.outcome.localeCompare(b.outcome));
 }
 
 /** Everyone on the field for a date: status, last known location, visits, km, allowance, petrol and claim. */
 export async function team(ctx, { date }) {
   const d = date || localDate();
-  return { date: d, ...(await dayRows(ctx, d, await fieldStaff(ctx))) };
+  const { visits: _visits, ...day } = await dayRows(ctx, d, await fieldStaff(ctx));
+  return { date: d, ...day };
 }
 
 const shiftYmd = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
@@ -544,6 +564,12 @@ export async function dashboard(ctx, { date }) {
   ]);
   const tm = new Map(trend.map((t) => [t._id, t.n]));
   const visited = dayPlans.filter((p) => p.status === 'visited').length;
+  const names = new Map(staff.map((u) => [String(u._id), u.name]));
+  // Latest visits of the day, newest first.
+  const latest = [...summary.visits].sort((a, b) => b.checkIn.at - a.checkIn.at).slice(0, 8).map((v) => ({
+    id: String(v._id), user: { id: String(v.userId), name: names.get(String(v.userId)) || '' }, target: { kind: v.target.kind, id: v.target.id ? String(v.target.id) : null, label: v.target.label },
+    at: v.checkIn.at, outAt: v.checkOut?.at || null, outcome: v.outcome || null, createdHere: !!v.createdHere,
+  }));
   return {
     date: d, today, self: !teamView,
     totals: summary.totals,
@@ -552,6 +578,9 @@ export async function dashboard(ctx, { date }) {
       items: [...overdue, ...dayPlans].map((p) => planJson(p, { asOf: d })),
     },
     rows: summary.rows,
+    live: liveOf(summary.rows),
+    outcomes: outcomesOf(summary.visits),
+    latest,
     trend: Array.from({ length: 7 }, (_, i) => shiftYmd(from, i)).map((x) => ({ date: x, visits: tm.get(x) || 0 })),
   };
 }

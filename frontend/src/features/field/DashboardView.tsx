@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { CalendarCheck } from 'lucide-react'
+import { CalendarCheck, MapPin } from 'lucide-react'
 import { get, qs } from '@/lib/api'
 import { fmtYmd, inr, ymd } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -9,14 +9,15 @@ import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/m
 import { ColumnChart } from '@/components/charts'
 import { Stat, targetLink } from './parts'
 import { PeopleList } from './views'
-import { targetTitle, type Dashboard } from './types'
+import { fmtTime, targetTitle, type Dashboard } from './types'
 
 const SHOWN = 8
 const dayLabel = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', timeZone: 'UTC' })
 
 /**
- * The field dashboard for a date: who is out, visits, km, travel claim and new customers, the
- * day's planned visits (with the overdue ones), one line per person and a 7-day visits trend.
+ * The field dashboard for a date: who is out, visits, km, travel claim and new customers; live
+ * today (at a site, on the move, done, not started); how the visits went; the day's planned visits
+ * (with the overdue ones) and the latest visits; one line per person and a 7-day visits trend.
  * People without field.view_team see the same view limited to themselves (the API scopes it).
  */
 export function DashboardView({ date, onDate, onOpen }: { date: string; onDate: (d: string) => void; onOpen: (userId: string) => void }) {
@@ -39,6 +40,32 @@ export function DashboardView({ date, onDate, onOpen }: { date: string; onDate: 
             <Stat label="Travel claim" value={inr(b.totals.claim)} color="#8a63d2" hint={`petrol ${inr(b.totals.petrol)}`} />
             <Stat label="New customers" value={b.totals.created} color="#e07b2e" hint="added on visits" />
           </div>
+
+          {!b.self && b.live && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <Panel title={b.date === b.today ? 'Live today' : `Field status · ${fmtYmd(b.date)}`}>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <Stat label="At a site" value={b.live.atSite} color="#2e9e6a" />
+                  <Stat label="On the move" value={b.live.moving} color="#4a6fd1" />
+                  <Stat label="Day ended" value={b.live.ended} color="#8a63d2" />
+                  <Stat label="Not started" value={b.live.notStarted} color="#9aa0ac" />
+                </div>
+              </Panel>
+              <Panel title="How visits went" actions={<span className="text-xs text-faint">{b.totals.visits} visits</span>}>
+                {!b.outcomes?.length ? <p className="text-[13px] text-faint">No visits on this day yet.</p> : (
+                  <ul className="space-y-2">
+                    {b.outcomes.map((o) => (
+                      <li key={o.outcome} className="flex items-center gap-3 text-[13px]">
+                        <span className="w-36 shrink-0 truncate font-semibold">{o.outcome}</span>
+                        <span className="h-2.5 flex-1 overflow-hidden rounded-full bg-s2"><span className="block h-full rounded-full bg-accent" style={{ width: `${Math.round((o.count / Math.max(1, b.totals.visits)) * 100)}%` }} /></span>
+                        <b className="w-8 text-right tabular-nums">{o.count}</b>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel
@@ -70,10 +97,28 @@ export function DashboardView({ date, onDate, onOpen }: { date: string; onDate: 
                 </>
               )}
             </Panel>
-            <Panel title="Visits · last 7 days">
-              <ColumnChart ariaLabel={`Visits per day for the 7 days ending ${fmtYmd(b.date)}`} data={b.trend.map((t) => ({ label: dayLabel(t.date), value: t.visits }))} height={220} />
+            <Panel title="Latest visits">
+              {!b.latest?.length ? (
+                <Empty title="No visits yet" icon={<MapPin className="h-6 w-6" />}>Check-ins of the day appear here as they happen.</Empty>
+              ) : (
+                <ul className="space-y-2">
+                  {b.latest.map((v) => (
+                    <li key={v.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
+                      <div className="min-w-0 flex-1 basis-48">
+                        {v.target.id ? <Link to={targetLink({ kind: v.target.kind, id: v.target.id })} className="block truncate text-[13.5px] font-bold hover:text-accent">{v.target.label}</Link> : <b className="block truncate text-[13.5px]">{v.target.label}</b>}
+                        <span className="block truncate text-xs text-dim">{[!b.self && v.user.name, `in ${fmtTime(v.at)}`, v.outAt && `out ${fmtTime(v.outAt)}`, v.createdHere && 'new record'].filter(Boolean).join(' · ')}</span>
+                      </div>
+                      {!v.outAt ? <Badge tone="ok">On site</Badge> : v.outcome ? <Badge tone="accent">{v.outcome}</Badge> : <Badge>Done</Badge>}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </Panel>
           </div>
+
+          <Panel title="Visits · last 7 days">
+            <ColumnChart ariaLabel={`Visits per day for the 7 days ending ${fmtYmd(b.date)}`} data={b.trend.map((t) => ({ label: dayLabel(t.date), value: t.visits }))} height={220} />
+          </Panel>
 
           <Panel title={b.self ? 'Your day' : 'By person'} pad={false}>
             <PeopleList rows={b.rows} onOpen={onOpen} />
