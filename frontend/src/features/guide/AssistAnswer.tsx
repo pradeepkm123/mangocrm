@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Check, Compass } from 'lucide-react'
+import { Check, Compass, Sparkles } from 'lucide-react'
 import { Badge } from '@/components/ui/misc'
 import { PRIORITY_LABEL, PRIORITY_TONE, time12 } from './data'
 import type { GuideAnswer } from './assist'
@@ -17,7 +17,7 @@ export function AssistAnswer({ a, onNavigate }: { a: GuideAnswer; onNavigate: ()
   const navigate = useNavigate()
   return (
     <div className="min-w-0">
-      <p><Rich text={a.text} /></p>
+      <p className={a.ai ? 'whitespace-pre-line' : undefined}><Rich text={a.text} /></p>
       {!!a.items?.length && (
         <ul className="mt-2 space-y-1.5">
           {a.items.map((i) => (
@@ -38,6 +38,11 @@ export function AssistAnswer({ a, onNavigate }: { a: GuideAnswer; onNavigate: ()
             </li>
           ))}
         </ul>
+      )}
+      {a.ai && (
+        <small className="mt-2 flex items-center gap-1 text-[11px] text-faint">
+          <Sparkles className="h-3 w-3 shrink-0" aria-hidden /> AI answer from your plan. It can be wrong: check the record before you act.
+        </small>
       )}
       {!!a.done?.length && (
         <ul className="mt-2 space-y-1.5">

@@ -4,6 +4,7 @@ import env from '../../config/env.js';
 import { validate } from '../../middleware/common.js';
 import { ok } from '../../utils/errors.js';
 import * as G from './service.js';
+import { ask, aiStatus } from './ai.js';
 import { MODES, LANGS } from './model.js';
 
 const KEY = z.string().trim().min(3).max(200).regex(/^[a-z-]+:[A-Za-z0-9:_-]+$/, 'Unknown recommendation');
@@ -14,6 +15,17 @@ const limiter = rateLimit({
   windowMs: 60_000, limit: env.isTest ? 10000 : 120, standardHeaders: 'draft-7', legacyHeaders: false,
   message: { error: { code: 'RATE_LIMITED', message: 'Too many requests. Please wait a minute.' } },
 });
+
+// Questions sent to an outside AI provider cost money and time: a few a minute and a day's
+// allowance per person (in memory; a restart resets the count).
+const perPerson = (windowMs, limit, message) => rateLimit({
+  windowMs, limit: env.isTest ? 10000 : limit, standardHeaders: 'draft-7', legacyHeaders: false,
+  keyGenerator: (req) => `ai:${req.ctx.tenantId}:${req.ctx.userId}`,
+  message: { error: { code: 'RATE_LIMITED', message } },
+});
+const aiMinute = perPerson(60_000, 6, 'You asked Mango a lot just now. Wait a minute and ask again.');
+const aiDay = perPerson(24 * 3600_000, Number(process.env.AI_DAILY_LIMIT) || 100, 'You have used today’s AI questions. Mango still answers from your plan and the Help articles.');
+const PAGE = z.string().max(200).regex(/^\/[A-Za-z0-9/_?=&%.-]*$/);
 
 /**
  * MangoFlo Guide: what to do now, why, where, and what comes next — for the signed-in person.
@@ -34,6 +46,8 @@ export default {
     r.post('/guide/restore', limiter, validate({ body: z.object({ key: KEY }) }), async (req, res) => ok(res, await G.restore(req.ctx, req.body)));
     r.get('/guide/prefs', async (req, res) => ok(res, await G.getPrefs(req.ctx)));
     r.patch('/guide/prefs', validate({ body: z.object({ mode: z.enum(MODES).optional(), voice: z.boolean().optional(), lang: z.enum(LANGS).optional() }).strict() }), async (req, res) => ok(res, await G.setPrefs(req.ctx, req.body)));
+    r.get('/guide/ai', (req, res) => ok(res, aiStatus(req.ctx)));
+    r.post('/guide/ask', aiMinute, aiDay, validate({ body: z.object({ question: z.string().trim().min(2).max(300), page: PAGE.optional() }).strict() }), async (req, res) => ok(res, await ask(req.ctx, req.body)));
     r.get('/guide/walkthroughs', async (req, res) => ok(res, await G.walkthroughs(req.ctx)));
     r.put('/guide/walkthroughs/:id', limiter, validate({
       params: z.object({ id: WALK_ID }),

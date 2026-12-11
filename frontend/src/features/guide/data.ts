@@ -69,6 +69,16 @@ export function useDaySummary(open: boolean, date?: string) {
   return useQuery({ queryKey: ['guide', 'day', date || 'today'], queryFn: () => get<DaySummary>(`/guide/day${date ? `?date=${date}` : ''}`), enabled: open })
 }
 
+/** Whether Mango may ask the outside AI provider set up on the server (GET /guide/ai). */
+export type AiStatus = { enabled: boolean; provider?: string; model?: string; reason?: string }
+export type AiAnswer = { text: string; items: GuideItem[]; refused?: boolean; provider: string; model: string }
+export function useAiStatus() {
+  const signedIn = useAuth((s) => !!s.profile)
+  return useQuery({ queryKey: ['guide', 'ai'], queryFn: () => get<AiStatus>('/guide/ai'), enabled: signedIn, staleTime: 5 * 60_000 })
+}
+/** One question to the AI, answered from the person's own plan only (POST /guide/ask). */
+export const askAi = (question: string, page?: string) => post<AiAnswer>('/guide/ask', { question: question.slice(0, 300), ...(page ? { page } : {}) })
+
 export function useGuidePrefs() {
   const g = useGuide()
   return g.data?.prefs || DEFAULT_PREFS

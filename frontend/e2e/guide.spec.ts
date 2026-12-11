@@ -202,3 +202,47 @@ test('Mango answers “what’s next?” from the plan, in Tamil too, and only o
   await expect(card).toHaveCount(0)
   expect(problems).toEqual([])
 })
+
+test('a question Mango cannot answer goes to the AI only when the server has one set up', async ({ page, problems }) => {
+  const api = await open(page, 'sales@demo.local')
+  await page.goto('/dashboard')
+  const status = await api.get<{ enabled: boolean }>('/guide/ai')
+  const panel = page.getByRole('dialog', { name: /Help$/ })
+  const ask = async (q: string) => {
+    await panel.getByRole('textbox', { name: 'Ask a question' }).fill(q)
+    await panel.getByRole('button', { name: 'Send' }).click()
+  }
+  const lastAnswer = () => panel.locator('[data-msg="bot"]').last()
+  const asked: unknown[] = []
+  page.on('request', (r) => { if (r.url().includes('/api/v1/guide/ask')) asked.push(r.url()) })
+
+  // As this server is set up (no AI_PROVIDER): the honest "don't know", and no AI request at all.
+  test.skip(status.enabled, 'this server has an AI provider set up')
+  await page.getByRole('button', { name: /help$/ }).click()
+  await ask('zqx flibber wobble')
+  await expect(lastAnswer()).toContainText('I don’t know that one yet')
+  expect(asked).toEqual([])
+
+  // With a provider set up. No real provider is configured here, so the browser's two API answers are
+  // stubbed: this checks the panel's wiring; the provider adapters are tested in the backend suite.
+  const g = await api.get<Today>('/guide/today')
+  let sent: { question?: string; page?: string } = {}
+  await page.route('**/api/v1/guide/ai', (r) => r.fulfill({ json: { data: { enabled: true, provider: 'stub', model: 'stub' } } }))
+  await page.route('**/api/v1/guide/ask', (r) => {
+    sent = r.request().postDataJSON()
+    return r.fulfill({ json: { data: { text: 'Start with **this one**.', items: g.items.slice(0, 1), provider: 'stub', model: 'stub' } } })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: /help$/ }).click()
+  await ask('zqx flibber wobble')
+  await expect(lastAnswer()).toContainText('Start with this one.')
+  await expect(lastAnswer()).toContainText('AI answer from your plan. It can be wrong')
+  expect(sent).toEqual({ question: 'zqx flibber wobble', page: '/dashboard' })
+  if (g.items[0]) {
+    await expect(lastAnswer().getByText(g.items[0].title, { exact: true })).toBeVisible()
+    await shot(page, 'assistant-ai')
+    await lastAnswer().getByText(g.items[0].title, { exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`${g.items[0].action.to.split('?')[0]}`))
+  }
+  expect(problems).toEqual([])
+})

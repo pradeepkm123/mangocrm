@@ -56,9 +56,10 @@ export const myFlows = () => FLOWS.filter((f) => canGuide(f.id))
 export const flowsOnPage = (path: string) => myFlows().filter((f) => f.steps[0]?.page?.test(path))
 
 export type AnswerItem = { key: string; title: string; reason?: string; priority?: GuideItem['priority']; time?: string | null; to: string; guide?: string | null }
-export type GuideAnswer = { text: string; items?: AnswerItem[]; done?: { title: string; how: string | null }[]; flows?: string[]; start?: { flow: string; to?: string; step?: number } }
+/** `ai`: written by the outside AI provider (shown as such), not by MangoFlo's own rules. */
+export type GuideAnswer = { text: string; ai?: boolean; items?: AnswerItem[]; done?: { title: string; how: string | null }[]; flows?: string[]; start?: { flow: string; to?: string; step?: number } }
 
-const asItem = (i: GuideItem): AnswerItem => ({ key: i.key, title: i.title, reason: i.reason, priority: i.priority, time: i.time, to: i.action.to, guide: i.guide })
+export const asItem = (i: GuideItem): AnswerItem => ({ key: i.key, title: i.title, reason: i.reason, priority: i.priority, time: i.time, to: i.action.to, guide: i.guide })
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /** The answer, from today's plan. */

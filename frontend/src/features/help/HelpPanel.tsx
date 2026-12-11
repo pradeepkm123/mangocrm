@@ -4,15 +4,15 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, BarChart3, Compass, LayoutList, Loader2, Mic, MicOff, RotateCcw, SendHorizontal, Sparkles, X } from 'lucide-react'
 import { useAuth } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
-import { get } from '@/lib/api'
+import { ApiError, get } from '@/lib/api'
 import { APP_NAME, cn } from '@/lib/utils'
 import type { Profile } from '@/lib/types'
 import { ARTICLES, START_TOPICS, type Article, type HelpAccess, type Step } from './articles'
 import { reply } from './match'
 import { SummaryCard, type Period, type Summary } from './Summary'
 import { Mascot } from '../guide/Mascot'
-import { useGuide, type GuideToday } from '../guide/data'
-import { answerFrom, flowsOnPage, guideIntent, myFlows, type GuideAnswer, type GuideIntent } from '../guide/assist'
+import { askAi, useAiStatus, useGuide, type GuideToday } from '../guide/data'
+import { answerFrom, asItem, flowsOnPage, guideIntent, myFlows, type GuideAnswer, type GuideIntent } from '../guide/assist'
 import { AssistAnswer } from '../guide/AssistAnswer'
 import { canListen, listen } from '../guide/listen'
 import { effectiveLang, sayItem, speak } from '../guide/voice'
@@ -28,6 +28,7 @@ type Msg =
   | { id: string; from: 'bot'; kind: 'summary'; data: Summary; at: string }
   | { id: string; from: 'bot'; kind: 'error'; text: string; period: Period }
   | { id: string; from: 'bot'; kind: 'guide'; intent: GuideIntent; answer: GuideAnswer }
+  | { id: string; from: 'bot'; kind: 'ai'; answer: GuideAnswer }
 type Bot = Extract<Msg, { from: 'bot' }>
 /** Omit that keeps each member of a union apart. */
 type NewBot = Bot extends infer B ? (B extends Bot ? Omit<B, 'id'> : never) : never
@@ -114,6 +115,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
   const qc = useQueryClient()
   const { pathname } = useLocation()
   const prefs = useGuide().data?.prefs
+  const aiOn = !!useAiStatus().data?.enabled
   const input = useRef<HTMLInputElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
@@ -194,6 +196,24 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     }
   }
 
+  /** Questions MangoFlo's own rules and articles cannot answer go to the AI, when the server has one set up. */
+  async function fromAi(q: string) {
+    setBusyText('Thinking it over…')
+    setBusy(true)
+    try {
+      const page = /^\/[A-Za-z0-9/_?=&%.-]*$/.test(pathname) ? pathname : undefined
+      const r = await askAi(q, page)
+      push(bot({ from: 'bot', kind: 'ai', answer: { text: r.text, items: r.items.map(asItem), ai: !r.refused } }))
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 503) {
+        void qc.invalidateQueries({ queryKey: ['guide', 'ai'] })
+        push(bot({ from: 'bot', kind: 'none' }))
+      } else push(bot({ from: 'bot', kind: 'text', text: (e as Error).message || 'The AI did not answer. Try again in a minute.' }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function answer(q: string) {
     const intent = guideIntent(q)
     if (intent) return void guide(intent, q)
@@ -203,6 +223,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     if (r.kind === 'suggest') return push(bot({ from: 'bot', kind: 'suggest', articles: r.articles.map((a) => a.id) }))
     if (r.kind === 'hello') return push(bot({ from: 'bot', kind: 'text', text: `Hi ${firstName}! What would you like to do?` }))
     if (r.kind === 'thanks') return push(bot({ from: 'bot', kind: 'text', text: 'You’re welcome! Anything else?' }))
+    if (aiOn && q.trim().length >= 2) return void fromAi(q)
     push(bot({ from: 'bot', kind: 'none' }))
   }
 
@@ -328,6 +349,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       case 'summary':
         return <SummaryCard data={m.data} at={m.at} onNavigate={onNavigate} />
       case 'guide':
+      case 'ai':
         return <AssistAnswer a={m.answer} onNavigate={onNavigate} />
       case 'article': {
         const a = byId.get(m.article)
