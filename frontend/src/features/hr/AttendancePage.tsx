@@ -280,7 +280,7 @@ function TodayBanner({ onRequest }: { onRequest: (outside?: Outside) => void }) 
     <section aria-label="Today" className="relative overflow-hidden rounded-[22px] bg-accent p-4 text-accent-fg shadow-[0_14px_30px_color-mix(in_srgb,var(--accent)_32%,transparent)] sm:p-5">
       <div className="flex flex-wrap items-center gap-4">
         <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-white/15" aria-hidden><Clock className="h-6 w-6" /></span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-[220px]">
           <h2 className="text-[17px] font-extrabold leading-tight">{headline}</h2>
           <p className="mt-0.5 text-[12.5px] opacity-90">
             {dayLabel(q.data.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} · <time className="tabular-nums" data-testid="clock">{istTime(now, true)}</time> IST
