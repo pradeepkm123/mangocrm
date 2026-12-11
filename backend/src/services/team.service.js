@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import { User, Role, Tenant, Lead, Service, Task, Session } from '../models/index.js';
 import { PLANS, isAdminRole } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
-import { assertId } from '../middleware/auth.js';
+import { assertId, can } from '../middleware/auth.js';
 import { assertTenantUser } from './helpers.js';
 import { hashPassword, createInvite, changeEmail } from './auth.service.js';
 import { audit } from './audit.service.js';
@@ -41,9 +41,28 @@ async function managedMember(ctx, id, { self = false } = {}) {
   return user;
 }
 
+/** The HR profile model (hr module), when that module is loaded. */
+const hrProfiles = () => mongoose.models.HrProfile || null;
+
+/** Save a member's date of birth on their HR profile (null clears it). Used by Birthday Automation. */
+async function saveDob(ctx, userId, dob) {
+  const HrProfile = hrProfiles();
+  if (!HrProfile || dob === undefined) return;
+  await HrProfile.findOneAndUpdate(
+    { tenantId: ctx.tenantId, userId },
+    dob ? { $set: { dob, updatedBy: ctx.userId } } : { $unset: { dob: 1 }, $set: { updatedBy: ctx.userId } },
+    { upsert: true, setDefaultsOnInsert: true },
+  );
+}
+
 export async function listUsers(ctx) {
-  return User.find({ tenantId: ctx.tenantId, ...memberFilter(ctx) }).sort({ status: 1, name: 1 })
+  const users = await User.find({ tenantId: ctx.tenantId, ...memberFilter(ctx) }).sort({ status: 1, name: 1 })
     .populate([{ path: 'roleId', select: 'name key scope' }, { path: 'managerId', select: 'name' }, { path: 'branchId', select: 'name code' }]);
+  // Dates of birth only for people who edit members (they set them in Team → Edit member).
+  const HrProfile = hrProfiles();
+  if (!HrProfile || !can(ctx, 'team.edit')) return users;
+  const dobs = new Map((await HrProfile.find({ tenantId: ctx.tenantId, userId: { $in: users.map((u) => u._id) }, dob: { $type: 'string' } }).select('userId dob').lean()).map((p) => [String(p.userId), p.dob]));
+  return users.map((u) => ({ ...u.toJSON(), dob: dobs.get(String(u._id)) || null }));
 }
 
 /**
@@ -135,18 +154,20 @@ export async function createUser(ctx, input) {
   if (role.scope === 'branch' && !input.branchId) throw ApiError.badRequest('Pick the branch this admin runs');
   if (input.managerId) await assertManager(ctx, input.managerId);
   await assertBranch(ctx, input.branchId);
-  const { password, ...rest } = input;
+  const { password, dob, ...rest } = input;
   const user = await User.create({
     ...rest, tenantId: ctx.tenantId, roleId: role._id,
     status: password ? 'active' : 'invited',
     passwordHash: password ? await hashPassword(password) : undefined,
   });
+  await saveDob(ctx, user._id, dob || undefined);
   const invite = password ? {} : await createInvite(user);
   await audit(ctx, 'user.create', { entity: 'User', entityId: user._id, summary: `Added ${user.name} as ${role.name}` });
   return { user, ...invite };
 }
 
-export async function updateUser(ctx, id, data) {
+export async function updateUser(ctx, id, input) {
+  const { dob, ...data } = input;
   const user = await managedMember(ctx, id, { self: true });
   if (String(user._id) === String(ctx.userId) && (data.status === 'disabled' || (data.roleId && String(data.roleId) !== String(user.roleId)))) {
     throw ApiError.badRequest('You cannot disable yourself or change your own role');
@@ -175,8 +196,9 @@ export async function updateUser(ctx, id, data) {
   if (data.roleId && String(data.roleId) !== String(user.roleId)) Object.assign(user, { permGrants: [], permRevokes: [] });
   Object.assign(user, data);
   await user.save();
+  await saveDob(ctx, user._id, dob);
   if (data.status === 'disabled') await Session.updateMany({ tenantId: ctx.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
-  await audit(ctx, 'user.update', { entity: 'User', entityId: user._id, summary: `Updated ${user.name}`, changes: data });
+  await audit(ctx, 'user.update', { entity: 'User', entityId: user._id, summary: `Updated ${user.name}`, changes: { ...data, ...(dob !== undefined ? { dob: dob ? 'changed' : 'removed' } : {}) } });
   return user.populate({ path: 'roleId', select: 'name key scope' });
 }
 

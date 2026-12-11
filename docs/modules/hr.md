@@ -6,6 +6,7 @@ Two backend modules and one frontend feature folder:
 |---|---|---|
 | Attendance, leave and permission, company leave, payroll, advances | `backend/src/modules/hr/` | `attendance` (every path returns 402 `PLAN_UPGRADE_REQUIRED` without it) |
 | Holidays and birthdays | `backend/src/modules/holidays/` | none (every plan) |
+| Birthday Automation | `backend/src/modules/birthdays/` | none (every plan) |
 | Pages `/attendance`, `/payroll`, `/holidays` | `frontend/src/features/hr/` | same as the API |
 
 ## What it does
@@ -67,7 +68,14 @@ Two backend modules and one frontend feature folder:
 - **Year list:** government, festival or special day. **Office closed** feeds attendance and payroll; a special day stays a working day.
 - **Copy to next year** copies each day to the same date. Festival dates must then be checked by hand.
 - **Birthdays:** today and the next 30 days, showing day and month only. The date of birth is stored on the HR profile, not on User. Anyone can set their own date of birth; `holidays.manage` can set anyone's (so can `payroll.manage`, in Team → Edit member).
-- **Birthday wishes:** the `holidays.birthdays` job runs every 15 minutes. From 08:00 IST on the day, the person gets "Happy birthday" and every other active person in the company gets a heads-up, in the bell and as a pop-up. `birthdayWishedOn` on the HR profile records the day, so a birthday is wished once. People who have left get no wish. A 29 February birthday is kept on 28 February outside leap years.
+- **Birthday wishes:** sent by Birthday Automation (below).
+- **Date of birth and mobile number** are also set in Team → Edit member (`dob` on `POST /users` and `PATCH /users/:id`). `GET /users` returns `dob` only to people with `team.edit`.
+
+### Birthday Automation (`birthdays.manage`, the Super Admin by default)
+- **Settings:** on or off, sending time and time zone (09:00, Asia/Kolkata by default), channels (WhatsApp, email), the email subject and message with `{name}`, `{first_name}` and `{company}`. WhatsApp needs a connected number and a Meta-approved template with at most two blanks ({{1}} = first name, {{2}} = company name). New WhatsApp accounts get the ready-made draft `crm_birthday_wishes` to send to Meta for review. Email goes through the organisation mail relay (Mail → Settings).
+- **The job** (`birthdays.automation`, every minute): from the sending time on the day, in the company's time zone, each person whose birthday it is (active or invited) gets "Happy birthday" in the app and the wish on each channel that is on. Every other active person gets a heads-up. `birthdayWishedOn` on the HR profile claims the day, and each channel has one history row, so nothing is sent twice. People who have left get nothing. A 29 February birthday is kept on 28 February outside leap years.
+- **Delivery history** (`BirthdayWish`): one row per person, birthday and channel, with the address, status and the provider's answer. A row is "sent" only when the SMTP server or Meta accepted it. If a channel is not set up, or the person has no email or mobile number, the row is "failed" with the reason. A failed row can be sent again. Demo-seed rows are marked `sample` and cannot be sent again.
+- **The page:** tiles for today's birthdays, the next 30 days, messages sent and failed messages, all counted from the data. Also today's list with each channel's status, upcoming birthdays, people without a date of birth, the settings and a greeting preview.
 
 ## Endpoints (`/api/v1`)
 
@@ -96,6 +104,7 @@ Two backend modules and one frontend feature folder:
 | `GET /holidays?year`, `GET /birthdays` | `holidays.view` |
 | `POST /holidays`, `POST /holidays/copy`, `PATCH/DELETE /holidays/:id`, `PUT /birthdays/:userId` | `holidays.manage` |
 | `GET/PUT /birthdays/me` | any signed-in user |
+| `GET /birthday-automation` (tiles, today, upcoming, settings, channel readiness), `PUT /birthday-automation/settings`, `GET /birthday-automation/history?status&channel&q&page`, `POST /birthday-automation/history/:id/retry` | `birthdays.manage` |
 
 Request bodies take money in rupees; responses are in integer paise. Dates are IST `YYYY-MM-DD`, months `YYYY-MM`.
 

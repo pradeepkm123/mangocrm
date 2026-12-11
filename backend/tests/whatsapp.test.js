@@ -878,23 +878,23 @@ describe('whatsapp: ready-made templates and usage counts', () => {
     expect((await api.get(tplUrl({ numberId: org.numberId })).set(org.auth)).body.data.items).toHaveLength(0); // plain lists add nothing
     const load = async (q, who = org) => (await api.get(tplUrl({ ...q, library: '1' })).set(who.auth)).body.data.items;
     const items = await load({ numberId: org.numberId });
-    expect(items).toHaveLength(8);
+    expect(items).toHaveLength(9);
     expect(items.every((t) => t.readyMade && t.status === 'DRAFT' && t.wabaId === WABA && /^crm_[a-z_]+$/.test(t.name))).toBe(true);
-    expect(items.filter((t) => t.category === 'MARKETING').map((t) => t.name).sort()).toEqual(['crm_enquiry_followup', 'crm_festival_wishes', 'crm_greeting', 'crm_special_offer']);
+    expect(items.filter((t) => t.category === 'MARKETING').map((t) => t.name).sort()).toEqual(['crm_birthday_wishes', 'crm_enquiry_followup', 'crm_festival_wishes', 'crm_greeting', 'crm_special_offer']);
     expect(items.filter((t) => t.category === 'UTILITY').map((t) => t.name).sort()).toEqual(['crm_engineer_visit', 'crm_payment_reminder', 'crm_service_report', 'crm_service_update']);
     expect(items.every((t) => t.paramCount > 0 && t.examples.length === t.paramCount && t.sent === 0)).toBe(true);
 
     // Idempotent: loading again adds nothing, and a deleted ready-made draft does not come back.
-    expect(await load({ numberId: org.numberId })).toHaveLength(8);
+    expect(await load({ numberId: org.numberId })).toHaveLength(9);
     expect((await api.delete(`/api/v1/whatsapp/templates/${items.find((t) => t.name === 'crm_greeting').id}`).set(org.auth)).status).toBe(204);
-    expect(await load({ numberId: org.numberId })).toHaveLength(7);
+    expect(await load({ numberId: org.numberId })).toHaveLength(8);
 
     // A number of another account gets its own set; people without template rights add nothing.
     const n2 = await api.post('/api/v1/whatsapp/numbers').set(org.auth).send({ label: 'Service', phoneNumberId: '109876543210009', wabaId: '200000000000009' });
     const sales = await addMember(org, 'sales_executive');
     expect(await load({ numberId: n2.body.data.id }, sales)).toHaveLength(0);
-    expect(await load({ numberId: n2.body.data.id })).toHaveLength(8);
-    expect(await load({ numberId: org.numberId })).toHaveLength(7);
+    expect(await load({ numberId: n2.body.data.id })).toHaveLength(9);
+    expect(await load({ numberId: org.numberId })).toHaveLength(8);
 
     // "Edit & send for approval": Meta's answer sets the status; nothing is approved locally.
     const draft = items.find((t) => t.name === 'crm_service_update');
@@ -910,9 +910,9 @@ describe('whatsapp: ready-made templates and usage counts', () => {
     // Without any real number one shared set is added, also only once.
     const fresh = await newOrg('WaLibNone');
     const shared = await load({}, fresh);
-    expect(shared).toHaveLength(8);
+    expect(shared).toHaveLength(9);
     expect(shared.every((t) => t.wabaId === '')).toBe(true);
-    expect(await load({}, fresh)).toHaveLength(8);
+    expect(await load({}, fresh)).toHaveLength(9);
   });
 
   it('counts messages sent per template and this month’s free replies, paid templates and bulk', async () => {

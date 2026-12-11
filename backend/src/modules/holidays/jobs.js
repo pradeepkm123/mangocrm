@@ -1,9 +1,7 @@
 import { User } from '../../models/index.js';
 import { localDate } from '../../services/helpers.js';
 import { notify } from '../../services/notification.service.js';
-import { HrProfile } from '../hr/models.js';
 import { Holiday } from './model.js';
-import { birthdayOn } from './service.js';
 
 const TZ = 'Asia/Kolkata';
 const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
@@ -58,36 +56,4 @@ export async function runGreetings({ tenantId, now = new Date() }) {
     }
   }
   return { wished, reminded };
-}
-
-/**
- * Birthday wishes from the wish time on the day (IST): the person gets a happy birthday and every
- * other active person in the company a heads-up. Dates of birth come from the HR profile; each
- * birthday is claimed atomically before sending, so overlapping runs or restarts never send twice.
- */
-export async function runBirthdays({ tenantId, now = new Date() }) {
-  const today = localDate(TZ, now);
-  if (hm(now) < WISH_AFTER) return { wished: 0 };
-  const mmdd = today.slice(5);
-  const ends = mmdd === '02-28' ? ['02-28', '02-29'] : [mmdd];
-  const due = (await HrProfile.find({ tenantId, dob: { $regex: `-(${ends.join('|')})$` }, birthdayWishedOn: { $ne: today } }).select('_id userId dob'))
-    .filter((p) => birthdayOn(Number(today.slice(0, 4)), p.dob) === today);
-  if (!due.length) return { wished: 0 };
-
-  const everyone = await User.find({ tenantId, status: 'active' }).select('_id name');
-  const byId = new Map(everyone.map((u) => [String(u._id), u]));
-  let wished = 0;
-  for (const { _id, userId } of due) {
-    const person = byId.get(String(userId));
-    if (!person) continue; // no wishes for someone who has left
-    const claimed = await HrProfile.findOneAndUpdate({ tenantId, _id, birthdayWishedOn: { $ne: today } }, { $set: { birthdayWishedOn: today } });
-    if (!claimed) continue;
-    const first = person.name.split(/\s+/)[0];
-    await notify(tenantId, person._id, { type: 'birthday.wish', title: `Happy birthday, ${first}!`, body: 'Wishing you a wonderful year ahead — from all of us.', link: '/holidays' });
-    for (const u of everyone) {
-      if (String(u._id) !== String(person._id)) await notify(tenantId, u._id, { type: 'birthday.today', title: `${person.name}’s birthday today`, body: 'Send your wishes in the team chat.', link: '/chat' });
-    }
-    wished++;
-  }
-  return { wished };
 }

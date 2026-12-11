@@ -264,6 +264,32 @@ export async function send(ctx, { to, cc = [], bcc = [], subject, text, html, fi
   return log;
 }
 
+/** Whether the CRM can send email by itself (automations): only through the organisation relay. */
+export async function relayStatus(ctx) {
+  const relay = await loadRelay(ctx);
+  return { ready: Boolean(relay), fromEmail: relay?.fromEmail || null };
+}
+
+/**
+ * Email the CRM sends by itself (Birthday Automation), through the organisation relay: there is
+ * no signed-in sender. Never throws, and reports "sent" only when the SMTP server accepted it:
+ * returns { status: 'sent', ref } or { status: 'failed', error }.
+ */
+export async function sendAsOrganisation(ctx, { to, subject, text, html, fromName }) {
+  const relay = await loadRelay(ctx);
+  if (!relay) return { status: 'failed', error: 'The organisation mail relay is not set up. An administrator sets it up in Mail → Settings.' };
+  const from = `"${quote(relay.fromName || fromName || 'CRM')}" <${relay.fromEmail}>`;
+  try {
+    const t = await factories.smtp(smtpOptions(relay, { user: relay.username || relay.fromEmail, pass: relay.password }));
+    const info = await t.sendMail({ from, to, subject, text, ...(html ? { html } : {}) });
+    t.close?.();
+    if ((info.rejected || []).length) return { status: 'failed', error: `The mail server refused ${info.rejected.join(', ')}` };
+    return { status: 'sent', ref: info.messageId || null };
+  } catch (e) {
+    return { status: 'failed', error: mailError(e).slice(0, 500) };
+  }
+}
+
 async function saveSentCopy(acc, mail, messageId) {
   try {
     const raw = await new MailComposer({ ...mail, messageId, bcc: undefined }).compile().build();

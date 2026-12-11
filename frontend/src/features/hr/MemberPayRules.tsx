@@ -21,8 +21,9 @@ const whole = (v: string) => Math.max(0, Math.round(Number(v) || 0))
  * Salary, per-person pay rules, statutory deductions and salary bank account for one member.
  * Shown in Team → Edit member and Payroll → Salary & bank; only to people with payroll.manage.
  * It saves on its own (PUT /payroll/employees/:id), separately from the member details.
+ * `hideDob`: the date of birth is edited elsewhere on the page (Team → Edit member), so it is neither shown nor sent.
  */
-export function MemberPayRules({ userId, onSaved }: { userId: string; onSaved?: () => void }) {
+export function MemberPayRules({ userId, onSaved, hideDob }: { userId: string; onSaved?: () => void; hideDob?: boolean }) {
   const profile = useAuth((s) => s.profile)
   const show = allowed(profile, { perm: 'payroll.manage', feature: 'attendance' })
   const q = useQuery({ queryKey: ['payroll', 'employee', userId], queryFn: () => get<EmployeeRes>(`/payroll/employees/${userId}`), enabled: show })
@@ -31,12 +32,12 @@ export function MemberPayRules({ userId, onSaved }: { userId: string; onSaved?: 
     <section className="mt-5 border-t border-line pt-4" aria-label="Salary and pay rules">
       <h3 className="mb-0.5 flex items-center gap-2 text-[14px] font-extrabold"><Wallet className="h-4 w-4 text-accent" /> Salary &amp; pay rules</h3>
       <p className="mb-3 text-xs text-faint">Used by Payroll. Saved separately from the member details.</p>
-      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows rows={4} /> : <PayForm key={userId} data={q.data} onSaved={onSaved} />}
+      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows rows={4} /> : <PayForm key={userId} data={q.data} onSaved={onSaved} hideDob={hideDob} />}
     </section>
   )
 }
 
-function PayForm({ data, onSaved }: { data: EmployeeRes; onSaved?: () => void }) {
+function PayForm({ data, onSaved, hideDob }: { data: EmployeeRes; onSaved?: () => void; hideDob?: boolean }) {
   const qc = useQueryClient()
   const p = data.profile
   const s = p?.salary
@@ -77,7 +78,7 @@ function PayForm({ data, onSaved }: { data: EmployeeRes; onSaved?: () => void })
       return put(`/payroll/employees/${data.user.id}`, {
         employeeCode: f.employeeCode,
         joinDate: f.joinDate,
-        dob: f.dob,
+        ...(hideDob ? {} : { dob: f.dob }),
         salary: f.mode === 'monthly' ? { mode: 'monthly', monthly: r2(f.monthly), ...flags } : { mode: 'structured', basic: r2(f.basic), hra: r2(f.hra), allowances: r2(f.allowances), ...flags },
         rules: { freeLeaveDays: whole(f.freeLeaveDays), freePermissions: whole(f.freePermissions), overtimePerHour: r2(f.overtimePerHour) },
         bank: {
@@ -125,7 +126,7 @@ function PayForm({ data, onSaved }: { data: EmployeeRes; onSaved?: () => void })
       )}
       <div className="grid grid-cols-2 gap-3">
         <Field label="Employee code" error={errors.employeeCode}><Input value={f.employeeCode} onChange={set('employeeCode')} maxLength={30} /></Field>
-        <Field label="Date of birth" error={errors.dob}><Input type="date" value={f.dob} max={ymd()} onChange={set('dob')} /></Field>
+        {!hideDob && <Field label="Date of birth" error={errors.dob}><Input type="date" value={f.dob} max={ymd()} onChange={set('dob')} /></Field>}
       </div>
 
       <fieldset className="space-y-3">

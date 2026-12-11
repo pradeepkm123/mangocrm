@@ -536,6 +536,22 @@ export const ARTICLES: Article[] = [
     to: '/holidays',
     page: 'Holidays',
   },
+  {
+    id: 'birthday-automation',
+    title: 'Birthday Automation',
+    keys: 'birthday wish wishes automatic greeting',
+    also: 'whatsapp email employee',
+    access: [{ perm: 'birthdays.manage' }],
+    steps: [
+      'Open **Birthday Automation**. The tiles show today’s birthdays, the next 30 days, messages sent and failed messages.',
+      'Under **Automation settings**, turn on **Enable automatic birthday wishes**, set the **Sending time** and **Time zone**, and tick **WhatsApp** and **Email**.',
+      'For WhatsApp, pick the number and a Meta-approved template. Email goes through the organisation mail relay set up in **Mail**.',
+      'Edit the **Birthday message** (the preview shows how it looks) and tap **Save**. A failed message can be sent again with **Send again**.',
+      'Each person’s date of birth and mobile number are set in **Team** → edit the member.',
+    ],
+    to: '/birthday-automation',
+    page: 'Birthday Automation',
+  },
 
   // ---------------- Admin ----------------
   {

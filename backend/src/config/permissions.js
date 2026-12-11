@@ -36,6 +36,8 @@ export const MODULES = {
   accounts: ['view', 'manage'],
   // The Champions leaderboard on the To-do page: the Super Admin and Admin staff by default.
   champions: ['view'],
+  // Birthday Automation: wishes on WhatsApp and email, settings and delivery history (Super Admin by default).
+  birthdays: ['manage'],
 };
 
 export const ALL_PERMISSIONS = Object.entries(MODULES).flatMap(([m, acts]) => acts.map((a) => `${m}.${a}`));
@@ -49,7 +51,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 6;
+export const PERM_VERSION = 7;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -81,6 +83,8 @@ export const ROLE_ADDITIONS = {
   6: {
     branch_admin: ['champions.view'],
   },
+  // Birthday Automation: the Super Admin only (the upgrade gives the Super Admin every permission).
+  7: {},
 };
 
 /**
@@ -253,6 +257,7 @@ export const PERMISSION_META = {
   'leave.approve': { group: 'Attendance & pay', label: 'Approve leave / permission / attendance requests', feature: 'attendance' },
   'holidays.view': { group: 'Attendance & pay', label: 'See the holiday calendar', feature: 'attendance' },
   'holidays.manage': { group: 'Attendance & pay', label: 'Edit the holiday calendar', feature: 'attendance' },
+  'birthdays.manage': { group: 'Attendance & pay', label: 'Birthday Automation — wishes on WhatsApp and email, settings and delivery history' },
   'payroll.self': { group: 'Attendance & pay', label: 'See own salary slips', feature: 'attendance' },
   'payroll.manage': { group: 'Attendance & pay', label: 'Payroll — staff salaries & salary download', feature: 'attendance' },
   'advances.manage': { group: 'Attendance & pay', label: 'Give salary advances', feature: 'attendance' },

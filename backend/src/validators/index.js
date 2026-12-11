@@ -11,6 +11,8 @@ const optEmail = email.optional().or(z.literal('').transform(() => undefined));
 const phone = z.string().trim().regex(/^\+?[0-9\s-]{6,20}$/, 'Enter a valid phone number');
 const optPhone = phone.optional().or(z.literal('').transform(() => undefined));
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+/** Date of birth: not in the future, '' or null clears it. */
+const dob = ymd.refine((d) => d >= '1900-01-01' && d <= new Date().toISOString().slice(0, 10), 'Enter a real date of birth, not in the future').nullable().or(z.literal('').transform(() => null));
 const password = z.string().min(8, 'At least 8 characters').max(128)
   .regex(/[A-Za-z]/, 'Include a letter').regex(/[0-9]/, 'Include a number');
 /** Rupee amount from the client → integer paise. */
@@ -31,8 +33,8 @@ export const auth = {
 };
 
 export const user = {
-  create: z.object({ name: str(100).min(2), email, phone: optPhone, roleId: id, managerId: optId, branchId: optId, title: optStr(80), password: password.optional() }),
-  update: z.object({ name: str(100).min(2).optional(), phone: optPhone, roleId: id.optional(), managerId: optId, branchId: optId, title: optStr(80), status: z.enum(['active', 'disabled']).optional() }),
+  create: z.object({ name: str(100).min(2), email, phone: optPhone, dob: dob.optional(), roleId: id, managerId: optId, branchId: optId, title: optStr(80), password: password.optional() }),
+  update: z.object({ name: str(100).min(2).optional(), phone: optPhone, dob: dob.optional(), roleId: id.optional(), managerId: optId, branchId: optId, title: optStr(80), status: z.enum(['active', 'disabled']).optional() }),
   me: z.object({
     name: str(100).min(2).optional(),
     phone: phone.optional().or(z.literal('').transform(() => null)), // '' clears it

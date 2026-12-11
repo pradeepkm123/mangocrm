@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { Building2, ChevronDown, ChevronRight, Copy, Crown, KeyRound, Lock, MailPlus, Plus, Search, Shield, Trash2, UserPlus } from 'lucide-react'
 import { del, get, patch, post, put } from '@/lib/api'
 import type { Member, Role } from '@/lib/types'
-import { ago, cn, fmtDateTime } from '@/lib/utils'
+import { ago, cn, fmtDateTime, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Checkbox, Segmented } from '@/components/ui/form'
@@ -205,7 +205,7 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
   const catalog = useRoles().data?.catalog
   const branches = (useBranches().data || []).filter((b) => b.active)
   const home = me?.user.branchId || ''
-  const [v, setV] = useState({ name: '', email: '', phone: '', title: '', roleId: '', managerId: '', branchId: '', status: 'active', setPassword: false, password: '' })
+  const [v, setV] = useState({ name: '', email: '', phone: '', dob: '', title: '', roleId: '', managerId: '', branchId: '', status: 'active', setPassword: false, password: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   // "What can they access?" (Add member, for people who manage roles): null = the role's usual set.
   const [access, setAccess] = useState<Set<string> | null>(null)
@@ -217,8 +217,8 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
     setAccessOpen(false)
     const firstRole = roles.find((r) => r.key === (preset.roleKey || 'sales_executive') && assignable(r))?.id || roles.find(assignable)?.id || ''
     setV(member
-      ? { name: member.name, email: member.email, phone: member.phone || '', title: member.title || '', roleId: member.roleId?.id || '', managerId: member.managerId?.id || '', branchId: member.branchId?.id || '', status: member.status === 'disabled' ? 'disabled' : 'active', setPassword: false, password: '' }
-      : { name: '', email: '', phone: '', title: '', roleId: firstRole, managerId: '', branchId: locked ? home : preset.branchId || '', status: 'active', setPassword: false, password: '' })
+      ? { name: member.name, email: member.email, phone: member.phone || '', dob: member.dob || '', title: member.title || '', roleId: member.roleId?.id || '', managerId: member.managerId?.id || '', branchId: member.branchId?.id || '', status: member.status === 'disabled' ? 'disabled' : 'active', setPassword: false, password: '' }
+      : { name: '', email: '', phone: '', dob: '', title: '', roleId: firstRole, managerId: '', branchId: locked ? home : preset.branchId || '', status: 'active', setPassword: false, password: '' })
   }, [open, member, roles, preset.roleKey, preset.branchId]) // eslint-disable-line react-hooks/exhaustive-deps
   const role = roles.find((r) => r.id === v.roleId)
   const runsBranch = role?.scope === 'branch'
@@ -232,8 +232,8 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
   const m = useMutation({
     mutationFn: async () => {
       const base = { name: v.name, phone: v.phone, title: v.title, roleId: v.roleId, managerId: v.managerId || null, ...(!locked && (branches.length || v.branchId) ? { branchId: v.branchId || null } : {}) }
-      if (member) return patch(`/users/${member.id}`, { ...base, status: v.status })
-      const r = await post<{ user: { id: string }; emailDelivered?: boolean; devInviteLink?: string }>('/users', { ...base, email: v.email, phone: v.phone || undefined, title: v.title || undefined, password: v.setPassword ? v.password : undefined })
+      if (member) return patch(`/users/${member.id}`, { ...base, status: v.status, ...(v.dob !== (member.dob || '') ? { dob: v.dob || null } : {}) })
+      const r = await post<{ user: { id: string }; emailDelivered?: boolean; devInviteLink?: string }>('/users', { ...base, email: v.email, phone: v.phone || undefined, dob: v.dob || undefined, title: v.title || undefined, password: v.setPassword ? v.password : undefined })
       // Their own set of features, when it differs from the role's usual set.
       const usual = new Set(role?.permissions || [])
       if (access && (access.size !== usual.size || [...access].some((p) => !usual.has(p)))) {
@@ -245,7 +245,7 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
       const res = r as { emailDelivered?: boolean; devInviteLink?: string }
       toast.success(member ? 'Member updated' : v.setPassword ? 'Member added — they can sign in now' : res.emailDelivered ? 'Invitation emailed' : 'Member added — email is not configured, so no invitation was emailed')
       if (res?.devInviteLink) console.info('[dev] invite link:', res.devInviteLink)
-      for (const k of ['users', 'people', 'branches', 'roles', 'user-logins']) qc.invalidateQueries({ queryKey: [k] })
+      for (const k of ['users', 'people', 'branches', 'roles', 'user-logins', 'birthdays', 'holidays']) qc.invalidateQueries({ queryKey: [k] })
       onOpenChange(false)
     },
     onError: (e) => applyServerErrors(e, ((k: string, o: { message?: string }) => setErrors((x) => ({ ...x, [k]: o.message || '' }))) as never),
@@ -260,7 +260,8 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
       <div className="grid grid-cols-2 gap-4">
         <Field label="Name" error={errors.name} className="col-span-2"><Input value={v.name} onChange={s('name')} autoFocus /></Field>
         <Field label="Email (their username)" error={errors.email}><Input type="email" value={v.email} onChange={s('email')} disabled={!!member} autoComplete="off" /></Field>
-        <Field label="Phone" error={errors.phone}><Input value={v.phone} onChange={s('phone')} inputMode="tel" /></Field>
+        <Field label="Mobile number" error={errors.phone} hint="Birthday wishes on WhatsApp go here"><Input value={v.phone} onChange={s('phone')} inputMode="tel" /></Field>
+        <Field label="Date of birth" error={errors.dob} hint="For birthday wishes; colleagues see only the day and month"><Input type="date" value={v.dob} max={ymd()} onChange={s('dob')} /></Field>
         <Field label="Role" error={errors.roleId} hint={runsBranch ? 'Sees and manages only their branch' : role?.scope === 'all' ? 'Sees every branch' : undefined}>
           <Select value={v.roleId} onChange={(e) => { setV({ ...v, roleId: e.target.value }); setAccess(null) }}>
             {admins.length > 0 && <optgroup label={superAdmin ? 'Admins (only you can add these)' : 'Admins'}>{admins.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup>}
@@ -304,7 +305,7 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
         )}
         {member && <MemberFeatures member={member} />}
       </div>
-      {member && <MemberPayRules key={member.id} userId={member.id} />}
+      {member && <MemberPayRules key={member.id} userId={member.id} hideDob />}
     </Dialog>
   )
 }

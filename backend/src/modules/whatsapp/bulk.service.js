@@ -224,6 +224,56 @@ export async function preview(ctx, input) {
   };
 }
 
+// ---------- Automations (Birthday Automation) ----------
+/** An approved template the CRM can fill by itself: no header blanks or photo, at most two body blanks. */
+export const automatable = (tpl) => Boolean(tpl) && tpl.status === 'APPROVED' && !tpl.headerParamCount && (!tpl.header?.format || tpl.header.format === 'TEXT') && tpl.paramCount <= 2;
+
+/** Numbers and the approved templates an automation may use (Birthday Automation → Settings). */
+export async function automationOptions(ctx) {
+  const [cfg, numbers] = await Promise.all([loadConfig(ctx), WaNumber.find({ tenantId: ctx.tenantId }).sort({ label: 1 })]);
+  const accounts = [...new Set(numbers.map((n) => n.wabaId).filter(Boolean))];
+  const templates = accounts.length ? await WaTemplate.find({ tenantId: ctx.tenantId, wabaId: { $in: accounts }, status: 'APPROVED' }).sort({ name: 1 }) : [];
+  return {
+    connected: cfg.ready,
+    numbers: numbers.map((n) => ({ id: String(n._id), label: n.label, display: n.displayNumber || null, wabaId: n.wabaId || '', sample: Boolean(n.sample), sendable: Boolean(n.enabled && !n.sample && n.phoneNumberId) })),
+    templates: templates.filter(automatable).map((t) => ({ id: String(t._id), name: t.name, language: t.language, wabaId: t.wabaId, body: t.body, paramCount: t.paramCount })),
+  };
+}
+
+/**
+ * One template message the CRM sends by itself, through the same path as every other send: a
+ * real, switched-on number, an approved template, the do-not-message list and the monthly
+ * template limit, then Meta's answer. Blanks are filled in order from `values`. Never throws:
+ * returns { status: 'sent' | 'failed', error?, ref? (the chat), body? }.
+ */
+export async function sendAutomatedTemplate(ctx, { numberId, templateId, phone, name, values = [] }) {
+  try {
+    const settings = await loadSettings(ctx);
+    const number = numberId ? await WaNumber.findOne({ tenantId: ctx.tenantId, _id: assertId(numberId) }) : null;
+    assertSendable(number);
+    const cfg = await requireReady(ctx);
+    const tpl = templateId ? await WaTemplate.findOne({ tenantId: ctx.tenantId, _id: assertId(templateId), wabaId: number.wabaId || '__none__', status: 'APPROVED' }) : null;
+    if (!automatable(tpl)) throw ApiError.badRequest('The chosen WhatsApp template is not approved for this number (or has blanks the CRM cannot fill). Pick another in Birthday Automation → Settings.');
+    const params = values.slice(0, tpl.paramCount);
+    checkTemplateParams(tpl, params, []);
+    const e164 = normalizePhone(phone, settings.defaultCountryCode);
+    if (!e164) throw ApiError.badRequest(`${phone} is not a valid mobile number`);
+    if (await WaOptOut.exists({ tenantId: ctx.tenantId, phone: e164 })) throw ApiError.conflict('This number is on the do-not-message list (they replied STOP)');
+    await assertTemplateAllowance(ctx, 1);
+    const { thread } = await findOrCreateThread(ctx, number, e164, { name });
+    const m = new WaMessage({
+      tenantId: ctx.tenantId, threadId: thread._id, numberId: number._id, direction: 'out', status: 'sending', sentBy: ctx.userId || undefined, sentByName: ctx.userName, auto: true,
+      type: 'template', body: render(tpl, params), template: { name: tpl.name, language: tpl.language, category: tpl.category, params },
+    });
+    await dispatch(ctx, { cfg, number, thread, message: m, payload: templatePayload(tpl, params, []) });
+    changed(ctx);
+    if (m.status === 'failed') return { status: 'failed', error: `WhatsApp did not accept it: ${m.error.message}`, ref: String(thread._id), body: m.body };
+    return { status: 'sent', ref: String(thread._id), body: m.body };
+  } catch (e) {
+    return { status: 'failed', error: String(e?.message || 'Sending failed').slice(0, 500) };
+  }
+}
+
 /** Send the message once to one number (a real send through the provider): a template, or free text inside the 24-hour window. */
 export async function testSend(ctx, { numberId, templateId, text, phone, params = [], headerFileId }) {
   let photo = null;

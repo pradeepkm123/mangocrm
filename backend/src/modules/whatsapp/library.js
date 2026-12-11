@@ -43,6 +43,14 @@ export const LIBRARY = [
     examples: ['Karthik', 'Pongal'],
     footer: STOP,
   },
+  {
+    // For Birthday Automation: {{1}} = the person's first name, {{2}} = the company name.
+    key: 'birthday_wishes',
+    name: 'crm_birthday_wishes',
+    category: 'MARKETING',
+    body: 'Dear {{1}}, wishing you a wonderful birthday filled with happiness, success and beautiful memories. Thank you for being a valued part of {{2}}. Warm wishes from all of us!',
+    examples: ['Priya', 'Bright Home Services'],
+  },
   // ---------- Utility ----------
   {
     key: 'service_update',

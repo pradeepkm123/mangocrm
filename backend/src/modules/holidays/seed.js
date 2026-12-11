@@ -1,5 +1,4 @@
 import { localDate } from '../../services/helpers.js';
-import { HrProfile } from '../hr/models.js';
 import { Branch } from '../branches/index.js';
 import { Holiday } from './model.js';
 
@@ -104,7 +103,7 @@ export function yearDays(y) {
  * This year's and next year's holiday list and team dates of birth for the demo organization.
  * Safe to run again: days already on the list (same date and name) are skipped.
  */
-export async function seedHolidays({ ctx, users }) {
+export async function seedHolidays({ ctx }) {
   const today = localDate('Asia/Kolkata');
   const y = Number(today.slice(0, 4));
   const days = [...yearDays(y), ...yearDays(y + 1)];
@@ -122,16 +121,4 @@ export async function seedHolidays({ ctx, users }) {
     if (!have.has(`${date}|${name.toLowerCase()}`)) docs.push({ tenantId: ctx.tenantId, date, name, kind: 'special', isHoliday: true, emoji: '📍', greeting: `${branch.name} office is closed today.`.slice(0, 300), branchId: branch._id, createdBy: ctx.userId });
   }
   if (docs.length) await Holiday.insertMany(docs);
-
-  // Dates of birth: one birthday today and one in a few days so the page has something to show.
-  const md = (offset) => addDays(today, offset).slice(5);
-  const dob = {
-    admin: '1978-03-12', manager: '1984-07-21', leader: `1990-${md(3)}`, sales: '1995-02-09', sales2: '1997-10-30',
-    tech: '1992-06-18', tech2: '1994-12-02', support: `1993-${md(0)}`, staff: '1988-05-27',
-  };
-  for (const [k, d] of Object.entries(dob)) {
-    if (!users?.[k]) continue;
-    const valid = d.endsWith('02-29') ? d.replace('02-29', '02-28') : d;
-    await HrProfile.findOneAndUpdate({ tenantId: ctx.tenantId, userId: users[k]._id }, { $set: { dob: valid } }, { upsert: true, setDefaultsOnInsert: true });
-  }
 }

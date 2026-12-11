@@ -259,6 +259,8 @@ export type Member = {
   name: string
   email: string
   phone?: string
+  /** Date of birth (YYYY-MM-DD); only sent to people who edit members. */
+  dob?: string | null
   title?: string
   status: 'invited' | 'active' | 'disabled'
   roleId: { id: Id; name: string; key: string; scope: string }

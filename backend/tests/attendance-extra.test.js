@@ -425,59 +425,6 @@ describe('holiday greetings job', () => {
 });
 
 // ---------------------------------------------------------------------------------------------
-describe('birthday wishes job', () => {
-  const md = (ymd) => ymd.slice(5);
-
-  it('wishes the person and tells everyone else in the company on the day, once', async () => {
-    const org = await newOrg('Birthdays');
-    const star = await addMember(org, 'technician');
-    const other = await addMember(org, 'sales_executive');
-    const gone = await addMember(org, 'staff');
-    const dob = (who, d) => api.put(`${V}/birthdays/${who.id}`).set(org.auth).send({ dob: d });
-    expect((await dob(star, `1996-${md(today)}`)).status).toBe(200); // 1996 is a leap year, so 29 Feb works too
-    expect((await dob(other, `1996-${md(addDays(today, 1))}`)).status).toBe(200);
-    expect((await dob(gone, `1996-${md(today)}`)).status).toBe(200);
-
-    const { runBirthdays } = await import('../src/modules/holidays/jobs.js');
-    const { User, Notification } = await import('../src/models/index.js');
-    const { runWithTenant } = await import('../src/utils/tenantContext.js');
-    const tenantId = await tenantOf(org);
-    await User.updateOne({ tenantId, _id: gone.id }, { $set: { status: 'inactive' } });
-    const run = (hm) => runWithTenant(tenantId, () => runBirthdays({ tenantId, now: new Date(`${today}T${hm}:00+05:30`) }));
-
-    expect(await run('07:00')).toEqual({ wished: 0 });
-    const [a, b] = await Promise.all([run('09:00'), run('09:00')]);
-    expect(a.wished + b.wished).toBe(1);
-    expect(await run('12:00')).toEqual({ wished: 0 });
-
-    const name = (await User.findOne({ tenantId, _id: star.id })).name;
-    const wish = await Notification.find({ tenantId, type: 'birthday.wish' });
-    expect(wish.map((n) => String(n.userId))).toEqual([star.id]);
-    expect(wish[0].title).toBe(`Happy birthday, ${name.split(/\s+/)[0]}!`);
-    const heads = await Notification.find({ tenantId, type: 'birthday.today' });
-    expect(heads.map((n) => String(n.userId)).sort()).toEqual([org.user.id, other.id].sort()); // not the person, not someone who left
-    expect(heads[0].title).toBe(`${name}’s birthday today`);
-  });
-
-  it('keeps a 29 February birthday on 28 February outside leap years', async () => {
-    const org = await newOrg('LeapBirthday');
-    const leapling = await addMember(org, 'staff');
-    expect((await api.put(`${V}/birthdays/${leapling.id}`).set(org.auth).send({ dob: '1996-02-29' })).status).toBe(200);
-    const { runBirthdays } = await import('../src/modules/holidays/jobs.js');
-    const { birthdayOn } = await import('../src/modules/holidays/service.js');
-    const { runWithTenant } = await import('../src/utils/tenantContext.js');
-    const tenantId = await tenantOf(org);
-    const run = (ymd) => runWithTenant(tenantId, () => runBirthdays({ tenantId, now: new Date(`${ymd}T09:00:00+05:30`) }));
-
-    expect(birthdayOn(2027, '1996-02-29')).toBe('2027-02-28');
-    expect(birthdayOn(2028, '1996-02-29')).toBe('2028-02-29');
-    expect(await run('2027-02-28')).toEqual({ wished: 1 });
-    expect(await run('2028-02-28')).toEqual({ wished: 0 });
-    expect(await run('2028-02-29')).toEqual({ wished: 1 });
-  });
-});
-
-// ---------------------------------------------------------------------------------------------
 describe('demo seed', () => {
   it('seeds attendance, requests, special leave and holidays cleanly, and again without duplicates', async () => {
     const { logger } = await import('../src/utils/logger.js');
@@ -506,6 +453,13 @@ describe('demo seed', () => {
     const y = Number(today.slice(0, 4));
     expect(await Holiday.countDocuments({ ...q, date: { $gte: `${y}-01-01`, $lte: `${y}-12-31` } })).toBeGreaterThan(30);
     expect(await Holiday.countDocuments({ ...q, date: { $gte: `${y + 1}-01-01`, $lte: `${y + 1}-12-31` } })).toBeGreaterThan(30);
+    // Birthday Automation: dates of birth for the demo people, and a history that is sample data only.
+    const { BirthdayWish } = await import('../src/modules/birthdays/model.js');
+    expect(await HrProfile.countDocuments({ ...q, dob: { $type: 'string' } })).toBeGreaterThanOrEqual(15);
+    const wishes = await BirthdayWish.find(q);
+    expect(wishes.length).toBeGreaterThan(10);
+    expect(wishes.every((w) => w.sample)).toBe(true);
+    expect(new Set(wishes.map((w) => w.status))).toEqual(new Set(['sent', 'failed']));
     // Approved site check-ins are punches.
     const site = reqs.find((r) => r.kind === 'attendance' && r.status === 'approved' && r.site.type === 'in');
     expect((await Attendance.findOne({ ...q, userId: site.userId, date: site.from })).checkIn.requestId?.toString()).toBe(String(site._id));
