@@ -83,6 +83,20 @@ The models live in `backend/src/models/core.js` and `backend/src/models/crm.js`.
 - `assigneeId`, `createdBy`, `done`, `doneAt`, `recurrence` (none | daily | weekly | monthly)
 - `related` (kind lead | customer | service, id, label), `remindedAt`
 
+## MangoFlo Guide
+
+Details in [modules/guide.md](modules/guide.md).
+
+**GuideState** (one per person, unique tenantId + userId):
+- `mode` (beginner | smart | expert | voice), `voice`, `lang` (en | ta | hi), `welcomedAt`
+- `snoozed[]` (key, until), `dismissed[]` (key, at), `walkthroughs[]` (id, step, status, path, updatedAt)
+
+**GuideDay** (one per person per day, unique tenantId + userId + date):
+- `date` (YYYY-MM-DD, India time), `items[]` (key, kind, title, priority, recordId, firstSeenAt, state open | done | gone, doneAt, how)
+
+**AiLog** (one per question sent to an AI provider; index tenantId + createdAt):
+- `userId`, `provider`, `model`, `page`, `question`, `answerChars`, `ms`, `ok`, `error`. The CRM data sent is not stored.
+
 ## Transactions
 
 MongoDB transactions require a **replica set** (Atlas, the compose `mongo` service with `--replSet`, or the in-memory replica set used in development and tests). These operations run inside transactions:
