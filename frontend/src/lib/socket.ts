@@ -33,8 +33,17 @@ export function connectSocket(token: string, qc: QueryClient) {
   socket.on('changed', ({ entity }: { entity: string }) => {
     // Known core entities map to their query keys; any other entity invalidates queries whose key starts with its name.
     for (const key of ENTITY_KEYS[entity] || [[entity]]) qc.invalidateQueries({ queryKey: key })
+    // Almost any change can add to or clear someone's plan for today (MangoFlo Guide): refresh it once things settle.
+    if (entity !== 'guide') refreshGuideSoon(qc)
   })
   return socket
+}
+
+let guideTimer: ReturnType<typeof setTimeout> | undefined
+/** One refresh of today's plan after a burst of changes, not one per change. */
+export function refreshGuideSoon(qc: QueryClient, ms = 1200) {
+  clearTimeout(guideTimer)
+  guideTimer = setTimeout(() => qc.invalidateQueries({ queryKey: ['guide'] }), ms)
 }
 
 export function disconnectSocket() {

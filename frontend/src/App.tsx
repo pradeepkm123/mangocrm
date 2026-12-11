@@ -9,6 +9,7 @@ import { Empty } from '@/components/ui/misc'
 import { useSession } from '@/features/auth/session'
 import { LoginPage, RegisterPage, ForgotPage, ResetPage, AcceptInvitePage, VerifyEmailPage } from '@/features/auth/AuthPages'
 import { HelpButton } from '@/features/help/HelpButton'
+import { GuideHost } from '@/features/guide/GuideHost'
 import { LeadSheetHost } from '@/features/leads/LeadSheetHost'
 import { TicketSheetHost } from '@/features/services/TicketSheetHost'
 import { DocSheetHost } from '@/features/billing/DocSheetHost'
@@ -97,6 +98,7 @@ export default function App() {
             <RequireAuth>
               <AppShell />
               <HelpButton />
+              <GuideHost />
             </RequireAuth>
           }
         >

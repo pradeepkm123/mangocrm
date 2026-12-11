@@ -15,6 +15,8 @@ import { useTicketSheet } from '../services/sheet-store'
 import { AttendanceToday } from './attendance-today'
 import { ServiceDesk } from './service-desk'
 import { AddCard, AssignmentsPanel, Hero, NextMeeting, NotificationsPanel, PromoCard, RingCard, Shortcuts, TodayTasks, WeekCalendar } from './widgets'
+import { greeting, guideMeta, summarySentence, useGuide } from '../guide/data'
+import { GuideRow, StartDay } from '../guide/dashboard'
 
 type Dash = {
   range: { from: string; to: string; key: string }
@@ -94,6 +96,8 @@ export default function DashboardPage() {
   const rangeLabel = RANGES.find((r) => r[0] === range)?.[1].toLowerCase()
 
   const can = useCan()
+  // MangoFlo Guide: the greeting speaks from today's plan once it is loaded (the figures below are unchanged).
+  const guide = useGuide().data
   const sub = data
     ? [`You have ${data.tasks.pending} open to-do${data.tasks.pending === 1 ? '' : 's'}`, data.leads ? `${data.leads.followUpsToday} lead follow-up${data.leads.followUpsToday === 1 ? '' : 's'} today` : null, data.services ? `${data.services.unassigned} job${data.services.unassigned === 1 ? '' : 's'} waiting for a technician` : null].filter(Boolean).join(' · ') + '.'
     : `Everything at ${profile?.tenant.name} in one place.`
@@ -105,10 +109,12 @@ export default function DashboardPage() {
   return (
     <div className="page-in">
       <section className="mb-6 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,0.75fr)_repeat(3,minmax(0,1fr))]">
-        <div className="col-span-2 xl:col-span-1"><Hero sub={sub} /></div>
+        <div className="col-span-2 xl:col-span-1">{guide ? <Hero greet={greeting(guide.time)} meta={guideMeta(guide)} sub={summarySentence(guide)} actions={<StartDay g={guide} />} /> : <Hero sub={sub} />}</div>
         <AddCard />
         <Shortcuts />
       </section>
+
+      <GuideRow />
 
       <AttendanceToday />
 

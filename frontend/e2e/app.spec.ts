@@ -5,7 +5,7 @@ test.describe('admin', () => {
 
   test('every module page loads without errors', async ({ page, problems }) => {
     const pages: [string, RegExp][] = [
-      ['/dashboard', /Hi, .+! What are your plans for today\?/],
+      ['/dashboard', /(Hi|Good (morning|afternoon|evening)), .+! What are your plans for today\?/], // MangoFlo Guide greets by the time of day once today's plan loads
       ['/todo', /Here’s your day|Looking back|Plan ahead/],
       ['/leads', /Leads/],
       ['/customers', /Customers/],

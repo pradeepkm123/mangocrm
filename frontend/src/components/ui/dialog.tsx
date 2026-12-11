@@ -20,6 +20,17 @@ const focusMarked = (e: Event) => {
   el.focus()
 }
 
+/**
+ * MangoFlo Guide's walkthrough card sits outside any open dialog; a click on it must not count as a
+ * click outside that closes the dialog the walkthrough is guiding the person through.
+ */
+const keepForGuide = (e: { target: EventTarget | null; preventDefault: () => void }) => {
+  // Radix checks after the click, when the card may already show the next step (the pressed button is
+  // gone from the page), so the card also notes when it was pressed.
+  const pressed = Date.now() - Number(document.body.dataset.guidePress || 0) < 1500
+  if (pressed || (e.target as Element | null)?.closest?.('[data-guide-ui]')) e.preventDefault()
+}
+
 export function Dialog({ open, onOpenChange, title, description, children, footer, className }: DialogProps) {
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
@@ -27,6 +38,8 @@ export function Dialog({ open, onOpenChange, title, description, children, foote
         <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.35)] backdrop-blur-[3px] data-[state=open]:animate-in" />
         <D.Content
           onOpenAutoFocus={focusMarked}
+          onPointerDownOutside={keepForGuide}
+          onInteractOutside={keepForGuide}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col rounded-[28px] border border-card-line bg-surface shadow-pop outline-none',
             className,
@@ -55,7 +68,7 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
         <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.3)] backdrop-blur-[2px]" />
-        <D.Content className={cn('fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col bg-bg shadow-pop outline-none md:inset-y-3 md:right-3 md:overflow-hidden md:rounded-[30px]', className)}>
+        <D.Content onPointerDownOutside={keepForGuide} onInteractOutside={keepForGuide} className={cn('fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col bg-bg shadow-pop outline-none md:inset-y-3 md:right-3 md:overflow-hidden md:rounded-[30px]', className)}>
           <div className="flex items-start gap-3 border-b border-line bg-surface px-6 py-4">
             <div className="min-w-0 flex-1">
               <D.Title className="truncate text-lg font-extrabold tracking-tight">{title}</D.Title>

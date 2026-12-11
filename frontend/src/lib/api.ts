@@ -67,13 +67,31 @@ export async function api<T = unknown>(path: string, opts: Opts = {}, retry = tr
     if (!res.ok) throw new ApiError(res.status, 'ERROR', 'Download failed')
     return res as unknown as T
   }
-  if (res.status === 204) return undefined as T
+  const method = opts.method || (opts.body !== undefined || opts.form ? 'POST' : 'GET')
+  if (res.status === 204) {
+    if (method !== 'GET') emitSaved({ method, path, body: opts.body, data: undefined })
+    return undefined as T
+  }
   const body = await res.json().catch(() => ({}))
   if (!res.ok) {
     const e = body.error || {}
     throw new ApiError(res.status, e.code || 'ERROR', e.message || `Request failed (${res.status})`, e.details)
   }
+  if (method !== 'GET') emitSaved({ method, path, body: opts.body, data: body?.data })
   return body as T
+}
+
+/** A write the server accepted (2xx): what MangoFlo Guide listens to, so a step counts only once it is really saved. */
+export type Saved = { method: string; path: string; body: unknown; data: unknown }
+export const SAVED_EVENT = 'mangoflo:saved'
+function emitSaved(detail: Saved) {
+  window.dispatchEvent(new CustomEvent<Saved>(SAVED_EVENT, { detail }))
+}
+/** Subscribe to accepted writes; returns the unsubscribe function. */
+export function onSaved(fn: (s: Saved) => void) {
+  const h = (e: Event) => fn((e as CustomEvent<Saved>).detail)
+  window.addEventListener(SAVED_EVENT, h)
+  return () => window.removeEventListener(SAVED_EVENT, h)
 }
 
 /** Unwraps `{ data }`. */

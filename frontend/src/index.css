@@ -216,6 +216,192 @@ input:-webkit-autofill:focus {
   animation: page-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
+/* MangoFlo Guide — Mango the mascot. Each state is already a pose; this is only the motion on top. */
+.mango {
+  overflow: visible;
+}
+.mango .m-body,
+.mango .m-leaf,
+.mango .m-eyes,
+.mango .m-mouth,
+.mango .m-spark,
+.mango .m-badge,
+.mango .m-ring,
+.mango .m-point,
+.mango .m-spinner {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.mango .m-body {
+  transform-origin: 50% 100%;
+}
+.mango .m-leaf {
+  transform-origin: 0% 100%;
+}
+.mango .m-eyes {
+  animation: m-blink 4.8s infinite;
+}
+.mango .m-eyes-up {
+  transform: translate(2px, -3px);
+  animation: none;
+}
+.mango .m-eyes-side {
+  transform: translateX(3px);
+}
+.mango--idle .m-body,
+.mango--guidance .m-body,
+.mango--listening .m-body {
+  animation: m-float 3.4s ease-in-out infinite;
+}
+.mango--welcome .m-body {
+  animation: m-hop 0.8s cubic-bezier(0.3, 1.6, 0.5, 1) 2;
+}
+.mango--welcome .m-leaf {
+  animation: m-wave 0.7s ease-in-out 4;
+}
+.mango--speaking .m-mouth {
+  animation: m-talk 0.28s ease-in-out infinite alternate;
+}
+.mango--speaking .m-body {
+  animation: m-float 2.2s ease-in-out infinite;
+}
+.mango--thinking .m-dots circle {
+  animation: m-dot 1.3s ease-in-out infinite;
+}
+.mango--thinking .m-dots circle:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.mango--thinking .m-dots circle:nth-child(3) {
+  animation-delay: 0.4s;
+}
+.mango--loading .m-spinner {
+  animation: m-spin 1.1s linear infinite;
+}
+.mango--success .m-body,
+.mango--completion .m-body {
+  animation: m-hop 0.7s cubic-bezier(0.3, 1.6, 0.5, 1) 2;
+}
+.mango .m-spark {
+  animation: m-spark 1.4s ease-in-out infinite;
+}
+.mango .m-spark-2 {
+  animation-delay: 0.45s;
+}
+.mango .m-spark-3 {
+  animation-delay: 0.8s;
+}
+.mango--warning .m-badge {
+  animation: m-pop 0.45s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.mango--error .m-body {
+  animation: m-shake 0.45s ease-in-out 2;
+}
+.mango--error .m-badge {
+  animation: m-pop 0.45s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+.mango--listening .m-ring {
+  animation: m-ring 1.8s ease-out infinite;
+  opacity: 0;
+}
+.mango--listening .m-ring-2 {
+  animation-delay: 0.9s;
+}
+.mango--guidance .m-point {
+  animation: m-nudge 1s ease-in-out infinite;
+}
+@keyframes m-float {
+  50% {
+    transform: translateY(-3px);
+  }
+}
+@keyframes m-hop {
+  40% {
+    transform: translateY(-9px) scaleY(1.04);
+  }
+  70% {
+    transform: translateY(0) scaleY(0.96);
+  }
+}
+@keyframes m-wave {
+  50% {
+    transform: rotate(-16deg);
+  }
+}
+@keyframes m-blink {
+  0%,
+  94%,
+  100% {
+    transform: scaleY(1);
+  }
+  97% {
+    transform: scaleY(0.1);
+  }
+}
+@keyframes m-talk {
+  from {
+    transform: scaleY(0.35);
+  }
+  to {
+    transform: scaleY(1.1);
+  }
+}
+@keyframes m-dot {
+  50% {
+    opacity: 0.25;
+    transform: translateY(-2px);
+  }
+}
+@keyframes m-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes m-spark {
+  50% {
+    transform: scale(0.6) rotate(20deg);
+    opacity: 0.55;
+  }
+}
+@keyframes m-pop {
+  from {
+    transform: scale(0.2);
+  }
+}
+@keyframes m-shake {
+  25% {
+    transform: translateX(-4px) rotate(-3deg);
+  }
+  75% {
+    transform: translateX(4px) rotate(3deg);
+  }
+}
+@keyframes m-ring {
+  from {
+    transform: scale(0.75);
+    opacity: 0.7;
+  }
+  to {
+    transform: scale(1.15);
+    opacity: 0;
+  }
+}
+@keyframes m-nudge {
+  50% {
+    transform: translateX(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mango *,
+  .guide-spot,
+  .guide-tip {
+    animation: none !important;
+    transition: none !important;
+  }
+  .mango--listening .m-ring {
+    opacity: 0.5;
+  }
+}
+
 @media print {
   .no-print {
     display: none !important;

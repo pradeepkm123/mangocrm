@@ -48,16 +48,19 @@ export function useCreates() {
 
 // ---------- Hero row ----------
 
-export function Hero({ sub }: { sub: ReactNode }) {
+/** The greeting. With MangoFlo Guide loaded: "Good morning", designation and date, and Start my day. */
+export function Hero({ sub, greet = 'Hi', meta, actions }: { sub: ReactNode; greet?: string; meta?: ReactNode; actions?: ReactNode }) {
   const profile = useAuth((s) => s.profile)
   const first = profile?.user.name.split(' ')[0]
   return (
     <div className="flex min-w-0 flex-col justify-center py-2">
+      {meta && <p className="mb-2 text-[12.5px] font-bold text-faint">{meta}</p>}
       <h1 className="text-[30px] font-extrabold leading-[1.15] tracking-tight md:text-[38px]">
-        Hi, {first}!{' '}
+        {greet}, {first}!{' '}
         <span className="block">What are your plans for today?</span>
       </h1>
       <p className="mt-3 max-w-md text-[15px] leading-relaxed text-dim">{sub}</p>
+      {actions && <div className="mt-4 flex flex-wrap gap-2">{actions}</div>}
     </div>
   )
 }
