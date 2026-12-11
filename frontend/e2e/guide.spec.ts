@@ -169,3 +169,36 @@ test('on a phone the plan and the walkthrough card fit the screen', async ({ pag
   await shot(page, 'phone-hero')
   if (SHOTS) await page.locator('section[aria-label="MangoFlo Guide"]').screenshot({ path: `${SHOTS}/phone-guide-row.png` })
 })
+
+test('Mango answers “what’s next?” from the plan, in Tamil too, and only offers walkthroughs the role allows', async ({ page, problems }) => {
+  const api = await open(page, 'sales@demo.local')
+  await page.goto('/dashboard')
+  const g = await api.get<Today>('/guide/today')
+  await page.getByRole('button', { name: /help$/ }).click()
+  const panel = page.getByRole('dialog', { name: /Help$/ })
+  const ask = async (q: string) => {
+    await panel.getByRole('textbox', { name: 'Ask a question' }).fill(q)
+    await panel.getByRole('button', { name: 'Send' }).click()
+  }
+  const lastAnswer = () => panel.locator('[data-msg="bot"]').last()
+
+  await ask('what is next?')
+  if (g.next && g.next.priority !== 'upcoming') await expect(lastAnswer().getByText(g.next.title).first()).toBeVisible()
+  else await expect(lastAnswer()).toContainText('Nothing is waiting')
+  await ask('அடுத்து என்ன?')
+  if (g.next && g.next.priority !== 'upcoming') await expect(lastAnswer().getByText(g.next.title).first()).toBeVisible()
+  await shot(page, 'assistant-next')
+
+  // A walkthrough outside this role is refused, by name.
+  await ask('guide me to approve leave')
+  await expect(lastAnswer()).toContainText('is for work your role does not include')
+
+  // One inside it starts on the real page.
+  await ask('guide me through adding a lead')
+  await expect(lastAnswer()).toContainText('Starting Capture a lead')
+  const card = page.locator('[data-guide-ui][role="dialog"]')
+  await expect(card).toContainText('Step 1 of 6')
+  await card.getByRole('button', { name: 'Close the walkthrough' }).click()
+  await expect(card).toHaveCount(0)
+  expect(problems).toEqual([])
+})
