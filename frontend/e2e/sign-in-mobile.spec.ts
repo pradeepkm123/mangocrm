@@ -16,7 +16,7 @@ test.describe('sign-in on a phone', () => {
     await expect(main.getByText('Smarter CRM. Stronger Business.')).toBeVisible()
     await expect(main.getByText('Everything your team does, in one place.')).toBeVisible()
     await expect(page.locator('aside')).toBeHidden() // the wide-screen panel
-    await expect(page.getByRole('heading', { level: 1, name: 'Sign in' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Welcome back.' })).toBeVisible()
 
     // The sheet rides over the header's rounded foot, and nothing scrolls sideways.
     const hero = (await main.locator('section').boundingBox())!
@@ -76,5 +76,7 @@ test('the wide-screen sign-in keeps its brand panel and no phone header', async 
   await page.goto('/login')
   await expect(page.locator('aside').getByText('MangoFlo', { exact: true })).toBeVisible()
   await expect(page.locator('main').getByText('Everything your team does, in one place.')).toBeHidden()
-  expect(await page.getByLabel('Email').evaluate((el) => el.getBoundingClientRect().height)).toBe(40)
+  // The frosted sign-in card has the same tall fields as phones.
+  expect(await page.getByLabel('Email').evaluate((el) => el.getBoundingClientRect().height)).toBe(48)
+  await expect(page.getByText('Your connected workspace', { exact: true })).toBeVisible()
 })

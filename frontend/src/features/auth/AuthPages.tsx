@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { toast } from 'sonner'
 import { BellRing, CalendarClock, Check, CheckCircle2, FileText, MapPin, Plus, Target } from 'lucide-react'
 import { post } from '@/lib/api'
+import { APP_NAME } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Input, PasswordInput } from '@/components/ui/form'
 import { Logo } from '@/components/layout/AppShell'
@@ -25,7 +26,7 @@ const FEATURES = [
 ]
 
 /** Sign-in style pages: the same lavender frame and rounded canvas as the app, brand panel + form. */
-function AuthCard({ title, subtitle, children, footer }: { title: string; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
+function AuthCard({ kicker, title, subtitle, children, footer }: { kicker?: string; title: string; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   return (
     <div className="min-h-full bg-bg md:bg-frame md:p-4">
       <div className="mx-auto grid min-h-[100vh] max-w-[1320px] overflow-hidden md:min-h-[calc(100vh-32px)] md:rounded-[36px] md:bg-bg md:shadow-[0_30px_80px_rgba(60,60,140,0.12)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
@@ -53,14 +54,21 @@ function AuthCard({ title, subtitle, children, footer }: { title: string; subtit
           </div>
           <StoryFooter />
         </aside>
-        <main className="flex flex-col lg:items-center lg:justify-center lg:px-10 lg:py-10">
+        <main className="relative flex flex-col lg:items-center lg:justify-center lg:overflow-hidden lg:bg-[linear-gradient(160deg,color-mix(in_srgb,var(--accent)_5%,var(--bg))_0%,color-mix(in_srgb,var(--accent)_15%,var(--bg))_100%)] lg:px-10 lg:py-10">
+          <div aria-hidden className="pointer-events-none absolute inset-0 hidden lg:block">
+            <div className="absolute right-[4%] top-[3%] h-72 w-72 rounded-full bg-[color-mix(in_srgb,var(--accent)_24%,transparent)] blur-2xl" />
+            <div className="absolute bottom-[9%] left-[3%] h-36 w-36 rounded-full bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] blur-[2px]" />
+            <div className="absolute bottom-[5%] right-[5%] h-24 w-24 rounded-full bg-[color-mix(in_srgb,#f2a36b_24%,transparent)] blur-[1px]" />
+            <div className="absolute left-1/2 top-1/2 h-[400px] w-[min(600px,92%)] -translate-x-1/2 -translate-y-1/2 -rotate-[14deg] rounded-[50%] border border-[color-mix(in_srgb,var(--accent)_16%,transparent)]" />
+          </div>
           <MobileHero />
           {/* Phones: a sheet over the header's foot, with taller fields and 16px text (no zoom on focus). */}
-          <div className="relative z-10 -mt-7 w-full flex-1 rounded-t-[28px] bg-bg px-5 pb-10 pt-8 max-lg:[&_input.h-10]:h-12 max-lg:[&_input]:text-base md:mx-auto md:mt-6 md:max-w-[440px] md:flex-none md:rounded-none md:px-0 lg:my-0 lg:max-w-[420px] lg:p-0">
-            <h1 className="text-[30px] font-extrabold leading-tight tracking-tight">{title}</h1>
+          <div className="relative z-10 -mt-7 w-full flex-1 rounded-t-[28px] bg-bg px-5 pb-10 pt-8 max-lg:[&_input.h-10]:h-12 max-lg:[&_input]:text-base md:mx-auto md:mt-6 md:max-w-[440px] md:flex-none md:rounded-none md:px-0 lg:my-0 lg:max-w-[440px] lg:rounded-[30px] lg:border-2 lg:border-[color-mix(in_srgb,var(--surface)_88%,transparent)] lg:bg-[color-mix(in_srgb,var(--surface)_62%,transparent)] lg:p-9 lg:shadow-[0_30px_70px_color-mix(in_srgb,var(--accent)_16%,transparent)] lg:backdrop-blur-xl [&_input.h-10]:h-12">
+            {kicker && <p className="mb-2 text-[12.5px] font-extrabold uppercase tracking-[0.06em] text-accent">{kicker}</p>}
+            <h1 className="text-[30px] font-extrabold leading-tight tracking-tight lg:text-[36px]">{title}</h1>
             {subtitle && <p className="mt-1.5 text-[14px] text-dim">{subtitle}</p>}
             <div className="mt-7">{children}</div>
-            {footer && <div className="mt-6 text-[13px] text-dim">{footer}</div>}
+            {footer && <div className="mt-6 text-[13px] text-dim lg:text-center lg:[&>p]:mx-auto lg:[&>p]:w-fit lg:[&>p]:max-w-[300px] lg:[&>p]:text-left">{footer}</div>}
           </div>
         </main>
       </div>
@@ -87,13 +95,14 @@ export function LoginPage() {
   })
   return (
     <AuthCard
-      title="Sign in"
-      subtitle="Welcome back. Sign in to your workspace."
+      kicker="Your connected workspace"
+      title="Welcome back."
+      subtitle={`Sign in to your ${APP_NAME} account.`}
       footer={<SignupHint />}
     >
       <form className="space-y-4" onSubmit={submit} noValidate>
-        <Field label="Email" error={errors.email?.message} htmlFor="email">
-          <Input id="email" type="email" autoComplete="username" autoFocus {...register('email')} aria-invalid={!!errors.email} />
+        <Field label="Email address" error={errors.email?.message} htmlFor="email">
+          <Input id="email" type="email" autoComplete="username" placeholder="Enter your email" autoFocus {...register('email')} aria-invalid={!!errors.email} />
         </Field>
         <Field
           label={
@@ -107,10 +116,10 @@ export function LoginPage() {
           error={errors.password?.message}
           htmlFor="password"
         >
-          <PasswordInput id="password" autoComplete="current-password" {...register('password')} aria-invalid={!!errors.password} />
+          <PasswordInput id="password" autoComplete="current-password" placeholder="Enter your password" {...register('password')} aria-invalid={!!errors.password} />
         </Field>
         <Button type="submit" size="lg" className="w-full" loading={isSubmitting}>
-          Sign in
+          Sign in <span aria-hidden>→</span>
         </Button>
       </form>
     </AuthCard>
