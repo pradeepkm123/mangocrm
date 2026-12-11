@@ -149,12 +149,12 @@ export function ChampionsDialog({ open, onOpenChange }: { open: boolean; onOpenC
   return (
     <D.Root open={open} onOpenChange={onOpenChange}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.35)] backdrop-blur-[3px] data-[state=open]:animate-in" />
+        <D.Overlay className="scrim fixed inset-0 z-50 bg-[var(--scrim)] backdrop-blur-[3px]" />
         <D.Content
           ref={box}
           // Focus the dialog itself (not the close button) so the board opens without a focus ring.
           onOpenAutoFocus={(e) => { e.preventDefault(); box.current?.focus() }}
-          className="fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] w-[calc(100vw-24px)] max-w-5xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] border border-card-line bg-surface shadow-pop outline-none">
+          className="fixed left-1/2 top-1/2 z-50 flex max-h-[92vh] w-[calc(100vw-24px)] max-w-5xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] glass-frosted dlg shadow-pop outline-none">
           <D.Close className="absolute right-3 top-3 z-10 rounded-lg p-1.5 text-faint hover:bg-hover hover:text-fg" aria-label="Close">
             <X className="h-5 w-5" />
           </D.Close>

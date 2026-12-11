@@ -1,31 +1,71 @@
 @import 'tailwindcss';
 
 /*
- * Design tokens. The look follows the dashboard reference the client chose: a lavender backdrop,
- * one large rounded white canvas, a periwinkle-violet icon rail, navy headings, airy white cards
- * with very soft shadows and big radii, pastel chips. Brand and code are our own.
- * Every component reads these variables, so themes are swapped by changing tokens only.
- * Accent #5f5ce8 keeps white button text at 5:1 contrast.
+ * MangoFlo Liquid Glass — design tokens.
+ *
+ * Colour keeps the MangoFlo violet. Light: a pearl canvas under soft lavender, pink and sky light.
+ * Dark: graphite with smoky glass and purple reflections. The mango logo stays as drawn.
+ * Every component reads these variables, so themes swap by changing tokens only.
+ *
+ * Contrast (WCAG): --accent #5f5ce8 keeps white text at 5.0:1; body text on the light glass is 13:1+,
+ * --dim 5.6:1, --faint 3.6:1 (secondary only). Dark: --text 15:1, --dim 8:1, --faint 4.1:1 on the smoky glass.
+ * The bright --brand-grad is decoration only: never text on it.
+ *
+ * Materials (see docs/UI_DESIGN_SYSTEM.md):
+ *   clear   — navigation and interactive controls floating over content (.glass-clear)
+ *   frosted — menus, dialogs, Spotlight search (.glass-frosted)
+ *   solid   — forms, tables and business information: the --surface every card uses (.glass-solid)
+ * Reduced transparency (system setting or the account menu) turns every material opaque.
  */
 :root {
+  /* brand */
+  --brand-violet: #5f5ce8;
+  --brand-lilac: #a5a3ff;
+  --brand-pink: #ff6b8b;
+  --brand-sky: #7cc4ff;
+  --brand-mango: #ff9a00; /* the logo */
+  --brand-grad: linear-gradient(135deg, #a5a3ff 0%, #5f5ce8 50%, #ff6b8b 100%);
   --accent: #5f5ce8;
   --accent-2: #ff6b8b;
   --accent-fg: #ffffff;
+  --accent-grad: linear-gradient(180deg, #6a67ee 0%, #5552dd 100%);
   --ink: #17173c; /* navy: headings and dark buttons */
   --art: #17173c; /* line-drawing illustrations */
   --ink-fg: #ffffff;
   --tint: color-mix(in srgb, var(--accent) 10%, transparent);
   --ring: color-mix(in srgb, var(--accent) 30%, transparent);
-  --frame: #e6e8f5; /* backdrop around the canvas */
-  --bg: #f8f8fd; /* the canvas */
-  --surface: #ffffff;
-  --s2: #f3f3fb;
-  --hover: #ececf8;
-  --border: #ebebf5;
-  --card-border: transparent;
+  /* canvas: pearl under lavender light; the aurora blobs drift slowly behind the glass */
+  --frame: #e6e8f5;
+  --bg: #f3f3fa;
+  --ambient:
+    radial-gradient(55% 55% at 0% 0%, rgba(165, 163, 255, 0.45), transparent 70%),
+    radial-gradient(45% 45% at 100% 0%, rgba(255, 179, 199, 0.38), transparent 72%),
+    radial-gradient(55% 50% at 100% 100%, rgba(124, 196, 255, 0.3), transparent 70%),
+    radial-gradient(45% 45% at 0% 100%, rgba(184, 160, 255, 0.32), transparent 70%);
+  --aurora-1: rgba(140, 136, 255, 0.55);
+  --aurora-2: rgba(255, 160, 190, 0.45);
+  --aurora-3: rgba(120, 200, 255, 0.4);
+  /* solid glass: cards, forms, tables (translucent enough to pick up the light behind) */
+  --surface: rgba(255, 255, 255, 0.64);
+  --surface-opaque: #ffffff;
+  --s2: rgba(240, 240, 252, 0.7);
+  --hover: rgba(226, 226, 248, 0.8);
+  --border: rgba(60, 60, 140, 0.1);
+  --card-border: rgba(255, 255, 255, 0.85);
+  /* clear and frosted glass */
+  --glass-clear: rgba(255, 255, 255, 0.48);
+  --glass-frosted: rgba(250, 250, 255, 0.78);
+  --glass-edge: rgba(255, 255, 255, 0.78);
+  --glass-hi: rgba(255, 255, 255, 0.95); /* specular top edge */
+  --glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.6) 0%, rgba(255, 255, 255, 0.12) 42%, rgba(255, 255, 255, 0.3) 100%);
+  --blur-clear: 24px;
+  --blur-frosted: 32px;
+  --scrim: rgba(23, 23, 60, 0.3);
+  /* text */
   --text: #17173c;
   --dim: #5d607e;
-  --faint: #9b9eb6;
+  --faint: #7f82a0;
+  /* status: reserved meanings, always with an icon or a label */
   --ok: #12a37a;
   --ok-d: #dcf5ec;
   --bad: #e5484d;
@@ -40,42 +80,72 @@
   --ramp-3: #7f7cee;
   --ramp-4: #a6a4f3;
   --ramp-wait: #cfd0de;
-  --sb: #6261ec; /* the icon rail */
+  --sidebar: var(--glass-clear);
+  --sb: #6261ec; /* brand panel on the sign-in page (white text) */
   --sb-text: rgba(255, 255, 255, 0.82);
-  --shadow: 0 1px 2px rgba(23, 23, 60, 0.03), 0 10px 30px rgba(76, 74, 180, 0.06);
-  --shadow-lg: 0 24px 60px rgba(23, 23, 60, 0.18);
+  --shadow: inset 0 1px 0 var(--glass-hi), 0 1px 2px rgba(23, 23, 60, 0.04), 0 12px 32px rgba(76, 74, 180, 0.08);
+  --shadow-lg: inset 0 1px 0 var(--glass-hi), 0 24px 64px rgba(23, 23, 60, 0.18), 0 2px 8px rgba(23, 23, 60, 0.06);
+  --shadow-float: 0 18px 48px rgba(60, 58, 150, 0.16), 0 2px 6px rgba(23, 23, 60, 0.06);
+  /* shape */
   --radius: 26px;
-  /* Single-series charts use the theme violet (5:1 on white; dark value 5.6:1 on the dark card). */
-  --series-1: #5f5ce8;
+  --radius-control: 14px;
+  --radius-capsule: 999px;
   /*
-   * Categorical slots 2–5 follow series-1 in this fixed order (never cycled), checked with the
-   * dataviz validator (scripts/validate_palette.js) on the light and dark cards, including the
+   * Categorical chart colours: series-1 is the theme violet, slots 2–5 follow in this fixed order
+   * (never cycled), checked with the dataviz validator on the light and dark cards including the
    * last→first pair of a donut: worst adjacent CVD ΔE 11.8 light / 11.1 dark. Slots 2–5 sit below
    * 3:1 on white, so charts using them always print the figures beside a swatch and keep a table.
-   * --series-other is the de-emphasised "Other" fold (a gray, ΔE ≥ 11.8 from its neighbours).
    */
+  --series-1: #5f5ce8;
   --series-2: #f47230;
   --series-3: #00b894;
   --series-4: #f2a600;
   --series-5: #ee7fac;
   --series-other: #6f7186;
-  --grid: #ecebf3;
+  --grid: rgba(60, 60, 140, 0.09);
+  /* motion (durations follow the spec; springs live in lib/motion.ts) */
+  --dur-press: 120ms;
+  --dur-hover: 180ms;
+  --dur-tab: 230ms;
+  --dur-menu: 240ms;
+  --dur-page: 320ms;
+  --dur-check: 350ms;
+  --dur-progress: 550ms;
+  --dur-orb: 15s;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   color-scheme: light;
 }
 
 .dark {
   --ink: #34346a;
   --art: #c9c9f2;
-  --frame: #08081a;
-  --bg: #11112a;
-  --surface: #1a1a36;
-  --s2: #222244;
-  --hover: #2a2a50;
+  --frame: #08080e;
+  --bg: #0f0f15; /* graphite */
+  --ambient:
+    radial-gradient(55% 50% at 0% 0%, rgba(95, 92, 232, 0.32), transparent 70%),
+    radial-gradient(45% 45% at 100% 0%, rgba(180, 76, 201, 0.2), transparent 72%),
+    radial-gradient(55% 50% at 100% 100%, rgba(43, 111, 179, 0.2), transparent 70%),
+    radial-gradient(45% 45% at 0% 100%, rgba(120, 90, 230, 0.18), transparent 70%);
+  --aurora-1: rgba(95, 92, 232, 0.42);
+  --aurora-2: rgba(190, 80, 200, 0.26);
+  --aurora-3: rgba(50, 120, 200, 0.24);
+  --surface: rgba(30, 30, 44, 0.62); /* smoky glass */
+  --surface-opaque: #1c1c28;
+  --s2: rgba(255, 255, 255, 0.05);
+  --hover: rgba(255, 255, 255, 0.08);
   --border: rgba(255, 255, 255, 0.08);
-  --card-border: rgba(255, 255, 255, 0.06);
+  --card-border: rgba(255, 255, 255, 0.09);
+  --glass-clear: rgba(42, 42, 60, 0.5);
+  --glass-frosted: rgba(28, 28, 40, 0.8);
+  --glass-edge: rgba(255, 255, 255, 0.12);
+  --glass-hi: rgba(255, 255, 255, 0.12);
+  --glass-sheen: linear-gradient(180deg, rgba(190, 185, 255, 0.12) 0%, rgba(255, 255, 255, 0.02) 45%, rgba(140, 120, 255, 0.06) 100%);
+  --scrim: rgba(5, 5, 15, 0.55);
   --text: #f2f2fb;
-  --dim: #a9abc8;
-  --faint: #7375a0;
+  --dim: #b4b6d0;
+  --faint: #8789aa;
   --ok: #3be39a;
   --ok-d: rgba(59, 227, 154, 0.13);
   --bad: #ff6b82;
@@ -90,8 +160,9 @@
   --ramp-4: #5754c8;
   --ramp-wait: #3a3c62;
   --sb: #4b49c9;
-  --shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.6);
+  --shadow: inset 0 1px 0 var(--glass-hi), 0 10px 30px rgba(0, 0, 0, 0.35);
+  --shadow-lg: inset 0 1px 0 var(--glass-hi), 0 28px 70px rgba(0, 0, 0, 0.6);
+  --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.04);
   --series-1: #8b89f7;
   --series-2: #e76624;
   --series-3: #00a888;
@@ -102,8 +173,40 @@
   color-scheme: dark;
 }
 
+/* Reduced transparency (system setting, or html.rt from the account menu): every material opaque. */
+@media (prefers-reduced-transparency: reduce) {
+  :root:not(.dark) {
+    --surface: #ffffff;
+    --glass-clear: #fbfbff;
+    --glass-frosted: #fbfbff;
+    --s2: #f3f3fb;
+    --hover: #ececf8;
+  }
+  .dark {
+    --surface: #1c1c28;
+    --glass-clear: #191924;
+    --glass-frosted: #191924;
+    --s2: #242434;
+    --hover: #2c2c40;
+  }
+}
+html.rt:not(.dark) {
+  --surface: #ffffff;
+  --glass-clear: #fbfbff;
+  --glass-frosted: #fbfbff;
+  --s2: #f3f3fb;
+  --hover: #ececf8;
+}
+html.rt.dark {
+  --surface: #1c1c28;
+  --glass-clear: #191924;
+  --glass-frosted: #191924;
+  --s2: #242434;
+  --hover: #2c2c40;
+}
+
 @theme inline {
-  --font-sans: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', ui-sans-serif, system-ui, sans-serif;
   --color-accent: var(--accent);
   --color-accent-2: var(--accent-2);
   --color-accent-fg: var(--accent-fg);
@@ -130,9 +233,18 @@
   --color-info-d: var(--info-d);
   --color-sb: var(--sb);
   --color-sb-text: var(--sb-text);
+  --color-glass: var(--glass-clear);
+  --color-frost: var(--glass-frosted);
+  --color-edge: var(--glass-edge);
+  --color-brand-violet: var(--brand-violet);
+  --color-brand-lilac: var(--brand-lilac);
+  --color-brand-pink: var(--brand-pink);
+  --color-brand-mango: var(--brand-mango);
   --shadow-panel: var(--shadow);
   --shadow-pop: var(--shadow-lg);
+  --shadow-float: var(--shadow-float);
   --radius-panel: var(--radius);
+  --radius-control: var(--radius-control);
 }
 
 html,
@@ -142,7 +254,8 @@ body,
 }
 body {
   margin: 0;
-  background: var(--bg);
+  background: var(--ambient), var(--bg);
+  background-attachment: fixed;
   color: var(--text);
   font-family: var(--font-sans);
   font-size: 14px;
@@ -155,6 +268,10 @@ body {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+/* The Spotlight field sits in its own focused panel; the caret and the accent icon show focus there. */
+[cmdk-input]:focus-visible {
+  outline: none;
 }
 ::selection {
   background: var(--tint);
@@ -209,11 +326,11 @@ input:-webkit-autofill:focus {
 @keyframes page-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(10px) scale(0.995);
   }
 }
 .page-in {
-  animation: page-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1);
+  animation: page-in var(--dur-page) var(--ease-out);
 }
 
 /* MangoFlo Guide — Mango the mascot. Each state is already a pose; this is only the motion on top. */
@@ -400,6 +517,393 @@ input:-webkit-autofill:focus {
   .mango--listening .m-ring {
     opacity: 0.5;
   }
+}
+
+/* ===================================================================================== */
+/* Liquid Glass: canvas, materials, motion. Tokens above; component usage in             */
+/* docs/UI_DESIGN_SYSTEM.md. Blur is used only on floating layers, never on every card.   */
+/* ===================================================================================== */
+/* In the components layer, so a Tailwind utility on the same element (fixed, border-*, shadow-*) still wins. */
+@layer components {
+  .app-frame {
+    background: var(--ambient), var(--bg);
+  }
+  html {
+    scrollbar-color: color-mix(in srgb, var(--text) 18%, transparent) transparent;
+  }
+
+  /* Clear glass: navigation and controls that float over content. */
+  .glass-clear {
+    background: var(--glass-sheen), var(--glass-clear);
+    -webkit-backdrop-filter: blur(var(--blur-clear)) saturate(180%);
+    backdrop-filter: blur(var(--blur-clear)) saturate(180%);
+    border: 1px solid var(--glass-edge);
+    box-shadow: inset 0 1px 0 var(--glass-hi), inset 0 -1px 0 color-mix(in srgb, var(--glass-hi) 35%, transparent), var(--shadow-float);
+  }
+  /* Frosted glass: menus, popovers, dialogs, the assistant. */
+  .glass-frosted {
+    background: var(--glass-sheen), var(--glass-frosted);
+    -webkit-backdrop-filter: blur(var(--blur-frosted)) saturate(170%);
+    backdrop-filter: blur(var(--blur-frosted)) saturate(170%);
+    border: 1px solid var(--glass-edge);
+    box-shadow: var(--shadow-lg);
+  }
+  /* Solid glass: forms, tables, business information (what every Panel already uses). */
+  .glass-solid {
+    background: var(--surface);
+    border: 1px solid var(--card-border);
+    box-shadow: var(--shadow);
+  }
+  /* Sticky headers over scrolling rows blur what passes under them. */
+  .sticky[class*='bg-surface'],
+  .sticky[class*='bg-bg'] {
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+    backdrop-filter: blur(16px) saturate(160%);
+  }
+  html.rt .glass-clear,
+  html.rt .glass-frosted,
+  html.rt .sticky {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .glass-clear,
+    .glass-frosted,
+    .sticky {
+      -webkit-backdrop-filter: none !important;
+      backdrop-filter: none !important;
+    }
+  }
+
+  /* The mango gradient as a fill (decoration only) and as text. */
+  .brand-fill {
+    background: var(--brand-grad);
+  }
+  .brand-text {
+    background: var(--brand-grad);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  /* ---------- motion primitives ---------- */
+  /* Spring-like press: 120 ms compress, released with a slight overshoot. */
+  .press {
+    transition: transform var(--dur-press) var(--ease-out), filter var(--dur-hover) var(--ease-out), box-shadow var(--dur-hover) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
+  }
+  .press:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+  .press:not(:active) {
+    transition-timing-function: var(--ease-spring), var(--ease-out), var(--ease-out), var(--ease-out);
+  }
+  /* Subtle hover elevation for cards that open something. */
+  .lift {
+    transition: transform var(--dur-hover) var(--ease-out), box-shadow var(--dur-hover) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .lift:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-lg);
+    }
+  }
+  /* A light reflection that sweeps across glass on hover. */
+  .sheen {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+  }
+  .sheen::after {
+    content: '';
+    position: absolute;
+    inset: -1px;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.42) 48%, rgba(255, 255, 255, 0.12) 56%, transparent 70%);
+    transform: translateX(-130%);
+  }
+  @media (hover: hover) {
+    .sheen:hover::after {
+      transform: translateX(130%);
+      transition: transform 900ms var(--ease-out);
+    }
+  }
+  /* Animated checkmark (task completion): the tick draws in 350 ms. */
+  .check-draw path {
+    stroke-dasharray: 22;
+    stroke-dashoffset: 22;
+    animation: check-draw var(--dur-check) var(--ease-out) forwards;
+  }
+  @keyframes check-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  .check-pop {
+    animation: check-pop var(--dur-check) var(--ease-spring);
+  }
+  @keyframes check-pop {
+    0% {
+      transform: scale(0.6);
+    }
+    60% {
+      transform: scale(1.12);
+    }
+  }
+  /* Progress fills ease to their value in 550 ms. */
+  .progress-fill {
+    transition: width var(--dur-progress) var(--ease-out), stroke-dashoffset var(--dur-progress) var(--ease-out);
+  }
+
+  /* Menus, popovers and tooltips grow from their trigger; they fade back out. */
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+    }
+  }
+  @keyframes pop-out {
+    to {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.97);
+    }
+  }
+  [data-radix-popper-content-wrapper] > [data-state='open'],
+  [data-radix-popper-content-wrapper] > [data-state='delayed-open'],
+  [data-radix-popper-content-wrapper] > [data-state='instant-open'] {
+    transform-origin: var(--radix-popper-transform-origin);
+    animation: pop-in var(--dur-menu) var(--ease-out);
+  }
+  [data-radix-popper-content-wrapper] > [data-state='closed'] {
+    transform-origin: var(--radix-popper-transform-origin);
+    animation: pop-out 150ms var(--ease-in-out) forwards;
+  }
+  /* Modals: scrim fades, the dialog rises with a soft spring; sheets slide in from the side. */
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes fade-out {
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes dlg-in {
+    from {
+      opacity: 0;
+      transform: translateY(12px) scale(0.96);
+    }
+  }
+  @keyframes dlg-out {
+    to {
+      opacity: 0;
+      transform: translateY(8px) scale(0.97);
+    }
+  }
+  @keyframes sheet-in {
+    from {
+      opacity: 0.4;
+      transform: translateX(32px);
+    }
+  }
+  @keyframes sheet-out {
+    to {
+      opacity: 0;
+      transform: translateX(32px);
+    }
+  }
+  .scrim[data-state='open'] {
+    animation: fade-in var(--dur-page) var(--ease-out);
+  }
+  .scrim[data-state='closed'] {
+    animation: fade-out 180ms var(--ease-in-out) forwards;
+  }
+  .dlg[data-state='open'] {
+    animation: dlg-in var(--dur-page) var(--ease-spring);
+  }
+  .dlg[data-state='closed'] {
+    animation: dlg-out 180ms var(--ease-in-out) forwards;
+  }
+  .sheet[data-state='open'] {
+    animation: sheet-in var(--dur-page) var(--ease-out);
+  }
+  .sheet[data-state='closed'] {
+    animation: sheet-out 200ms var(--ease-in-out) forwards;
+  }
+
+  /* Welcome banner: a few still stars over the dusk gradient. */
+  .welcome-stars {
+    background-image:
+      radial-gradient(1.6px 1.6px at 8% 18%, rgba(255, 255, 255, 0.85), transparent 60%),
+      radial-gradient(1.2px 1.2px at 22% 9%, rgba(255, 255, 255, 0.7), transparent 60%),
+      radial-gradient(1.4px 1.4px at 41% 24%, rgba(255, 255, 255, 0.6), transparent 60%),
+      radial-gradient(1.2px 1.2px at 57% 12%, rgba(255, 255, 255, 0.75), transparent 60%),
+      radial-gradient(1.6px 1.6px at 66% 31%, rgba(255, 255, 255, 0.55), transparent 60%),
+      radial-gradient(1.2px 1.2px at 79% 8%, rgba(255, 255, 255, 0.8), transparent 60%),
+      radial-gradient(1.4px 1.4px at 91% 22%, rgba(255, 255, 255, 0.6), transparent 60%),
+      radial-gradient(1.1px 1.1px at 33% 40%, rgba(255, 255, 255, 0.45), transparent 60%);
+  }
+
+  /* ---------- Aurora: three soft lights drift behind the glass (40 s, still with reduced motion) ---------- */
+  .aurora {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  /* Each light is a radial gradient that fades to nothing: it reads as a heavily blurred disc, but costs
+     no filter. A blur filter here (and the glass re-blurring it every frame) slowed every frame on the page. */
+  .aurora i {
+    position: absolute;
+    width: 62vw;
+    height: 62vw;
+    border-radius: 50%;
+    will-change: transform;
+    animation: aurora-drift 40s var(--ease-in-out) infinite alternate;
+  }
+  .aurora i:nth-child(1) {
+    left: -16vw;
+    top: -22vw;
+    background: radial-gradient(closest-side, var(--aurora-1), transparent);
+  }
+  .aurora i:nth-child(2) {
+    right: -18vw;
+    top: -4vw;
+    background: radial-gradient(closest-side, var(--aurora-2), transparent);
+    animation-duration: 46s;
+    animation-direction: alternate-reverse;
+  }
+  .aurora i:nth-child(3) {
+    left: 22vw;
+    bottom: -30vw;
+    background: radial-gradient(closest-side, var(--aurora-3), transparent);
+    animation-duration: 52s;
+  }
+  @keyframes aurora-drift {
+    0% {
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    50% {
+      transform: translate3d(6vw, 4vw, 0) scale(1.12);
+    }
+    100% {
+      transform: translate3d(-4vw, 8vw, 0) scale(0.94);
+    }
+  }
+  html.rt .aurora {
+    display: none;
+  }
+
+  /* ---------- MangoFlo Intelligence orb ---------- */
+  /* A slow 15 s idle loop: the mango light turns and the glass breathes. Reduced motion: still. */
+  .orb {
+    position: relative;
+    border-radius: 50%;
+    isolation: isolate;
+    background:
+      radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.95) 0 9%, rgba(255, 255, 255, 0) 30%),
+      radial-gradient(circle at 72% 78%, rgba(255, 107, 139, 0.6), transparent 55%),
+      radial-gradient(circle at 78% 30%, rgba(124, 196, 255, 0.55), transparent 45%),
+      var(--brand-grad);
+    box-shadow:
+      inset 0 -6px 14px rgba(40, 30, 140, 0.4),
+      inset 0 4px 10px rgba(255, 255, 255, 0.55),
+      0 10px 30px color-mix(in srgb, var(--brand-violet) 45%, transparent);
+    animation: orb-breathe var(--dur-orb) var(--ease-in-out) infinite;
+  }
+  .orb::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: conic-gradient(from 0deg, rgba(165, 163, 255, 0) 0deg, rgba(165, 163, 255, 0.9) 80deg, rgba(124, 196, 255, 0.6) 150deg, rgba(255, 107, 139, 0) 220deg, rgba(255, 107, 139, 0.75) 290deg, rgba(255, 154, 0, 0.45) 330deg, rgba(165, 163, 255, 0) 360deg);
+    filter: blur(10px);
+    opacity: 0.75;
+    animation: orb-turn var(--dur-orb) linear infinite;
+  }
+  .orb::after {
+    content: '';
+    position: absolute;
+    inset: 12% 18% 52% 22%;
+    border-radius: 50%;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.75), rgba(255, 255, 255, 0));
+    filter: blur(1px);
+  }
+  .orb[data-busy='true'] {
+    animation-duration: 2.4s;
+  }
+  .orb[data-busy='true']::before {
+    animation-duration: 2.4s;
+    opacity: 1;
+  }
+  @keyframes orb-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes orb-breathe {
+    0%,
+    100% {
+      transform: scale(1);
+      border-radius: 50%;
+    }
+    25% {
+      transform: scale(1.04);
+      border-radius: 48% 52% 50% 50% / 52% 48% 52% 48%;
+    }
+    50% {
+      transform: scale(0.98);
+      border-radius: 52% 48% 48% 52% / 48% 52% 48% 52%;
+    }
+    75% {
+      transform: scale(1.03);
+      border-radius: 49% 51% 52% 48% / 50% 50% 50% 50%;
+    }
+  }
+
+  /* While a modal is open (Radix locks the page scroll and marks the body), the background loops sit
+     under the blurred scrim: pause them, or the browser re-blurs the whole screen on every frame. */
+  body[data-scroll-locked] .aurora i,
+  body[data-scroll-locked] .orb,
+  body[data-scroll-locked] .orb::before {
+    animation-play-state: paused;
+  }
+}
+
+/* Theme switch cross-fade for browsers without view transitions. */
+html.theme-anim,
+html.theme-anim *,
+html.theme-anim *::before,
+html.theme-anim *::after {
+  transition: background-color 350ms var(--ease-out), color 350ms var(--ease-out), border-color 350ms var(--ease-out), fill 350ms var(--ease-out), box-shadow 350ms var(--ease-out) !important;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 380ms;
+  animation-timing-function: var(--ease-out);
+}
+
+/* Reduced motion (system setting, or html.rm from the account menu): no movement, instant changes. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+html.rm *,
+html.rm *::before,
+html.rm *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }
 
 @media print {

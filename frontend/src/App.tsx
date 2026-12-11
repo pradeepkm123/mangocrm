@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
+import { MotionConfig } from 'motion/react'
+import { useUi } from '@/store/ui'
 import { useAuth } from '@/store/auth'
 import { AppShell } from '@/components/layout/AppShell'
 import { homePath, allowed, type Access } from '@/components/layout/nav'
@@ -75,6 +77,7 @@ export default function App() {
   useEffect(() => {
     restore()
   }, [restore])
+  const reduceMotion = useUi((s) => s.reduceMotion)
   if (!ready) return <Spinner />
 
   const guest = (el: ReactNode) => (profile ? <Navigate to={homePath(profile)} replace /> : el)
@@ -84,6 +87,8 @@ export default function App() {
     </Gate>
   )
   return (
+    // Motion follows the system setting, or stays still when the person turned motion off.
+    <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>
     <Suspense fallback={<Spinner />}>
       <Routes>
         <Route path="/login" element={guest(<LoginPage />)} />
@@ -165,5 +170,6 @@ export default function App() {
       {/* "New request" pop-up for approvers, fed by the realtime notifications (lib/socket.ts). */}
       {profile && <RequestAlertHost />}
     </Suspense>
+    </MotionConfig>
   )
 }

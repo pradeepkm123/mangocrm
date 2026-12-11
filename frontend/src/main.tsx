@@ -4,7 +4,7 @@ import { BrowserRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Toaster } from 'sonner'
 import { ApiError } from '@/lib/api'
-import { applyTheme, useUi } from '@/store/ui'
+import { applyDisplay, applyTheme, useUi } from '@/store/ui'
 import { ConfirmProvider } from '@/components/ui/dialog'
 import { registerPwa } from '@/lib/pwa'
 import { initSound } from '@/lib/sound'
@@ -12,6 +12,7 @@ import App from './App'
 import './index.css'
 
 applyTheme(useUi.getState().theme)
+applyDisplay(useUi.getState())
 registerPwa()
 initSound()
 window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme(useUi.getState().theme))
@@ -33,7 +34,7 @@ createRoot(document.getElementById('root')!).render(
         <ConfirmProvider>
           <App />
         </ConfirmProvider>
-        <Toaster position="top-right" richColors closeButton toastOptions={{ style: { fontFamily: 'inherit', borderRadius: 14 } }} />
+        <Toaster position="top-right" richColors closeButton toastOptions={{ className: 'glass-frosted', style: { fontFamily: 'inherit', borderRadius: 18 } }} />
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,

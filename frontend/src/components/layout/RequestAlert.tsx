@@ -36,9 +36,9 @@ export function RequestAlertHost() {
   return (
     <D.Root open={!!n} onOpenChange={(o) => !o && next()}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-[60] bg-[rgba(23,23,60,0.35)] backdrop-blur-[3px] data-[state=open]:animate-in" />
+        <D.Overlay className="scrim fixed inset-0 z-[60] bg-[var(--scrim)] backdrop-blur-[3px]" />
         {n && (
-          <D.Content className="fixed left-1/2 top-1/2 z-[60] w-[calc(100vw-24px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[28px] border border-card-line bg-surface px-6 pb-6 pt-7 text-center shadow-pop outline-none data-[state=open]:animate-in">
+          <D.Content className="fixed left-1/2 top-1/2 z-[60] w-[calc(100vw-24px)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[28px] glass-frosted dlg px-6 pb-6 pt-7 text-center outline-none">
             <span className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-accent text-accent-fg shadow-pop" aria-hidden>
               <BellRing className="h-6 w-6" />
             </span>

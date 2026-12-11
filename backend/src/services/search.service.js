@@ -25,7 +25,7 @@ export async function search(ctx, q) {
     .then((r) => r.map((s) => ({ kind: 'service', id: String(s._id), title: `#${s.ticketNo} ${s.customerId?.name || ''}`, sub: [s.kind, s.issueType, s.status].filter(Boolean).join(' · '), link: `/services/${s._id}` }))));
   if (can(ctx, 'billing.view')) tasks.push(BillingDoc.find({ ...t, $or: [{ number: rx }, { 'customerSnapshot.name': rx }] })
     .limit(6).select('number type customerSnapshot.name status')
-    .then((r) => r.map((d) => ({ kind: 'document', id: String(d._id), title: d.number, sub: [d.type.replace('_', ' '), d.customerSnapshot?.name, d.status].filter(Boolean).join(' · '), link: `/billing/${d._id}` }))));
+    .then((r) => r.map((d) => ({ kind: 'document', id: String(d._id), title: d.number, sub: [d.type.replace('_', ' '), d.customerSnapshot?.name, d.status].filter(Boolean).join(' · '), link: `/billing/${d._id}`, docType: d.type }))));
   if (can(ctx, 'products.view')) tasks.push(Product.find({ ...t, $or: [{ name: rx }, { sku: rx }] })
     .limit(4).select('name sku price')
     .then((r) => r.map((p) => ({ kind: 'product', id: String(p._id), title: p.name, sub: p.sku || '', link: `/billing?tab=products&q=${encodeURIComponent(p.name)}` }))));

@@ -34,7 +34,7 @@ function moodOf(g: GuideToday | undefined, loading: boolean, failed: boolean): M
   return g.next.priority === 'critical' ? 'warning' : 'guidance'
 }
 
-function useGo() {
+export function useGo() {
   const navigate = useNavigate()
   return {
     open: (i: GuideItem) => navigate(i.action.to),
@@ -46,12 +46,12 @@ function useGo() {
 
 const startedKey = (g: GuideToday) => `mf-guide-started:${g.user.id}:${g.date}`
 
-export function StartDay({ g }: { g: GuideToday }) {
+export function StartDay({ g, variant }: { g: GuideToday; variant?: 'primary' | 'light' }) {
   const [open, setOpen] = useState(false)
   const started = typeof localStorage !== 'undefined' && localStorage.getItem(startedKey(g)) === '1'
   return (
     <>
-      <Button onClick={() => setOpen(true)}>
+      <Button variant={variant} onClick={() => setOpen(true)}>
         <Compass className="h-4 w-4" /> {started ? 'My plan for today' : 'Start my day'}
       </Button>
       {open && <StartDayDialog g={g} onClose={() => setOpen(false)} />}
@@ -305,7 +305,7 @@ export function NextBest() {
   const pct = g && g.progress.total ? (g.progress.done / g.progress.total) * 100 : 0
   const guided = !!next?.guide && canGuide(next.guide)
   return (
-    <div className="flex min-w-0 flex-col rounded-[26px] border border-card-line bg-surface p-5 shadow-panel max-lg:order-first md:p-6">
+    <div className="flex min-w-0 flex-col rounded-[26px] border border-card-line bg-surface p-5 shadow-panel max-lg:order-first md:p-6 lg:sticky lg:top-24 lg:self-start">
       <div className="flex items-start gap-4">
         {!expert && <Mascot state={mood} size={76} />}
         <div className="min-w-0 flex-1">

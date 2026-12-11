@@ -270,10 +270,10 @@ export function NoteEditor({ open, onOpenChange, note, day, onBack }: { open: bo
   return (
     <D.Root open={open} onOpenChange={close}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.35)] backdrop-blur-[3px] data-[state=open]:animate-in" />
+        <D.Overlay className="scrim fixed inset-0 z-50 bg-[var(--scrim)] backdrop-blur-[3px]" />
         <D.Content
           aria-describedby={undefined}
-          className="fixed left-1/2 top-1/2 z-50 flex h-[min(760px,92vh)] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] border border-card-line bg-surface shadow-pop outline-none"
+          className="fixed left-1/2 top-1/2 z-50 flex h-[min(760px,92vh)] w-[calc(100vw-24px)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[28px] glass-frosted dlg shadow-pop outline-none"
         >
           <D.Title className="sr-only">{cur ? cur.title || 'Note' : 'New note'}</D.Title>
           <div className="flex items-center gap-1 border-b border-line px-2 py-2">

@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState, type ComponentType, type Form
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Pop from '@radix-ui/react-popover'
+import { motion, LayoutGroup } from 'motion/react'
 import { toast } from 'sonner'
-import { CalendarCheck, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Mic, MoreHorizontal, Pencil, Phone, Plus, Repeat, SquarePen, Target, Trash2, Users } from 'lucide-react'
+import { AlertTriangle, CalendarCheck, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Mic, MoreHorizontal, Pencil, Phone, Plus, Repeat, SquarePen, Target, Trash2, Users } from 'lucide-react'
 import { del, get, patch, qs } from '@/lib/api'
 import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
 import { addDays, cn, fmtYmd, greet, ymd } from '@/lib/utils'
@@ -22,6 +23,8 @@ import { SpeakReminder } from './SpeakReminder'
 import { VoiceMessage } from './VoiceMessage'
 import { ChampionsChip, ChampionsDialog, useChampionsOnceADay } from './Champions'
 import { EmptyRow, TodoSection } from './todo-ui'
+import { MonthCalendar, NextUp, ProgressCard, TodoCheck } from './todo-glass'
+import { springTab } from '@/lib/motion'
 
 type Day = { date: string; today: string; items: Task[]; leads: Lead[] }
 
@@ -50,15 +53,13 @@ function TaskRow({ t, today, showDate, meId, onToggle, onEdit, onMoveToday, onDe
   const from = refName(t.createdBy)
   const menu = onEdit || onDelete || (onMoveToday && t.date !== today)
   return (
-    <li className={cn('flex items-start gap-3 rounded-[18px] border border-card-line bg-surface px-3.5 py-3 shadow-panel sm:px-4', t.done && 'opacity-60')}>
-      <input
-        type="checkbox"
-        checked={t.done}
-        onChange={onToggle}
-        disabled={!onToggle}
-        className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer accent-[var(--accent)] disabled:cursor-default"
-        aria-label={`Mark "${t.title}" ${t.done ? 'not done' : 'done'}`}
-      />
+    <motion.li
+      layout="position"
+      layoutId={`task-${t.id}`}
+      transition={springTab}
+      className={cn('flex items-start gap-3 rounded-[18px] px-2.5 py-2.5 transition-colors duration-150 hover:bg-hover sm:px-3', t.done && 'text-dim')}
+    >
+      <TodoCheck checked={t.done} onChange={onToggle} disabled={!onToggle} label={`Mark "${t.title}" ${t.done ? 'not done' : 'done'}`} />
       <div className="min-w-0 flex-1">
         <button type="button" className="block max-w-full text-left disabled:cursor-default" onClick={onEdit} disabled={!onEdit}>
           <span className={cn('block text-[14px] font-bold leading-snug [overflow-wrap:anywhere]', t.done && 'line-through')}>{t.title}</span>
@@ -78,7 +79,7 @@ function TaskRow({ t, today, showDate, meId, onToggle, onEdit, onMoveToday, onDe
       {menu && (
         <Menu>
           <MenuTrigger asChild>
-            <button type="button" className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-line text-dim transition hover:bg-hover hover:text-fg" aria-label={`More for "${t.title}"`}>
+            <button type="button" className="press grid h-8 w-8 shrink-0 place-items-center rounded-full text-faint hover:bg-[color-mix(in_srgb,var(--text)_8%,transparent)] hover:text-fg" aria-label={`More for "${t.title}"`}>
               <MoreHorizontal className="h-4 w-4" />
             </button>
           </MenuTrigger>
@@ -94,7 +95,7 @@ function TaskRow({ t, today, showDate, meId, onToggle, onEdit, onMoveToday, onDe
           </MenuContent>
         </Menu>
       )}
-    </li>
+    </motion.li>
   )
 }
 
@@ -105,7 +106,7 @@ function LeadCard({ l, today, onOpen }: { l: Lead; today: string; onOpen: () => 
   const agent = typeof l.assigneeId === 'object' && l.assigneeId ? l.assigneeId.name : ''
   const line = [l.interest, agent].filter(Boolean).join(' · ')
   return (
-    <li className="flex items-center gap-2 rounded-[18px] border border-card-line bg-surface py-2.5 pl-3 pr-2.5 shadow-panel sm:pl-4">
+    <li className="lift flex items-center gap-2 rounded-[20px] border border-card-line bg-[color-mix(in_srgb,var(--surface-opaque)_55%,transparent)] py-2.5 pl-3 pr-2.5 sm:pl-3.5">
       <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 text-left">
         <Avatar name={name} />
         <span className="min-w-0 flex-1">
@@ -119,7 +120,7 @@ function LeadCard({ l, today, onOpen }: { l: Lead; today: string; onOpen: () => 
         </span>
       </button>
       {l.phone && (
-        <a href={`tel:${l.phone}`} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-ok-d text-ok transition hover:brightness-95" aria-label={`Call ${name}`}>
+        <a href={`tel:${l.phone}`} className="press grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ok-d text-ok hover:brightness-95" aria-label={`Call ${name}`}>
           <Phone className="h-4 w-4" />
         </a>
       )}
@@ -145,12 +146,12 @@ function DatePicker({ date, today, onGo }: { date: string; today: string; onGo: 
   return (
     <Pop.Root open={open} onOpenChange={setOpen}>
       <Pop.Trigger asChild>
-        <button type="button" aria-label="Pick a date" className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-accent">
+        <button type="button" aria-label="Pick a date" className="press grid h-11 w-11 shrink-0 place-items-center rounded-full text-dim hover:bg-hover hover:text-accent">
           <CalendarDays className="h-[18px] w-[18px]" />
         </button>
       </Pop.Trigger>
       <Pop.Portal>
-        <Pop.Content align="end" sideOffset={8} className="z-50 w-[min(18rem,calc(100vw-24px))] rounded-2xl border border-line bg-surface p-3 shadow-pop" aria-label="Go to a day">
+        <Pop.Content align="end" sideOffset={8} className="glass-frosted z-50 w-[min(18rem,calc(100vw-24px))] rounded-[20px] p-3" aria-label="Go to a day">
           <form onSubmit={submit} className="grid gap-2.5">
             <Field label="Go to date">
               <Input type="date" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
@@ -218,7 +219,10 @@ export default function TodoPage() {
     },
     onError: (e, _t, c) => { if (c?.prev) qc.setQueryData(c.key, c.prev); errMsg(e) },
     onSuccess: (_r, t) => { if (!t.done && t.recurrence !== 'none') toast.success('Done — next occurrence scheduled') },
-    onSettled: () => qc.invalidateQueries({ queryKey: ['tasks'] }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['tasks'] })
+      qc.invalidateQueries({ queryKey: ['guide'] }) // the next recommended activity follows the tick
+    },
   })
   const moveToday = useMutation({
     mutationFn: (t: Task) => patch(`/tasks/${t.id}`, { date: today }),
@@ -300,16 +304,21 @@ export default function TodoPage() {
   ]
   const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
+  const pendingTasks = taskItems.filter((t) => !t.done)
+  const doneTasks = taskItems.filter((t) => t.done)
+  const dayDone = ofDay.filter((t) => t.done).length
+  const TILE_ICON = { voice: Mic, tasks: CheckSquare, leads: Target, overdue: AlertTriangle } as const
+
   return (
     <div className="page-in">
       <div className="mb-5 mt-1">
         {seeChampions && <ChampionsChip onOpen={() => setChampions(true)} />}
-        <div className={`flex flex-wrap items-start justify-between gap-3 ${seeChampions ? 'mt-3' : ''}`}>
+        <div className={`flex flex-wrap items-end justify-between gap-3 ${seeChampions ? 'mt-3' : ''}`}>
           <div className="min-w-0">
             <div className="kick">To-do list</div>
             <h1 className="page-title mt-0.5 text-[28px] font-extrabold leading-[1.12] tracking-tight md:text-[34px]">
               {greet()}, {me?.name.split(' ')[0]}.<br />
-              <em className="text-accent">{date === today ? 'Here’s your day.' : date < today ? 'Looking back.' : 'Plan ahead.'}</em>
+              <em className="bg-[linear-gradient(90deg,var(--accent),#b46cf0)] bg-clip-text not-italic text-transparent">{date === today ? 'Here’s your day.' : date < today ? 'Looking back.' : 'Plan ahead.'}</em>
             </h1>
             <p className="mt-1.5 text-[13.5px] text-dim">
               {[date !== today && longDate(date), day.data && plural(openCount, 'open item', 'open items'), overdue.length > 0 && `${overdue.length} overdue`, day.data && seeLeads && plural(leads.length, 'lead follow-up', 'lead follow-ups')].filter(Boolean).join(' · ')}
@@ -317,7 +326,7 @@ export default function TodoPage() {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {can('tasks.assign') && people && people.length > 1 && (
-              <Select className="w-auto" value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Whose list">
+              <Select className="w-auto rounded-full" value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Whose list">
                 <option value="me">My list</option>
                 {profile?.role.scope !== 'own' && <option value="">{profile?.role.scope === 'team' ? 'My team' : 'Everyone'}</option>}
                 {people.filter((p) => p.id !== me?.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -328,42 +337,59 @@ export default function TodoPage() {
         </div>
       </div>
 
-      <div className="mb-4 flex items-center gap-2">
+      {/* The date capsule: the picked day's pill slides to the new day. */}
+      <div className="glass-clear mb-5 flex items-center gap-1 rounded-[26px] p-1.5">
         <button
           type="button"
           onClick={() => scrollStrip(-1)}
           disabled={!canLeft}
           aria-label="Scroll dates left"
-          className="grid h-10 w-8 shrink-0 place-items-center rounded-2xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30"
+          className="press grid h-11 w-9 shrink-0 place-items-center rounded-full text-dim hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-30"
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
-        <div
-          ref={stripRef}
-          onScroll={syncArrows}
-          className="flex min-w-0 flex-1 gap-2 overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          role="tablist"
-          aria-label="Pick a day"
-        >
-          {days.map((d) => {
-            const c = strip.data?.[d]
-            const dt = new Date(`${d}T12:00:00Z`)
-            return (
-              <button key={d} role="tab" aria-selected={d === date} onClick={() => goTo(d)}
-                className={cn('flex w-14 shrink-0 flex-col items-center rounded-2xl border border-line bg-surface py-2 transition', d === date ? 'border-accent bg-accent text-white' : d < today ? 'opacity-60' : 'hover:border-accent/40', d === today && d !== date && 'border-accent/50')}>
-                <small className={cn('text-[10.5px] font-bold', d === date ? 'text-white/80' : 'text-faint')}>{d === today ? 'Today' : dt.toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' })}</small>
-                <b className="text-lg leading-tight">{dt.getUTCDate()}</b>
-                <span className="flex h-1.5 gap-0.5">{c?.open ? <i className={cn('h-1.5 w-1.5 rounded-full', d === date ? 'bg-white' : 'bg-accent')} /> : null}</span>
-              </button>
-            )
-          })}
-        </div>
+        <LayoutGroup id="todo-days">
+          <div
+            ref={stripRef}
+            onScroll={syncArrows}
+            className="flex min-w-0 flex-1 gap-1 overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="tablist"
+            aria-label="Pick a day"
+          >
+            {days.map((d) => {
+              const c = strip.data?.[d]
+              const dt = new Date(`${d}T12:00:00Z`)
+              const on = d === date
+              return (
+                <button
+                  key={d}
+                  role="tab"
+                  aria-selected={on}
+                  onClick={() => goTo(d)}
+                  className={cn('press relative isolate flex w-[52px] shrink-0 flex-col items-center rounded-[20px] py-1.5', on ? 'text-accent-fg' : d < today ? 'text-faint hover:bg-hover' : 'hover:bg-hover')}
+                >
+                  {on && (
+                    <motion.span
+                      layoutId="todo-day-pill"
+                      transition={springTab}
+                      aria-hidden
+                      className="absolute inset-0 -z-10 rounded-[inherit] bg-accent bg-[image:var(--accent-grad)] shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_8px_18px_color-mix(in_srgb,var(--accent)_32%,transparent)]"
+                    />
+                  )}
+                  <small className={cn('text-[10.5px] font-bold', on ? 'text-white/85' : d === today ? 'text-accent' : 'text-faint')}>{d === today ? 'Today' : dt.toLocaleDateString('en-IN', { weekday: 'short', timeZone: 'UTC' })}</small>
+                  <b className="text-[17px] leading-tight tabular-nums">{dt.getUTCDate()}</b>
+                  <span className="flex h-1.5 gap-0.5">{c?.open ? <i className={cn('h-1.5 w-1.5 rounded-full', on ? 'bg-white' : 'bg-accent')} /> : null}</span>
+                </button>
+              )
+            })}
+          </div>
+        </LayoutGroup>
         <button
           type="button"
           onClick={() => scrollStrip(1)}
           disabled={!canRight}
           aria-label="Scroll dates right"
-          className="grid h-10 w-8 shrink-0 place-items-center rounded-2xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30"
+          className="press grid h-11 w-9 shrink-0 place-items-center rounded-full text-dim hover:bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-30"
         >
           <ChevronRight className="h-4 w-4" />
         </button>
@@ -371,117 +397,163 @@ export default function TodoPage() {
       </div>
 
       {date !== today && (
-        <div className="mb-4 flex items-center justify-between gap-3 rounded-[18px] bg-tint px-4 py-2.5">
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-[20px] bg-tint px-4 py-2.5">
           <b className="min-w-0 truncate text-[14px]">{longDate(date)}</b>
           <Button size="sm" variant="secondary" onClick={() => goTo(today)}>Back to today</Button>
         </div>
       )}
 
-      {actions.length > 0 && (
-        <div className={cn('mb-4 grid gap-2 sm:gap-3 lg:max-w-[920px]', actions.length === 3 ? 'grid-cols-3' : actions.length === 2 ? 'grid-cols-2' : 'grid-cols-1')}>
-          {actions.map((a) => {
-            const Icon = a.icon
-            return (
-              <button
-                key={a.key}
-                type="button"
-                onClick={a.onClick}
-                className={cn(
-                  'flex min-w-0 flex-col items-start gap-2 rounded-[20px] p-3 text-left transition hover:-translate-y-0.5 sm:flex-row sm:items-center sm:gap-3 sm:p-4',
-                  a.primary ? 'bg-accent text-accent-fg shadow-[0_10px_24px_color-mix(in_srgb,var(--accent)_28%,transparent)]' : 'border border-card-line bg-surface shadow-panel hover:shadow-pop',
-                )}
-              >
-                <span className={cn('grid h-10 w-10 shrink-0 place-items-center rounded-2xl', a.primary ? 'bg-white/20' : 'bg-tint text-accent')}>
-                  <Icon className="h-5 w-5" />
-                </span>
-                <span className="min-w-0">
-                  <b className="block text-[13.5px] leading-tight sm:text-[14.5px]">{a.title}</b>
-                  <span className={cn('mt-0.5 hidden truncate text-xs sm:block', a.primary ? 'opacity-80' : 'text-dim')}>{a.hint}</span>
-                </span>
-              </button>
-            )
-          })}
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_350px]">
+        <div className="min-w-0">
+          {actions.length > 0 && (
+            <div className={cn('mb-4 grid gap-2 sm:gap-3', actions.length === 3 ? 'grid-cols-3' : actions.length === 2 ? 'grid-cols-2' : 'grid-cols-1')}>
+              {actions.map((a) => {
+                const Icon = a.icon
+                return (
+                  <button
+                    key={a.key}
+                    type="button"
+                    onClick={a.onClick}
+                    className={cn(
+                      'press lift flex min-w-0 flex-col items-start gap-2 rounded-[22px] p-3 text-left sm:flex-row sm:items-center sm:gap-3 sm:p-4',
+                      a.primary
+                        ? 'sheen bg-accent bg-[image:var(--accent-grad)] text-accent-fg shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_12px_28px_color-mix(in_srgb,var(--accent)_32%,transparent)]'
+                        : 'border border-card-line bg-surface shadow-panel',
+                    )}
+                  >
+                    <span className={cn('grid h-11 w-11 shrink-0 place-items-center rounded-[16px]', a.primary ? 'bg-white/20 ring-1 ring-white/30' : 'bg-tint text-accent')}>
+                      <Icon className="h-5 w-5" />
+                    </span>
+                    <span className="min-w-0">
+                      <b className="block text-[13.5px] leading-tight sm:text-[14.5px]">{a.title}</b>
+                      <span className={cn('mt-0.5 hidden truncate text-xs sm:block', a.primary ? 'opacity-85' : 'text-dim')}>{a.hint}</span>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {day.error ? (
+            <ErrorState error={day.error} onRetry={day.refetch} />
+          ) : !day.data ? (
+            <SkeletonRows />
+          ) : (
+            <>
+              <div className={cn('mb-5 grid gap-2 sm:gap-3', tiles.length === 4 ? 'grid-cols-2 md:grid-cols-4' : tiles.length === 3 ? 'grid-cols-3' : 'grid-cols-2')}>
+                {tiles.map((t) => {
+                  const Icon = TILE_ICON[t.key as keyof typeof TILE_ICON]
+                  const hot = t.bad && t.n > 0
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() => jump(t.target)}
+                      disabled={t.key === 'overdue' && t.n === 0}
+                      className={cn(
+                        'press flex items-center gap-3 rounded-[20px] px-3.5 py-3 text-left disabled:cursor-default',
+                        hot ? 'bg-bad-d text-bad ring-1 ring-inset ring-[color-mix(in_srgb,var(--bad)_25%,transparent)]' : 'border border-card-line bg-surface shadow-panel enabled:hover:shadow-pop',
+                      )}
+                    >
+                      <span className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-[13px]', hot ? 'bg-[color-mix(in_srgb,var(--bad)_14%,transparent)]' : 'bg-tint text-accent')}>
+                        <Icon className="h-[18px] w-[18px]" />
+                      </span>
+                      <span className="min-w-0">
+                        <b className="block text-[21px] font-extrabold leading-none tabular-nums">{t.n}</b>
+                        <small className={cn('mt-1 block text-[10.5px] font-bold uppercase tracking-[0.12em]', hot ? 'opacity-80' : 'text-faint')}>{t.label}</small>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <LayoutGroup id="todo-rows">
+                <div className="grid gap-5">
+                  {overdue.length > 0 && (
+                    <TodoSection id="todo-overdue" title="Overdue" tone="bad" count={overdue.length} aside="Not finished on their day">
+                      <ul className="space-y-0.5">{overdue.map((t) => row(t, true))}</ul>
+                    </TodoSection>
+                  )}
+
+                  <TodoSection id="todo-voice" title="Voice reminders" count={voiceItems.length}>
+                    {voiceItems.length ? (
+                      <ul className="space-y-0.5">{voiceItems.map((t) => row(t))}</ul>
+                    ) : (
+                      <EmptyRow
+                        icon={<Mic className="h-5 w-5" />}
+                        title="No voice messages for this day"
+                        hint="Record one and pick the date & time — it will remind you then."
+                        action={can('tasks.create') ? <Button size="sm" variant="secondary" onClick={() => setVoice(true)}>Record voice</Button> : undefined}
+                      />
+                    )}
+                  </TodoSection>
+
+                  <TodoSection id="todo-tasks" title="Tasks" count={taskItems.length} aside={taskItems.length ? `${doneTasks.length}/${taskItems.length} done` : undefined}>
+                    {taskItems.length ? (
+                      <>
+                        {pendingTasks.length > 0 && (
+                          <>
+                            <h3 className="mb-1 px-2.5 text-[11px] font-bold uppercase tracking-wider text-faint">Pending · {pendingTasks.length}</h3>
+                            <ul className="space-y-0.5">{pendingTasks.map((t) => row(t))}</ul>
+                          </>
+                        )}
+                        {doneTasks.length > 0 && (
+                          <>
+                            <h3 className={cn('mb-1 px-2.5 text-[11px] font-bold uppercase tracking-wider text-faint', pendingTasks.length > 0 && 'mt-4')}>Completed · {doneTasks.length}</h3>
+                            <ul className="space-y-0.5">{doneTasks.map((t) => row(t))}</ul>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <EmptyRow
+                        icon={<CheckSquare className="h-5 w-5" />}
+                        title="No tasks for this day"
+                        hint="Add what needs to get done."
+                        action={can('tasks.create') ? <Button size="sm" variant="secondary" onClick={() => setForm({ open: true })}>Add task</Button> : undefined}
+                      />
+                    )}
+                  </TodoSection>
+
+                  {mine && <DayNotes ref={notesRef} date={date} />}
+
+                  {seeLeads && (
+                    <TodoSection id="todo-leads" title="Lead follow-ups" count={leads.length} aside={date === today ? 'Due today & overdue' : 'Due this day'}>
+                      {leads.length ? (
+                        <ul className="grid gap-2 xl:grid-cols-2">
+                          {leads.map((l) => <LeadCard key={l.id} l={l} today={today} onOpen={() => openLead(l.id)} />)}
+                        </ul>
+                      ) : (
+                        <EmptyRow
+                          icon={<Target className="h-5 w-5" />}
+                          title="No follow-ups due"
+                          hint="Set a follow-up date on a lead and it shows up here."
+                          action={<Link to="/leads" className={buttonClass({ variant: 'secondary', size: 'sm' })}>Open leads</Link>}
+                        />
+                      )}
+                    </TodoSection>
+                  )}
+                </div>
+              </LayoutGroup>
+            </>
+          )}
         </div>
-      )}
 
-      {day.error ? (
-        <ErrorState error={day.error} onRetry={day.refetch} />
-      ) : !day.data ? (
-        <SkeletonRows />
-      ) : (
-        <>
-          <div className={cn('mb-6 grid gap-2 sm:gap-3', tiles.length === 4 ? 'grid-cols-2 md:grid-cols-4' : tiles.length === 3 ? 'grid-cols-3' : 'grid-cols-2')}>
-            {tiles.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => jump(t.target)}
-                disabled={t.key === 'overdue' && t.n === 0}
-                className={cn(
-                  'rounded-[18px] px-4 py-3 text-left transition disabled:cursor-default',
-                  t.bad && t.n > 0 ? 'bg-bad-d text-bad' : 'border border-card-line bg-surface shadow-panel enabled:hover:-translate-y-0.5',
-                )}
-              >
-                <b className="block text-[22px] font-extrabold leading-none tabular-nums">{t.n}</b>
-                <small className={cn('mt-1.5 block text-[11px] font-bold uppercase tracking-[0.12em]', t.bad && t.n > 0 ? 'opacity-80' : 'text-faint')}>{t.label}</small>
-              </button>
-            ))}
-          </div>
-
-          <div className="grid gap-6">
-            {overdue.length > 0 && (
-              <TodoSection id="todo-overdue" title="Overdue" tone="bad" aside="Not finished on their day">
-                <ul className="space-y-2">{overdue.map((t) => row(t, true))}</ul>
-              </TodoSection>
-            )}
-
-            <TodoSection id="todo-voice" title="Voice messages">
-              {voiceItems.length ? (
-                <ul className="space-y-2">{voiceItems.map((t) => row(t))}</ul>
-              ) : (
-                <EmptyRow
-                  icon={<Mic className="h-5 w-5" />}
-                  title="No voice messages for this day"
-                  hint="Record one and pick the date & time — it will remind you then."
-                  action={can('tasks.create') ? <Button size="sm" variant="secondary" onClick={() => setVoice(true)}>Record voice</Button> : undefined}
-                />
-              )}
-            </TodoSection>
-
-            <TodoSection id="todo-tasks" title="Tasks" aside={taskItems.length ? `${taskItems.filter((t) => t.done).length}/${taskItems.length} done` : undefined}>
-              {taskItems.length ? (
-                <ul className="space-y-2">{taskItems.map((t) => row(t))}</ul>
-              ) : (
-                <EmptyRow
-                  icon={<CheckSquare className="h-5 w-5" />}
-                  title="No tasks for this day"
-                  hint="Add what needs to get done."
-                  action={can('tasks.create') ? <Button size="sm" variant="secondary" onClick={() => setForm({ open: true })}>Add task</Button> : undefined}
-                />
-              )}
-            </TodoSection>
-
-            {mine && <DayNotes ref={notesRef} date={date} />}
-
-            {seeLeads && (
-              <TodoSection id="todo-leads" title="Lead follow-ups" aside={date === today ? 'Due today & overdue' : 'Due this day'}>
-                {leads.length ? (
-                  <ul className="space-y-2">
-                    {leads.map((l) => <LeadCard key={l.id} l={l} today={today} onOpen={() => openLead(l.id)} />)}
-                  </ul>
-                ) : (
-                  <EmptyRow
-                    icon={<Target className="h-5 w-5" />}
-                    title="No follow-ups due"
-                    hint="Set a follow-up date on a lead and it shows up here."
-                    action={<Link to="/leads" className={buttonClass({ variant: 'secondary', size: 'sm' })}>Open leads</Link>}
-                  />
-                )}
-              </TodoSection>
-            )}
-          </div>
-        </>
-      )}
+        {/* Side column: progress, the month and what to do next. Floats beside the list on wide screens. */}
+        <aside className="grid gap-4 lg:sticky lg:top-24" aria-label="Day overview">
+          <ProgressCard
+            done={dayDone}
+            total={ofDay.length}
+            rows={[
+              { label: 'Voice reminders', n: voiceItems.filter((t) => !t.done).length },
+              { label: 'Pending tasks', n: pendingTasks.length },
+              ...(seeLeads ? [{ label: 'Lead follow-ups', n: leads.length }] : []),
+              ...(date === today ? [{ label: 'Overdue', n: overdue.length, tone: 'bad' as const }] : []),
+            ]}
+          />
+          <MonthCalendar date={date} today={today} userId={userId} onGo={goTo} />
+          {mine && date === today && <NextUp />}
+        </aside>
+      </div>
       <SpeakReminder open={speak} onOpenChange={setSpeak} />
       <VoiceMessage open={voice} onOpenChange={setVoice} date={date} />
       <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} date={date} />

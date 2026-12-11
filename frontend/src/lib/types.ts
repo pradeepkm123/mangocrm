@@ -276,4 +276,4 @@ export type Role = { id: Id; key: string; name: string; system: boolean; scope: 
 
 export type Notification = { id: Id; type: string; title: string; body?: string; link?: string; readAt?: string | null; createdAt: string }
 export type AuditEntry = { id: Id; userName?: string; action: string; entity?: string; entityId?: Id; summary?: string; createdAt: string; changes?: unknown }
-export type SearchHit = { kind: string; id: Id; title: string; sub: string; link: string }
+export type SearchHit = { kind: string; id: Id; title: string; sub: string; link: string; docType?: string }

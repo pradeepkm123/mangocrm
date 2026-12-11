@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
-  Bell, CalendarClock, Check, CheckSquare, ChevronLeft, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Fingerprint, Gift, ListTodo, MessageSquare, Mic, MoreHorizontal, Pencil, Phone, Plus, Target, Users, Wrench,
+  CalendarClock, Check, CheckSquare, ChevronLeft, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Fingerprint, Gift, ListTodo, MessageSquare, Mic, MoreHorizontal, Pencil, Phone, Plus, Sparkles, Target, Users, Wrench,
 } from 'lucide-react'
 import { get, patch, post, qs } from '@/lib/api'
 import { addDays, ago, cn, fmtYmd, ymd } from '@/lib/utils'
@@ -12,7 +12,6 @@ import { useUi } from '@/store/ui'
 import { promptInstall, usePwa } from '@/lib/pwa'
 import type { Notification, Task } from '@/lib/types'
 import { Avatar, Badge, Panel } from '@/components/ui/misc'
-import { LineArt } from '@/components/ui/art'
 import { Button } from '@/components/ui/button'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu'
 import { Dialog } from '@/components/ui/dialog'
@@ -46,81 +45,125 @@ export function useCreates() {
   ].filter(Boolean) as [Quick, string][]
 }
 
-// ---------- Hero row ----------
+// ---------- Welcome banner and quick actions ----------
 
-/** The greeting. With MangoFlo Guide loaded: "Good morning", designation and date, and Start my day. */
-export function Hero({ sub, greet = 'Hi', meta, actions }: { sub: ReactNode; greet?: string; meta?: ReactNode; actions?: ReactNode }) {
-  const profile = useAuth((s) => s.profile)
-  const first = profile?.user.name.split(' ')[0]
+/** The banner's art: a violet dusk with soft hills and stars, drawn in CSS and SVG (no images). */
+function WelcomeArt() {
   return (
-    <div className="flex min-w-0 flex-col justify-center py-2">
-      {meta && <p className="mb-2 text-[12.5px] font-bold text-faint">{meta}</p>}
-      <h1 className="text-[30px] font-extrabold leading-[1.15] tracking-tight md:text-[38px]">
-        {greet}, {first}!{' '}
-        <span className="block">What are your plans for today?</span>
-      </h1>
-      <p className="mt-3 max-w-md text-[15px] leading-relaxed text-dim">{sub}</p>
-      {actions && <div className="mt-4 flex flex-wrap gap-2">{actions}</div>}
+    <div aria-hidden className="absolute inset-0 -z-10">
+      <div className="absolute inset-0 bg-[linear-gradient(118deg,#26237e_0%,#4a43cf_36%,#7d57d6_62%,#e07aa8_100%)]" />
+      <div className="welcome-glow absolute -right-16 -top-24 h-[340px] w-[340px] rounded-full bg-[radial-gradient(circle,rgba(255,190,220,0.55),transparent_65%)]" />
+      <div className="absolute -left-24 bottom-[-140px] h-[320px] w-[520px] rounded-full bg-[radial-gradient(circle,rgba(124,196,255,0.35),transparent_65%)]" />
+      <svg className="absolute inset-x-0 bottom-0 h-[46%] w-full" viewBox="0 0 800 200" preserveAspectRatio="none">
+        <path d="M0 120 C 120 70, 220 150, 360 110 S 600 60, 800 100 L 800 200 L 0 200 Z" fill="rgba(23,20,90,0.28)" />
+        <path d="M0 160 C 160 120, 300 190, 460 150 S 700 120, 800 150 L 800 200 L 0 200 Z" fill="rgba(15,12,60,0.32)" />
+      </svg>
+      <div className="welcome-stars absolute inset-0" />
+      {/* Keeps the words on the left readable over the bright right side. */}
+      <div className="absolute inset-0 bg-[linear-gradient(90deg,rgba(20,16,80,0.45)_0%,rgba(20,16,80,0.18)_55%,transparent_80%)]" />
     </div>
   )
 }
 
-/** The dashed "+" card: opens the same create menu as the top bar. */
-export function AddCard() {
-  const creates = useCreates()
-  const openQuick = useUi((s) => s.openQuick)
-  if (!creates.length) return null
+/**
+ * The personal welcome: greeting, today's summary, Start my day and the MangoFlo Intelligence orb,
+ * which opens Mango. With MangoFlo Guide loaded: "Good morning", designation and date.
+ */
+export function WelcomeBanner({ sub, greet = 'Hi', meta, actions }: { sub: ReactNode; greet?: string; meta?: ReactNode; actions?: ReactNode }) {
+  const profile = useAuth((s) => s.profile)
+  const setHelp = useUi((s) => s.setHelp)
+  const first = profile?.user.name.split(' ')[0]
   return (
-    <Menu>
-      <MenuTrigger asChild>
-        <button className="dash-box group grid min-h-[170px] place-items-center rounded-[26px] transition hover:border-accent/60 md:min-h-[190px]" aria-label="Create new">
-          <span className="grid h-12 w-12 place-items-center rounded-2xl bg-accent text-white shadow-[0_10px_24px_color-mix(in_srgb,var(--accent)_35%,transparent)] transition group-hover:scale-105">
-            <Plus className="h-6 w-6" />
-          </span>
-        </button>
-      </MenuTrigger>
-      <MenuContent>
-        {creates.map(([k, l]) => (
-          <MenuItem key={k} onSelect={() => openQuick(k)}>
-            <Plus className="h-4 w-4" /> {l}
-          </MenuItem>
-        ))}
-      </MenuContent>
-    </Menu>
+    <section aria-label="Welcome" className="relative isolate flex min-h-[250px] min-w-0 items-center gap-6 overflow-hidden rounded-[30px] p-6 text-white shadow-pop ring-1 ring-white/20 md:p-8 xl:min-h-[290px]">
+      <WelcomeArt />
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {meta && <p className="mb-3 w-fit rounded-full bg-white/15 px-3 py-1 text-[12px] font-bold text-white/95 ring-1 ring-white/25 backdrop-blur-md">{meta}</p>}
+        <h1 className="text-[27px] font-extrabold leading-[1.12] tracking-tight [text-wrap:balance] md:text-[34px]">
+          {greet}, {first}!{' '}
+          <span className="block">What are your plans for today?</span>
+        </h1>
+        <p className="mt-3 max-w-xl text-[14.5px] leading-relaxed text-white/90">{sub}</p>
+        <div className="mt-5 flex flex-wrap gap-2">
+          {actions}
+          <button onClick={() => setHelp(true)} className="press inline-flex h-10 items-center gap-2 rounded-full bg-white/15 px-4.5 text-[13px] font-bold text-white ring-1 ring-white/30 backdrop-blur-md hover:bg-white/25">
+            <Sparkles className="h-4 w-4" /> Ask Mango
+          </button>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => setHelp(true)}
+        className="press relative hidden shrink-0 place-items-center rounded-full p-3 md:grid"
+        aria-label="Ask Mango, your MangoFlo guide"
+        title="Ask Mango"
+      >
+        <span className="orb block h-28 w-28 lg:h-36 lg:w-36" />
+        <span className="mt-3 rounded-full bg-white/15 px-3 py-1 text-[11.5px] font-bold ring-1 ring-white/25 backdrop-blur-md">MangoFlo Intelligence</span>
+      </button>
+    </section>
   )
 }
 
-type Shortcut = { key: string; title: string; sub: string; icon: typeof Target; a: typeof Target; b: typeof Target; quick?: Quick; to?: string; perm: string }
+type Shortcut = { key: string; title: string; sub: string; icon: typeof Target; quick?: Quick; to?: string; perm: string; tone: string }
 const SHORTCUTS: Shortcut[] = [
-  { key: 'lead', title: 'Capture a lead', sub: 'Add an enquiry and its follow-up', icon: Target, a: Plus, b: Phone, quick: 'lead', perm: 'leads.create' },
-  { key: 'service', title: 'Log a service job', sub: 'Create a ticket and assign it', icon: Wrench, a: Users, b: Check, quick: 'service', perm: 'services.create' },
-  { key: 'quote', title: 'Send a quotation', sub: 'Price it with GST in a minute', icon: FileText, a: Check, b: Pencil, quick: 'quotation', perm: 'billing.create' },
-  { key: 'task', title: 'Plan your day', sub: 'Add a to-do or a reminder', icon: CalendarClock, a: Plus, b: Bell, quick: 'task', perm: 'tasks.create' },
-  { key: 'chat', title: 'Talk to your team', sub: 'Messages, photos and voice notes', icon: MessageSquare, a: Users, b: Mic, to: '/chat', perm: 'chat.use' },
-  { key: 'attendance', title: 'Mark attendance', sub: 'Check in with your location', icon: Fingerprint, a: Check, b: CalendarClock, to: '/attendance', perm: 'attendance.mark' },
+  { key: 'lead', title: 'Capture a lead', sub: 'Add an enquiry and its follow-up', icon: Target, quick: 'lead', perm: 'leads.create', tone: 'from-[#7b78f5] to-[#4f4bd8]' },
+  { key: 'service', title: 'Log a service job', sub: 'Create a ticket and assign it', icon: Wrench, quick: 'service', perm: 'services.create', tone: 'from-[#5aa9ff] to-[#3b6fe0]' },
+  { key: 'quote', title: 'Send a quotation', sub: 'Price it with GST in a minute', icon: FileText, quick: 'quotation', perm: 'billing.create', tone: 'from-[#ff8fae] to-[#e5487a]' },
+  { key: 'task', title: 'Plan your day', sub: 'Add a to-do or a reminder', icon: CalendarClock, quick: 'task', perm: 'tasks.create', tone: 'from-[#3cd3a3] to-[#0f9a73]' },
+  { key: 'chat', title: 'Talk to your team', sub: 'Messages, photos and voice notes', icon: MessageSquare, to: '/chat', perm: 'chat.use', tone: 'from-[#7b78f5] to-[#4f4bd8]' },
+  { key: 'attendance', title: 'Mark attendance', sub: 'Check in with your location', icon: Fingerprint, to: '/attendance', perm: 'attendance.mark', tone: 'from-[#5aa9ff] to-[#3b6fe0]' },
 ]
 
-export function Shortcuts() {
+/** The three most useful things this person may start, plus the full create menu. */
+export function QuickActions() {
   const can = useCan()
   const openQuick = useUi((s) => s.openQuick)
   const navigate = useNavigate()
+  const creates = useCreates()
   const list = SHORTCUTS.filter((s) => can(s.perm)).slice(0, 3)
+  if (!list.length) return null
   return (
-    <>
-      {list.map((s) => (
-        <button
-          key={s.key}
-          onClick={() => (s.quick ? openQuick(s.quick) : navigate(s.to!))}
-          className="flex min-h-[170px] min-w-0 flex-col justify-between rounded-[26px] border border-card-line bg-surface p-4 text-left shadow-panel transition hover:-translate-y-1 hover:shadow-pop md:min-h-[190px] md:p-5"
-        >
-          <LineArt icon={s.icon} a={s.a} b={s.b} className="mx-auto max-sm:origin-top max-sm:scale-[0.85] max-sm:-mb-3" />
-          <span className="mt-4 block">
-            <b className="block text-[16px] font-extrabold tracking-tight">{s.title}</b>
-            <small className="block truncate text-[12.5px] text-faint">{s.sub}</small>
-          </span>
-        </button>
-      ))}
-    </>
+    <section aria-labelledby="quick-actions" className="flex min-w-0 flex-col rounded-[30px] border border-card-line bg-surface p-4 shadow-panel md:p-5">
+      <div className="mb-3 flex items-center justify-between gap-2 px-1">
+        <h2 id="quick-actions" className="text-[15px] font-extrabold tracking-tight">
+          Quick actions
+        </h2>
+        {creates.length > 0 && (
+          <Menu>
+            <MenuTrigger asChild>
+              <button className="press flex h-8 items-center gap-1 rounded-full bg-tint px-3 text-[12px] font-bold text-accent hover:brightness-95">
+                <Plus className="h-3.5 w-3.5" /> More
+              </button>
+            </MenuTrigger>
+            <MenuContent>
+              {creates.map(([k, l]) => (
+                <MenuItem key={k} onSelect={() => openQuick(k)}>
+                  <Plus className="h-4 w-4" /> {l}
+                </MenuItem>
+              ))}
+            </MenuContent>
+          </Menu>
+        )}
+      </div>
+      <div className="grid flex-1 content-start gap-2.5 sm:grid-cols-3 xl:grid-cols-1">
+        {list.map((s) => (
+          <button
+            key={s.key}
+            onClick={() => (s.quick ? openQuick(s.quick) : navigate(s.to!))}
+            className="press lift group flex min-w-0 items-center gap-3.5 rounded-[22px] border border-card-line bg-[color-mix(in_srgb,var(--surface-opaque)_55%,transparent)] p-3 text-left sm:max-xl:flex-col sm:max-xl:items-start sm:max-xl:gap-2.5"
+          >
+            <span className={cn('grid h-12 w-12 shrink-0 place-items-center rounded-[16px] bg-gradient-to-br text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_8px_18px_rgba(40,36,140,0.22)]', s.tone)}>
+              <s.icon className="h-[22px] w-[22px]" strokeWidth={2} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <b className="block truncate text-[14.5px] font-extrabold tracking-tight">{s.title}</b>
+              <small className="block truncate text-[12px] text-faint sm:max-xl:line-clamp-2 sm:max-xl:whitespace-normal">{s.sub}</small>
+            </span>
+            <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-accent sm:max-xl:hidden" />
+          </button>
+        ))}
+      </div>
+    </section>
   )
 }
 

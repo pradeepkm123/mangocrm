@@ -14,7 +14,7 @@ import { useLeadSheet } from '../leads/sheet-store'
 import { useTicketSheet } from '../services/sheet-store'
 import { AttendanceToday } from './attendance-today'
 import { ServiceDesk } from './service-desk'
-import { AddCard, AssignmentsPanel, Hero, NextMeeting, NotificationsPanel, PromoCard, RingCard, Shortcuts, TodayTasks, WeekCalendar } from './widgets'
+import { AssignmentsPanel, NextMeeting, NotificationsPanel, PromoCard, QuickActions, RingCard, TodayTasks, WeekCalendar, WelcomeBanner } from './widgets'
 import { greeting, guideMeta, summarySentence, useGuide } from '../guide/data'
 import { GuideRow, StartDay } from '../guide/dashboard'
 
@@ -108,10 +108,10 @@ export default function DashboardPage() {
 
   return (
     <div className="page-in">
-      <section className="mb-6 grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,0.75fr)_repeat(3,minmax(0,1fr))]">
-        <div className="col-span-2 xl:col-span-1">{guide ? <Hero greet={greeting(guide.time)} meta={guideMeta(guide)} sub={summarySentence(guide)} actions={<StartDay g={guide} />} /> : <Hero sub={sub} />}</div>
-        <AddCard />
-        <Shortcuts />
+      {/* Bento: the welcome banner with the Intelligence orb, beside the quick actions. */}
+      <section className="mb-6 grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
+        {guide ? <WelcomeBanner greet={greeting(guide.time)} meta={guideMeta(guide)} sub={summarySentence(guide)} actions={<StartDay g={guide} variant="light" />} /> : <WelcomeBanner sub={sub} />}
+        <QuickActions />
       </section>
 
       <GuideRow />

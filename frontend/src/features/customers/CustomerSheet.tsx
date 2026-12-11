@@ -48,7 +48,7 @@ export default function CustomerSheet({ id, onClose }: { id: string; onClose: ()
   return (
     <D.Root open onOpenChange={(o) => !o && onClose()}>
       <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-[rgba(23,23,60,0.3)] backdrop-blur-[2px]" />
+        <D.Overlay className="scrim fixed inset-0 z-50 bg-[var(--scrim)] backdrop-blur-[2px]" />
         <D.Content
           ref={content}
           tabIndex={-1}
@@ -57,7 +57,7 @@ export default function CustomerSheet({ id, onClose }: { id: string; onClose: ()
             e.preventDefault()
             content.current?.focus()
           }}
-          className="fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col overflow-hidden bg-bg shadow-pop outline-none md:inset-y-3 md:right-3 md:rounded-[30px]"
+          className="sheet app-frame fixed inset-y-0 right-0 z-50 flex w-full max-w-2xl flex-col overflow-hidden shadow-pop outline-none md:inset-y-3 md:right-3 md:rounded-[30px] md:border md:border-edge"
         >
           {data && !gone ? (
             <CustomerPanel data={data} onClose={onClose} />

@@ -1,15 +1,23 @@
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
-/** A full-width block of the To-do page: heading on the left, a quiet note (or link) on the right. */
-export function TodoSection({ id, title, aside, tone, children }: { id: string; title: ReactNode; aside?: ReactNode; tone?: 'bad'; children: ReactNode }) {
+/**
+ * A block of the To-do page: a glass panel with the heading, an optional count and a quiet note (or link)
+ * on the right. Rows inside are grouped in one panel instead of each being its own wide card.
+ */
+export function TodoSection({ id, title, aside, tone, count, children }: { id: string; title: ReactNode; aside?: ReactNode; tone?: 'bad'; count?: number; children: ReactNode }) {
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="scroll-mt-24">
-      <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 px-1">
-        <h2 id={`${id}-title`} className={cn('text-[17px] font-extrabold tracking-tight', tone === 'bad' && 'text-bad')}>
+    <section id={id} aria-labelledby={`${id}-title`} className="scroll-mt-28 rounded-[26px] border border-card-line bg-surface p-3 shadow-panel sm:p-4">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 px-1.5 pt-0.5">
+        <h2 id={`${id}-title`} className={cn('flex items-center gap-2 text-[16px] font-extrabold tracking-tight', tone === 'bad' && 'text-bad')}>
           {title}
+          {!!count && (
+            <span aria-hidden className={cn('grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[11px] font-extrabold tabular-nums', tone === 'bad' ? 'bg-bad-d text-bad' : 'bg-tint text-accent')}>
+              {count}
+            </span>
+          )}
         </h2>
-        {aside && <div className="text-xs text-faint">{aside}</div>}
+        {aside && <div className="text-xs font-semibold text-faint">{aside}</div>}
       </div>
       {children}
     </section>
