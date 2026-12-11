@@ -529,6 +529,7 @@ export const ARTICLES: Article[] = [
     access: [{ perm: 'holidays.view' }],
     steps: [
       'Open **Holidays** to see office holidays, festivals and birthdays for the year.',
+      'Set **My birthday** to your date of birth. On the day you get a birthday wish, and everyone in the company is told so they can wish you.',
       { text: 'To add one, tap **Add day**, set the **Date**, **Name** and **Type**, tick **Office holiday** if the office is closed, and tap **Save**.', access: { perm: 'holidays.manage' } },
       { text: '**Copy to** next year copies this year’s list.', access: { perm: 'holidays.manage' } },
     ],

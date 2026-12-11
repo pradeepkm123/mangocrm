@@ -66,7 +66,8 @@ Two backend modules and one frontend feature folder:
 ### Holidays and birthdays
 - **Year list:** government, festival or special day. **Office closed** feeds attendance and payroll; a special day stays a working day.
 - **Copy to next year** copies each day to the same date. Festival dates must then be checked by hand.
-- **Birthdays:** today and the next 30 days, showing day and month only. The date of birth is stored on the HR profile, not on User. Anyone can set their own date of birth; `holidays.manage` can set anyone's.
+- **Birthdays:** today and the next 30 days, showing day and month only. The date of birth is stored on the HR profile, not on User. Anyone can set their own date of birth; `holidays.manage` can set anyone's (so can `payroll.manage`, in Team → Edit member).
+- **Birthday wishes:** the `holidays.birthdays` job runs every 15 minutes. From 08:00 IST on the day, the person gets "Happy birthday" and every other active person in the company gets a heads-up, in the bell and as a pop-up. `birthdayWishedOn` on the HR profile records the day, so a birthday is wished once. People who have left get no wish. A 29 February birthday is kept on 28 February outside leap years.
 
 ## Endpoints (`/api/v1`)
 

@@ -170,6 +170,8 @@ export async function seedNotifications({ tenant, now = new Date() }) {
       for (const u of users) {
         if (String(u._id) !== String(person._id)) add(u._id, 'wishes', { type: 'birthday.today', title: `${person.name}’s birthday${date === today ? ' today' : ` on ${shortDay(date)}`}`, body: 'Send your wishes in the team chat.', link: '/chat', at: ist(date, '08:05') });
       }
+      // Today's wishes are in the bell already: the birthday job (holidays) must not send them again.
+      if (date === today) await HrProfile.updateOne({ tenantId, _id: p._id }, { $set: { birthdayWishedOn: today } });
     }
   }
 

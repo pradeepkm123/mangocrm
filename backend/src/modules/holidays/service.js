@@ -107,7 +107,10 @@ export async function copyYear(ctx, { from, to }) {
 }
 
 // ---------- Birthdays (date of birth lives on the HR profile) ----------
-const md = (ymd) => ymd.slice(5);
+const leap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+
+/** The day a birthday falls on in `year`: 29 February is kept on 28 February outside leap years. */
+export const birthdayOn = (year, dob) => `${year}-${dob.slice(5) === '02-29' && !leap(year) ? '02-28' : dob.slice(5)}`;
 
 /** Birthdays today and in the next 30 days. Only day and month are shared, never the year. */
 export async function birthdays(ctx) {
@@ -120,8 +123,8 @@ export async function birthdays(ctx) {
   for (const p of profiles) {
     const u = byId.get(String(p.userId));
     if (!u || !p.dob) continue;
-    let next = `${y}-${md(p.dob) === '02-29' ? '02-28' : md(p.dob)}`;
-    if (next < t) next = `${y + 1}-${md(p.dob) === '02-29' ? '02-28' : md(p.dob)}`;
+    let next = birthdayOn(y, p.dob);
+    if (next < t) next = birthdayOn(y + 1, p.dob);
     const inDays = Math.round((Date.parse(`${next}T00:00:00Z`) - Date.parse(`${t}T00:00:00Z`)) / 864e5);
     if (inDays <= 30) upcoming.push({ user: { id: String(u._id), name: u.name, title: u.title }, date: next, inDays, me: String(u._id) === String(ctx.userId) });
   }

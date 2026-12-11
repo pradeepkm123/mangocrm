@@ -4,7 +4,7 @@ import { validate } from '../../middleware/common.js';
 import { ok } from '../../utils/errors.js';
 import { fields } from '../../validators/index.js';
 import * as H from './service.js';
-import { runGreetings } from './jobs.js';
+import { runGreetings, runBirthdays } from './jobs.js';
 
 const holiday = z.object({
   date: fields.ymd,
@@ -23,7 +23,8 @@ const dob = z.object({ dob: fields.ymd.nullable().or(z.literal('').transform(() 
  * Company holiday calendar and team birthdays. Not plan-gated: every plan has holidays.
  * Office holidays (isHoliday) feed the attendance register in the `hr` module; a day with a
  * branch only applies to that branch's staff. Jobs send the wish on the day and a reminder the
- * evening before an office holiday (in-app notifications).
+ * evening before an office holiday; on someone's birthday they get a wish and everyone else in
+ * the company a heads-up (in-app notifications).
  */
 export default {
   key: 'holidays',
@@ -40,7 +41,10 @@ export default {
     r.put('/birthdays/me', validate({ body: dob }), async (req, res) => ok(res, await H.setDob(req.ctx, req.ctx.userId, req.body.dob)));
     r.put('/birthdays/:userId', P('holidays.manage'), validate({ body: dob }), async (req, res) => ok(res, await H.setDob(req.ctx, req.params.userId, req.body.dob)));
   },
-  jobs: [{ name: 'holidays.greetings', everyMs: 15 * 60_000, run: runGreetings }],
+  jobs: [
+    { name: 'holidays.greetings', everyMs: 15 * 60_000, run: runGreetings },
+    { name: 'holidays.birthdays', everyMs: 15 * 60_000, run: runBirthdays },
+  ],
   seed: async ({ users, ctxFor }) => {
     const { seedHolidays } = await import('./seed.js');
     await seedHolidays({ ctx: await ctxFor(users.admin), users });

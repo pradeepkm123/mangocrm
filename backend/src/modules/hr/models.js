@@ -17,6 +17,7 @@ const hrProfileSchema = new Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
   employeeCode: { type: String, trim: true, maxlength: 30 },
   dob: { type: String, match: YMD },
+  birthdayWishedOn: { type: String, match: YMD }, // the day this year's birthday wishes went out (holidays job)
   joinDate: { type: String, match: YMD },
   salary: {
     // 'monthly' = one monthly salary with ÷30 / ÷60 cuts beyond free days; 'structured' = basic + HRA + allowances.
