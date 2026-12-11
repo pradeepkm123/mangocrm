@@ -73,7 +73,7 @@ export function buildPrompt(g, question, page) {
   if (page) lines.push(`Page open now: ${clean(page, 120)}`);
   const c = g.counts || {};
   lines.push(`Counts: critical ${c.critical || 0}, high ${c.high || 0}, normal ${c.normal || 0}, upcoming ${c.upcoming || 0}; overdue ${c.overdue || 0}; pending ${c.pending || 0}; done today ${c.completed || 0}.`);
-  if (g.partial) lines.push('Note: part of the plan could not be loaded, so it may be incomplete.');
+  if (g.partial?.length) lines.push('Note: part of the plan could not be loaded, so it may be incomplete.');
   lines.push('', 'Plan, most important first:');
   if (!items.length) lines.push('(nothing open)');
   items.forEach((i, n) => {
