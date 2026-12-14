@@ -25,12 +25,12 @@ const FEATURES = [
   { title: 'Know your team’s day', sub: 'Jobs, visits, attendance', icon: MapPin, a: CalendarClock, b: Check },
 ]
 
-/** Sign-in style pages: the same lavender frame and rounded canvas as the app, brand panel + form. */
+/** Sign-in style pages: full screen, edge to edge — brand panel on the left, form on the right. */
 function AuthCard({ kicker, title, subtitle, children, footer }: { kicker?: string; title: string; subtitle?: ReactNode; children: ReactNode; footer?: ReactNode }) {
   return (
-    <div className="min-h-full bg-bg md:bg-frame md:p-4">
-      <div className="mx-auto grid min-h-[100vh] max-w-[1320px] overflow-hidden md:min-h-[calc(100vh-32px)] md:rounded-[36px] md:bg-bg md:shadow-[0_30px_80px_rgba(60,60,140,0.12)] lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <aside className="relative m-4 hidden flex-col justify-between gap-7 overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex lg:px-[max(2.5rem,calc((100%_-_80rem)/2))]">
+    <div className="min-h-dvh bg-bg">
+      <div className="grid min-h-dvh lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+        <aside className="relative m-4 hidden flex-col justify-between gap-7 overflow-hidden rounded-[30px] bg-sb p-10 text-white lg:flex lg:px-[max(2.5rem,calc((100%_-_80rem)/2))] xl:p-14 xl:px-[max(3.5rem,calc((100%_-_80rem)/2))]">
           <div className="flex items-center gap-3">
             <Logo light size={46} />
             <div>
@@ -39,8 +39,8 @@ function AuthCard({ kicker, title, subtitle, children, footer }: { kicker?: stri
             </div>
           </div>
           <div>
-            <h2 className="max-w-md text-[38px] font-extrabold leading-[1.12] tracking-tight">Everything your team does, in one place.</h2>
-            <p className="mt-3 max-w-md text-[15px] leading-relaxed text-white/80">Leads, service jobs, GST billing, attendance and team chat — on any phone or computer.</p>
+            <h2 className="max-w-xl text-[38px] font-extrabold leading-[1.12] tracking-tight xl:text-[46px] 2xl:text-[54px]">Everything your team does, in one place.</h2>
+            <p className="mt-3 max-w-lg text-[15px] leading-relaxed text-white/80 2xl:text-[17px]">Leads, service jobs, GST billing, attendance and team chat — on any phone or computer.</p>
           </div>
           <WorkspaceStory />
           <div className="grid grid-cols-3 gap-3 [@media(max-height:860px)]:hidden">
@@ -63,7 +63,7 @@ function AuthCard({ kicker, title, subtitle, children, footer }: { kicker?: stri
           </div>
           <MobileHero />
           {/* Phones: a sheet over the header's foot, with taller fields and 16px text (no zoom on focus). */}
-          <div className="relative z-10 -mt-7 w-full flex-1 rounded-t-[28px] bg-bg px-5 pb-10 pt-8 max-lg:[&_input.h-10]:h-12 max-lg:[&_input]:text-base md:mx-auto md:mt-6 md:max-w-[440px] md:flex-none md:rounded-none md:px-0 lg:my-0 lg:max-w-[440px] lg:rounded-[30px] lg:border-2 lg:border-[color-mix(in_srgb,var(--surface)_88%,transparent)] lg:bg-[color-mix(in_srgb,var(--surface)_62%,transparent)] lg:p-9 lg:shadow-[0_30px_70px_color-mix(in_srgb,var(--accent)_16%,transparent)] lg:backdrop-blur-xl [&_input.h-10]:h-12">
+          <div className="relative z-10 -mt-7 w-full flex-1 rounded-t-[28px] bg-bg px-5 pb-10 pt-8 max-lg:[&_input.h-10]:h-12 max-lg:[&_input]:text-base md:mx-auto md:mt-6 md:max-w-[440px] md:flex-none md:rounded-none md:px-0 lg:my-0 lg:max-w-[440px] lg:rounded-[30px] lg:border-2 lg:border-[color-mix(in_srgb,var(--surface)_88%,transparent)] lg:bg-[color-mix(in_srgb,var(--surface)_62%,transparent)] lg:p-9 lg:shadow-[0_30px_70px_color-mix(in_srgb,var(--accent)_16%,transparent)] lg:backdrop-blur-xl [&_input.h-10]:h-12 2xl:max-w-[460px]">
             {kicker && <p className="mb-2 text-[12.5px] font-extrabold uppercase tracking-[0.06em] text-accent">{kicker}</p>}
             <h1 className="text-[30px] font-extrabold leading-tight tracking-tight lg:text-[36px]">{title}</h1>
             {subtitle && <p className="mt-1.5 text-[14px] text-dim">{subtitle}</p>}

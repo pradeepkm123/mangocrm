@@ -10,7 +10,7 @@ import type { FileRef } from '@/lib/types'
 import { cn, fmtDateTime, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Avatar, Badge, type Tone } from '@/components/ui/misc'
+import { Avatar, Badge, ScrollRow, type Tone } from '@/components/ui/misc'
 import { Field } from '@/components/ui/form'
 import { useConfirm } from '@/components/ui/dialog'
 import { BranchChip } from '../settings/Branches'
@@ -95,7 +95,7 @@ export function MonthNav({ month, onChange, max }: { month: string; onChange: (m
 /** Horizontally scrollable tab strip (fits phones). */
 export function Tabs<T extends string>({ value, onChange, items }: { value: T; onChange: (v: T) => void; items: { value: T; label: ReactNode }[] }) {
   return (
-    <div className="scrollbar-thin -mx-1 mb-4 overflow-x-auto px-1 pb-1">
+    <ScrollRow className="mb-4">
       <div className="inline-flex rounded-xl border border-line bg-s2 p-1" role="tablist">
         {items.map((o) => (
           <button
@@ -110,7 +110,7 @@ export function Tabs<T extends string>({ value, onChange, items }: { value: T; o
           </button>
         ))}
       </div>
-    </div>
+    </ScrollRow>
   )
 }
 

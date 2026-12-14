@@ -7,7 +7,7 @@ import { ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented } from '@/components/ui/form'
-import { ErrorState, PageHeader, SkeletonRows } from '@/components/ui/misc'
+import { ErrorState, PageHeader, ScrollRow, SkeletonRows } from '@/components/ui/misc'
 import { DayPanel } from './DayPanel'
 import { DashboardView } from './DashboardView'
 import { MonthView, PersonSelect, PlansView, ReportView, TeamView } from './views'
@@ -58,9 +58,9 @@ export default function FieldVisitsPage() {
         subtitle={subtitle}
         actions={can('field.manage') && meta.data ? <Button variant="secondary" onClick={() => setSettingsOpen(true)}><Settings2 className="h-4 w-4" /> Km &amp; rate</Button> : undefined}
       />
-      <div className="scrollbar-thin -mx-1 mb-4 overflow-x-auto px-1 pb-1">
+      <ScrollRow className="mb-4">
         <Segmented value={tab} onChange={(t) => set({ tab: t, ...(DATED.includes(t) ? {} : { date: undefined }) })} options={tabs} />
-      </div>
+      </ScrollRow>
       {meta.error ? <ErrorState error={meta.error} onRetry={meta.refetch} /> : !meta.data ? <SkeletonRows /> : (
         <>
           {tab === 'dashboard' && <DashboardView date={date} onDate={(d) => set({ date: d === ymd() ? undefined : d })} onOpen={(u) => openPerson(u, date)} />}

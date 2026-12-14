@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Inbox } from 'lucide-react'
 import { cn, initials } from '@/lib/utils'
 import { Button } from './button'
@@ -108,8 +108,16 @@ export function PageHeader({ kicker, title, subtitle, actions }: { kicker?: stri
 
 export type StatTabItem = { key: string; label: string; value: ReactNode; color?: string }
 export function StatTabs({ items, active, onSelect }: { items: StatTabItem[]; active?: string; onSelect: (k: string) => void }) {
+  const few = items.length <= 3
   return (
-    <div className="scrollbar-thin -mx-1 mb-4 flex gap-2.5 overflow-x-auto px-1 pb-1">
+    <div
+      className={cn(
+        'mb-5 grid gap-3',
+        few
+          ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5'
+          : 'grid-cols-2 sm:grid-cols-[repeat(auto-fit,minmax(145px,1fr))]',
+      )}
+    >
       {items.map((t) => (
         <button
           key={t.key}
@@ -117,12 +125,88 @@ export function StatTabs({ items, active, onSelect }: { items: StatTabItem[]; ac
           onClick={() => onSelect(t.key)}
           data-on={active === t.key}
           style={{ ['--c' as string]: t.color || 'var(--accent)' }}
-          className="stat-tab min-w-[120px] shrink-0 rounded-[20px] border border-card-line bg-surface px-4 pb-3.5 pt-3 text-left shadow-panel transition hover:-translate-y-0.5"
+          className="stat-tab flex min-w-0 flex-col justify-between rounded-[20px] border border-line/80 bg-surface px-4 py-3.5 text-left shadow-panel transition hover:-translate-y-0.5 hover:border-line"
         >
-          <small className="flex items-center gap-1.5 truncate text-[12px] font-bold text-dim"><span className="dot h-2 w-2 shrink-0 rounded-full" />{t.label}</small>
-          <b className="mt-1 block text-[24px] font-extrabold leading-tight tracking-tight">{t.value}</b>
+          <small className="flex items-center gap-2 truncate text-[12px] font-bold text-dim">
+            <span className="dot h-2 w-2 shrink-0 rounded-full" />
+            <span className="truncate">{t.label}</span>
+          </small>
+          <b className="mt-2 block text-[24px] font-extrabold leading-none tracking-tight text-fg">{t.value}</b>
         </button>
       ))}
+    </div>
+  )
+}
+
+/** Horizontally scrollable strip with left/right arrows instead of a visible scrollbar. */
+export function ScrollRow({
+  children,
+  className,
+  innerClassName,
+  step = 180,
+}: {
+  children: ReactNode
+  className?: string
+  innerClassName?: string
+  step?: number
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [canLeft, setCanLeft] = useState(false)
+  const [canRight, setCanRight] = useState(false)
+
+  const sync = useCallback(() => {
+    const el = ref.current
+    if (!el) return
+    setCanLeft(el.scrollLeft > 4)
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4)
+  }, [])
+
+  useEffect(() => {
+    sync()
+    const el = ref.current
+    const ro = el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null
+    if (el && ro) ro.observe(el)
+    window.addEventListener('resize', sync)
+    return () => {
+      ro?.disconnect()
+      window.removeEventListener('resize', sync)
+    }
+  }, [sync, children])
+
+  const scroll = (dir: -1 | 1) => ref.current?.scrollBy({ left: dir * step, behavior: 'smooth' })
+  const hasOverflow = canLeft || canRight
+
+  return (
+    <div className={cn('flex items-center gap-1.5', className)}>
+      {hasOverflow && (
+        <button
+          type="button"
+          onClick={() => scroll(-1)}
+          disabled={!canLeft}
+          aria-label="Scroll left"
+          className="grid h-8 w-7 shrink-0 place-items-center rounded-xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+      )}
+      <div
+        ref={ref}
+        onScroll={sync}
+        className={cn('min-w-0 flex-1 overflow-x-auto scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden', innerClassName)}
+      >
+        {children}
+      </div>
+      {hasOverflow && (
+        <button
+          type="button"
+          onClick={() => scroll(1)}
+          disabled={!canRight}
+          aria-label="Scroll right"
+          className="grid h-8 w-7 shrink-0 place-items-center rounded-xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
+      )}
     </div>
   )
 }

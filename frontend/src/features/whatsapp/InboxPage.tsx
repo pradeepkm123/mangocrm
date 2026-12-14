@@ -6,7 +6,7 @@ import { api, post, qs } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Input, Select } from '@/components/ui/form'
-import { Avatar, Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows } from '@/components/ui/misc'
+import { Avatar, Badge, Empty, ErrorState, PageHeader, Pagination, ScrollRow, SkeletonRows } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
 import { Menu, MenuCheck, MenuContent, MenuLabel, MenuSep, MenuTrigger } from '@/components/ui/menu'
 import { errMsg, usePeople } from '../shared'
@@ -150,26 +150,28 @@ function ThreadListPane({ status, active, sp, set, onUsage }: { status: WaStatus
     <>
       <div className="space-y-2 border-b border-line p-3">
         {status.numbers.length > 0 && (
-          <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5" role="tablist" aria-label="Business numbers">
-            <button type="button" role="tab" aria-selected={!f.numberId} onClick={() => set({ n: undefined })} className={numTab(!f.numberId)}>
-              <span>
-                All chats
-                <span className="block text-[10.5px] font-semibold text-faint">
-                  {status.numbers.length} number{status.numbers.length === 1 ? '' : 's'}
+          <ScrollRow innerClassName="flex gap-1 pb-0.5">
+            <div className="flex gap-1" role="tablist" aria-label="Business numbers">
+              <button type="button" role="tab" aria-selected={!f.numberId} onClick={() => set({ n: undefined })} className={numTab(!f.numberId)}>
+                <span>
+                  All chats
+                  <span className="block text-[10.5px] font-semibold text-faint">
+                    {status.numbers.length} number{status.numbers.length === 1 ? '' : 's'}
+                  </span>
                 </span>
-              </span>
-              <UnreadPill n={unreadAll} />
-            </button>
-            {status.numbers.map((n) => (
-              <button key={n.id} type="button" role="tab" aria-selected={f.numberId === n.id} onClick={() => set({ n: n.id })} className={numTab(f.numberId === n.id)}>
-                <span className="max-w-[10rem]">
-                  <span className="block truncate">{n.label}</span>
-                  {n.displayNumber && <span className="block truncate text-[10.5px] font-semibold text-faint">{n.displayNumber}</span>}
-                </span>
-                <UnreadPill n={unreadOf(n.id)} />
+                <UnreadPill n={unreadAll} />
               </button>
-            ))}
-          </div>
+              {status.numbers.map((n) => (
+                <button key={n.id} type="button" role="tab" aria-selected={f.numberId === n.id} onClick={() => set({ n: n.id })} className={numTab(f.numberId === n.id)}>
+                  <span className="max-w-[10rem]">
+                    <span className="block truncate">{n.label}</span>
+                    {n.displayNumber && <span className="block truncate text-[10.5px] font-semibold text-faint">{n.displayNumber}</span>}
+                  </span>
+                  <UnreadPill n={unreadOf(n.id)} />
+                </button>
+              ))}
+            </div>
+          </ScrollRow>
         )}
         <div className="flex items-end gap-2">
           <Field label="Search chats" className="flex-1">
@@ -223,21 +225,23 @@ function ThreadListPane({ status, active, sp, set, onUsage }: { status: WaStatus
             </MenuContent>
           </Menu>
         </div>
-        <div className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto px-1" role="tablist" aria-label="Chat lists">
-          {TABS.map((x) => (
-            <button
-              key={x.key}
-              type="button"
-              role="tab"
-              aria-selected={f.tab === x.key}
-              onClick={() => set({ tab: x.key === 'open' ? undefined : x.key })}
-              className={cn('shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-bold text-dim hover:bg-hover', f.tab === x.key && 'bg-tint text-accent')}
-            >
-              {x.label}
-              {meta?.tabs[x.key] != null && <span className="ml-1 text-faint">{meta.tabs[x.key]}</span>}
-            </button>
-          ))}
-        </div>
+        <ScrollRow>
+          <div className="flex gap-1" role="tablist" aria-label="Chat lists">
+            {TABS.map((x) => (
+              <button
+                key={x.key}
+                type="button"
+                role="tab"
+                aria-selected={f.tab === x.key}
+                onClick={() => set({ tab: x.key === 'open' ? undefined : x.key })}
+                className={cn('shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-bold text-dim hover:bg-hover', f.tab === x.key && 'bg-tint text-accent')}
+              >
+                {x.label}
+                {meta?.tabs[x.key] != null && <span className="ml-1 text-faint">{meta.tabs[x.key]}</span>}
+              </button>
+            ))}
+          </div>
+        </ScrollRow>
       </div>
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto">
         {list.isLoading ? (

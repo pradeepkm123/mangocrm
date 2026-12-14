@@ -6,7 +6,7 @@ import { get, qs } from '@/lib/api'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/form'
-import { PageHeader, StatTabs } from '@/components/ui/misc'
+import { PageHeader, ScrollRow, StatTabs } from '@/components/ui/misc'
 import { usePeople } from '@/features/shared'
 import { CallList } from './CallList'
 import { CallReport } from './CallReport'
@@ -61,9 +61,9 @@ export default function CallsPage() {
           </>
         }
       />
-      <div className="scrollbar-thin -mx-1 mb-4 overflow-x-auto px-1 pb-1">
+      <ScrollRow className="mb-4">
         <Segmented value={tab} onChange={(t) => set({ tab: t === 'calls' ? undefined : t, list: undefined })} options={tabs} />
-      </div>
+      </ScrollRow>
 
       {tab === 'calls' && (
         <>
