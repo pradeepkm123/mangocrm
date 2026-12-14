@@ -1,15 +1,15 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type Ref } from 'react'
 import * as D from '@radix-ui/react-dialog'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Bell, CalendarDays, ChevronLeft, ChevronRight, ListChecks, NotebookPen, Pin, Search, SquarePen, Trash2, UserRound } from 'lucide-react'
+import { Bell, CalendarDays, ChevronLeft, ChevronRight, CircleCheck, ListChecks, NotebookPen, Pin, Plus, Search, SquarePen, Trash2, UserRound } from 'lucide-react'
 import { api, get, patch, post, qs } from '@/lib/api'
 import { ago, cn, fmtYmd, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Sheet, useConfirm } from '@/components/ui/dialog'
 import { Field, Input, Select } from '@/components/ui/form'
-import { Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
+import { Avatar, Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { errMsg, usePeople } from '../shared'
 import { EmptyRow, TodoSection } from './todo-ui'
 
@@ -82,7 +82,7 @@ function NoteBody({ body, onToggle, from = 0, lines: max }: { body: string; onTo
                 next[i] = (done ? CHECK_OPEN : CHECK_DONE) + text
                 onToggle?.(next.join('\n'))
               }}
-              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)]"
+              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[var(--note,var(--accent))]"
             />
             <span className={cn('[overflow-wrap:anywhere]', done ? 'text-faint line-through' : 'text-fg')}>{text || '\u00a0'}</span>
           </label>
@@ -378,10 +378,15 @@ export function NoteEditor({ open, onOpenChange, note, day, onBack }: { open: bo
   )
 }
 
+/** The paper colours of notes (index.css); a note's colour comes from its id, so it never changes. */
+const NOTE_TONES = ['--note-mango', '--note-sky', '--note-mint', '--note-pink', '--note-lilac']
+const toneOf = (id: string) => `var(${NOTE_TONES[[...id].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) % 100003, 7) % NOTE_TONES.length]})`
+
 /**
- * A note as a card that fits its content: title (or the first line), up to six lines of the body
- * with tappable checklist boxes, then checklist progress, reminder time, who it is for and when it
- * was last edited. The whole card opens the note; the boxes tick without opening it.
+ * A note as a sheet of coloured paper (tape on pinned notes): title (or the first line), up to six
+ * lines of the body with tappable checklist boxes, a progress bar for a checklist, then who it is
+ * from, the reminder time and when it was last edited. The whole card opens the note; the boxes
+ * tick without opening it.
  */
 function NoteCard({ note, onOpen, showOwner }: { note: Note; onOpen: () => void; showOwner?: boolean }) {
   const qc = useQueryClient()
@@ -405,34 +410,72 @@ function NoteCard({ note, onOpen, showOwner }: { note: Note; onOpen: () => void;
   const owner = nameOf(note.userId)
   const author = typeof note.createdBy === 'object' && note.createdBy ? note.createdBy : null
   const fromOther = author && author.id !== idOf(note.userId) && author.id !== me?.id
+  const person = showOwner ? owner : fromOther ? author.name : ''
   return (
-    <li className="group relative rounded-[18px] border border-card-line bg-surface shadow-panel transition hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-pop has-[:focus-visible]:border-accent/60 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/25">
-      <button type="button" onClick={onOpen} aria-label={`Open note: ${title}`} className="absolute inset-0 rounded-[18px] outline-none" />
-      <div className="pointer-events-none relative px-4 pb-3 pt-3.5">
-        <div className="flex items-start gap-1.5">
-          {note.pinned && <Pin className="mt-0.5 h-3.5 w-3.5 shrink-0 fill-current text-accent" aria-label="Pinned" />}
-          <b className={cn('min-w-0 flex-1 text-[14.5px] font-extrabold leading-snug [overflow-wrap:anywhere]', !note.title.trim() && !titleFromBody && 'text-dim')}>{title}</b>
+    <li
+      className="note-paper group relative flex flex-col rounded-[22px] transition duration-200 ease-out hover:-translate-y-1 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent/40"
+      style={{ '--note': toneOf(note.id) } as CSSProperties}
+    >
+      {note.pinned && <span aria-hidden className="note-tape pointer-events-none absolute -top-2 left-1/2 z-10 h-4 w-16 -translate-x-1/2 -rotate-2 rounded-[3px]" />}
+      <button type="button" onClick={onOpen} aria-label={`Open note: ${title}`} className="absolute inset-0 rounded-[22px] outline-none" />
+      <div className="pointer-events-none relative flex flex-1 flex-col px-4 pb-3 pt-4">
+        <div className="flex items-start gap-2">
+          <b className={cn('min-w-0 flex-1 text-[15px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]', !note.title.trim() && !titleFromBody && 'text-dim')}>{title}</b>
+          {note.pinned && <Pin className="note-ink mt-0.5 h-3.5 w-3.5 shrink-0 rotate-45 fill-current" aria-label="Pinned" />}
         </div>
         {first >= 0 && <NoteBody body={body} from={titleFromBody ? first + 1 : 0} lines={CARD_LINES} onToggle={(b) => toggle.mutate(b)} />}
-        <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11.5px] text-faint">
-          {checks.length > 0 && (
-            <span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold', done === checks.length ? 'bg-ok-d text-ok' : 'bg-tint text-accent')}>
-              <ListChecks className="h-3 w-3" aria-hidden /> {done}/{checks.length} done
+        {/* Pushes the progress bar and the footer to the bottom, so the cards of a row line up. */}
+        <div className="min-h-2 flex-1" aria-hidden />
+        {checks.length > 0 && (
+          <div className="mt-2">
+            <div className="note-ink flex items-center gap-1 text-[11.5px] font-bold">
+              {done === checks.length ? <CircleCheck className="h-3.5 w-3.5" aria-hidden /> : <ListChecks className="h-3.5 w-3.5" aria-hidden />} {done} of {checks.length} done
+            </div>
+            <div className="note-track mt-1.5 h-1.5 overflow-hidden rounded-full" role="progressbar" aria-label="Checklist" aria-valuemin={0} aria-valuemax={checks.length} aria-valuenow={done}>
+              <div className="note-fill h-full rounded-full transition-[width] duration-300" style={{ width: `${(done / checks.length) * 100}%` }} />
+            </div>
+          </div>
+        )}
+        <div className="note-rule mt-3 flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-dashed pt-2.5 text-[11.5px] text-dim">
+          {person && (
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Avatar name={person} size="sm" className="h-5 w-5 text-[8px]" />
+              <span className="truncate">{showOwner ? person : `From ${person}`}</span>
             </span>
           )}
           {note.time && (
-            <span className="inline-flex items-center gap-1 rounded-full bg-s2 px-2 py-0.5 font-bold text-dim" title="Reminder">
+            <span className="note-ink inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--surface-opaque)_70%,transparent)] px-2 py-0.5 font-bold" title="Reminder">
               <Bell className="h-3 w-3" aria-hidden /> {hm12(note.time)}
             </span>
           )}
-          {showOwner && owner && <span className="inline-flex items-center gap-1"><UserRound className="h-3 w-3" aria-hidden /> {owner}</span>}
-          {!showOwner && fromOther && <span>from {author.name}</span>}
           <span className="ml-auto whitespace-nowrap">Edited {ago(note.updatedAt)}</span>
         </div>
       </div>
     </li>
   )
 }
+
+/** The board's last tile: adds a note for the day shown. */
+function NewNoteTile({ date, onClick }: { date: string; onClick: () => void }) {
+  return (
+    <li className="flex">
+      <button
+        type="button"
+        onClick={onClick}
+        className="dash-box group flex min-h-[150px] w-full flex-col items-center justify-center gap-2 rounded-[22px] p-4 text-center transition hover:border-accent/60 hover:bg-tint"
+      >
+        <span className="grid h-11 w-11 place-items-center rounded-full bg-surface text-accent shadow-panel transition duration-200 group-hover:scale-105">
+          <Plus className="h-5 w-5" aria-hidden />
+        </span>
+        <b className="text-[13.5px] text-accent">Add a note</b>
+        <span className="text-[12px] text-dim">{date === ymd() ? 'For today' : `For ${fmtYmd(date)}`}</span>
+      </button>
+    </li>
+  )
+}
+
+/** Notes laid out as a board: as many columns as the width holds, the cards of a row of equal height. */
+const BOARD = 'grid gap-4 pt-2 [grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr))]'
 
 /** What the To-do page can do with its Notes section (the "New note" action card). */
 export type DayNotesHandle = { newNote: () => void }
@@ -451,6 +494,7 @@ export function DayNotes({ date, ref }: { date: string; ref?: Ref<DayNotesHandle
     <TodoSection
       id="todo-notes"
       title="Notes"
+      count={notes.data?.items.length}
       aside={
         <button onClick={() => setAll(true)} className="inline-flex items-center gap-0.5 text-[12.5px] font-bold text-accent hover:underline">
           All notes <ChevronRight className="h-3.5 w-3.5" aria-hidden />
@@ -464,17 +508,9 @@ export function DayNotes({ date, ref }: { date: string; ref?: Ref<DayNotesHandle
       ) : notes.data.items.length === 0 ? (
         <EmptyRow icon={<NotebookPen className="h-5 w-5" />} title="Write a note for this day" hint="Jot anything down — lists, ideas, things to remember." onClick={() => setEditor({ open: true, note: null })} />
       ) : (
-        <ul className="columns-1 gap-3 sm:columns-2 xl:columns-3 [&>li]:mb-3 [&>li]:break-inside-avoid">
+        <ul className={BOARD}>
           {notes.data.items.map((n) => <NoteCard key={n.id} note={n} onOpen={() => setEditor({ open: true, note: n })} />)}
-          <li>
-            <button
-              type="button"
-              onClick={() => setEditor({ open: true, note: null })}
-              className="flex w-full items-center gap-2 rounded-[18px] border border-dashed border-line px-4 py-3 text-[13px] font-bold text-accent transition hover:border-accent/50 hover:bg-tint"
-            >
-              <SquarePen className="h-4 w-4" aria-hidden /> Add another note
-            </button>
-          </li>
+          <NewNoteTile date={date} onClick={() => setEditor({ open: true, note: null })} />
         </ul>
       )}
       <NoteEditor open={editor.open} onOpenChange={(o) => setEditor({ open: o })} note={editor.note} day={date} onBack={() => setAll(true)} />
@@ -536,13 +572,13 @@ function AllNotes({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boo
           {pinned.length > 0 && (
             <section>
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-faint">Pinned</h3>
-              <ul className="space-y-2">{pinned.map((n) => <NoteCard key={n.id} note={n} showOwner={who !== 'me'} onOpen={() => setEditor({ open: true, note: n })} />)}</ul>
+              <ul className="grid gap-3 pt-2">{pinned.map((n) => <NoteCard key={n.id} note={n} showOwner={who !== 'me'} onOpen={() => setEditor({ open: true, note: n })} />)}</ul>
             </section>
           )}
           {[...byDay.entries()].map(([d, list]) => (
             <section key={d}>
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-faint">{label(d)}</h3>
-              <ul className="space-y-2">{list.map((n) => <NoteCard key={n.id} note={n} showOwner={who !== 'me'} onOpen={() => setEditor({ open: true, note: n })} />)}</ul>
+              <ul className="grid gap-3 pt-2">{list.map((n) => <NoteCard key={n.id} note={n} showOwner={who !== 'me'} onOpen={() => setEditor({ open: true, note: n })} />)}</ul>
             </section>
           ))}
         </div>

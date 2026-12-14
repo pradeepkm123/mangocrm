@@ -1,3 +1,4 @@
+import { greetName } from '@/lib/utils'
 import type { GuideItem, GuideLang, GuideToday } from './data'
 
 /**
@@ -144,7 +145,7 @@ const GREET: Record<GuideLang, [string, string, string]> = {
 export function sayBriefing(g: GuideToday, lang: GuideLang) {
   const h = Number(g.time.slice(0, 2))
   const greet = GREET[lang][h < 12 ? 0 : h < 17 ? 1 : 2]
-  const first = g.user.name.split(' ')[0]
+  const first = greetName(g.user.name)
   const { critical, high } = g.counts
   const next = g.next && g.next.priority !== 'upcoming' ? g.next : null
   if (lang === 'ta') {

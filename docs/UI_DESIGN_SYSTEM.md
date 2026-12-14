@@ -82,7 +82,7 @@ Three materials, used by role. Blur is used only on floating layers, never on ev
 
 - **Shell (desktop):**
   - **Floating glass sidebar** with links in reference order. Icons show tooltips. The active item is a violet pill that slides between items (`layoutId`, `springTab`). The rail can be widened to show labels.
-  - **Capsule top bar** (clear glass, up to 1920 px wide), holding:
+  - **Capsule top bar** (clear glass, full width), holding:
     - favourite tabs with a sliding pill;
     - the **Search anything** capsule (Ctrl/⌘ K);
     - the branch switcher;
@@ -92,7 +92,7 @@ Three materials, used by role. Blur is used only on floating layers, never on ev
     - the gradient **Create new** button;
     - the account capsule (avatar, plus name and role from 1536 px).
   - The account menu holds the theme options and the **Display** switches: *Reduce motion* and *Reduce transparency*.
-  - Content is capped at 1968 px and centred on very wide screens.
+  - Content uses the full width of the screen, however wide: no page has a maximum width.
 - **Shell (phones):** a floating glass tab bar of four items plus More, with a sliding pill.
 - **Spotlight search** (`CommandPalette`, Ctrl/⌘ K):
   - **Commands**, filtered by permission: Capture a lead, Log a service job, Send a quotation, Add a customer, Add a to-do, Ask Mango, and the theme switches.
@@ -111,6 +111,10 @@ Three materials, used by role. Blur is used only on floating layers, never on ev
   - grouped glass sections: Overdue, Voice reminders, Tasks (Pending / Completed), Notes and Lead follow-ups;
   - a sticky right column with daily progress, a month calendar (the selected week banded, days with open items dotted) and the next step from the guide.
   - Ticking a task saves it, plays the check, moves the row and refreshes the next recommendation.
+  - **Notes** are a board of paper cards: as many columns as the width holds, cards of a row of equal height, and an "Add a note" tile last.
+    - Each note is tinted with one of five paper colours (`--note-mango`, `-sky`, `-mint`, `-pink`, `-lilac`), picked from its id so it never changes; the tint mixes into the opaque surface, so it reads the same in light, dark and Reduce transparency.
+    - A pinned note has a strip of tape. A checklist shows "n of m done" with a bar. The footer shows who it is from, the reminder time and when it was edited.
+    - All notes uses the same cards.
 - **Page header:** `PageHeader`: a quiet kicker, a large title, a subtitle, and actions on the right.
 - **Sign-in pages:** the same canvas, with the brand panel beside the form.
 

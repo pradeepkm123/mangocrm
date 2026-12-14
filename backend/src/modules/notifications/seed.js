@@ -28,13 +28,19 @@ const leadName = (l) => [l.firstName, l.lastName].filter(Boolean).join(' ') + (l
 const when = (r) => (r.from === r.to ? shortDay(r.from) : `${shortDay(r.from)} – ${shortDay(r.to)}`);
 const plusDays = (ymd, n) => localDate('Asia/Kolkata', new Date(ist(ymd, '12:00').getTime() + n * DAY));
 
-export async function seedNotifications({ tenant, now = new Date() }) {
+/**
+ * `only` (a user id) fills the bell of that one person, for someone who joins after the demo was made
+ * (the platform owner, scripts/demo-owner.js); everyone else's is left as it is. The full run leaves
+ * the platform owner out.
+ */
+export async function seedNotifications({ tenant, now = new Date(), only = null }) {
   const tenantId = tenant._id;
   const today = localDate('Asia/Kolkata', now);
   const inWindow = (at) => at instanceof Date && !Number.isNaN(at.getTime()) && at < now - MIN && now - at < WINDOW;
+  const people = { platformRole: { $ne: 'superadmin' } };
 
   const [users, roles] = await Promise.all([
-    User.find({ tenantId, status: 'active', platformRole: { $ne: 'superadmin' } }).select('name roleId branchId managerId').lean(),
+    User.find({ tenantId, status: 'active', ...(only ? { $or: [people, { _id: only }] } : people) }).select('name roleId branchId managerId').lean(),
     Role.find({ tenantId }).select('permissions scope').lean(),
   ]);
   if (!users.length) return 0;
@@ -43,7 +49,7 @@ export async function seedNotifications({ tenant, now = new Date() }) {
   // As in the app: a record's notices go to people of its branch and to organization-wide roles.
   const wide = new Set(roles.filter((r) => r.scope === 'all').map((r) => String(r._id)));
   const sees = (u, branchId) => !branchId || !u.branchId || wide.has(String(u.roleId)) || String(u.branchId) === String(branchId);
-  const known = new Set(users.map((u) => String(u._id)));
+  const known = new Set(only ? [String(only)] : users.map((u) => String(u._id)));
 
   // userId → category → notifications. Categories are interleaved so each person sees a mix.
   const byUser = new Map();
@@ -171,7 +177,7 @@ export async function seedNotifications({ tenant, now = new Date() }) {
         if (String(u._id) !== String(person._id)) add(u._id, 'wishes', { type: 'birthday.today', title: `${person.name}’s birthday${date === today ? ' today' : ` on ${shortDay(date)}`}`, body: 'Send your wishes in the team chat.', link: '/chat', at: ist(date, '08:05') });
       }
       // Today's wishes are in the bell already: the birthday job (holidays) must not send them again.
-      if (date === today) await HrProfile.updateOne({ tenantId, _id: p._id }, { $set: { birthdayWishedOn: today } });
+      if (date === today && !only) await HrProfile.updateOne({ tenantId, _id: p._id }, { $set: { birthdayWishedOn: today } });
     }
   }
 

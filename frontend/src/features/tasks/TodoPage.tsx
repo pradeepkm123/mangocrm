@@ -7,7 +7,7 @@ import { toast } from 'sonner'
 import { AlertTriangle, CalendarCheck, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Mic, MoreHorizontal, Pencil, Phone, Plus, Repeat, SquarePen, Target, Trash2, Users } from 'lucide-react'
 import { del, get, patch, qs } from '@/lib/api'
 import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
-import { addDays, cn, fmtYmd, greet, ymd } from '@/lib/utils'
+import { addDays, cn, fmtYmd, greet, greetName, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
 import { Button, buttonClass } from '@/components/ui/button'
@@ -317,7 +317,7 @@ export default function TodoPage() {
           <div className="min-w-0">
             <div className="kick">To-do list</div>
             <h1 className="page-title mt-0.5 text-[28px] font-extrabold leading-[1.12] tracking-tight md:text-[34px]">
-              {greet()}, {me?.name.split(' ')[0]}.<br />
+              {greet()}, {greetName(me?.name)}.<br />
               <em className="bg-[linear-gradient(90deg,var(--accent),#b46cf0)] bg-clip-text not-italic text-transparent">{date === today ? 'Here’s your day.' : date < today ? 'Looking back.' : 'Plan ahead.'}</em>
             </h1>
             <p className="mt-1.5 text-[13.5px] text-dim">

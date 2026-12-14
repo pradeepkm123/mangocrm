@@ -51,6 +51,17 @@ export const ago = (d?: string | Date | null) => {
   return fmtDate(d)
 }
 
+/**
+ * The name a greeting uses: the first name ("Priya" for Priya Raman, without Mr. or Dr.). A name that
+ * is a role rather than a person's ("Super Admin", the platform owner's until they set their own in
+ * My profile) is used whole, so nobody is greeted as "Super" or "Platform".
+ */
+export function greetName(name?: string | null) {
+  const n = (name || '').trim().replace(/^(mr|ms|mrs|miss|dr|m\/s)\.?\s+/i, '')
+  if (!n) return ''
+  return /\badmin(istrator)?\b/i.test(n) ? n : n.split(/\s+/)[0]
+}
+
 export const initials = (name?: string) =>
   (name || '?')
     .replace(/^(mr|ms|mrs|miss|dr|m\/s)\.?\s+/i, '')

@@ -29,7 +29,7 @@ test.describe('to-do extras', () => {
     await expect(box).toBeChecked()
     await page.reload()
     await expect(page.locator('li', { hasText: title }).getByRole('checkbox', { name: /Buy cables/ })).toBeChecked()
-    await expect(page.locator('li', { hasText: title })).toContainText('1/1 done')
+    await expect(page.locator('li', { hasText: title })).toContainText('1 of 1 done')
     // The whole card opens the note; deleting it there leaves the demo data as it was.
     await page.getByRole('button', { name: `Open note: ${title}` }).click({ position: { x: 24, y: 16 } }) // the title row
     await page.getByRole('dialog').getByRole('button', { name: 'Delete note' }).click()

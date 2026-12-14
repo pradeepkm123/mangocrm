@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import {
   BellOff, CalendarClock, Check, CheckSquare, Clock, Compass, Eye, FileText, FolderKanban, Fingerprint, HardHat, MapPin, MoreHorizontal, PackageX, PhoneCall, Settings2, ShieldCheck, Target, Volume2, Wallet, Wrench, X,
 } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { cn, greetName } from '@/lib/utils'
 import { Badge, Panel, Skeleton } from '@/components/ui/misc'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -62,7 +62,7 @@ export function StartDay({ g, variant }: { g: GuideToday; variant?: 'primary' | 
 function StartDayDialog({ g, onClose }: { g: GuideToday; onClose: () => void }) {
   const go = useGo()
   const [talking, setTalking] = useState(false)
-  const first = g.user.name.split(' ')[0]
+  const first = greetName(g.user.name)
   const top = g.items.filter((i) => i.priority !== 'upcoming').slice(0, 4)
   const next = g.next && g.next.priority !== 'upcoming' ? g.next : null
   const beginner = g.prefs.mode === 'beginner'

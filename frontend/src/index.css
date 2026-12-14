@@ -319,6 +319,54 @@ input:-webkit-autofill:focus {
   background: color-mix(in srgb, var(--accent) 3%, var(--s2));
 }
 
+/* Notes (To-do page, All notes): paper tinted with the note's own colour, --note (one of the five
+   below, kept per note), and a strip of tape on pinned notes. The tint mixes into the opaque
+   surface, so a note reads the same in light and dark and under Reduce transparency. */
+:root {
+  --note-mango: #ffa41b;
+  --note-sky: #4fa8f0;
+  --note-mint: #2fbf8f;
+  --note-pink: #ff6b8b;
+  --note-lilac: #8f8cff;
+}
+.note-paper {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--note) 16%, var(--surface-opaque)) 0%,
+    color-mix(in srgb, var(--note) 7%, var(--surface-opaque)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--note) 30%, transparent);
+  box-shadow:
+    0 1px 2px rgba(23, 23, 60, 0.05),
+    0 10px 26px -14px color-mix(in srgb, var(--note) 55%, transparent);
+}
+.note-paper:hover {
+  border-color: color-mix(in srgb, var(--note) 55%, transparent);
+  box-shadow:
+    0 1px 2px rgba(23, 23, 60, 0.06),
+    0 16px 34px -14px color-mix(in srgb, var(--note) 70%, transparent);
+}
+/* Icons, the checklist count and its bar: the note's colour, deep enough to read on the paper. */
+.note-ink {
+  color: color-mix(in srgb, var(--note) 62%, var(--text));
+}
+.note-track {
+  background: color-mix(in srgb, var(--note) 20%, transparent);
+}
+.note-fill {
+  background: color-mix(in srgb, var(--note) 85%, var(--text));
+}
+.note-rule {
+  border-color: color-mix(in srgb, var(--note) 32%, transparent);
+}
+.note-tape {
+  background: color-mix(in srgb, var(--note) 30%, rgba(255, 255, 255, 0.72));
+  box-shadow: 0 1px 2px rgba(23, 23, 60, 0.14);
+}
+.dark .note-tape {
+  background: color-mix(in srgb, var(--note) 45%, rgba(255, 255, 255, 0.16));
+}
+
 .scrollbar-thin {
   scrollbar-width: thin;
 }

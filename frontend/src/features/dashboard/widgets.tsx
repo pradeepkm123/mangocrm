@@ -6,7 +6,7 @@ import {
   CalendarClock, Check, CheckSquare, ChevronLeft, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Fingerprint, Gift, ListTodo, MessageSquare, Mic, MoreHorizontal, Pencil, Phone, Plus, Sparkles, Target, Users, Wrench,
 } from 'lucide-react'
 import { get, patch, post, qs } from '@/lib/api'
-import { addDays, ago, cn, fmtYmd, ymd } from '@/lib/utils'
+import { addDays, ago, cn, fmtYmd, greetName, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { useUi } from '@/store/ui'
 import { promptInstall, usePwa } from '@/lib/pwa'
@@ -72,7 +72,7 @@ function WelcomeArt() {
 export function WelcomeBanner({ sub, greet = 'Hi', meta, actions }: { sub: ReactNode; greet?: string; meta?: ReactNode; actions?: ReactNode }) {
   const profile = useAuth((s) => s.profile)
   const setHelp = useUi((s) => s.setHelp)
-  const first = profile?.user.name.split(' ')[0]
+  const first = greetName(profile?.user.name)
   return (
     <section aria-label="Welcome" className="relative isolate flex min-h-[250px] min-w-0 items-center gap-6 overflow-hidden rounded-[30px] p-6 text-white shadow-pop ring-1 ring-white/20 md:p-8 xl:min-h-[290px]">
       <WelcomeArt />

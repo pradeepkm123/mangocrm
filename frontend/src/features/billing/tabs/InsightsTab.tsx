@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { get, qs } from '@/lib/api'
-import { inrShort } from '@/lib/utils'
+import { greetName, inrShort } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { Mini, PanelLink, RangePill } from '../insights/bits'
@@ -21,7 +21,7 @@ export default function InsightsTab() {
     queryFn: () => get<InsightsData>(`/billing/insights${qs({ from: period.from, to: period.to })}`),
     placeholderData: keepPreviousData,
   })
-  const first = profile?.user.name.trim().split(/\s+/)[0]
+  const first = greetName(profile?.user.name)
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-end justify-between gap-3">

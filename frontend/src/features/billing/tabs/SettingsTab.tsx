@@ -198,7 +198,8 @@ export default function SettingsTab() {
         </div>
       </Panel>
 
-      <div className="sticky bottom-20 z-10 flex justify-end md:bottom-4">
+      {/* Clear of the help button in the corner on wider screens. */}
+      <div className="sticky bottom-20 z-10 flex justify-end md:bottom-4 md:mr-16">
         <Button size="lg" loading={save.isPending} onClick={() => save.mutate()} className="shadow-pop">
           Save billing settings
         </Button>

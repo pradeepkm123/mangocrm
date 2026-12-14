@@ -3,7 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Boxes, CheckCircle2, Clock, Hammer, IndianRupee, PauseCircle, Percent, Search, Sparkles, Wallet } from 'lucide-react'
 import { get, qs } from '@/lib/api'
-import { cn, inr } from '@/lib/utils'
+import { cn, greetName, inr } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Field, Input, Segmented } from '@/components/ui/form'
 import { Empty, ErrorState, PageHeader, Panel, Skeleton, StatTabs } from '@/components/ui/misc'
@@ -68,7 +68,7 @@ export default function JobsPage() {
     <div className="page-in">
       <PageHeader
         kicker="My jobs"
-        title={`Hi ${name.split(' ')[0] || 'there'}`}
+        title={`Hi ${greetName(name) || 'there'}`}
         subtitle={d ? `${d.today.length} job${d.today.length === 1 ? '' : 's'} for today · ${d.counts.doneToday} done today` : 'Your jobs, collections and material at a glance.'}
       />
       {dash.error ? (

@@ -63,13 +63,18 @@ export async function seedPeople({ tenant, users = {} }) {
   if (id(users.tech2)) await User.updateOne({ tenantId, _id: users.tech2._id }, { $set: { permGrants: [], permRevokes: ['field.use'] } });
 }
 
-export async function seed({ tenant, users = {} }) {
+/**
+ * `only` (a user id) builds the to-dos and notes of that one person, for someone who joins after the
+ * demo was made (the platform owner, scripts/demo-owner.js). `startAt` starts their lists further on,
+ * so they do not repeat the first person's. The full run leaves the platform owner out.
+ */
+export async function seed({ tenant, users = {}, only = null, startAt = 0 }) {
   const tenantId = tenant._id;
   const today = localDate();
   const now = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
   const id = (u) => u?._id;
 
-  const people = await User.find({ tenantId, status: 'active', platformRole: null }).select('name roleId permGrants permRevokes').sort({ createdAt: 1 });
+  const people = await User.find({ tenantId, status: 'active', ...(only ? { _id: only } : { platformRole: null }) }).select('name roleId permGrants permRevokes').sort({ createdAt: 1 });
   const roleById = new Map((await Role.find({ tenantId })).map((r) => [String(r._id), r]));
   const perms = (u) => effectivePermissions(roleById.get(String(u.roleId)), u);
   const boss = id(users.admin) || people[0]?._id;
@@ -77,7 +82,8 @@ export async function seed({ tenant, users = {} }) {
 
   // ---- To-dos: overdue, today, upcoming and done for everyone with a to-do list ----
   const rows = [];
-  people.filter((u) => perms(u).has('tasks.view')).forEach((u, i) => {
+  people.filter((u) => perms(u).has('tasks.view')).forEach((u, n) => {
+    const i = n + startAt;
     const tech = roleById.get(String(u.roleId))?.key === 'technician';
     // Each list is walked in turn for this person (starting at a different place per person), so nobody
     // gets the same to-do twice and neighbours' lists differ.
@@ -122,13 +128,17 @@ export async function seed({ tenant, users = {} }) {
   // "Edited 3h ago" or "2d ago" rather than all being edited at the moment the demo was loaded.
   const HOUR = 3600e3;
   const note = (owner, author, offset, title, body, extra = {}) => {
-    if (!owner) return;
+    if (!owner || (only && String(owner) !== String(only))) return;
     const at = new Date(Date.now() - ((offset < 0 ? -offset * 24 : 0) + 2 + (notes.length % 5) * 3) * HOUR);
     notes.push({ tenantId, userId: owner, createdBy: author || owner, day: addDays(today, offset), title, body, pinned: !!extra.pinned, time: extra.time || null, remindedAt: extra.time && offset < 0 ? new Date() : null, createdAt: at, updatedAt: at });
   };
   note(id(users.admin), null, 0, 'Monthly targets', '☐ Close 4 AMC renewals\n☑ Review technician workload\n☐ Follow up on pending invoices\n☐ Approve December payroll', { pinned: true });
   note(id(users.admin), null, 0, 'Vendor call', 'Ask about the new 4MP dome camera price and stock. Need 40 units before the 20th.');
   note(id(users.admin), null, 1, 'GST filing', 'Send the sales register to the auditor and confirm the GSTR-1 date.', { time: '11:00' });
+  // The platform owner's, when they join the demo (users.owner is set only then).
+  note(id(users.owner), null, 0, 'This month', '☐ Review branch targets with Arjun\n☑ Approve the new price list\n☐ Sign the camera vendor contract\n☐ Visit the Guindy branch', { pinned: true });
+  note(id(users.owner), id(users.admin), 0, 'Payroll to approve', 'Last month’s payroll is ready — check the salary advances before approving.', { time: '16:00' });
+  note(id(users.owner), null, -1, 'Ideas for next year', 'A branch in Tambaram. AMC bundles for schools. Two more technicians for Guindy.');
   note(id(users.sales), id(users.admin), 0, 'Priority this week', 'Visit Green Leaf Hospital before Friday and share the revised quotation.');
   note(id(users.manager), null, 0, 'Quarter plan', '☑ Fix targets per person\n☐ Plan the school campaign\n☐ Review lost leads with the team', { pinned: true });
   note(id(users.leader), id(users.manager), -1, 'Team review agenda', '1. Overdue follow-ups\n2. Site visits next week\n3. Leads from the website form');
@@ -140,7 +150,7 @@ export async function seed({ tenant, users = {} }) {
   note(id(users.tech), id(users.support), -1, 'Gate pass', 'Reddy Apartments needs the gate pass from the security office before 9:30.');
   note(id(users.support), null, 0, 'AMC renewals to chase', '☐ Sri Lakshmi Textiles\n☐ Krishna Sweets\n☑ Al Noor School', { pinned: true });
   note(id(users.staff), null, 0, 'Fuel and parking', 'Keep the fuel bills for the Coimbatore trip; submit them on Monday.');
-  const nisha = await User.findOne({ tenantId, email: 'marketing@demo.local' }).select('_id');
+  const nisha = only ? null : await User.findOne({ tenantId, email: 'marketing@demo.local' }).select('_id');
   note(nisha?._id, null, 0, 'Campaign ideas', '☐ School safety week offer\n☐ Diwali AMC discount\n☑ Customer video testimonials', { pinned: true });
   note(nisha?._id, id(users.manager), 1, 'WhatsApp campaign', 'Send the AMC offer to last year’s customers using the bulk WhatsApp template.', { time: '10:30' });
   if (notes.length) await Note.insertMany(notes, { timestamps: false });

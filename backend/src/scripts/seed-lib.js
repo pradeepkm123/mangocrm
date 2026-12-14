@@ -30,16 +30,30 @@ const DEMO_ISSUE_TYPES = [
   'Rack Installation', 'Hard Disk / Backup', 'PoE Switch Issue', 'DVR Beep Sound', 'Speaker Work', 'Boom Barrier / Shutter',
 ];
 
-/** Creates the platform tenant + super admin from SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD if set. */
+/** The super admin's name until they set their own in My profile (SUPERADMIN_NAME gives one from the start). */
+const ownerName = () => process.env.SUPERADMIN_NAME?.trim() || 'Super Admin';
+/** The name super admins were given before: it greeted them as "Good morning, Platform". */
+const OLD_OWNER_NAME = 'Platform Admin';
+
+/**
+ * Creates the platform tenant + super admin from SUPERADMIN_EMAIL / SUPERADMIN_PASSWORD if set. A super
+ * admin still on the old built-in name gets the current one; a name the person chose is kept.
+ */
 export async function ensureSuperAdmin() {
   const email = process.env.SUPERADMIN_EMAIL, password = process.env.SUPERADMIN_PASSWORD;
   if (!email || !password) return null;
   const existing = await User.findOne({ email: email.toLowerCase() }).setOptions(X);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.platformRole === 'superadmin' && existing.name === OLD_OWNER_NAME) {
+      existing.name = ownerName();
+      await User.updateOne({ _id: existing._id, name: OLD_OWNER_NAME }, { $set: { name: existing.name } }).setOptions(X);
+    }
+    return existing;
+  }
   const tenant = await Tenant.create({ name: 'Platform', slug: 'platform', plan: 'enterprise' });
   await Role.insertMany(SYSTEM_ROLES.map((r) => ({ ...r, tenantId: tenant._id, system: true })));
   const admin = await Role.findOne({ tenantId: tenant._id, key: 'tenant_admin' });
-  const u = await User.create({ tenantId: tenant._id, name: 'Platform Admin', email, passwordHash: await hashPassword(password), roleId: admin._id, platformRole: 'superadmin', emailVerified: true });
+  const u = await User.create({ tenantId: tenant._id, name: ownerName(), email, passwordHash: await hashPassword(password), roleId: admin._id, platformRole: 'superadmin', emailVerified: true });
   logger.info({ email }, 'Platform super admin created');
   return u;
 }

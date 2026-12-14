@@ -5,7 +5,7 @@ import { ArrowRight, BarChart3, Compass, LayoutList, Loader2, Mic, MicOff, Rotat
 import { useAuth } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
 import { ApiError, get } from '@/lib/api'
-import { APP_NAME, cn } from '@/lib/utils'
+import { APP_NAME, cn, greetName } from '@/lib/utils'
 import type { Profile } from '@/lib/types'
 import { ARTICLES, START_TOPICS, type Article, type HelpAccess, type Step } from './articles'
 import { reply } from './match'
@@ -123,7 +123,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
 
   /** Only what this person may use is ever matched or offered. */
   const mine = useMemo(() => ARTICLES.filter((a) => can(profile, a.access)), [profile])
-  const firstName = profile?.user.name.trim().split(/\s+/)[0] || 'there'
+  const firstName = greetName(profile?.user.name) || 'there'
 
   useEffect(() => {
     try {

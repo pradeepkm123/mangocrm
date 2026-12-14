@@ -162,7 +162,10 @@ function UserMenu() {
           <Avatar name={profile?.user.name} src={profile?.user.photoUrl} />
           <span className="hidden min-w-0 text-left leading-tight 2xl:block">
             <b className="block max-w-[9rem] truncate text-[13px] font-bold">{profile?.user.name}</b>
-            <small className="block max-w-[9rem] truncate text-[11px] font-semibold text-faint">{profile?.role.name}</small>
+            {/* The role, unless the name already says it (a Super Admin who has not set their own name). */}
+            {profile?.role.name?.toLowerCase() !== profile?.user.name.trim().toLowerCase() && (
+              <small className="block max-w-[9rem] truncate text-[11px] font-semibold text-faint">{profile?.role.name}</small>
+            )}
           </span>
           <ChevronDown className="hidden h-4 w-4 text-faint 2xl:block" />
         </button>
@@ -248,7 +251,7 @@ function Topbar() {
   ].filter(Boolean) as [NonNullable<ReturnType<typeof useUi.getState>['quick']>, string][]
   return (
     <header className="no-print sticky top-0 z-20 px-3 pb-2 pt-3 md:px-5 md:pt-3">
-      <div className="glass-clear mx-auto flex h-[60px] max-w-[1920px] items-center gap-1.5 rounded-[22px] pl-3 pr-2 md:gap-2 md:rounded-full md:pl-2">
+      <div className="glass-clear flex h-[60px] items-center gap-1.5 rounded-[22px] pl-3 pr-2 md:gap-2 md:rounded-full md:pl-2">
         <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
           <Logo size={32} />
           <span className="truncate font-extrabold">{current ? navLabel(current, profile) : APP_NAME}</span>
@@ -417,8 +420,8 @@ export function AppShell({ children }: { children?: ReactNode }) {
           <Sidebar />
           <div ref={canvas} className="app-canvas min-w-0 flex-1 md:h-full md:overflow-y-auto">
             <Topbar />
-            {/* Very wide screens keep a readable page width; the backdrop shows around it. */}
-            <main className="mx-auto w-full max-w-[1968px] px-4 pb-28 pt-2 md:px-6 md:pb-12">
+            {/* Pages use the full width of the screen, however wide. */}
+            <main className="w-full px-4 pb-28 pt-2 md:px-6 md:pb-12">
               <PlanBanner />
               <PageBoundary resetKey={pathname}>
                 <Suspense fallback={<SkeletonRows />}>{children ?? <Outlet />}</Suspense>

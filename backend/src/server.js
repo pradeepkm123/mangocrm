@@ -5,6 +5,7 @@ import { createApp } from './app.js';
 import { initSocket } from './realtime/socket.js';
 import { startScheduler, stopScheduler } from './jobs/scheduler.js';
 import { ensureSuperAdmin, seedDemo } from './scripts/seed-lib.js';
+import { bringOwnerIntoDemo } from './scripts/demo-owner.js';
 import { upgradeTenantRoles } from './services/migrations.service.js';
 import { logger } from './utils/logger.js';
 
@@ -14,7 +15,11 @@ async function main() {
   await ensureSuperAdmin();
   // Demo data: automatic for the throwaway in-memory dev DB; elsewhere only on explicit opt-in with a set password.
   const optIn = process.env.SEED_DEMO === 'true' && !!process.env.DEMO_PASSWORD;
-  if ((!env.MONGO_URI && !env.isProd && process.env.SEED_DEMO !== 'false') || optIn) await seedDemo();
+  if ((!env.MONGO_URI && !env.isProd && process.env.SEED_DEMO !== 'false') || optIn) {
+    await seedDemo();
+    // The Super Admin joins the demo too, while their own company is still empty (SEED_DEMO_OWNER=false: never).
+    if (process.env.SEED_DEMO_OWNER !== 'false') await bringOwnerIntoDemo();
+  }
 
   const server = http.createServer(createApp());
   initSocket(server);

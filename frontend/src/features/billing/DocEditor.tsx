@@ -214,7 +214,7 @@ function DocEditor() {
   const busy = !!saving
 
   return (
-    <div className="page-in mx-auto max-w-6xl">
+    <div className="page-in">
       {/* Header bar */}
       <div className="mb-4 mt-2 flex items-center gap-2 sm:gap-3">
         <Button variant="ghost" size="icon" className="-ml-2 shrink-0" onClick={goBack} aria-label="Back">
@@ -447,8 +447,8 @@ function DocEditor() {
         />
       </div>
 
-      {/* Sticky actions (above the phone bottom bar) */}
-      <div className="sticky bottom-20 z-10 mt-4 md:bottom-4">
+      {/* Sticky actions (above the phone bottom bar; on wider screens clear of the help button in the corner) */}
+      <div className="sticky bottom-20 z-10 mt-4 md:bottom-4 md:mr-16">
         <div className="rounded-2xl border border-card-line bg-surface p-2 shadow-pop sm:flex sm:items-center sm:gap-2">
           <div className="flex items-baseline justify-between gap-3 px-2 pb-1.5 sm:block sm:min-w-0 sm:flex-1 sm:pb-0">
             <span className="text-[11px] font-bold uppercase tracking-wider text-faint sm:block">Total</span>
