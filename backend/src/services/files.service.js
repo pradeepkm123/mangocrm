@@ -93,19 +93,54 @@ export async function removeFile(ctx, id) {
   await f.save();
 }
 
+/**
+ * The one byte range a player asks for: "bytes=100-199", "bytes=100-" or the last n "bytes=-n".
+ * Returns { start, end } (inclusive), undefined to send the whole file (no range, several ranges,
+ * or one that makes no sense), or null when the range starts past the end of the file.
+ */
+export function byteRange(header, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
+  if (!m || (!m[1] && !m[2]) || !size) return undefined;
+  if (!m[1]) {
+    const n = Number(m[2]);
+    return n ? { start: Math.max(0, size - n), end: size - 1 } : null;
+  }
+  const start = Number(m[1]);
+  if (start >= size) return null;
+  const end = m[2] ? Number(m[2]) : size - 1;
+  return end < start ? undefined : { start, end: Math.min(end, size - 1) };
+}
+
 /** Public, signature-checked download (no session needed; the signature is the capability). */
-export async function streamSigned(id, { exp, sig }, res) {
+export async function streamSigned(id, { exp, sig }, res, rangeHeader) {
   const e = Number(exp);
   if (!mongoose.isValidObjectId(id) || !e || !sig || e * 1000 < Date.now() || !safeEqual(sig, sign(`${id}.${e}`))) throw ApiError.forbidden('This file link is invalid or has expired');
   const f = await FileObject.findOne({ _id: id, deletedAt: null }).setOptions({ crossTenant: true });
   if (!f) throw ApiError.notFound('File not found');
   res.setHeader('Content-Type', f.mime);
-  res.setHeader('Content-Length', f.size);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox");
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.setHeader('Content-Disposition', `${INLINE.test(f.mime) ? 'inline' : 'attachment'}; filename="${encodeURIComponent(f.name)}"`);
-  await new Promise((resolve, reject) => bucket().openDownloadStream(f.gridId).on('error', reject).on('end', resolve).pipe(res));
+  // The website shows and plays these links, and it may be on another address than the API.
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  // Players fetch audio and video in parts: to seek, and Safari (every iPhone browser) to play at all.
+  res.setHeader('Accept-Ranges', 'bytes');
+  const range = byteRange(rangeHeader, f.size);
+  if (range === null) {
+    res.status(416).setHeader('Content-Range', `bytes */${f.size}`);
+    res.end();
+    return;
+  }
+  if (range) {
+    res.status(206).setHeader('Content-Range', `bytes ${range.start}-${range.end}/${f.size}`);
+    res.setHeader('Content-Length', range.end - range.start + 1);
+  } else {
+    res.setHeader('Content-Length', f.size);
+  }
+  // GridFS reads up to, not including, `end`.
+  const stream = bucket().openDownloadStream(f.gridId, range ? { start: range.start, end: range.end + 1 } : undefined);
+  await new Promise((resolve, reject) => stream.on('error', reject).on('end', resolve).pipe(res));
 }
 
 /** Read a stored file fully into memory (for sending to providers, e.g. WhatsApp media upload). */

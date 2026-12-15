@@ -210,6 +210,41 @@ describe('field day', () => {
     expect((await api.post('/api/v1/field/plans').set(leader.auth).send({ userId: mine.id, date: today(), target: { kind: 'customer', id: c.body.data.id } })).status).toBe(201);
   });
 
+  it('lists the latest customers and leads with their details before anything is typed', async () => {
+    const c = (await api.post('/api/v1/customers').set(org.auth).send({ name: 'Browse Customer', company: 'Browse Co', phone: '9333300001', address: '5 Mount Road', city: 'Chennai' })).body.data;
+    const lead = await api.post('/api/v1/leads').set(org.auth).send({ firstName: 'Browse', lastName: 'Lead', company: 'Lead Co', phone: '9333300002', location: 'Adyar, Chennai', priority: 'Hot', assigneeId: sales.id });
+    expect(lead.status).toBe(201);
+    const l = lead.body.data;
+
+    const all = await api.get('/api/v1/field/targets').set(org.auth);
+    expect(all.status).toBe(200);
+    expect(all.body.data.length).toBeLessThanOrEqual(20);
+    expect(all.body.data[0]).toMatchObject({ kind: 'lead', id: l.id, label: `#${l.leadNo} Browse Lead`, company: 'Lead Co', address: 'Adyar, Chennai', stage: 'New Enquiry', priority: 'Hot', assignee: expect.stringContaining('sales_executive'), visits: 0, lastVisit: null });
+    expect(all.body.data[1]).toMatchObject({ kind: 'customer', id: c.id, label: 'Browse Customer', company: 'Browse Co', address: '5 Mount Road, Chennai', visits: 0 });
+
+    const one = await api.get('/api/v1/field/targets?kind=customer&limit=1').set(org.auth);
+    expect(one.body.data).toHaveLength(1);
+    expect(one.body.data[0]).toMatchObject({ kind: 'customer', id: c.id });
+    const found = await api.get('/api/v1/field/targets?q=Browse').set(org.auth);
+    expect(found.body.data.map((x) => x.id).sort()).toEqual([c.id, l.id].sort());
+    expect((await api.get('/api/v1/field/targets?limit=0').set(org.auth)).status).toBe(422);
+    // The city is added to the address only when the address does not already name it.
+    const twice = (await api.post('/api/v1/customers').set(org.auth).send({ name: 'City Twice', address: '39, Main Road, KK Nagar, Chennai', city: 'Chennai' })).body.data;
+    expect((await api.get('/api/v1/field/targets?q=City%20Twice').set(org.auth)).body.data[0]).toMatchObject({ id: twice.id, address: '39, Main Road, KK Nagar, Chennai' });
+
+    // Field staff see only their own leads.
+    expect((await api.get('/api/v1/field/targets?kind=lead').set(sales.auth)).body.data.map((x) => x.id)).toContain(l.id);
+    expect((await api.get('/api/v1/field/targets?kind=lead').set(sales2.auth)).body.data.map((x) => x.id)).not.toContain(l.id);
+
+    // A manager who plans visits but does not do them still gets the list for the plan dialog.
+    const planner = await addMember(org, 'sales_manager');
+    const { User } = await import('../src/models/index.js');
+    await User.updateOne({ tenantId: org.user.tenantId, _id: planner.id }, { $set: { permRevokes: ['field.use'] } });
+    const list = await api.get('/api/v1/field/targets').set(planner.auth);
+    expect(list.status).toBe(200);
+    expect(list.body.data.map((x) => x.id)).toContain(c.id);
+  });
+
   it('isolates tenants', async () => {
     const other = await newOrg('FieldOther');
     const otherSales = await addMember(other, 'sales_executive');

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { api, get, post } from '@/lib/api'
+import { isApp, loadNative } from '@/lib/app'
 
 type InstallEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> }
 
@@ -11,6 +12,8 @@ export const usePwa = create<{ installEvent: InstallEvent | null; installed: boo
 
 /** Register the service worker (production builds only; the dev server serves modules that must not be cached). */
 export function registerPwa() {
+  // The Android app is already installed and opens the live site itself; a service worker would only keep old pages.
+  if (isApp()) return usePwa.setState({ installEvent: null, installed: true })
   if (!('serviceWorker' in navigator) || !import.meta.env.PROD) return
   window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}))
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -35,10 +38,11 @@ const b64ToUint8 = (b64: string) => {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0))
 }
 
-export const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
+export const pushSupported = () => isApp() || 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
 
-/** Current push state for this browser. */
+/** Current push state for this browser (or, in the Android app, this phone). */
 export async function pushStatus(): Promise<{ supported: boolean; configured: boolean; subscribed: boolean; permission: NotificationPermission | 'unsupported' }> {
+  if (isApp()) return (await loadNative()).nativePushStatus()
   if (!pushSupported()) return { supported: false, configured: false, subscribed: false, permission: 'unsupported' }
   const key = await get<{ configured: boolean; publicKey: string | null }>('/push/key')
   const reg = await navigator.serviceWorker.getRegistration()
@@ -47,6 +51,7 @@ export async function pushStatus(): Promise<{ supported: boolean; configured: bo
 }
 
 export async function enablePush() {
+  if (isApp()) return (await loadNative()).enableNativePush()
   const key = await get<{ configured: boolean; publicKey: string | null }>('/push/key')
   if (!key.configured || !key.publicKey) throw new Error('Push notifications are not set up on the server yet. Ask your administrator.')
   const reg = (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.register('/sw.js'))
@@ -59,9 +64,15 @@ export async function enablePush() {
 }
 
 export async function disablePush() {
+  if (isApp()) return (await loadNative()).disableNativePush()
   const reg = await navigator.serviceWorker.getRegistration()
   const sub = await reg?.pushManager.getSubscription()
   if (!sub) return
   await api('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {})
   await sub.unsubscribe()
+}
+
+/** Before signing out in the Android app: stop this phone's notifications for the person leaving. */
+export async function beforeSignOut() {
+  if (isApp()) await (await loadNative()).disableNativePush().catch(() => undefined)
 }

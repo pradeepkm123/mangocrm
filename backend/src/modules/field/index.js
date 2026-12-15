@@ -39,7 +39,8 @@ export default {
     r.post('/field/days/:id/manual-km', USE, validate({ body: V.manualKm }), C.manualKm);
     r.post('/field/day/km', USE, validate({ body: V.addKm }), C.addKm);
 
-    r.get('/field/targets', USE, validate({ query: V.q.targets }), C.targets);
+    // Also for managers: the visit plan dialog picks from it (customer and lead permissions still apply).
+    r.get('/field/targets', SEE, validate({ query: V.q.targets }), C.targets);
     r.post('/field/visits', USE, validate({ body: V.checkIn }), C.checkIn);
     r.post('/field/visits/:id/checkout', USE, validate({ body: V.checkOut }), C.checkOut);
 

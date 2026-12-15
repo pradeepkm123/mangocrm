@@ -8,4 +8,4 @@ export const upload = async (req, res) => {
 };
 export const meta = async (req, res) => ok(res, files.filePublic(await files.getFile(req.ctx, req.params.id)));
 export const remove = async (req, res) => { await files.removeFile(req.ctx, req.params.id); res.status(204).end(); };
-export const raw = async (req, res) => files.streamSigned(req.params.id, req.query, res);
+export const raw = async (req, res) => files.streamSigned(req.params.id, req.query, res, req.headers.range);

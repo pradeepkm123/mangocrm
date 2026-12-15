@@ -1,6 +1,7 @@
 import { io, type Socket } from 'socket.io-client'
 import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { API_URL } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { isRequest, useRequestAlerts } from '@/components/layout/request-alerts'
 import { playChime } from './sound'
@@ -21,7 +22,7 @@ const ENTITY_KEYS: Record<string, string[][]> = {
 /** Connects with the current access token; server rooms are derived from the verified token. */
 export function connectSocket(token: string, qc: QueryClient) {
   socket?.disconnect()
-  socket = io(import.meta.env.VITE_API_URL || '', { path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] })
+  socket = io(API_URL, { path: '/socket.io', auth: { token }, transports: ['websocket', 'polling'] })
   socket.on('notification', (n: Notification) => {
     qc.invalidateQueries({ queryKey: ['notifications'] })
     // A request to decide (leave, attendance, discount…) pops up for the approver; the rest is a toast.

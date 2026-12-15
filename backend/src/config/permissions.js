@@ -1,4 +1,6 @@
 // Granular permission catalogue. Keys are `<module>.<action>`.
+import env from './env.js';
+
 export const MODULES = {
   dashboard: ['view'],
   leads: ['view', 'create', 'edit', 'delete', 'assign', 'import', 'export'],
@@ -23,6 +25,8 @@ export const MODULES = {
   field: ['use', 'view_team', 'manage'],
   calls: ['view', 'view_team', 'manage'],
   lead_lists: ['manage'],
+  // AI calls: upload a customer list and let the AI assistant phone them one by one (Super Admin by default).
+  ai_calls: ['manage'],
   mail: ['use', 'manage'],
   chat: ['use'],
   whatsapp: ['view', 'send', 'bulk', 'templates', 'manage'],
@@ -51,7 +55,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 7;
+export const PERM_VERSION = 8;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -85,6 +89,8 @@ export const ROLE_ADDITIONS = {
   },
   // Birthday Automation: the Super Admin only (the upgrade gives the Super Admin every permission).
   7: {},
+  // AI calls: the Super Admin only; calls cost money, so other roles get it only when given in Roles & features.
+  8: {},
 };
 
 /**
@@ -276,6 +282,7 @@ export const PERMISSION_META = {
   'field.use': { group: 'Features', label: 'Field visits — check in / out at customer sites with GPS, photos & km travelled', feature: 'field' },
   'calls.view': { group: 'Features', label: 'Call leads — phone calls from the Android app come in as leads', feature: 'leads' },
   'calls.view_team': { group: 'Features', label: 'Call leads — see the team’s calls', feature: 'leads' },
+  'ai_calls.manage': { group: 'Features', label: 'AI calls — upload a customer list and let the AI assistant phone them (uses the company’s calling credit)', feature: 'leads' },
   'mail.use': { group: 'Features', label: 'My email — send quotations and messages from my own mailbox', feature: 'whatsapp' },
   'champions.view': { group: 'Features', label: 'Champions — the leaderboard of who did the most (on the To-do list)' },
   // ---- Administration ----
@@ -294,7 +301,9 @@ export const PERMISSION_META = {
 /** The checklist: every enforced key, grouped and ordered. Keys without metadata go under "Other". */
 export function permissionCatalog() {
   const order = Object.keys(PERMISSION_META);
-  const offered = ALL_PERMISSIONS.filter((k) => !SUPER_ADMIN_ONLY.includes(k));
+  // AI calls switched off for the platform: nothing to give, so it is not on the checklist.
+  const off = env.aiCallsEnabled ? [] : ['ai_calls.manage'];
+  const offered = ALL_PERMISSIONS.filter((k) => !SUPER_ADMIN_ONLY.includes(k) && !off.includes(k));
   const known = offered.filter((k) => PERMISSION_META[k]).sort((a, b) => order.indexOf(a) - order.indexOf(b));
   const other = offered.filter((k) => !PERMISSION_META[k]);
   const items = [

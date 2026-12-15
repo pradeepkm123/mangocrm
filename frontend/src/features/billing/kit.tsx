@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'rea
 import { useQuery, type QueryClient } from '@tanstack/react-query'
 import { Download, FileUp, Search } from 'lucide-react'
 import { api, download, get } from '@/lib/api'
+import { isApp, loadNative } from '@/lib/app'
 import { cn, fmtDate, inr, ymd, addDays } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
@@ -212,6 +213,17 @@ export function ExportButton({ path, filename, label = 'Export', size = 'md' }: 
 
 /** Open an API PDF in a new tab (the request needs the bearer token, so fetch it as a blob). */
 export async function openPdf(path: string) {
+  if (isApp()) {
+    // No PDF viewer or new tabs in the Android app's WebView: open it in the phone's PDF app.
+    try {
+      const res = await api<Response>(path, { raw: true })
+      const name = /filename="?([^";]+)/.exec(res.headers.get('content-disposition') || '')?.[1] || 'document.pdf'
+      await (await loadNative()).openDocument(await res.blob(), name)
+    } catch (e) {
+      errMsg(e)
+    }
+    return
+  }
   const w = window.open('', '_blank')
   try {
     const res = await api<Response>(path, { raw: true })

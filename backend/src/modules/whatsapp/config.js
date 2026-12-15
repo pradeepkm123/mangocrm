@@ -14,10 +14,11 @@ import { ApiError } from '../../utils/errors.js';
 export const KEY = 'whatsapp.cloud';
 
 /**
- * The address Meta calls for webhooks: PUBLIC_API_URL when the API has its own public address,
- * otherwise APP_URL (the app and the API on one origin, or /api proxied to the API).
+ * The address Meta calls for webhooks: PUBLIC_API_URL when the API has its own public address, else
+ * the Render service's address (RENDER_EXTERNAL_URL, which Render sets, e.g. https://mangocrmbackend.onrender.com),
+ * else APP_URL (the app and the API on one origin, or /api proxied to the API).
  */
-export const publicBaseUrl = () => String(process.env.PUBLIC_API_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
+export const publicBaseUrl = () => String(process.env.PUBLIC_API_URL || process.env.RENDER_EXTERNAL_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
 export const GRAPH_BASE = (process.env.WHATSAPP_GRAPH_BASE || 'https://graph.facebook.com').replace(/\/+$/, '');
 export const DEFAULT_GRAPH_VERSION = process.env.WHATSAPP_GRAPH_VERSION || 'v21.0';
 export const WINDOW_MS = 24 * 60 * 60 * 1000;

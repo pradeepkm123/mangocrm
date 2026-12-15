@@ -1,3 +1,5 @@
+import { apiOrigin } from '@/lib/utils'
+
 export type CallStatus = 'pending' | 'missed' | 'called_back' | 'accepted' | 'existing' | 'ignore_requested' | 'ignored'
 export type Direction = 'incoming' | 'outgoing' | 'missed' | 'rejected'
 export type Track = 'all' | 'sim1' | 'sim2'
@@ -90,4 +92,4 @@ export const simText = (c: Pick<Call, 'simSlot' | 'simLabel'>) => {
 }
 export const leadName = (c: Pick<Call, 'leadId'>) => (c.leadId ? [c.leadId.firstName, c.leadId.lastName].filter(Boolean).join(' ') : null)
 export const fmtDur = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`)
-export const ingestUrl = () => `${import.meta.env.VITE_API_URL || window.location.origin}/api/v1/calls/ingest`
+export const ingestUrl = () => `${apiOrigin()}/api/v1/calls/ingest`

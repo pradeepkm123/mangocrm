@@ -24,12 +24,17 @@ const schema = z.object({
   VAPID_PUBLIC_KEY: z.string().optional(),
   VAPID_PRIVATE_KEY: z.string().optional(),
   VAPID_SUBJECT: z.string().default('mailto:admin@example.com'),
+  // Android app notifications (optional): the Firebase service-account key JSON, as text or base64.
+  FCM_SERVICE_ACCOUNT: z.string().optional(),
   // Razorpay (optional) for plan payments. Without both keys the Plan page offers a renewal request instead.
   RAZORPAY_KEY_ID: z.string().optional(),
   RAZORPAY_KEY_SECRET: z.string().optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
   SUPERADMIN_EMAIL: z.string().optional(),
   SUPERADMIN_PASSWORD: z.string().optional(),
+  // AI calls (the Bolna voice assistant). Off by default: no AI calls page, API, call reports or
+  // calling job. Set to true to switch it on (blank counts as off); its saved data stays either way.
+  AI_CALLS_ENABLED: z.enum(['true', 'false', '']).default('false'),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -53,8 +58,13 @@ if (env.NODE_ENV === 'production') {
   env.ENCRYPTION_KEY ??= '0'.repeat(64);
 }
 
-env.corsOrigins = env.CORS_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean);
+// A browser sends its address without a trailing slash ("https://mangoflo.onrender.com"), so one
+// typed into CORS_ORIGINS or APP_URL ("https://mangoflo.onrender.com/") must not stop it matching.
+const noTrailingSlash = (s) => s.trim().replace(/\/+$/, '');
+env.corsOrigins = env.CORS_ORIGINS.split(',').map(noTrailingSlash).filter(Boolean);
+env.APP_URL = noTrailingSlash(env.APP_URL);
 env.isProd = env.NODE_ENV === 'production';
 env.isTest = env.NODE_ENV === 'test';
+env.aiCallsEnabled = env.AI_CALLS_ENABLED === 'true';
 
 export default env;

@@ -71,5 +71,5 @@ export const q = {
   month: z.object({ month: month.optional(), userId: id.optional() }),
   report: range(z.object({ from: ymd, to: ymd, userId: id.optional() })),
   plans: z.object({ date: ymd.optional(), from: ymd.optional(), to: ymd.optional(), userId: id.optional(), status: z.enum(['planned', 'visited', 'cancelled']).optional() }),
-  targets: z.object({ q: optStr(100), phone: optStr(20) }),
+  targets: z.object({ q: optStr(100), phone: optStr(20), kind: z.enum(['customer', 'lead']).optional(), limit: z.coerce.number().int().min(1).max(100).optional() }),
 };

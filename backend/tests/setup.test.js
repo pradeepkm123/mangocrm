@@ -186,12 +186,18 @@ describe('whatsapp setup', () => {
     const a = await newOrg('WaUrl');
     const s = await api.get('/api/v1/whatsapp/settings').set(a.auth);
     expect(s.body.data.webhookUrl).toBe(`http://localhost:5173${s.body.data.webhookPath}`);
-    process.env.PUBLIC_API_URL = 'https://api.example.test/';
+    // On Render the service's own address (RENDER_EXTERNAL_URL, set by Render) is used...
+    process.env.RENDER_EXTERNAL_URL = 'https://mangocrmbackend.onrender.com';
     try {
+      const s1 = await api.get('/api/v1/whatsapp/settings').set(a.auth);
+      expect(s1.body.data.webhookUrl).toBe(`https://mangocrmbackend.onrender.com${s1.body.data.webhookPath}`);
+      // ...unless PUBLIC_API_URL names another one.
+      process.env.PUBLIC_API_URL = 'https://api.example.test/';
       const s2 = await api.get('/api/v1/whatsapp/settings').set(a.auth);
       expect(s2.body.data.webhookUrl).toBe(`https://api.example.test${s2.body.data.webhookPath}`);
     } finally {
       delete process.env.PUBLIC_API_URL;
+      delete process.env.RENDER_EXTERNAL_URL;
     }
   });
 

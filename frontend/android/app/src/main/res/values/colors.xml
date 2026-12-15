@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MangoFlo accent and page background, as in frontend/src/index.css (accent, bg) -->
+    <color name="mangoflo_accent">#5F5CE8</color>
+    <color name="splash_background">#F3F3FA</color>
+</resources>

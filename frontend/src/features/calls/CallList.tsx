@@ -5,19 +5,26 @@ import { toast } from 'sonner'
 import { Ban, Check, Phone, PhoneCall, PhoneIncoming, PhoneMissed, PhoneOff, PhoneOutgoing, Plus, Search, Trash2, Undo2, X } from 'lucide-react'
 import { api, del, post, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
-import { cn, fmtDateTime } from '@/lib/utils'
+import { addDays, cn, fmtDateTime, fmtYmd, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/dialog'
 import { Field, Input, Select } from '@/components/ui/form'
-import { Badge, Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
+import { Avatar, Badge, Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { Tip } from '@/components/ui/tooltip'
 import { errMsg } from '@/features/shared'
 import { AcceptDialog, IgnoreDialog } from './dialogs'
 import { DIR_LABEL, STATUS_TABS, fmtDur, isMissed, leadName, simText, type Call, type CallStatus, type Direction } from './types'
 
 const DIR_ICON = { incoming: PhoneIncoming, outgoing: PhoneOutgoing, missed: PhoneMissed, rejected: PhoneOff }
-const DIR_COLOR = { incoming: 'text-ok', outgoing: 'text-info', missed: 'text-bad', rejected: 'text-bad' }
+const DIR_TILE = { incoming: 'bg-ok-d text-ok', outgoing: 'bg-info-d text-info', missed: 'bg-bad-d text-bad', rejected: 'bg-bad-d text-bad' }
+/** Wide screens: a column each for the caller, talk time, when, whose phone, and the actions. */
+const COLS = '2xl:grid-cols-[2.25rem_minmax(0,1fr)_7.5rem_8rem_12rem_21rem] 2xl:gap-x-5'
+const dayOf = (d: string) => {
+  const k = ymd(new Date(d))
+  return k === ymd() ? 'Today' : k === addDays(ymd(), -1) ? 'Yesterday' : fmtYmd(k)
+}
+const timeOf = (d: string) => new Date(d).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true })
 const STATUS_BADGE: Record<CallStatus, { label: string; tone: 'warn' | 'ok' | 'info' | 'bad' | 'neutral' }> = {
   pending: { label: 'Waiting review', tone: 'warn' },
   missed: { label: 'Missed — call back', tone: 'bad' },
@@ -118,6 +125,15 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
         {list.error ? <div className="p-4"><ErrorState error={list.error} onRetry={list.refetch} /></div> : !list.data ? <div className="p-4"><SkeletonRows /></div> : !list.data.data.length ? (
           <Empty title={empty[0]}>{empty[1]}</Empty>
         ) : (
+          <>
+          <div aria-hidden className={cn('hidden border-b border-line px-4 py-2.5 text-[11px] font-extrabold uppercase tracking-wider text-faint 2xl:grid 2xl:items-center', COLS)}>
+            <span />
+            <span>Caller</span>
+            <span>Talk time</span>
+            <span>When</span>
+            <span>Staff</span>
+            <span className="text-right">Actions</span>
+          </div>
           <ul className="divide-y divide-line">
             {list.data.data.map((c) => {
               const Icon = DIR_ICON[c.direction]
@@ -126,25 +142,29 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
               const lead = leadName(c)
               const known = c.match.kind === 'customer' || c.match.kind === 'staff' ? c.match.label : null
               const headline = lead || c.contactName || known || number
-              const meta = [number, isMissed(c.direction) ? null : fmtDur(c.durationSec), DIR_LABEL[c.direction], simText(c), fmtDateTime(c.startedAt), c.userId?.name ? `by ${c.userId.name}` : null]
+              const missed = isMissed(c.direction)
+              const how = [missed ? null : DIR_LABEL[c.direction], simText(c)].filter(Boolean).join(' · ')
               const badge = c.status && c.status !== status ? STATUS_BADGE[c.status] : null // the tab already says it
               const ignoredBy = c.status === 'ignored' ? c.decidedBy?.name : c.status === 'ignore_requested' ? c.requestedBy?.name : null
               const canAdd = can('leads.create') && (c.status === 'pending' || (c.status === 'called_back' && !c.match.kind))
+              const canDelete = c.source === 'manual' && (mine || can('calls.manage'))
               return (
-                <li key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
-                  <div className={cn('grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-s2', DIR_COLOR[c.direction])} title={DIR_LABEL[c.direction]}>
+                <li key={c.id} className={cn('grid grid-cols-[2.25rem_minmax(0,1fr)] items-start gap-x-3 gap-y-2 px-4 py-3.5 transition-colors hover:bg-hover/40 sm:grid-cols-[2.25rem_minmax(0,1fr)_auto] 2xl:items-center', COLS)}>
+                  <div className={cn('grid h-9 w-9 place-items-center rounded-xl', DIR_TILE[c.direction])} title={DIR_LABEL[c.direction]}>
                     <Icon className="h-4 w-4" aria-label={DIR_LABEL[c.direction]} />
                   </div>
-                  <div className="min-w-0 flex-1 basis-52">
+
+                  {/* Caller: who it was, and anything written about the call. */}
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="truncate font-bold">{headline}</span>
+                      <span className="truncate text-[15px] font-bold">{headline}</span>
                       {c.match.kind === 'customer' && <Badge tone="accent">Customer</Badge>}
                       {c.match.kind === 'staff' && <Badge>Staff</Badge>}
                       {c.source === 'manual' && <Badge>Logged by hand</Badge>}
                     </div>
-                    <div className="mt-0.5 text-xs text-faint">{meta.filter(Boolean).join(' · ')}</div>
+                    {headline !== number && <p className="mt-0.5 text-xs font-semibold tabular-nums text-dim">{number}</p>}
                     {(c.ignoreNote || c.decisionNote || c.note || c.calledBackAt) && (
-                      <div className="mt-1 space-y-0.5 text-xs text-dim">
+                      <div className="mt-2 max-w-2xl space-y-0.5 rounded-xl bg-s2 px-3 py-2 text-xs text-dim">
                         {c.calledBackAt && (
                           <p className="font-semibold text-ok">
                             Called back{c.calledBackBy?.name ? ` by ${c.calledBackBy.name}` : ''} · {fmtDateTime(c.calledBackAt)}{c.calledBackCallId ? '' : ' (marked by hand)'}
@@ -156,7 +176,30 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
                       </div>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+
+                  {/* Talk time, when and whose phone: one line under the caller, or their own columns on wide screens. */}
+                  <div className="col-start-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs 2xl:contents">
+                    <div className="flex items-baseline gap-1.5 2xl:block">
+                      {missed
+                        ? <span className="font-extrabold text-bad">{DIR_LABEL[c.direction]}</span>
+                        : <span className="text-[13px] font-extrabold tabular-nums text-fg 2xl:text-[15px]">{fmtDur(c.durationSec)}</span>}
+                      {how && <span className="text-faint 2xl:mt-0.5 2xl:block 2xl:truncate">{how}</span>}
+                    </div>
+                    <div className="text-dim 2xl:text-faint">
+                      <span className="font-semibold text-dim 2xl:block 2xl:text-[13px] 2xl:text-fg">{dayOf(c.startedAt)}</span>
+                      <span className="2xl:hidden">, </span>
+                      <span className="tabular-nums 2xl:mt-0.5 2xl:block">{timeOf(c.startedAt)}</span>
+                    </div>
+                    {c.userId?.name ? (
+                      <div className="flex min-w-0 items-center gap-1.5 2xl:gap-2">
+                        <Avatar name={c.userId.name} size="sm" className="h-5 w-5 text-[8px] 2xl:h-7 2xl:w-7 2xl:text-[10px]" />
+                        <span className="truncate font-semibold text-dim 2xl:text-[13px] 2xl:text-fg">{c.userId.name}</span>
+                      </div>
+                    ) : <span className="hidden 2xl:block" />}
+                  </div>
+
+                  {/* What to do. The call and delete icons keep one fixed place, so the buttons line up. */}
+                  <div className="col-span-2 flex flex-wrap items-center justify-start gap-1.5 sm:col-span-1 sm:col-start-3 sm:row-span-2 sm:row-start-1 sm:justify-end 2xl:col-start-6 2xl:row-span-1">
                     {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
                     {c.leadId && lead && <Link to={`/leads/${c.leadId.id}`} className="text-xs font-bold text-accent hover:underline">lead {lead}</Link>}
                     {c.ignoreReason && (c.status === 'ignored' || c.status === 'ignore_requested') && (
@@ -184,15 +227,18 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
                     {c.status === 'ignored' && can('calls.manage') && (
                       <Button size="sm" variant="ghost" loading={undo.isPending && undo.variables === c.id} onClick={() => undo.mutate(c.id)}><Undo2 className="h-3.5 w-3.5" /> Undo</Button>
                     )}
-                    {c.status !== 'missed' && <CallBack number={number} />}
-                    {c.source === 'manual' && (mine || can('calls.manage')) && (
-                      <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Delete logged call with ${number}`} onClick={() => askRemove(c)}><Trash2 className="h-4 w-4" /></Button>
-                    )}
+                    <div className="flex shrink-0 items-center justify-end gap-1 sm:w-[4.25rem]">
+                      {c.status !== 'missed' && <CallBack number={number} />}
+                      {canDelete && (
+                        <Button size="icon" variant="ghost" className="h-8 w-8" aria-label={`Delete logged call with ${number}`} onClick={() => askRemove(c)}><Trash2 className="h-4 w-4" /></Button>
+                      )}
+                    </div>
                   </div>
                 </li>
               )
             })}
           </ul>
+          </>
         )}
       </Panel>
       {list.data && <Pagination page={list.data.meta.page} pages={list.data.meta.pages} total={list.data.meta.total} onPage={setPage} />}

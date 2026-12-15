@@ -7,3 +7,6 @@
 **/playwright-report
 .git
 docs
+# The Android app is built separately (docs/modules/android-app.md)
+frontend/android
+frontend/native

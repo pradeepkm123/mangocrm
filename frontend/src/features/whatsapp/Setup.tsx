@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { CheckCircle2, Copy, Pencil, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react'
 import { del, get, patch, post, put } from '@/lib/api'
-import { cn, fmtDateTime } from '@/lib/utils'
+import { apiOrigin, cn, fmtDateTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
@@ -29,7 +29,7 @@ export const copy = async (text: string) => {
 }
 
 /** Callback URL for Meta: the server's public address when it knows it, else this browser's API origin. */
-export const webhookUrl = (s: Pick<WaSettings, 'webhookUrl' | 'webhookPath'>) => s.webhookUrl || (import.meta.env.VITE_API_URL || window.location.origin) + s.webhookPath
+export const webhookUrl = (s: Pick<WaSettings, 'webhookUrl' | 'webhookPath'>) => s.webhookUrl || apiOrigin() + s.webhookPath
 
 export const VIS: { value: Visibility; label: string; hint: string }[] = [
   { value: 'mine_new', label: 'Own chats + unassigned', hint: 'People see chats assigned to them (and their team, by role scope) plus new, unassigned chats.' },

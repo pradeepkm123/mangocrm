@@ -127,7 +127,7 @@ export type Month = { month: string; user: { id: string; name: string }; rows: M
 export type ReportRow = { user: { id: string; name: string; title: string | null }; days: number; visits: number; created: number; onSiteMinutes: number; trackKm: number; km: number; manualDays: number; allowance: number; petrol: number; claim: number }
 export type Report = { from: string; to: string; rows: ReportRow[]; totals: { days: number; visits: number; created: number; onSiteMinutes: number; km: number; allowance: number; petrol: number; claim: number } }
 
-export type TargetHit = Target & { company?: string; stage?: string; visits?: number; lastVisit?: string | null; visible: boolean }
+export type TargetHit = Target & { company?: string; stage?: string; priority?: string; assignee?: string | null; visits?: number; lastVisit?: string | null; visible: boolean }
 
 export const STATUS_LABEL: Record<DayStatus, string> = { not_started: 'Not started', active: 'Travelling', at_site: 'At a site', ended: 'Day ended' }
 export const STATUS_TONE = { not_started: 'neutral', active: 'info', at_site: 'ok', ended: 'accent' } as const

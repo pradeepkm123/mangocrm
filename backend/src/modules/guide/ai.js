@@ -189,6 +189,23 @@ async function callProvider(c, system, user) {
   return { text: (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''), refused: false };
 }
 
+/**
+ * One request to the configured provider for other modules (AI calls reads call transcripts with it).
+ * Returns { text, refused, provider, model }; throws ApiError 503 when AI is not set up and 502 when
+ * the provider fails, with the same wording the guide uses.
+ */
+export async function complete(system, user) {
+  const c = aiConfig();
+  if (!c.enabled) throw new ApiError(503, 'AI_DISABLED', 'AI is not set up in MangoFlo (AI_PROVIDER).');
+  try {
+    const out = await callProvider(c, system, user);
+    return { ...out, provider: c.provider, model: c.model };
+  } catch (e) {
+    const why = e instanceof ProviderError ? e.message : 'failed';
+    throw new ApiError(502, 'AI_FAILED', `The AI service ${why}.`);
+  }
+}
+
 const REFUSED = {
   en: 'I can’t help with that one. Ask me about your plan, or open the Help articles.',
   ta: 'இதற்கு என்னால் உதவ முடியாது. உங்கள் இன்றைய திட்டம் பற்றி கேளுங்கள், அல்லது உதவிக் கட்டுரைகளைத் திறக்கவும்.',

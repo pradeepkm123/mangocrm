@@ -53,7 +53,7 @@ async function chatCounts(ctx) {
 /**
  * Setup screen data. Secrets are never returned: only whether they are saved and a masked hint
  * ("••••ZDZD"). The callback URL is built from the server's public address (PUBLIC_API_URL, else
- * APP_URL) — Meta must be able to reach it over HTTPS.
+ * Render's RENDER_EXTERNAL_URL, else APP_URL) — Meta must be able to reach it over HTTPS.
  */
 export async function getSettings(ctx) {
   const s = await loadSettings(ctx);

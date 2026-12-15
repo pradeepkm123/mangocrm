@@ -6,6 +6,7 @@ import { ChevronDown, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plu
 import { Sheet } from '@/components/ui/dialog'
 import { cn, APP_NAME } from '@/lib/utils'
 import { api } from '@/lib/api'
+import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
 import { useAuth, useCan } from '@/store/auth'
 import { isDark, useUi } from '@/store/ui'
@@ -146,6 +147,7 @@ function UserMenu() {
   const navigate = useNavigate()
   const qc = useQueryClient()
   const logout = async () => {
+    await beforeSignOut()
     await api('/auth/logout', { method: 'POST', body: {} }).catch(() => undefined)
     disconnectSocket()
     clear()
@@ -250,7 +252,7 @@ function Topbar() {
     can('billing.create') && (['quotation', 'New quotation'] as const),
   ].filter(Boolean) as [NonNullable<ReturnType<typeof useUi.getState>['quick']>, string][]
   return (
-    <header className="no-print sticky top-0 z-20 px-3 pb-2 pt-3 md:px-5 md:pt-3">
+    <header className="no-print sticky top-0 z-20 px-3 pb-2 pt-[calc(0.75rem+env(safe-area-inset-top))] md:px-5 md:pt-3">
       <div className="glass-clear flex h-[60px] items-center gap-1.5 rounded-[22px] pl-3 pr-2 md:gap-2 md:rounded-full md:pl-2">
         <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
           <Logo size={32} />

@@ -8,6 +8,10 @@ RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 ARG VITE_APP_NAME="MangoFlo"
 ENV VITE_APP_NAME=$VITE_APP_NAME
+# The API serves this website on its own address, so the website calls that address (empty), not the
+# Render backend a plain production build calls (frontend/vite.config.ts).
+ARG VITE_API_URL=""
+ENV VITE_API_URL=$VITE_API_URL
 RUN npx vite build
 
 FROM node:22-alpine AS api-deps

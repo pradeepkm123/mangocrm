@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  *   seed: async ({ tenant, users, ctxFor }) => {},       // optional demo data (dev / SEED_DEMO only)
  *   seedPeople: async ({ tenant, users, ctxFor }) => {}, // optional: demo people/roles, run before every module's seed
  *   wipe: [{ key, label, models: ['Attendance'], fileKinds: [] }], // optional "Delete old data" categories (modules/data)
+ *   enabled: false,                          // optional: switched off (an env setting); nothing of it is mounted or run
  * }
  *
  * Routes are mounted directly on the main router (not sub-routers) so the OpenAPI generator
@@ -32,5 +33,6 @@ for (const name of names) {
   const mod = (await import(pathToFileURL(path.join(dir, name, 'index.js')).href)).default;
   if (!mod?.key) throw new Error(`Module ${name} has no default export with a key`);
   if (modules.some((m) => m.key === mod.key)) throw new Error(`Duplicate module key ${mod.key}`);
+  if (mod.enabled === false) continue;
   modules.push(mod);
 }

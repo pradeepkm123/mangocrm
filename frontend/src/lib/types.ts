@@ -19,6 +19,8 @@ export type Profile = {
   platformRole: 'superadmin' | null
   /** Held to their home branch (role scope 'branch'): the branch switcher cannot widen what they see. */
   branchLocked?: boolean
+  /** AI calls switched on for the platform (AI_CALLS_ENABLED on the server). Off: no AI calls page. */
+  aiCalls?: boolean
 }
 
 export type PlanState = {

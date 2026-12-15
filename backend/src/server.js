@@ -24,7 +24,8 @@ async function main() {
   const server = http.createServer(createApp());
   initSocket(server);
   startScheduler();
-  server.listen(env.PORT, () => logger.info(`API listening on http://localhost:${env.PORT} (docs: /api/docs)`));
+  // Listens on every interface, on PORT (Render sets it). "localhost" is only true on your own computer.
+  server.listen(env.PORT, () => logger.info(env.isProd ? `API listening on port ${env.PORT} (docs: /api/docs)` : `API listening on http://localhost:${env.PORT} (docs: /api/docs)`));
 
   const shutdown = async (sig) => {
     logger.info({ sig }, 'shutting down');

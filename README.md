@@ -35,6 +35,10 @@ npm ci
 npm run dev
 ```
 
+**Live backend:** the API runs at **https://mangocrmbackend.onrender.com**. The address is set once, in `frontend/vite.config.ts`:
+- `npm run build` makes a website that calls it. Set `VITE_API_URL` to use another address, or set it empty when the API serves the website itself, as the Docker image does.
+- `npm run dev:live` runs the website on your computer against the live backend, with its data and users. Anything you change there changes the live data.
+
 **Demo users:** all of them use your `DEMO_PASSWORD`.
 
 | User | Role |
@@ -83,11 +87,38 @@ docker compose --env-file .env.docker up --build   # app on :8080, Mongo replica
 
 The health check is `/api/v1/health`.
 
+**Render, API only** (the website hosted somewhere else), as at https://mangocrmbackend.onrender.com:
+- Every endpoint starts with `/api/v1`, for example `GET /api/v1/platform/tenants`, which only the Super Admin can call. `/api/tenants` does not exist.
+- The bare address answers with JSON naming the API, the docs and the health check.
+- Set the Health Check Path to `/api/v1/health`.
+- Render's `PORT` is used if it is set.
+- Set `CORS_ORIGINS` and `APP_URL` to the website's address, e.g. `https://mangoflo.onrender.com`. A trailing slash is ignored.
+- If the website is a Render static site, add a Rewrite rule: source `/*`, destination `/index.html`. Render does not read `frontend/public/_redirects`, so without the rule every address except `/` (a link, or a reload) shows Not Found.
+- The website's production build already calls https://mangocrmbackend.onrender.com. For another API address, build it with `VITE_API_URL`.
+- Links to files (voice messages, photos, attachments) and webhook addresses (WhatsApp) start with the service's own Render address, so the website on another address can play and show them. Set `PUBLIC_API_URL` to use another address.
+- To try the endpoints, import `docs/postman/MangoFlo.postman_collection.json` into Postman.
+- AI calls is off unless the server has `AI_CALLS_ENABLED=true`. When on, it places real phone calls only through the company's own Bolna account and number, set up in the app (AI calls → Settings). See [docs/modules/ai-calls.md](docs/modules/ai-calls.md), including the Indian telecom (TRAI) steps to confirm with your provider.
+
 **CI:** `.github/workflows/ci.yml` runs on every push and PR:
 - Backend lint and tests.
 - Frontend lint and build.
 - Playwright e2e, using a throwaway generated password.
 - Docker build.
+
+## Android app
+
+`frontend/android` is the MangoFlo Android app (Capacitor). It opens the website and adds:
+- Call leads from the phone's calls.
+- The field-day route with the screen off.
+- Downloads to Download/MangoFlo, printing, and the Back button.
+- Optionally, notifications through Firebase.
+
+```bash
+cd frontend && npx cap sync android
+cd android && ./gradlew assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
+```
+
+Release signing, Firebase, installing on staff phones and its limits: [docs/modules/android-app.md](docs/modules/android-app.md).
 
 ## Security notes
 

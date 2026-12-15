@@ -66,6 +66,10 @@ export function createApp() {
       if (!req.accepts('html')) return next();
       res.set('Cache-Control', 'no-cache').sendFile(path.join(staticDir, 'index.html'));
     });
+  } else {
+    // API-only deployment (the backend on its own, as on Render): the bare address says what it is
+    // instead of "Route not found". HEAD, which Render sends, is answered too.
+    app.get('/', (_req, res) => res.json({ name: 'MangoFlo API', status: 'ok', api: '/api/v1', docs: '/api/docs', health: '/api/v1/health' }));
   }
 
   app.use(notFound);

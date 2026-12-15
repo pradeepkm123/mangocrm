@@ -331,6 +331,9 @@ export async function autoEnd({ tenantId, now = new Date() }) {
 
 // ---------- Customers and leads for check-in ----------
 
+/** A customer's address with the city added, unless the address already names it. */
+const placeOf = (c) => (c.city && c.address?.toLowerCase().includes(c.city.toLowerCase()) ? c.address : [c.address, c.city].filter(Boolean).join(', '));
+
 /** A customer or lead the caller may visit (permissions and lead scope apply). */
 async function resolveTarget(ctx, { kind, id }) {
   if (kind === 'customer') {
@@ -338,7 +341,7 @@ async function resolveTarget(ctx, { kind, id }) {
     const c = await Customer.findOne({ tenantId: ctx.tenantId, _id: assertId(id) });
     if (!c) throw ApiError.notFound('Customer not found');
     const company = c.company && c.company !== c.name ? c.company : undefined;
-    return { kind, id: c._id, label: company ? `${c.name} · ${company}` : c.name, name: c.name, company, phone: c.phone, address: [c.address, c.city].filter(Boolean).join(', ') };
+    return { kind, id: c._id, label: company ? `${c.name} · ${company}` : c.name, name: c.name, company, phone: c.phone, address: placeOf(c) };
   }
   if (!can(ctx, 'leads.view')) throw ApiError.forbidden('You cannot view leads');
   return leadTarget(await findScoped(Lead, ctx, id, LEAD_SCOPE));
@@ -372,28 +375,39 @@ function leadVisible(ctx, l) {
   return LEAD_SCOPE.some((f) => l[f] && ids.includes(String(l[f])));
 }
 
-/** Search customers and leads to check in at; `phone` runs the duplicate check for a new record. */
-export async function targets(ctx, { q, phone }) {
+/**
+ * Customers and leads to visit, most recently updated first, with what helps pick one: company,
+ * phone, address, a lead's stage, priority and assignee, and past visits. With `q` (2+ characters)
+ * it searches name, company, phone and area; without, it lists the latest ones, so the picker shows
+ * a list as soon as it opens. `kind` keeps one of the two; `limit` (default 20) is the most returned.
+ * `phone` runs the duplicate check for a new record. Permissions and lead scope apply.
+ */
+export async function targets(ctx, { q, phone, kind, limit = 20 }) {
   if (phone) {
     return (await findByPhone(ctx, phone)).map((m) => ({ ...publicMatch(m), visible: m.kind === 'customer' ? can(ctx, 'customers.view') : can(ctx, 'leads.view') && leadVisible(ctx, m.doc) }));
   }
-  if (!q || q.trim().length < 2) return [];
-  const rx = new RegExp(escapeRegex(q.trim()), 'i');
+  const rx = q && q.trim().length >= 2 ? new RegExp(escapeRegex(q.trim()), 'i') : null;
   const [cs, ls] = await Promise.all([
-    can(ctx, 'customers.view') ? Customer.find({ tenantId: ctx.tenantId, $or: [{ name: rx }, { company: rx }, { phone: rx }, { city: rx }] }).sort({ updatedAt: -1 }).limit(8).select('name company phone address city') : [],
-    can(ctx, 'leads.view')
-      ? Lead.find({ tenantId: ctx.tenantId, $and: [scopeFilter(ctx, LEAD_SCOPE), { $or: [{ firstName: rx }, { lastName: rx }, { company: rx }, { phone: rx }, { location: rx }] }] }).sort({ updatedAt: -1 }).limit(8).select('leadNo firstName lastName company phone location stage')
+    kind !== 'lead' && can(ctx, 'customers.view')
+      ? Customer.find({ tenantId: ctx.tenantId, ...(rx ? { $or: [{ name: rx }, { company: rx }, { phone: rx }, { city: rx }] } : {}) }).sort({ updatedAt: -1 }).limit(limit).select('name company phone address city updatedAt')
+      : [],
+    kind !== 'customer' && can(ctx, 'leads.view')
+      ? Lead.find({ tenantId: ctx.tenantId, $and: [scopeFilter(ctx, LEAD_SCOPE), ...(rx ? [{ $or: [{ firstName: rx }, { lastName: rx }, { company: rx }, { phone: rx }, { location: rx }] }] : [])] })
+        .sort({ updatedAt: -1 }).limit(limit).select('leadNo firstName lastName company phone location stage priority assigneeId updatedAt').populate({ path: 'assigneeId', select: 'name' })
       : [],
   ]);
+  // Both lists are newest first, so the newest `limit` of the two together are among these.
+  const rows = [
+    ...cs.map((c) => ({ at: c.updatedAt, hit: { kind: 'customer', id: String(c._id), label: c.name, company: c.company, phone: c.phone, address: placeOf(c) } })),
+    ...ls.map((l) => ({ at: l.updatedAt, hit: { kind: 'lead', id: String(l._id), label: `#${l.leadNo} ${leadName(l)}`, company: l.company, phone: l.phone, address: l.location, stage: l.stage, priority: l.priority, assignee: l.assigneeId?.name || null } })),
+  ].sort((a, b) => b.at - a.at).slice(0, limit).map((r) => r.hit);
+  const shown = new Set(rows.map((r) => r.id));
   const visits = await FieldVisit.aggregate([
-    { $match: { tenantId: ctx.tenantId, deletedAt: null, 'target.id': { $in: [...cs, ...ls].map((x) => x._id) } } },
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, 'target.id': { $in: [...cs, ...ls].filter((x) => shown.has(String(x._id))).map((x) => x._id) } } },
     { $group: { _id: '$target.id', n: { $sum: 1 }, last: { $max: '$date' } } },
   ]);
   const vm = new Map(visits.map((v) => [String(v._id), v]));
-  return [
-    ...cs.map((c) => ({ kind: 'customer', id: String(c._id), label: c.name, company: c.company, phone: c.phone, address: [c.address, c.city].filter(Boolean).join(', '), visits: vm.get(String(c._id))?.n || 0, lastVisit: vm.get(String(c._id))?.last || null, visible: true })),
-    ...ls.map((l) => ({ kind: 'lead', id: String(l._id), label: `#${l.leadNo} ${leadName(l)}`, company: l.company, phone: l.phone, address: l.location, stage: l.stage, visits: vm.get(String(l._id))?.n || 0, lastVisit: vm.get(String(l._id))?.last || null, visible: true })),
-  ];
+  return rows.map((r) => ({ ...r, visits: vm.get(r.id)?.n || 0, lastVisit: vm.get(r.id)?.last || null, visible: true }));
 }
 
 // ---------- Visits ----------

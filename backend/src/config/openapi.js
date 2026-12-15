@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import routes from '../routes/index.js';
+import { requireSuperAdmin } from '../middleware/auth.js';
 
 /**
  * Builds the OpenAPI 3.1 document by introspecting the mounted router, so every implemented
@@ -23,6 +24,7 @@ function build() {
       const handlers = layer.route.stack.map((s) => s.handle);
       const v = handlers.find((h) => h.schemas)?.schemas;
       const perms = handlers.find((h) => h.permissions)?.permissions;
+      const superAdmin = handlers.includes(requireSuperAdmin);
       const params = [...layer.route.path.matchAll(/:(\w+)/g)].map((m) => ({ name: m[1], in: 'path', required: true, schema: { type: 'string' } }));
       if (v?.query) {
         const js = toJson(v.query);
@@ -31,7 +33,7 @@ function build() {
       const op = {
         tags: [tag],
         summary: `${method.toUpperCase()} ${layer.route.path}`,
-        description: perms ? `Requires permission: ${perms.join(', ')}` : authed ? 'Requires authentication' : 'Public',
+        description: superAdmin ? 'Super Admin only (any other account gets 403)' : perms ? `Requires permission: ${perms.join(', ')}` : authed ? 'Requires authentication' : 'Public',
         parameters: params.length ? params : undefined,
         security: authed ? [{ bearer: [] }] : [],
         responses: {

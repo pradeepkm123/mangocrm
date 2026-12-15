@@ -13,7 +13,7 @@ import { buildXlsx } from './xlsx.js';
 const { EJSON } = mongoose.mongo.BSON;
 
 /** Never in a backup: sign-in sessions, one-time links, device push keys, and the backup log itself. */
-const SKIP_MODELS = new Set(['Session', 'OneTimeToken', 'PushSubscription', 'BackupLog']);
+const SKIP_MODELS = new Set(['Session', 'OneTimeToken', 'PushSubscription', 'PushDevice', 'BackupLog']);
 /** Field names that hold credentials: password hashes, token hashes, secrets, provider tokens. */
 const SENSITIVE = /(hash|secret|token)$/i;
 const MAX_COLUMNS = 250;

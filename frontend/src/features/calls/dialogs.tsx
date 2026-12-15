@@ -357,7 +357,7 @@ export function SetupSteps() {
         <p className="rounded-xl bg-s2 px-3 py-2 font-semibold text-fg">Ask your admin for the app link.</p>
       ) : null}
       <ol className="list-decimal space-y-2 pl-5 marker:font-bold marker:text-fg">
-        <li>Install the app and log in with your CRM username and password, then open <b className="text-fg">Call leads → This phone → Set up</b>.</li>
+        <li>Install the app and log in with your CRM username and password, then open <b className="text-fg">Call leads → Phones → This phone → Set up this phone</b>.</li>
         <li>Choose the SIM to track (a manager sets it under Staff phones) and allow <b className="text-fg">“Call logs”</b>. {minText} sent automatically.</li>
         <li>Android 13 or later: if “Call logs” is greyed out, open the app’s settings → <b className="text-fg">⋮</b> → <b className="text-fg">Allow restricted settings</b>, then allow it again.</li>
         <li>Battery: set the app to <b className="text-fg">“No restrictions”</b> so it keeps syncing.</li>

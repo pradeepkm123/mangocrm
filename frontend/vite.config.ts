@@ -3,10 +3,14 @@ import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 
-// The dev server proxies the API. Override the target with VITE_API_PROXY (e.g. when the API runs on another port).
-const apiTarget = process.env.VITE_API_PROXY || 'http://localhost:4000'
+/**
+ * The MangoFlo backend on Render. A production build (npm run build) calls it, and `npm run dev:live`
+ * runs this website on your computer against it. VITE_API_URL overrides it: set it empty to call the
+ * address the website is served from, as the Docker image does (there the API serves the website).
+ */
+const LIVE_API = 'https://mangocrmbackend.onrender.com'
 
 /**
  * Version shown in Settings: VITE_APP_VERSION when set (e.g. by CI), otherwise package.json's
@@ -24,30 +28,41 @@ function appVersion() {
   return pkg.version
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss()],
-  define: {
-    __APP_VERSION__: JSON.stringify(appVersion()),
-    __BUILD_DATE__: JSON.stringify(new Date().toISOString()),
-  },
-  resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
-  server: {
-    port: 5173,
-    proxy: {
-      '/api': { target: apiTarget, changeOrigin: true },
-      '/socket.io': { target: apiTarget, ws: true },
+export default defineConfig(({ command, mode }) => {
+  const env = loadEnv(mode, import.meta.dirname, 'VITE_')
+  // In development the website calls its own address and the dev server passes /api and /socket.io on:
+  // to https://mangocrmbackend.onrender.com by default, to http://localhost:4000 with --mode local (npm run dev:local), or to VITE_API_PROXY.
+  const apiUrl = (env.VITE_API_URL ?? (command === 'build' ? LIVE_API : '')).trim().replace(/\/+$/, '')
+  const apiTarget = env.VITE_API_PROXY || (mode === 'local' ? 'http://localhost:4000' : LIVE_API)
+  return {
+    plugins: [react(), tailwindcss()],
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion()),
+      __BUILD_DATE__: JSON.stringify(new Date().toISOString()),
+      __API_URL__: JSON.stringify(apiUrl),
     },
-  },
-  build: {
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes('recharts') || id.includes('d3-')) return 'charts'
-          if (id.includes('@dnd-kit')) return 'dnd'
-          if (id.includes('leaflet')) return 'map'
-          if (id.includes('node_modules')) return 'vendor'
+    resolve: { alias: { '@': path.resolve(import.meta.dirname, 'src') } },
+    server: {
+      port: 5173,
+      proxy: {
+        '/api': { target: apiTarget, changeOrigin: true },
+        '/socket.io': { target: apiTarget, ws: true, changeOrigin: true },
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('recharts') || id.includes('d3-')) return 'charts'
+            if (id.includes('@dnd-kit')) return 'dnd'
+            if (id.includes('leaflet')) return 'map'
+            // Android app only: left out of 'vendor' so it stays in the lazy chunk of
+            // lib/native.ts and browsers never download it.
+            if (id.includes('node_modules/@capacitor/')) return null
+            if (id.includes('node_modules')) return 'vendor'
+          },
         },
       },
     },
-  },
+  }
 })

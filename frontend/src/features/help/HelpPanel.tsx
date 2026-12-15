@@ -367,7 +367,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       aria-labelledby={titleId}
       ref={root}
       className={cn(
-        'no-print fixed inset-x-0 bottom-0 z-40 flex h-[min(88dvh,720px)] flex-col overflow-hidden rounded-t-[28px] border border-card-line bg-surface pb-[env(safe-area-inset-bottom)] shadow-pop',
+        // Frosted glass like every other floating panel: the page behind is blurred, not readable through it.
+        'glass-frosted no-print fixed inset-x-0 bottom-0 z-40 flex h-[min(88dvh,720px)] flex-col overflow-hidden rounded-t-[28px] pb-[env(safe-area-inset-bottom)]',
         'md:inset-x-auto md:bottom-[84px] md:right-5 md:h-[min(640px,calc(100dvh-112px))] md:w-[400px] md:rounded-[28px] md:pb-0',
       )}
     >

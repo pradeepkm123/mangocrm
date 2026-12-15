@@ -5,6 +5,7 @@ import { AlertTriangle, Smartphone, X } from 'lucide-react'
 import { del, get, put } from '@/lib/api'
 import { ago, fmtDateTime } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
+import { isApp } from '@/lib/app'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/dialog'
 import { Select } from '@/components/ui/form'
@@ -12,6 +13,7 @@ import { Avatar, Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/compone
 import { Tip } from '@/components/ui/tooltip'
 import { errMsg } from '@/features/shared'
 import { DeveloperDetails, RegisterDeviceDialog, SetupSteps } from './dialogs'
+import { ThisPhonePanel } from './ThisPhone'
 import { TRACK_OPTIONS, type Device, type Track } from './types'
 
 export const useDevices = () => useQuery({ queryKey: ['calls', 'devices'], queryFn: () => get<Device[]>('/calls/devices') })
@@ -153,6 +155,7 @@ export function PhonesView() {
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
       <div className="space-y-4">
+        {isApp() && <ThisPhonePanel />}
         <Panel title={team ? 'Staff phones' : 'My phones'} actions={<Button size="sm" onClick={() => setOpen(true)}><Smartphone className="h-4 w-4" /> Register a phone</Button>}>
           {devices.error ? <ErrorState error={devices.error} onRetry={devices.refetch} /> : !devices.data ? <SkeletonRows rows={2} /> : !devices.data.length ? (
             <Empty title="No phones registered" icon={<Smartphone className="h-6 w-6" />}>

@@ -4,8 +4,9 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Bell, BellOff, Camera, Download, LogOut, Pencil, ShieldCheck, Trash2 } from 'lucide-react'
 import { api, ApiError, get, patch, post, put } from '@/lib/api'
+import { isApp } from '@/lib/app'
 import { uploadPhoto } from '@/lib/files'
-import { disablePush, enablePush, promptInstall, pushStatus, usePwa } from '@/lib/pwa'
+import { beforeSignOut, disablePush, enablePush, promptInstall, pushStatus, usePwa } from '@/lib/pwa'
 import { playChime } from '@/lib/sound'
 import { fmtDateTime } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
@@ -199,7 +200,9 @@ function DevicePanel() {
               {!s
                 ? 'Checking…'
                 : !s.supported
-                  ? 'This browser does not support push notifications.'
+                  ? isApp()
+                    ? 'Not available in this version of the app (phone notifications are not set up in it).'
+                    : 'This browser does not support push notifications.'
                   : !s.configured
                     ? 'Not available yet: push is not set up on the server.'
                     : s.permission === 'denied'
@@ -243,7 +246,7 @@ export default function ProfilePage() {
     onError: (e) => applyServerErrors(e, ((k: string, o: { message?: string }) => setPwErr((x) => ({ ...x, [k]: o.message || '' }))) as never),
   })
   const resend = useMutation({ mutationFn: () => post<{ emailDelivered?: boolean; devVerifyLink?: string }>('/auth/resend-verification'), onSuccess: (r) => { toast.success(r.emailDelivered ? 'Verification email sent' : 'Email is not configured on this server — nothing was sent'); if (r.devVerifyLink) console.info('[dev] verify link:', r.devVerifyLink) }, onError: errMsg })
-  const logoutAll = useMutation({ mutationFn: () => post('/auth/logout-all'), onSuccess: () => { disconnectSocket(); clear(); navigate('/login') }, onError: errMsg })
+  const logoutAll = useMutation({ mutationFn: async () => { await beforeSignOut(); return post('/auth/logout-all') }, onSuccess: () => { disconnectSocket(); clear(); navigate('/login') }, onError: errMsg })
   const setThemePref = (t: 'light' | 'dark' | 'system') => { setTheme(t); patch('/users/me', { prefs: { theme: t } }).catch(() => undefined) }
   const u = profile.user
 

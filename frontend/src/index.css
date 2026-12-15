@@ -773,6 +773,10 @@ input:-webkit-autofill:focus {
   .dlg[data-state='closed'] {
     animation: dlg-out 180ms var(--ease-in-out) forwards;
   }
+  /* Full-height side sheets keep their header clear of a phone's status bar (the inset is 0 in a browser tab). */
+  .sheet {
+    padding-top: env(safe-area-inset-top);
+  }
   .sheet[data-state='open'] {
     animation: sheet-in var(--dur-page) var(--ease-out);
   }

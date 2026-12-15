@@ -1,7 +1,8 @@
 import { useAuth } from '@/store/auth'
 import { useBranch } from '@/store/branch'
+import { API_URL } from '@/lib/utils'
 
-const BASE = (import.meta.env.VITE_API_URL || '') + '/api/v1'
+const BASE = API_URL + '/api/v1'
 
 export class ApiError extends Error {
   status: number

@@ -36,7 +36,7 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | + Quick create | ref | ✅ | Lead, customer, ticket, to-do, quotation |
 | Mobile bottom nav | ref | ✅ | |
 | Dark mode | spec | ✅ | Its own token set, not an automatic inversion |
-| PWA install, web push | ref | ✅ | Installable app, service worker, push notifications to each device when VAPID keys are set |
+| PWA install, web push | ref | ✅ | Installable app, service worker, push notifications to each device when VAPID keys are set. Android app: [android-app.md](modules/android-app.md) (notifications through Firebase when `FCM_SERVICE_ACCOUNT` is set) |
 | **Dashboard** | | | |
 | Real aggregations, permission-gated sections | spec | ✅ | Every number comes from MongoDB aggregations. The e2e test checks the UI against the API |
 | Date presets: Today / Yesterday / Week / Month / Quarter / Year / Custom | spec + ref | ✅ | IST boundaries |
@@ -54,7 +54,7 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | Assignment, round-robin auto-assign, bulk assign/stage/delete | spec | ✅ | |
 | CSV import (validation, duplicate skip) / export | spec | ✅ | Formula injection neutralised |
 | Convert to customer (once) | spec | ✅ | Transaction |
-| Call leads, calling lists, bulk WhatsApp campaigns | ref | ✅ | [calls.md](modules/calls.md), [communications.md](modules/communications.md). Automatic call capture needs the companion phone app (not in this repo; upload format documented); manual logging works without it |
+| Call leads, calling lists, bulk WhatsApp campaigns | ref | ✅ | [calls.md](modules/calls.md), [communications.md](modules/communications.md). Automatic call capture through the MangoFlo Android app ([android-app.md](modules/android-app.md)); manual logging works without it |
 | **Customers** | | | |
 | Directory, 360° view (tickets, billing, payments, leads, to-dos, notes, timeline) | spec + ref | ✅ | |
 | Merge duplicates | spec | ✅ | Transaction; moves every related record |
@@ -82,7 +82,8 @@ The matrix compares the reference ([REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)) and
 | **Profile** | ref | ✅ | Photo, edit details (email change needs the password and re-verification), notification sound (chime), change password, devices and sessions, calendar/Siri links. Notifications panel with type icons and a push "Turn on" banner only when VAPID keys are set |
 | **Communications**: email, WhatsApp, templates, bulk | spec + ref | ✅ | [communications.md](modules/communications.md). WhatsApp Cloud API and per-user SMTP/IMAP mail. Needs real credentials; never reports success without the provider accepting. SMS is not built. **Inbox:** number tabs, New/Open/Mine/Unassigned/Closed, 24-hour window pill, emoji and voice notes, auto-lead for new numbers. **Bulk:** monthly safety limits for bulk and template messages, scheduled and free-text (24-hour only) campaigns, pasted numbers, area filter. **Templates:** Marketing/Utility sections, ready-made drafts and usage counts. Quotations and invoices can be emailed with their PDF from the document page |
 | **Branches** (multi-brand companies) | ref | ✅ | Settings → Branches; each member has a home branch; the topbar "All branches" switcher narrows lists and dashboard figures; leads, customers, tickets, bills, projects and warranty cases carry a branch (picker on their forms, chip on their pages). Hidden for companies with no branches. WhatsApp numbers and chats are not branch-tagged yet |
-| **Call leads** | ref | ✅ | [calls.md](modules/calls.md): Waiting, Missed — call back (clears when anyone calls back), Added, Already leads, Ignore approval, Ignored; incoming/outgoing/missed toggles; SIM tracking per staff; staff phone cards with sync warnings. The Android companion app itself is not in this repository; `CALLS_APP_DOWNLOAD_URL` sets the download link |
+| **Call leads** | ref | ✅ | [calls.md](modules/calls.md): Waiting, Missed — call back (clears when anyone calls back), Added, Already leads, Ignore approval, Ignored; incoming/outgoing/missed toggles; SIM tracking per staff; staff phone cards with sync warnings. The Android app (`frontend/android`) sends calls from the phone (This phone panel); `CALLS_APP_DOWNLOAD_URL` sets the download link |
+| **AI calls** | request | ✅ (off by default: `AI_CALLS_ENABLED=true` switches it on; needs a Bolna account and number to place real calls) | [ai-calls.md](modules/ai-calls.md): upload Excel/CSV, see what the CRM knows about each person, one call at a time in calling hours by the company's Bolna voice agent (English, Tamil, Hindi; says it is an AI), retries, transfer in office hours or a call-back to-do, transcript read into notes, follow-ups, to-dos and new leads as the campaign owner, do-not-call list, test call. Without Bolna nothing is called; without `AI_PROVIDER` calls are saved with Bolna's summary only |
 | **Warranty & Service** | ref | ✅ | [serviceops.md](modules/serviceops.md): W&S vendors with GSTIN check (state filled from the code; name lookup only with a configured provider) and opening balance; New/In progress/With vendor/Ready/Converted/Closed/Cancelled tiles; engineer photos and voice notes; editable transport legs; close/cancel with where the material is; technicians can open cases |
 | **Deals & multiple pipelines** | spec | ⏳ | Phase 5. Leads currently carry the single pipeline |
 | **Calendar views** (week/month) | spec | ⏳ | Phase 5. To-do day view exists |

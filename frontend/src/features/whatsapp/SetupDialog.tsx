@@ -219,7 +219,7 @@ function SetupForm({ s, onClose }: { s: WaSettings; onClose: () => void }) {
             <CopyField
               label="Webhook URL"
               value={url}
-              hint={!s.webhookUrl ? 'Built from this browser’s address because the server’s public address (PUBLIC_API_URL) is not set. Meta must reach it over HTTPS.' : 'Paste in Meta → WhatsApp → Configuration.'}
+              hint={!s.webhookUrl ? 'Built from the API’s address because the server’s public address (PUBLIC_API_URL) is not set. Meta must reach it over HTTPS.' : 'Paste in Meta → WhatsApp → Configuration.'}
             />
             <CopyField label="Verify token" value={s.verifyToken} />
             <Field label="Access token" hint={s.accessTokenHint ? 'Saved and encrypted. Leave empty to keep it.' : 'Permanent token of a system user.'}>

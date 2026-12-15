@@ -280,6 +280,8 @@ export async function profile(ctx) {
     platformRole: ctx.platformRole,
     // Held to the home branch (role scope 'branch'): the branch switcher shows that branch only.
     branchLocked: Boolean(ctx.branchLocked),
+    // AI calls switched on for the platform (AI_CALLS_ENABLED); off = no AI calls page.
+    aiCalls: env.aiCallsEnabled,
   };
 }
 

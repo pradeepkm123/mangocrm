@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { CalendarDays, Copy, Plus, Smartphone } from 'lucide-react'
 import { get, post } from '@/lib/api'
-import { APP_NAME } from '@/lib/utils'
+import { APP_NAME, apiOrigin } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/dialog'
@@ -11,9 +11,6 @@ import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 
 type Links = { calendarPath: string; remindPath: string; sayUrl: string; canRemind: boolean }
-
-/** Same base the app already uses for links other systems call (calls app, WhatsApp webhook). */
-const apiBase = () => (import.meta.env.VITE_API_URL || window.location.origin).replace(/\/+$/, '')
 
 const copy = (text: string, what: string) =>
   navigator.clipboard ? navigator.clipboard.writeText(text).then(() => toast.success(`${what} copied`), () => toast.error('Could not copy — select the text and copy it')) : toast.error('Copying is not available here — select the text and copy it')
@@ -38,9 +35,9 @@ export function CalendarLinks() {
   })
   if (!allowed) return null
   const l = q.data
-  const feed = l ? apiBase() + l.calendarPath : ''
+  const feed = l ? apiOrigin() + l.calendarPath : ''
   const webcal = feed.replace(/^https?:\/\//, 'webcal://')
-  const hook = l ? apiBase() + l.remindPath : ''
+  const hook = l ? apiOrigin() + l.remindPath : ''
   const shortcut = `${APP_NAME} reminder`
 
   return (

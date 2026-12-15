@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { CalendarCheck, Car, Flag, LogIn, LogOut, MapPin, Navigation, Pencil, Play, Plus, Radio } from 'lucide-react'
 import { get, qs } from '@/lib/api'
+import { isApp } from '@/lib/app'
 import { ago, cn, fmtYmd, inr } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
@@ -93,7 +94,11 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
             <Radio className={cn('h-4 w-4', tracker.on && !tracker.error && 'animate-pulse')} />
             <span className="min-w-0 flex-1">
               {tracker.error || (tracker.lastFixAt ? `Recording your route · last fix ${ago(tracker.lastFixAt)}${tracker.accuracy ? ` (±${tracker.accuracy} m)` : ''}` : 'Waiting for the first GPS fix…')}
-              <span className="block text-faint">Keep this app open while you travel. Phones pause location when the screen is off or the app is in the background, so the distance may be short — you can note the meter reading at the end of the day.</span>
+              <span className="block text-faint">
+                {isApp()
+                  ? 'The MangoFlo app records your route with the screen off too, and shows a “Field day running” notification until you end the day.'
+                  : 'Keep this app open while you travel. Phones pause location when the screen is off or the app is in the background, so the distance may be short — you can note the meter reading at the end of the day.'}
+              </span>
             </span>
           </div>
         )}

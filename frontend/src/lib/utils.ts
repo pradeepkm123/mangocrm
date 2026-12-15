@@ -1,9 +1,15 @@
 import { clsx, type ClassValue } from 'clsx'
 import { twMerge } from 'tailwind-merge'
+import { isApp, loadNative } from './app'
 
 export const cn = (...c: ClassValue[]) => twMerge(clsx(c))
 
 export const APP_NAME = import.meta.env.VITE_APP_NAME || 'MangoFlo'
+
+/** The API's address (see vite.config.ts): '' when the API is on the address the website is served from. */
+export const API_URL = __API_URL__
+/** The API's full address, for links people copy: calendar feeds, webhooks, the phone app. */
+export const apiOrigin = () => API_URL || window.location.origin
 
 /** Money from the API is integer paise. */
 export const inr = (paise?: number | null, opts: { decimals?: boolean } = {}) =>
@@ -76,6 +82,8 @@ export const greet = () => {
 }
 
 export function downloadBlob(blob: Blob, filename: string) {
+  // Android WebView ignores <a download>; the app saves the file to Downloads/MangoFlo instead.
+  if (isApp()) return void loadNative().then((n) => n.saveDownload(blob, filename))
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Building2, Loader2, LocateFixed, MapPin, Search, Target as TargetIcon, UserPlus, X } from 'lucide-react'
 import { get, qs } from '@/lib/api'
@@ -77,8 +77,17 @@ export const targetLink = (t: { kind: 'customer' | 'lead'; id: string }) => (t.k
 export type NewRecord = { kind: 'customer' | 'lead'; name: string; company: string; phone: string; address: string }
 export type Picked = { mode: 'existing'; target: TargetHit } | { mode: 'new'; record: NewRecord } | null
 
+/** Where a customer or lead stands: a lead's stage, priority and assignee, then its past visits. */
+const hitFacts = (h: TargetHit) => [
+  h.stage, h.priority && `${h.priority} priority`, h.assignee && `Assigned to ${h.assignee}`,
+  h.visits ? `${h.visits} visit${h.visits === 1 ? '' : 's'}${h.lastVisit ? ` · last ${fmtYmd(h.lastVisit)}` : ''}` : 'Not visited yet',
+].filter(Boolean).join(' · ')
+
+const PAGE = 20
+
 /**
- * Pick the customer or lead being visited: search both, or (with create rights) add a new one.
+ * Pick the customer or lead being visited: a list of the latest customers and leads opens with the
+ * field, with their details, and typing searches both; with create rights a new one can be added.
  * While a phone number is typed for a new record it is checked against existing customers and leads.
  */
 export function TargetPicker({ value, onChange, allowCreate = false, invalid }: { value: Picked; onChange: (p: Picked) => void; allowCreate?: boolean; invalid?: boolean }) {
@@ -86,18 +95,21 @@ export function TargetPicker({ value, onChange, allowCreate = false, invalid }: 
   const [q, setQ] = useState('')
   const [dq, setDq] = useState('')
   const [open, setOpen] = useState(false)
-  const box = useRef<HTMLDivElement>(null)
+  const [kind, setKind] = useState<'all' | 'customer' | 'lead'>('all')
+  const [limit, setLimit] = useState(PAGE)
   useEffect(() => {
-    const t = setTimeout(() => setDq(q.trim()), 250)
+    const t = setTimeout(() => { setDq(q.trim()); setLimit(PAGE) }, 250)
     return () => clearTimeout(t)
   }, [q])
-  useEffect(() => {
-    const h = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
-    document.addEventListener('mousedown', h)
-    return () => document.removeEventListener('mousedown', h)
-  }, [])
-  const hits = useQuery({ queryKey: ['field', 'targets', dq], queryFn: () => get<TargetHit[]>(`/field/targets${qs({ q: dq })}`), enabled: open && dq.length >= 2 })
+  const search = dq.length >= 2 ? dq : ''
+  const hits = useQuery({
+    queryKey: ['field', 'targets', search, kind, limit],
+    queryFn: () => get<TargetHit[]>(`/field/targets${qs({ q: search, kind: kind === 'all' ? '' : kind, limit })}`),
+    enabled: open, placeholderData: (prev) => prev,
+  })
   const kinds = [can('customers.create') && 'customer', can('leads.create') && 'lead'].filter(Boolean) as ('customer' | 'lead')[]
+  const both = can('customers.view') && can('leads.view')
+  const more = (hits.data?.length ?? 0) >= limit && limit < 100
 
   if (value?.mode === 'existing') {
     const t = value.target
@@ -106,7 +118,8 @@ export function TargetPicker({ value, onChange, allowCreate = false, invalid }: 
         {t.kind === 'lead' ? <TargetIcon className="h-4 w-4 shrink-0 text-accent" /> : <Building2 className="h-4 w-4 shrink-0 text-accent" />}
         <div className="min-w-0 flex-1">
           <b className="block truncate text-[13.5px]">{t.label}</b>
-          <span className="block truncate text-xs text-dim">{[t.kind === 'lead' ? 'Lead' : 'Customer', t.company, t.phone, t.address].filter(Boolean).join(' · ')}</span>
+          <span className="block text-xs text-dim">{[t.kind === 'lead' ? 'Lead' : 'Customer', t.company, t.phone, t.address].filter(Boolean).join(' · ')}</span>
+          {t.visits !== undefined && <span className="block text-xs text-faint">{hitFacts(t)}</span>}
         </div>
         <button type="button" onClick={() => onChange(null)} className="rounded-lg p-1 text-faint hover:bg-hover" aria-label="Choose someone else">
           <X className="h-4 w-4" />
@@ -116,28 +129,53 @@ export function TargetPicker({ value, onChange, allowCreate = false, invalid }: 
   }
   if (value?.mode === 'new') return <NewRecordForm value={value.record} kinds={kinds} onChange={(record) => onChange({ mode: 'new', record })} onCancel={() => onChange(null)} onUseExisting={(target) => onChange({ mode: 'existing', target })} />
 
+  // The list sits in the form, not over it, so a dialog's scrolling body never cuts it off.
   return (
-    <div className="relative" ref={box}>
-      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
-      <Input value={q} onChange={(e) => setQ(e.target.value)} onFocus={() => setOpen(true)} placeholder="Search customer or lead — name, company, phone" className="pl-9" aria-invalid={invalid} />
-      {open && (dq.length >= 2 || (allowCreate && kinds.length > 0)) && (
-        <div className="absolute inset-x-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-pop">
-          {dq.length >= 2 && hits.isFetching && !hits.data && <p className="px-3 py-2 text-xs text-faint">Searching…</p>}
-          {dq.length >= 2 && hits.data?.length === 0 && <p className="px-3 py-2 text-xs text-faint">No customer or lead found</p>}
-          {dq.length >= 2 && hits.data?.map((h) => (
-            <button type="button" key={`${h.kind}-${h.id}`} onClick={() => { onChange({ mode: 'existing', target: h }); setOpen(false); setQ('') }} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-hover">
-              <span className="flex items-center gap-2">
-                <b className="min-w-0 flex-1 truncate text-[13px]">{h.label}</b>
-                <Badge tone={h.kind === 'lead' ? 'accent' : 'info'}>{h.kind === 'lead' ? 'Lead' : 'Customer'}</Badge>
-              </span>
-              <span className="block truncate text-xs text-dim">{[h.company, h.phone, h.visits ? `${h.visits} visit${h.visits === 1 ? '' : 's'}${h.lastVisit ? ` · last ${fmtYmd(h.lastVisit)}` : ''}` : ''].filter(Boolean).join(' · ')}</span>
+    <div>
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
+        <Input value={q} onChange={(e) => { setQ(e.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onClick={() => setOpen(true)} placeholder="Search customer or lead — name, company, phone" className="pl-9" aria-invalid={invalid} aria-expanded={open} />
+      </div>
+      {open && (
+        <div className="mt-2 overflow-hidden rounded-xl border border-line bg-surface">
+          <div className="flex flex-wrap items-center gap-2 border-b border-line py-1.5 pl-3 pr-1.5">
+            {/* On a phone the filter moves to its own line, under the title and the close button. */}
+            <span className="min-w-0 flex-auto truncate text-xs font-bold text-dim">{search ? `Matching “${search}”` : 'Latest customers and leads'}</span>
+            {both && <Segmented className="order-last sm:order-none" label="Show" value={kind} onChange={(k) => { setKind(k); setLimit(PAGE) }} options={[{ value: 'all', label: 'All' }, { value: 'customer', label: 'Customers' }, { value: 'lead', label: 'Leads' }]} />}
+            <button type="button" onClick={() => setOpen(false)} className="rounded-lg p-1.5 text-faint hover:bg-hover" aria-label="Hide the list">
+              <X className="h-4 w-4" />
             </button>
-          ))}
-          {allowCreate && kinds.map((k) => (
-            <button type="button" key={k} onClick={() => { onChange({ mode: 'new', record: { kind: k, name: /^[\d\s+-]+$/.test(q) ? '' : q.trim(), company: '', phone: /^[\d\s+-]{6,}$/.test(q) ? q.trim() : '', address: '' } }); setOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-bold text-accent hover:bg-hover">
-              <UserPlus className="h-4 w-4" /> New {k}{q.trim() && !/^[\d\s+-]+$/.test(q) ? ` “${q.trim()}”` : ''}
-            </button>
-          ))}
+          </div>
+          <div className="max-h-72 overflow-y-auto p-1">
+            {hits.isError && <p className="px-3 py-2 text-xs text-bad">Could not load customers and leads. <button type="button" className="font-bold underline" onClick={() => hits.refetch()}>Try again</button></p>}
+            {!hits.data && hits.isFetching && <p className="flex items-center gap-2 px-3 py-2 text-xs text-faint"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading…</p>}
+            {hits.data?.length === 0 && <p className="px-3 py-2 text-xs text-faint">{search ? 'No customer or lead found' : 'No customers or leads yet'}</p>}
+            {hits.data?.map((h) => (
+              <button type="button" key={`${h.kind}-${h.id}`} onClick={() => { onChange({ mode: 'existing', target: h }); setOpen(false); setQ('') }} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-hover">
+                <span className="flex items-center gap-2">
+                  <b className="min-w-0 flex-1 truncate text-[13px]">{h.label}</b>
+                  <Badge tone={h.kind === 'lead' ? 'accent' : 'info'}>{h.kind === 'lead' ? 'Lead' : 'Customer'}</Badge>
+                </span>
+                <span className="block text-xs text-dim">{[h.company, h.phone, h.address].filter(Boolean).join(' · ') || 'No company, phone or address on record'}</span>
+                <span className="block text-xs text-faint">{hitFacts(h)}</span>
+              </button>
+            ))}
+            {more && (
+              <button type="button" onClick={() => setLimit((n) => Math.min(100, n + PAGE))} disabled={hits.isFetching} className="flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13px] font-bold text-accent hover:bg-hover disabled:opacity-60">
+                {hits.isFetching && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Show more
+              </button>
+            )}
+            {(hits.data?.length ?? 0) >= 100 && <p className="px-3 py-1.5 text-[11.5px] text-faint">Type a name, company or phone to find others.</p>}
+          </div>
+          {allowCreate && kinds.length > 0 && (
+            <div className="border-t border-line p-1">
+              {kinds.map((k) => (
+                <button type="button" key={k} onClick={() => { onChange({ mode: 'new', record: { kind: k, name: /^[\d\s+-]+$/.test(q) ? '' : q.trim(), company: '', phone: /^[\d\s+-]{6,}$/.test(q) ? q.trim() : '', address: '' } }); setOpen(false) }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-bold text-accent hover:bg-hover">
+                  <UserPlus className="h-4 w-4" /> New {k}{q.trim() && !/^[\d\s+-]+$/.test(q) ? ` “${q.trim()}”` : ''}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
