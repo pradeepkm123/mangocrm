@@ -56,6 +56,8 @@ export default defineConfig(({ command, mode }) => {
             if (id.includes('recharts') || id.includes('d3-')) return 'charts'
             if (id.includes('@dnd-kit')) return 'dnd'
             if (id.includes('leaflet')) return 'map'
+            // PDF.js: only the Price List page loads it.
+            if (id.includes('node_modules/pdfjs-dist/')) return 'pdf'
             // Android app only: left out of 'vendor' so it stays in the lazy chunk of
             // lib/native.ts and browsers never download it.
             if (id.includes('node_modules/@capacitor/')) return null

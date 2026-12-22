@@ -53,7 +53,8 @@ describe('plans and roles', () => {
     expect(me.body.data.features).toEqual(expect.arrayContaining(['leads', 'service', 'billing', 'attendance']));
     const roles = (await api.get('/api/v1/roles').set(a.auth)).body.data.roles;
     const staff = roles.find((r) => r.key === 'staff');
-    expect(staff.permissions.sort()).toEqual(['attendance.mark', 'chat.use', 'holidays.view', 'leave.apply', 'payroll.self']);
+    // Self-service, plus the Price List that every role sees.
+    expect(staff.permissions.sort()).toEqual(['attendance.mark', 'chat.use', 'holidays.view', 'leave.apply', 'payroll.self', 'price_list.view']);
     const admin = roles.find((r) => r.key === 'tenant_admin');
     expect(admin.permissions).toContain('accounts.manage');
   });

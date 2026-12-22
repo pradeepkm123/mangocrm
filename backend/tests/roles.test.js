@@ -20,10 +20,10 @@ describe('roles & features catalog', () => {
     expect(data.catalog.groups.slice(0, 6)).toEqual(['Menus', 'Actions', 'Billing', 'Settings lists', 'Attendance & pay', 'Features']);
     const keys = data.catalog.items.map((i) => i.key);
     // Every enforced permission is in the checklist exactly once, and nothing else — except the
-    // Super Admin's own powers (creating accounts), which no other role can be given.
+    // Super Admin's own powers (creating accounts, changing the Price List), which no other role can be given.
     expect(new Set(keys).size).toBe(keys.length);
     const enforced = Object.entries(data.catalogue).flatMap(([m, a]) => a.map((x) => `${m}.${x}`));
-    expect(keys.sort()).toEqual(enforced.filter((k) => k !== 'team.create').sort());
+    expect(keys.sort()).toEqual(enforced.filter((k) => !['team.create', 'price_list.manage'].includes(k)).sort());
     expect(data.catalog.items.find((i) => i.key === 'tasks.assign').group).toBe('Features');
     expect(data.roles.find((r) => r.key === 'sales_executive').users).toBe(1);
     expect(data.standard.technician).toContain('services.edit');

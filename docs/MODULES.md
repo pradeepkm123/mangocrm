@@ -133,6 +133,7 @@ export default {
 | API | `lib/api.ts` (`get`, `post`, `patch`, `put`, `del`, `qs`, `download`) with TanStack Query. Start query keys with the entity name your backend emits: `emitToTenant(tid, 'changed', { entity: 'attendance' })` invalidates every `['attendance', …]` query (`lib/socket.ts`). |
 | Photos, attachments, voice notes | `components/media.tsx` (`PhotoPicker`, `AttachButton`, `FileList`, `VoiceRecorder`) and `lib/files.ts` (`uploadFile`, `uploadPhoto`) |
 | Location | `lib/geo.ts` (`getPosition`, `watchPosition`, `haversineKm`, `mapsLink`) |
+| Showing a PDF on the page | `PdfViewer` in `features/pricelist/PdfViewer.tsx` (PDF.js, loaded only with that page; works in the Android app, which has no PDF viewer of its own). Give it a `Blob` and a `key` per PDF |
 | Maps | `const MapView = lazy(() => import('@/components/map'))`, with points and an optional path polyline (OpenStreetMap) |
 | Charts | `components/charts.tsx`. Follow the existing chart style: thin marks, recessive grid, tooltips. |
 | Money and dates | `lib/utils.ts` (`inr`, `fmtDate`, `ymd`, `addDays`), `lib/money.ts` |

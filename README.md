@@ -53,7 +53,7 @@ npm run dev
 
 Each branch (Avadi, Guindy and Saidapet in Chennai; Bhubaneswar and Kolkata) also has its Sales admin (`salesadmin.<branch>@demo.local`), sales staff (`<branch>.sales1@demo.local` and on), technician (`tech.<branch>@demo.local`) and support staff (`support.<branch>@demo.local`). Bhubaneswar and Kolkata have their own attendance offices, and their customers are in Odisha and West Bengal (IGST on their bills). A demo company made before these two branches existed gets them, once, with `npm run demo:east` (in `backend`, against `MONGO_URI`). It adds the branches, their people with the other branch logins' password, their records and their offices, and changes or removes nothing else.
 
-A branch's Admin staff sees the same screens as the Super Admin, held to their own branch. The pages that work company-wide stay with the Super Admin: Settings, Audit log, finalising payroll, Birthday Automation, adding logins and roles, and the branch switcher.
+A branch's Admin staff sees the same screens as the Super Admin, held to their own branch. The pages that work company-wide stay with the Super Admin: Settings, Audit log, finalising payroll, Birthday Automation, changing the Price List, adding logins and roles, and the branch switcher.
 
 The built-in roles are Admin staff, Sales admin, Sales staff, Technician staff and Support staff, plus the Super Admin. Any other role (a manager, say) is one the company adds in Team → Roles & features.
 

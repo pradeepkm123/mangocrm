@@ -42,6 +42,8 @@ export const MODULES = {
   champions: ['view'],
   // Birthday Automation: wishes on WhatsApp and email, settings and delivery history (Super Admin by default).
   birthdays: ['manage'],
+  // Price List: the company price list PDF. Everyone sees it; only the Super Admin changes it (SUPER_ADMIN_ONLY).
+  price_list: ['view', 'manage'],
 };
 
 export const ALL_PERMISSIONS = Object.entries(MODULES).flatMap(([m, acts]) => acts.map((a) => `${m}.${a}`));
@@ -55,7 +57,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 9;
+export const PERM_VERSION = 10;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -95,6 +97,16 @@ export const ROLE_ADDITIONS = {
   // permission, week-off and attendance requests are decided by HR and the Super Admin only: the
   // upgrade takes leave.approve away from every other role and person (see ROLE_ONLY).
   9: {},
+  // Price List: every role sees it (EVERY_ROLE_ADDITIONS); only the Super Admin changes it (SUPER_ADMIN_ONLY).
+  10: {},
+};
+
+/**
+ * Permissions every role gets from that version on: the built-in roles and the company's own roles
+ * (the upgrade adds them to each role once; an administrator can take them away in Roles & features).
+ */
+export const EVERY_ROLE_ADDITIONS = {
+  10: ['price_list.view'],
 };
 
 /**
@@ -115,7 +127,7 @@ export const RENAMED_ROLES = {
   technician: 'Technician',
   staff: 'Staff',
 };
-const additions = (key) => Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] || []);
+const additions = (key) => [...Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] || []), ...Object.values(EVERY_ROLE_ADDITIONS).flat()];
 
 /**
  * System roles created for every tenant. `scope` controls record visibility:
@@ -198,11 +210,11 @@ export const STANDARD_PERMISSIONS = Object.fromEntries(SYSTEM_ROLES.map((r) => [
 export const SYSTEM_ROLE_SCOPE = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.scope]));
 
 /**
- * Powers only the Super Admin holds: creating user accounts (adding a member, resending an invite).
- * No other role, custom role or one-person grant can carry them (access.service drops them), and the
- * Roles & features checklist does not offer them.
+ * Powers only the Super Admin holds: creating user accounts (adding a member, resending an invite) and
+ * changing the Price List. No other role, custom role or one-person grant can carry them (access.service
+ * drops them), and the Roles & features checklist does not offer them.
  */
-export const SUPER_ADMIN_ONLY = ['team.create'];
+export const SUPER_ADMIN_ONLY = ['team.create', 'price_list.manage'];
 
 /**
  * Powers kept to certain roles: whatever a role's checklist or a personal grant says, only the Super
@@ -240,6 +252,7 @@ export const PERMISSION_META = {
   'payments.view': { group: 'Menus', label: 'Payments — customer payments received and their totals' },
   'tasks.view': { group: 'Menus', label: 'To-do list, reminders & calendar link' },
   'reports.view': { group: 'Menus', label: 'Reports — sales, GST, payments and staff performance' },
+  'price_list.view': { group: 'Menus', label: 'Price List — see the company price list (PDF; only the Super Admin changes it)' },
   // ---- Actions ----
   'services.create': { group: 'Actions', label: 'Create services & jobs', feature: 'service' },
   'services.assign': { group: 'Actions', label: 'Assign technician, decide discount requests', feature: 'service' },

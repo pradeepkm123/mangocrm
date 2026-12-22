@@ -134,6 +134,22 @@ describe('demo seed', () => {
     expect(await count('Expense', { category: 'Salaries & wages' })).toBe(0); // payroll owns salaries
   });
 
+  it('has a price list PDF made from its products, put up by the Super Admin, that everyone can view', async () => {
+    const pl = await api.get('/api/v1/price-list').set(auth);
+    expect(pl.body.data).toMatchObject({ name: 'Price list.pdf', updatedBy: { name: expect.any(String) } });
+    const binary = (res, cb) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c)).on('end', () => cb(null, Buffer.concat(chunks)));
+    };
+    const file = await api.get('/api/v1/price-list/pdf').set(auth).buffer(true).parse(binary);
+    expect(file.status).toBe(200);
+    expect(file.body.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(file.body.length).toBe(pl.body.data.size);
+    const sales = await api.post('/api/v1/auth/login').send({ email: 'sales@demo.local', password: r.password });
+    const seen = await api.get('/api/v1/price-list').set({ Authorization: `Bearer ${sales.body.data.accessToken}` });
+    expect(seen.body.data.id).toBe(pl.body.data.id);
+  });
+
   it('fills every call-leads tab, the phones list and the report', async () => {
     const counts = await api.get('/api/v1/calls/counts').set(auth);
     expect(counts.status).toBe(200);

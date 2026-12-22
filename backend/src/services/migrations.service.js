@@ -1,5 +1,5 @@
 import { Tenant, Role, User } from '../models/index.js';
-import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES, RETIRED_ROLES, ROLE_ONLY, roleMayHold } from '../config/permissions.js';
+import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, EVERY_ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES, RETIRED_ROLES, ROLE_ONLY, roleMayHold } from '../config/permissions.js';
 import { logger } from '../utils/logger.js';
 
 const X = { crossTenant: true };
@@ -17,7 +17,9 @@ const RETIRED_WORKS_LIKE = { sales_manager: 'sales_admin', team_leader: 'sales_a
  * - retires the dropped built-in roles (RETIRED_ROLES): deleted where nobody has them, otherwise kept
  *   as the company's own role (same features and reach) so nobody loses access;
  * - (version 9) takes powers kept to certain roles (ROLE_ONLY: deciding leave is HR's and the Super
- *   Admin's) away from every other role and person, so Roles & features shows what really applies.
+ *   Admin's) away from every other role and person, so Roles & features shows what really applies;
+ * - gives every role, the company's own roles included, the permissions added for all of them in later
+ *   versions (EVERY_ROLE_ADDITIONS, e.g. version 10: seeing the Price List).
  * Idempotent: each tenant records the version it was upgraded to.
  */
 /** Removes each ROLE_ONLY power from the roles, and the personal grants, that may not hold it. */
@@ -61,6 +63,8 @@ export async function upgradeTenantRoles() {
       }
     }
     if (version < 9) await dropKeptPowers(t._id);
+    const forAll = Object.entries(EVERY_ROLE_ADDITIONS).filter(([v]) => Number(v) > version).flatMap(([, perms]) => perms);
+    if (forAll.length) await Role.updateMany({ tenantId: t._id, key: { $ne: 'tenant_admin' } }, { $addToSet: { permissions: { $each: forAll } } }).setOptions(X);
     await Tenant.updateOne({ _id: t._id }, { $set: { 'settings.permVersion': PERM_VERSION } }).setOptions(X);
     logger.info({ tenant: String(t._id), from: version, to: PERM_VERSION }, 'Upgraded system roles');
   }
