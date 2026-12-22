@@ -15,7 +15,7 @@ import { useBranchName } from '../settings/Branches'
 import { errMsg } from '../shared'
 import type { BoardPerson, BoardRes, DailyBar, Day, LeaveReq, OverviewRes, PersonRef, Rank, RegisterRes, Summary, TeamRes, TeamRow } from './types'
 import { ApplyDialog } from './apply'
-import { RegisterView, useRegister } from './register'
+import { OFF_DAY, RegisterView, useRegister } from './register'
 import {
   CODE, LATE, MonthNav, PersonLine, RequestCard, SLOT, Stat, WEEKDAYS, currentMonth, dayLabel, distText, istTime, monthLabel, num, personOf, plural, reqTitle, reqWhen, rulesLine, t12, toMin, useClock, useServerErrors,
 } from './ui'
@@ -314,7 +314,7 @@ function TodayPill({ day }: { day: Day }) {
   if (day.in) return <Badge color={day.late ? LATE : CODE.present.color}>In {t12(day.in)}</Badge>
   if (day.code === 'today') return <Badge color={CODE.today.color}>Not in yet</Badge>
   if (day.code === 'leave' || day.code === 'leave_half') return <Badge color={CODE.leave.color}>On leave</Badge>
-  if (day.off) return <Badge>{day.off === 'holiday' ? 'Holiday' : day.off === 'company' ? 'Special leave' : 'Off'}</Badge>
+  if (day.off) return <Badge color={day.off === 'company' ? undefined : OFF_DAY.text}>{day.off === 'holiday' ? 'Holiday' : day.off === 'company' ? 'Special leave' : 'Off'}</Badge>
   return <Badge color={CODE[day.code].color || undefined}>{CODE[day.code].label}</Badge>
 }
 

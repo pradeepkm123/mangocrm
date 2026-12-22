@@ -28,8 +28,8 @@ const schema = z.object({
 type F = z.infer<typeof schema>
 export type Related = { kind: 'lead' | 'customer' | 'service'; id: string; label?: string }
 
-/** New task · "Add to the list" (and editing a to-do): task, notes, date + time with quick chips, for whom. */
-export function TaskForm({ open, onOpenChange, task, date, related }: { open: boolean; onOpenChange: (o: boolean) => void; task?: Task; date?: string; related?: Related }) {
+/** New task · "Add to the list" (and editing a to-do): task, notes, date + time with quick chips, for whom (`assignee`: who a new one is for, default me). */
+export function TaskForm({ open, onOpenChange, task, date, related, assignee }: { open: boolean; onOpenChange: (o: boolean) => void; task?: Task; date?: string; related?: Related; assignee?: string }) {
   const qc = useQueryClient()
   const me = useAuth((s) => s.profile?.user.id)
   const [more, setMore] = useState(false)
@@ -42,7 +42,7 @@ export function TaskForm({ open, onOpenChange, task, date, related }: { open: bo
       time: task ? task.time || '' : slot.time,
       type: task?.type || (related ? 'Follow-up' : 'Task'),
       priority: task?.priority || 'Normal',
-      assigneeId: (typeof task?.assigneeId === 'object' ? task?.assigneeId?.id : task?.assigneeId) || me || '',
+      assigneeId: (typeof task?.assigneeId === 'object' ? task?.assigneeId?.id : task?.assigneeId) || (task ? '' : assignee) || me || '',
       recurrence: task?.recurrence || 'none',
     }
   }

@@ -3,6 +3,7 @@ import { OPEN_LEAD_STAGES } from '../../config/permissions.js';
 import { logger } from '../../utils/logger.js';
 import { ApiError } from '../../utils/errors.js';
 import { emitToUser } from '../../realtime/socket.js';
+import { branchLocked, currentBranchId } from '../../utils/tenantContext.js';
 import * as attendance from '../hr/attendance.service.js';
 import { LeaveRequest, PayrollRun } from '../hr/models.js';
 import { CallLog } from '../calls/model.js';
@@ -125,8 +126,11 @@ async function verify(ctx, e, c) {
 /**
  * Keeps today's plan for the person: new items join it; an item that left the live list is
  * checked against its record and kept as done (with how) or as gone (no proof of the work).
+ * While the Super Admin views one branch, the live list holds that branch's work only: an item
+ * missing from it may just belong elsewhere, so it is left open, to be settled on the full list.
  */
 async function reconcile(ctx, live, c) {
+  const partView = Boolean(currentBranchId()) && !branchLocked();
   const day = await GuideDay.findOneAndUpdate(
     { tenantId: ctx.tenantId, userId: ctx.userId, date: c.ymd },
     { $setOnInsert: { tenantId: ctx.tenantId, userId: ctx.userId, date: c.ymd, items: [] } },
@@ -142,6 +146,7 @@ async function reconcile(ctx, live, c) {
       if (now.priority !== e.priority) { e.priority = now.priority; changed = true; }
       continue;
     }
+    if (partView) continue;
     const how = await verify(ctx, e, c);
     e.state = how ? 'done' : 'gone';
     if (how) { e.doneAt = c.now; e.how = how; }

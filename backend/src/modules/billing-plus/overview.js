@@ -1,9 +1,10 @@
 import { BillingDoc, Customer, Payment, Product } from '../../models/index.js';
 import { can } from '../../middleware/auth.js';
-import { localDate } from '../../services/helpers.js';
+import { localDate, paymentBranchFilter } from '../../services/helpers.js';
+import { branchMatch } from '../../models/plugins.js';
 import { docCounts } from '../../services/billing.service.js';
 import { CreditApproval, Expense, Purchase, Vendor } from './model.js';
-import { customerBalances, vendorBalances } from './balances.js';
+import { branchCustomerIds, customerBalances, vendorBalances } from './balances.js';
 import { listAccounts } from './accounts.js';
 import { istStart, monthKeys, ymdBounds } from './util.js';
 
@@ -14,9 +15,11 @@ const byMonth = (field) => ({ $dateToString: { format: '%Y-%m', date: field, tim
 async function monthly(ctx, keys, { sales = true, received = true, purchases = false, expenses = false } = {}) {
   const from = istStart(`${keys[0]}-01`);
   const t = { tenantId: ctx.tenantId, deletedAt: null };
+  // Sales and money received follow the viewed branch; purchases and expenses have no branch.
+  const pf = received ? await paymentBranchFilter(ctx) : {};
   const [s, r, p, e] = await Promise.all([
-    sales ? BillingDoc.aggregate([{ $match: { ...t, type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: { $multiply: ['$totals.grandTotal', { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] }] } } } }]) : [],
-    received ? Payment.aggregate([{ $match: { ...t, receivedAt: { $gte: from } } }, { $group: { _id: byMonth('$receivedAt'), v: { $sum: '$amount' } } }]) : [],
+    sales ? BillingDoc.aggregate([{ $match: { ...t, ...branchMatch(), type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: { $multiply: ['$totals.grandTotal', { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] }] } } } }]) : [],
+    received ? Payment.aggregate([{ $match: { ...t, ...pf, receivedAt: { $gte: from } } }, { $group: { _id: byMonth('$receivedAt'), v: { $sum: '$amount' } } }]) : [],
     purchases ? Purchase.aggregate([{ $match: { ...t, status: { $ne: 'Cancelled' }, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: '$totals.grandTotal' } } }]) : [],
     expenses ? Expense.aggregate([{ $match: { ...t, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: '$total' } } }]) : [],
   ]);
@@ -32,15 +35,17 @@ export async function overview(ctx) {
   const jobs = [];
   if (can(ctx, 'billing.view')) {
     const now = new Date();
+    // While one branch is viewed: its invoices and quotations, the payments for them, and what its customers owe.
+    const [pf, customers] = await Promise.all([paymentBranchFilter(ctx), branchCustomerIds(ctx)]);
     jobs.push(Promise.all([
-      BillingDoc.aggregate([{ $match: { ...t, type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
-      Payment.aggregate([{ $match: { ...t, receivedAt: { $gte: month.from, $lt: month.to } } }, { $group: { _id: '$mode', v: { $sum: '$amount' }, n: { $sum: 1 } } }, { $sort: { v: -1 } }]),
+      BillingDoc.aggregate([{ $match: { ...t, ...branchMatch(), type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
+      Payment.aggregate([{ $match: { ...t, ...pf, receivedAt: { $gte: month.from, $lt: month.to } } }, { $group: { _id: '$mode', v: { $sum: '$amount' }, n: { $sum: 1 } } }, { $sort: { v: -1 } }]),
       BillingDoc.aggregate([
-        { $match: { ...t, ...OPEN } },
+        { $match: { ...t, ...branchMatch(), ...OPEN } },
         { $project: { due: DUE, age: { $dateDiff: { startDate: { $ifNull: ['$dueDate', '$date'] }, endDate: now, unit: 'day' } }, hasDue: { $ne: [{ $ifNull: ['$dueDate', null] }, null] } } },
         { $group: { _id: { $switch: { branches: [{ case: { $lte: ['$age', 0] }, then: 'Not due' }, { case: { $lte: ['$age', 30] }, then: '1–30 days' }, { case: { $lte: ['$age', 60] }, then: '31–60 days' }, { case: { $lte: ['$age', 90] }, then: '61–90 days' }], default: '90+ days' } }, v: { $sum: '$due' }, n: { $sum: 1 }, overdue: { $sum: { $cond: [{ $and: ['$hasDue', { $gt: ['$age', 0] }] }, '$due', 0] } } } },
       ]),
-      customerBalances(ctx),
+      customerBalances(ctx, customers),
       monthly(ctx, monthKeys(today, 6), { purchases: can(ctx, 'purchases.view'), expenses: can(ctx, 'expenses.view') }),
     ]).then(async ([sales, modes, aging, balances, trend]) => {
       const top = [...balances.entries()].filter(([, r]) => r.balance > 0).sort((a, b) => b[1].balance - a[1].balance).slice(0, 6);
@@ -60,7 +65,7 @@ export async function overview(ctx) {
   if (can(ctx, 'billing.view')) {
     // Quotations dated this month: how many were won (approved or turned into an invoice), lost or still open.
     jobs.push(BillingDoc.aggregate([
-      { $match: { ...t, type: 'quotation', status: { $ne: 'Cancelled' }, date: { $gte: month.from, $lt: month.to } } },
+      { $match: { ...t, ...branchMatch(), type: 'quotation', status: { $ne: 'Cancelled' }, date: { $gte: month.from, $lt: month.to } } },
       { $group: { _id: { $switch: { branches: [{ case: { $in: ['$status', ['Approved', 'Converted']] }, then: 'won' }, { case: { $eq: ['$status', 'Rejected'] }, then: 'lost' }], default: 'open' } }, n: { $sum: 1 }, v: { $sum: '$totals.grandTotal' } } },
     ]).then((rows) => {
       const g = (k) => rows.find((r) => r._id === k) || { n: 0, v: 0 };

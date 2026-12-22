@@ -3,7 +3,7 @@ import { getSetting } from '../../services/settings.service.js';
 import { localDate } from '../../services/helpers.js';
 import { can, assertId, scopeIds } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
-import { currentBranchId } from '../../utils/tenantContext.js';
+import { branchValue } from '../../models/plugins.js';
 import { Holiday } from '../holidays/model.js';
 import { Attendance, LeaveRequest, CompanyLeave, HrProfile, PayrollRun } from './models.js';
 
@@ -143,15 +143,16 @@ export const inScope = (ctx, userId) => {
 
 /**
  * Active people the caller may see. While a branch is picked in the topbar switcher, only that
- * branch's people (and people with no branch) are listed, like every other list.
+ * branch's people are listed, like every other list (someone held to their branch also sees the
+ * people with no branch).
  */
 export async function scopedUsers(ctx, { all = false } = {}) {
   const ids = all ? null : visibleIds(ctx);
-  const b = currentBranchId();
+  const b = branchValue();
   return User.find({
     tenantId: ctx.tenantId, status: 'active',
     ...(ids ? { _id: { $in: ids } } : {}),
-    ...(b ? { branchId: { $in: [b, null] } } : {}),
+    ...(b ? { branchId: b } : {}),
   }).sort({ name: 1 }).select('name title email managerId roleId branchId photoFileId');
 }
 

@@ -1,7 +1,7 @@
 import { User, Role, Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId } from '../../middleware/auth.js';
-import { assertTenantUser } from '../../services/helpers.js';
+import { assertTenantUser, peopleInView } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
@@ -34,12 +34,14 @@ const what = (l) => ({
 }[l.kind] || l.leaveType || 'Leave');
 
 /**
- * Who may decide a request: leave.approve plus visibility of the applicant (scope 'all', or the
- * applicant reports to them). Approving your own request needs attendance.manage.
+ * Who may decide a request: leave.approve (HR and the Super Admin only, see ROLE_ONLY in
+ * config/permissions.js) plus visibility of the applicant. Branch admins and Sales admins see their
+ * branch's requests but do not decide them. Only the Super Admin decides their own request: HR's own
+ * leave goes to the Super Admin (or another HR person).
  */
 export function canDecide(ctx, req) {
   if (!can(ctx, 'leave.approve')) return false;
-  if (same(req.userId?._id || req.userId, ctx.userId)) return can(ctx, 'attendance.manage');
+  if (same(req.userId?._id || req.userId, ctx.userId)) return ctx.roleKey === 'tenant_admin';
   return can(ctx, 'attendance.manage') || inScope(ctx, req.userId?._id || req.userId);
 }
 
@@ -50,7 +52,7 @@ async function approversFor(ctx, applicantId) {
   const applicant = await User.findOne({ tenantId: ctx.tenantId, _id: applicantId }).select('managerId');
   const candidates = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $nin: [applicantId, ctx.userId] }, ...(await permissionFilter(ctx.tenantId, 'leave.approve')) })
     .select(OVERRIDE_FIELDS).limit(200);
-  const roles = new Map((await Role.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set(candidates.map((u) => String(u.roleId)))] } }).select('key scope permissions')).map((r) => [String(r._id), r]));
+  const roles = new Map((await Role.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set(candidates.map((u) => String(u.roleId)))] } }).select('key worksLike scope permissions')).map((r) => [String(r._id), r]));
   const manager = applicant?.managerId ? String(applicant.managerId) : null;
   return candidates.filter((u) => {
     const role = roles.get(String(u.roleId));
@@ -63,7 +65,7 @@ async function tellApprovers(ctx, req, title, applicantName = ctx.userName) {
   // An attendance request from outside the office says how far away the place is.
   const far = req.kind === 'attendance' && req.site?.distanceM != null ? ` (${fmtDistance(req.site.distanceM)} from ${req.site.officeName || 'the office'})` : '';
   for (const uid of await approversFor(ctx, req.userId)) {
-    await notify(ctx.tenantId, uid, { type: 'leave.request', title, body: `${applicantName} · ${what(req)} · ${when(req)}${far} — ${req.reason}`, link: '/attendance?tab=requests' });
+    await notify(ctx.tenantId, uid, { type: 'leave.request', title, body: `${applicantName} · ${what(req)} · ${when(req)}${far}${req.reason ? ` — ${req.reason}` : ''}`, link: '/attendance?tab=requests' });
   }
 }
 
@@ -168,15 +170,21 @@ async function siteCustomer(ctx, id) {
  * - `type`: a punch now from outside the office radius (the check-in button offers it).
  * - `date` + `checkIn` / `checkOut`: from the request form — at a customer site, or forgot to check
  *   in or out (today or the last 30 days). Both times make one request for the whole day.
- * The location pin is kept with the distance from the nearest office; the customer comes from the
- * CRM (`customerId`) or is typed (`place`).
+ * The location pin is kept with the distance from the nearest office. Where they worked (`where`):
+ * at an office (which one, else the nearest), from home, at a customer site (from the CRM,
+ * `customerId`, or typed, `place`) or another place (typed).
  */
+export const WORK_FROM_HOME = 'Home (work from home)';
 export async function requestSite(ctx, input) {
   const settings = await attSettings(ctx);
   const offices = settings.offices || [];
   const near = offices.length ? nearestOffice(offices, input) : null;
   const customer = input.customerId ? await siteCustomer(ctx, input.customerId) : null;
-  const place = input.place || [customer?.name, customer?.city].filter(Boolean).join(', ');
+  const where = input.where || (customer ? 'customer' : undefined);
+  const office = () => offices.find((o) => o.name === input.place?.trim())?.name || near?.office.name || 'Office';
+  const place = where === 'home' ? WORK_FROM_HOME
+    : where === 'office' ? office()
+      : input.place || [customer?.name, customer?.city].filter(Boolean).join(', ');
   const phone = input.phone || customer?.phone || undefined;
   const today = todayYmd();
   let date, type, at, outAt;
@@ -215,9 +223,9 @@ export async function requestSite(ctx, input) {
   }
   await assertOpen(ctx, [monthOf(date)]);
   const req = await LeaveRequest.create({
-    tenantId: ctx.tenantId, userId: ctx.userId, kind: 'attendance', from: date, to: date, days: 0, reason: input.reason,
+    tenantId: ctx.tenantId, userId: ctx.userId, kind: 'attendance', from: date, to: date, days: 0, reason: input.reason || undefined,
     site: {
-      type, at, outAt, customerId: customer?._id, place, phone, lat: input.lat, lng: input.lng, accuracy: input.accuracy,
+      type, at, outAt, where, customerId: customer?._id, place, phone, lat: input.lat, lng: input.lng, accuracy: input.accuracy,
       ...(near ? { distanceM: near.distanceM, officeName: near.office.name, outside: isOutside(near, input.accuracy) } : { outside: false }),
     },
   });
@@ -233,7 +241,8 @@ export async function list(ctx, { scope = 'mine', status, month, userId } = {}) 
   const f = { tenantId: ctx.tenantId };
   if (scope === 'team') {
     if (!can(ctx, 'leave.approve') && !can(ctx, 'attendance.view_team') && !can(ctx, 'attendance.manage')) throw ApiError.forbidden('You can only see your own requests');
-    const ids = visibleIds(ctx);
+    // The people they can see, kept to the branch picked in the topbar switcher.
+    const ids = await peopleInView(ctx, visibleIds(ctx));
     if (userId) {
       if (!inScope(ctx, userId)) throw ApiError.notFound('Person not found');
       f.userId = assertId(userId);

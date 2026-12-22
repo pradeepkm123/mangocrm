@@ -55,7 +55,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 8;
+export const PERM_VERSION = 9;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -91,6 +91,10 @@ export const ROLE_ADDITIONS = {
   7: {},
   // AI calls: the Super Admin only; calls cost money, so other roles get it only when given in Roles & features.
   8: {},
+  // HR and Finance are new system roles (created by the upgrade with their full set below). Leave,
+  // permission, week-off and attendance requests are decided by HR and the Super Admin only: the
+  // upgrade takes leave.approve away from every other role and person (see ROLE_ONLY).
+  9: {},
 };
 
 /**
@@ -123,9 +127,12 @@ const additions = (key) => Object.values(ROLE_ADDITIONS).flatMap((v) => v[key] |
  *
  * Hierarchy: the Super Admin (tenant_admin) runs the whole company and is the only one who creates
  * user accounts (see SUPER_ADMIN_ONLY) or changes and removes admins; an Admin staff runs one branch
- * and looks after that branch's staff.
+ * and looks after that branch's staff. HR and Finance work across every branch: HR looks after
+ * attendance, leave and pay (and alone with the Super Admin decides requests, see ROLE_ONLY);
+ * Finance looks after billing, payments, purchases, expenses, cash & bank and the money reports.
+ * Branch admins and Sales admins see their branch's requests (attendance.view_team) but do not decide them.
  */
-const BRANCH_DESK = ['attendance.view_team', 'leave.approve', 'field.use', 'field.view_team', 'calls.view', 'calls.view_team', 'lead_lists.manage', 'mail.use', 'whatsapp.view', 'whatsapp.send', 'whatsapp.bulk'];
+const BRANCH_DESK = ['attendance.view_team', 'field.use', 'field.view_team', 'calls.view', 'calls.view_team', 'lead_lists.manage', 'mail.use', 'whatsapp.view', 'whatsapp.send', 'whatsapp.bulk'];
 const BASE_ROLES = [
   { key: 'tenant_admin', name: 'Super Admin', scope: 'all', permissions: ALL_PERMISSIONS },
   {
@@ -160,6 +167,26 @@ const BASE_ROLES = [
   },
   // Support staff (drivers, cleaners, office assistants…): attendance, leave, own salary, holidays, chat.
   { key: 'staff', name: 'Support staff', scope: 'own', permissions: [] },
+  {
+    // People across every branch: attendance, leave and permission approvals, holidays, payroll and advances.
+    key: 'hr', name: 'HR', scope: 'all',
+    permissions: [
+      'dashboard.view', 'team.view', 'team.edit',
+      ...SELF_SERVICE, 'attendance.view_team', 'attendance.manage', 'leave.approve',
+      'holidays.manage', 'payroll.manage', 'advances.manage', 'birthdays.manage',
+      'tasks.view', 'tasks.create', 'tasks.edit', 'tasks.assign', 'mail.use',
+    ],
+  },
+  {
+    // Money across every branch: bills and payments, purchases and vendors, expenses, cash & bank, reports.
+    key: 'finance', name: 'Finance', scope: 'all',
+    permissions: [
+      'dashboard.view', 'customers.view', 'customers.export',
+      ...without(pick('billing', 'payments', 'purchases', 'vendors', 'expenses', 'accounts', 'reports'), 'billing.delete', 'payments.delete', 'purchases.delete', 'vendors.delete', 'expenses.delete'),
+      'products.view', 'inventory.view', 'payroll.manage', 'advances.manage',
+      ...SELF_SERVICE, 'tasks.view', 'tasks.create', 'tasks.edit', 'mail.use',
+    ],
+  },
 ];
 
 export const SYSTEM_ROLES = BASE_ROLES.map((r) => (
@@ -170,7 +197,6 @@ export const SYSTEM_ROLES = BASE_ROLES.map((r) => (
 export const STANDARD_PERMISSIONS = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.permissions]));
 export const SYSTEM_ROLE_SCOPE = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.key, r.scope]));
 
-/** Admin-level roles: the Super Admin and anyone who runs a branch. Only a Super Admin assigns or manages them. */
 /**
  * Powers only the Super Admin holds: creating user accounts (adding a member, resending an invite).
  * No other role, custom role or one-person grant can carry them (access.service drops them), and the
@@ -178,7 +204,23 @@ export const SYSTEM_ROLE_SCOPE = Object.fromEntries(SYSTEM_ROLES.map((r) => [r.k
  */
 export const SUPER_ADMIN_ONLY = ['team.create'];
 
-export const isAdminRole = (role) => Boolean(role) && (role.key === 'tenant_admin' || role.scope === 'branch');
+/**
+ * Powers kept to certain roles: whatever a role's checklist or a personal grant says, only the Super
+ * Admin, these roles and the company's own roles that work like them hold them (access.service drops
+ * them for anyone else, and Roles & features shows them locked). Leave, permission, week-off and
+ * attendance requests are decided by HR and the Super Admin only.
+ */
+export const ROLE_ONLY = { 'leave.approve': ['hr'] };
+export const ROLE_ONLY_LABEL = { 'leave.approve': 'HR and Super Admin only' };
+export const roleMayHold = (role, perm) => !ROLE_ONLY[perm] || role?.key === 'tenant_admin' || ROLE_ONLY[perm].includes(role?.key) || ROLE_ONLY[perm].includes(role?.worksLike);
+
+/** Company-wide office roles that, like the branch admins, only the Super Admin assigns or manages. */
+export const OFFICE_ROLES = ['hr', 'finance'];
+/**
+ * Admin-level roles: the Super Admin, anyone who runs a branch, HR and Finance, and a company's own
+ * roles that work like HR or Finance. Only a Super Admin assigns or manages them.
+ */
+export const isAdminRole = (role) => Boolean(role) && (role.key === 'tenant_admin' || role.scope === 'branch' || OFFICE_ROLES.includes(role.key) || OFFICE_ROLES.includes(role.worksLike));
 
 /**
  * Roles & features checklist. Each permission key gets a plain label and a group; the dialog shows
@@ -307,7 +349,7 @@ export function permissionCatalog() {
   const known = offered.filter((k) => PERMISSION_META[k]).sort((a, b) => order.indexOf(a) - order.indexOf(b));
   const other = offered.filter((k) => !PERMISSION_META[k]);
   const items = [
-    ...known.map((key) => ({ key, ...PERMISSION_META[key] })),
+    ...known.map((key) => ({ key, ...PERMISSION_META[key], ...(ROLE_ONLY[key] ? { only: ROLE_ONLY[key], onlyLabel: ROLE_ONLY_LABEL[key] } : {}) })),
     ...other.map((key) => ({ key, group: 'Other', label: key })),
   ];
   const groups = [...PERMISSION_GROUPS, 'Other'].filter((g) => items.some((i) => i.group === g));

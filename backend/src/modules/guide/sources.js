@@ -2,6 +2,7 @@ import { Task, Lead, BillingDoc, Service, User } from '../../models/index.js';
 import { OPEN_LEAD_STAGES, LEAD_STAGES } from '../../config/permissions.js';
 import { can, hasFeature, scopeFilter } from '../../middleware/auth.js';
 import { SCOPE as SERVICE_SCOPE } from '../../services/service.service.js';
+import { branchTaskFilter } from '../../services/task.service.js';
 import * as attendance from '../hr/attendance.service.js';
 import * as leave from '../hr/leave.service.js';
 import { PayrollRun } from '../hr/models.js';
@@ -81,7 +82,10 @@ async function attendanceItems(ctx, c) {
 // To-dos and meetings (the person's own list; work assigned by someone else ranks higher)
 
 async function taskItems(ctx, c) {
-  const rows = await Task.find({ tenantId: ctx.tenantId, deletedAt: null, assigneeId: ctx.userId, done: false, date: { $lte: addDays(c.ymd, UPCOMING_DAYS) } })
+  const mine = { tenantId: ctx.tenantId, deletedAt: null, assigneeId: ctx.userId, done: false, date: { $lte: addDays(c.ymd, UPCOMING_DAYS) } };
+  // Under a branch picked in the switcher: only the to-dos the To-do page shows for that branch.
+  const ofBranch = await branchTaskFilter(ctx, mine);
+  const rows = await Task.find({ ...mine, ...ofBranch })
     .sort({ date: 1, time: 1 }).limit(80).select('title date time priority type createdBy related');
   const others = [...new Set(rows.filter((t) => t.createdBy && !same(t.createdBy, ctx.userId)).map((t) => sid(t.createdBy)))];
   const names = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: others } }).select('name').setOptions({ withDeleted: true })).map((u) => [sid(u), u.name]));

@@ -109,7 +109,7 @@ function OfficeLocation() {
   return (
     <Panel title={<span className="inline-flex items-center gap-2"><MapPin className="h-4 w-4 text-accent" /> Office location</span>}>
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submit() }}>
-        <p className="text-[13px] text-dim">Check-ins are matched to this spot. {s.geofence === 'block' ? 'Punches farther away are blocked.' : s.geofence === 'request' ? 'Punches farther away go to a manager for approval.' : 'Punches farther away are allowed and flagged.'}</p>
+        <p className="text-[13px] text-dim">Check-ins are matched to this spot. {s.geofence === 'block' ? 'Punches farther away are blocked.' : s.geofence === 'request' ? 'Punches farther away go to HR or the Super Admin for approval.' : 'Punches farther away are saved without approval and flagged, and HR and the Super Admin are told.'}</p>
         {placed ? (
           <iframe
             title={`Map of ${o.name || 'the office'}`}

@@ -252,6 +252,7 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
                   { value: 'classic', label: 'Classic' },
                   { value: 'modern', label: 'Modern' },
                   { value: 'thermal', label: 'Thermal' },
+                  { value: 'gst', label: 'GST' },
                 ]}
               />
             )}

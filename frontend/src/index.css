@@ -959,7 +959,8 @@ html.rm *::after {
 }
 
 @media print {
-  .no-print {
+  .no-print,
+  [data-sonner-toaster] {
     display: none !important;
   }
   /* Print only the open dialog (a person's history), at full length, without its buttons. */

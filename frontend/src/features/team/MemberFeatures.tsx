@@ -13,7 +13,7 @@ import { FeatureChecklist, useRoles } from './RolesDialog'
 type Features = {
   userId: string
   name: string
-  role: { id: string; name: string; key: string; permissions: string[] } | null
+  role: { id: string; name: string; key: string; worksLike?: string | null; permissions: string[] } | null
   grants: string[]
   revokes: string[]
   effective: string[]
@@ -70,6 +70,7 @@ export function MemberFeatures({ member }: { member: Member }) {
               <div className="max-h-[45vh] overflow-y-auto pr-1">
                 <FeatureChecklist
                   catalog={roles.data.catalog}
+                  role={f.role}
                   value={value}
                   disabled={!!locked}
                   onToggle={(k, on) => { const n = new Set(value); if (on) n.add(k); else n.delete(k); setValue(n) }}

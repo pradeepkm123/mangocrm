@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
 import { expenseTax } from '../src/modules/billing-plus/expenses.js';
 import { rupeesInWords } from '../src/modules/billing-plus/pdf.js';
+import { amountWords, inrWords } from '../src/modules/billing-plus/words.js';
+import { dmy, panOf, slashDate, stateCode, taxByRate, taxSummary } from '../src/modules/billing-plus/pdf-gst.js';
 
 useTestApp();
 
@@ -35,6 +37,49 @@ describe('GST helpers', () => {
     expect(expenseTax(100000, 18, true)).toEqual({ cgst: 0, sgst: 0, igst: 18000, total: 118000 });
     expect(expenseTax(33333, 5)).toMatchObject({ cgst: 834, sgst: 833, total: 35000 });
     expect(rupeesInWords(12345600)).toBe('Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six Only');
+  });
+});
+
+describe('GST format helpers', () => {
+  it('words amounts with paise the tax-invoice way', () => {
+    expect(inrWords(5900000)).toBe('INR Fifty Nine Thousand Only');
+    expect(inrWords(900000)).toBe('INR Nine Thousand Only');
+    expect(amountWords(38881000)).toBe('Three Lakh Eighty Eight Thousand Eight Hundred Ten');
+    expect(inrWords(3960528)).toBe('INR Thirty Nine Thousand Six Hundred Five and Twenty Eight Paise Only');
+    expect(inrWords(0)).toBe('INR Zero Only');
+    expect(rupeesInWords(5900000)).toBe('Rupees Fifty Nine Thousand Only'); // unchanged for the other designs
+  });
+
+  it('reads the state code and PAN from a GSTIN, and the code from a state name without one', () => {
+    expect(stateCode('33ABCDE1234F1Z5', 'Kerala')).toBe('33'); // the GSTIN wins
+    expect(stateCode('', 'Rajasthan')).toBe('08');
+    expect(stateCode('', 'andhra pradesh')).toBe('37'); // the current code of a state with two
+    expect(stateCode('', '')).toBe('');
+    expect(panOf('33abcde1234f1z5')).toBe('ABCDE1234F');
+    expect(panOf('not a gstin')).toBe('');
+  });
+
+  it('dates documents in India time', () => {
+    expect(dmy('2026-12-14T19:00:00Z')).toBe('15-Dec-26'); // 00:30 on the 15th in India
+    expect(slashDate('2026-06-22T06:30:00Z')).toBe('22/06/2026');
+    expect(dmy(null)).toBe('');
+  });
+
+  it('sums tax by HSN and rate, with other charges as their own row', () => {
+    const d = {
+      items: [
+        { hsn: '85258900', gstRate: 18, taxable: 10000, cgst: 900, sgst: 900, igst: 0 },
+        { hsn: '85258900', gstRate: 18, taxable: 5000, cgst: 450, sgst: 450, igst: 0 },
+        { hsn: '85219090', gstRate: 12, taxable: 2000, cgst: 120, sgst: 120, igst: 0 },
+      ],
+      otherCharges: { label: 'Freight', amount: 1000, gstRate: 18, cgst: 90, sgst: 90, igst: 0 },
+    };
+    expect(taxSummary(d)).toEqual([
+      { hsn: '85258900', rate: 18, taxable: 15000, cgst: 1350, sgst: 1350, igst: 0 },
+      { hsn: '85219090', rate: 12, taxable: 2000, cgst: 120, sgst: 120, igst: 0 },
+      { hsn: 'Freight', rate: 18, taxable: 1000, cgst: 90, sgst: 90, igst: 0 },
+    ]);
+    expect(taxByRate(d)).toEqual([{ rate: 18, tax: 2880 }, { rate: 12, tax: 240 }]);
   });
 });
 
@@ -410,6 +455,47 @@ describe('settings, print, PDF and CSV import', () => {
       expect(r.headers['content-type']).toBe('application/pdf');
       expect(r.body.subarray(0, 4).toString()).toBe('%PDF');
     }
+  });
+
+  it('prints the GST format, keeps line descriptions through conversion and prints the jurisdiction line', async () => {
+    const set = await A.put('/billing/settings', { template: 'gst', jurisdiction: 'Chennai' });
+    expect(set.status).toBe(200);
+    expect(set.body.data).toMatchObject({ template: 'gst', jurisdiction: 'Chennai' });
+    expect((await A.put('/billing/settings', { template: 'fancy' })).status).toBe(422);
+    const line = { name: 'Dome camera', description: 'SN-001\nSN-002\nWarranty 2 years', hsn: '85258900', qty: 2, unitPrice: 2500, gstRate: 18 };
+    const q = (await A.post('/billing/docs', { type: 'quotation', customerId: tn.id, items: [line, { name: 'Cable', qty: 10, unitPrice: 20, gstRate: 18 }] })).body.data;
+    expect(q.items[0].description).toBe('SN-001\nSN-002\nWarranty 2 years');
+    expect(q.items[1].description).toBeUndefined();
+    await A.post(`/billing/docs/${q.id}/status`, { status: 'Approved' });
+    const inv2 = (await A.post(`/billing/docs/${q.id}/convert`, { to: 'invoice' })).body.data;
+    expect(inv2.items[0].description).toBe('SN-001\nSN-002\nWarranty 2 years');
+    expect((await A.get(`/billing/docs/${inv2.id}`)).body.data.sourceDoc).toMatchObject({ number: q.number, type: 'quotation', date: expect.any(String) });
+    expect((await A.get(`/billing/docs/${inv2.id}/print-data`)).body.data).toMatchObject({ template: 'gst', jurisdiction: 'Chennai' });
+    // The settings' design (no ?template) and an explicit one, for every document type.
+    const ka = (await A.post('/customers', { name: 'Print Mysuru Buyer', state: 'Karnataka', gstin: '29ABCDE1234F1Z5', shippingAddress: 'Godown 4\nMysuru' })).body.data;
+    const pi = (await A.post('/billing/docs', { type: 'proforma', customerId: ka.id, items: [line], otherCharges: { label: 'Freight', amount: 200 }, extraDiscount: 10 })).body.data;
+    const ch = (await A.post('/billing/docs', { type: 'challan', customerId: ka.id, items: [line] })).body.data;
+    const cn = (await A.post('/billing/docs', { type: 'credit_note', customerId: tn.id, againstDocId: inv2.id, items: [{ ...line, qty: 1 }] })).body.data;
+    for (const [d, query] of [[q, ''], [inv2, ''], [pi, ''], [ch, '?template=gst'], [cn, '?template=gst'], [inv, '?template=gst']]) {
+      expect(d?.id, 'document made').toBeTruthy();
+      const r = await binary(api.get(`${V1}/billing/docs/${d.id}/pdf${query}`).set(org.auth));
+      expect(r.status, d.type).toBe(200);
+      expect(r.headers['content-type']).toBe('application/pdf');
+      expect(r.body.subarray(0, 4).toString()).toBe('%PDF');
+    }
+    // A long invoice runs onto more pages.
+    const many = (await A.post('/billing/docs', { type: 'invoice', customerId: tn.id, items: Array.from({ length: 40 }, (_, i) => ({ ...line, name: `Camera ${i + 1}` })) })).body.data;
+    const long = await binary(api.get(`${V1}/billing/docs/${many.id}/pdf`).set(org.auth));
+    expect(long.status).toBe(200);
+    expect((long.body.toString('latin1').match(/\/Type \/Page\b/g) || []).length).toBeGreaterThan(1);
+    // A purchase bill has no GST format of its own: it prints in the classic layout.
+    const vendor = (await A.post('/billing/vendors', { name: 'Print Paper Mills', state: 'Tamil Nadu' })).body.data;
+    const bill = (await A.post('/billing/purchases', { vendorId: vendor.id, items: [{ name: 'Paper', qty: 1, unitPrice: 500, gstRate: 12 }] })).body.data;
+    const pb = await binary(api.get(`${V1}/billing/purchases/${bill.id}/pdf?template=gst`).set(org.auth));
+    expect(pb.status).toBe(200);
+    expect(pb.body.subarray(0, 4).toString()).toBe('%PDF');
+    // Clearing the jurisdiction leaves the line out.
+    expect((await A.put('/billing/settings', { jurisdiction: '', template: 'modern' })).body.data).toMatchObject({ jurisdiction: '', template: 'modern' });
   });
 
   it('imports CSV with a preview of row errors and duplicates, then exports', async () => {

@@ -2,7 +2,7 @@ import { User, Customer, Lead } from '../../models/index.js';
 import { userHasPermission, permissionFilter } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter, scopeIds } from '../../middleware/auth.js';
-import { findScoped, localDate, toCsv } from '../../services/helpers.js';
+import { findScoped, localDate, toCsv, peopleInView } from '../../services/helpers.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
 import { audit } from '../../services/audit.service.js';
@@ -51,9 +51,9 @@ async function resolveUser(ctx, userId) {
   return u;
 }
 
-/** Active users whose role uses field visits, limited to the caller's scope. */
+/** Active users whose role uses field visits, limited to the caller's scope and the branch picked in the topbar switcher. */
 export async function fieldStaff(ctx) {
-  const ids = teamScope(ctx);
+  const ids = await peopleInView(ctx, teamScope(ctx));
   const f = { tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, 'field.use')) };
   if (ids) f._id = { $in: ids };
   return User.find(f).sort({ name: 1 }).select('name title phone');
@@ -634,7 +634,7 @@ export async function report(ctx, { from, to, userId }) {
   let ids;
   if (userId) ids = [(await resolveUser(ctx, userId))._id];
   else ids = (await fieldStaff(ctx)).map((u) => u._id);
-  const scope = teamScope(ctx);
+  const scope = await peopleInView(ctx, teamScope(ctx));
   const match = { tenantId: ctx.tenantId, deletedAt: null, date: { $gte: from, $lte: to } };
   // People who left field roles still appear for days they worked.
   const userMatch = userId ? { userId: { $in: ids } } : scope ? { userId: { $in: scope } } : {};
@@ -689,7 +689,7 @@ export async function listPlans(ctx, { date, from, to, userId, status }) {
   const f = { tenantId: ctx.tenantId };
   if (userId) f.userId = (await resolveUser(ctx, userId))._id;
   else {
-    const ids = teamScope(ctx);
+    const ids = await peopleInView(ctx, teamScope(ctx));
     if (ids) f.userId = { $in: ids };
   }
   if (date) f.date = date;

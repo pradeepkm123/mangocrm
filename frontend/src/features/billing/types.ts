@@ -66,8 +66,8 @@ export type BDoc = Omit<BillingDoc, 'payments'> & {
   serviceId?: Id | null
   payments?: BPayment[]
   creditNotes?: { id: Id; number: string; date: string; status: string; totals: { grandTotal: number } }[]
-  againstDoc?: { id: Id; number: string; type: string } | null
-  sourceDoc?: { id: Id; number: string; type: string } | null
+  againstDoc?: { id: Id; number: string; type: string; date?: string } | null
+  sourceDoc?: { id: Id; number: string; type: string; date?: string } | null
 }
 
 export type Vendor = {
@@ -232,7 +232,8 @@ export type CreditApproval = {
 }
 
 export type BankDetails = { label?: string; holder?: string; bankName?: string; accountNo?: string; ifsc?: string; branch?: string }
-export type Template = 'classic' | 'modern' | 'thermal'
+/** gst: boxed GST layout (tax invoice with HSN summary; quotations and proformas as a price sheet). */
+export type Template = 'classic' | 'modern' | 'thermal' | 'gst'
 export type BillingSettings = {
   banks: BankDetails[]
   upiId: string
@@ -244,6 +245,8 @@ export type BillingSettings = {
   signName: string
   template: Template
   color: string
+  /** City for "Subject to <city> jurisdiction" at the foot of documents ('' = not printed). */
+  jurisdiction?: string
   allowNegativeStock: boolean
   credit: { enforceLimit: boolean; blockOverdue: boolean; defaultDays: number; graceDays: number }
   expenseCategories: string[]
@@ -260,6 +263,7 @@ export type PrintData = {
   bank?: BankDetails | null
   upiId: string
   signName: string
+  jurisdiction?: string
   logo: FileRef | null
   signature: FileRef | null
   seal?: FileRef | null

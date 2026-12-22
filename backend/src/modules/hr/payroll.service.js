@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { User, Role, Tenant, PayAdjustment } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId } from '../../middleware/auth.js';
-import { assertTenantUser, toCsv } from '../../services/helpers.js';
+import { assertTenantUser, toCsv, branchPeopleIds } from '../../services/helpers.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { addPayAdjustment } from '../../services/stock.service.js';
 import { audit } from '../../services/audit.service.js';
@@ -96,7 +96,9 @@ export function profilePublic(p) {
 }
 
 export async function employees(ctx) {
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).sort({ name: 1 }).select('name title email photoFileId');
+  // The topbar branch switcher narrows the list to that branch's people.
+  const people = await branchPeopleIds(ctx);
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', ...(people ? { _id: { $in: people } } : {}) }).sort({ name: 1 }).select('name title email photoFileId');
   const profiles = await HrProfile.find({ tenantId: ctx.tenantId, userId: { $in: users.map((u) => u._id) } });
   const by = new Map(profiles.map((p) => [String(p.userId), p]));
   return users.map((u) => ({ user: { id: String(u._id), name: u.name, title: u.title, email: u.email, photoUrl: u.photoUrl }, profile: profilePublic(by.get(String(u._id))) }));
@@ -467,9 +469,13 @@ export async function bankCsv(ctx, month) {
 }
 
 // ---------- Slip views (live month, finalised month, print, CSV) ----------
-/** The topbar branch switcher narrows payroll lists to that branch plus people without one. */
+/**
+ * The topbar branch switcher narrows payroll lists to that branch's people. Someone held to their
+ * branch also sees the people without one.
+ */
 function inViewedBranch(ctx, branchId) {
-  return !ctx.branchId || !branchId || String(branchId) === String(ctx.branchId);
+  if (!ctx.branchId) return true;
+  return branchId ? String(branchId) === String(ctx.branchId) : Boolean(ctx.branchLocked);
 }
 
 /** Figures for a slip saved before `calc` existed (structured slips). */

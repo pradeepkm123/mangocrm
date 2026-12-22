@@ -1,4 +1,5 @@
-import { BillingDoc, Payment } from '../../models/index.js';
+import { BillingDoc, Payment, Customer } from '../../models/index.js';
+import { branchValue } from '../../models/plugins.js';
 import { BillingProfile, Purchase, Vendor, VendorPayment } from './model.js';
 
 /**
@@ -11,6 +12,12 @@ import { BillingProfile, Purchase, Vendor, VendorPayment } from './model.js';
  */
 export const LEDGER_PAYMENT = { $or: [{ docId: { $ne: null } }, { serviceId: null }] };
 const ACTIVE_SALES = { type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] } };
+
+/** While one branch is viewed: the ids of its customers (for summaries of what customers owe); null = all. */
+export async function branchCustomerIds(ctx) {
+  const v = branchValue();
+  return v ? Customer.distinct('_id', { tenantId: ctx.tenantId, deletedAt: null, branchId: v }) : null;
+}
 
 export async function customerBalances(ctx, customerIds = null, { before } = {}) {
   const t = { tenantId: ctx.tenantId, deletedAt: null };

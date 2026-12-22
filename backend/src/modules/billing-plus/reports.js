@@ -1,7 +1,9 @@
 import { BillingDoc, Customer, Payment, Product } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can } from '../../middleware/auth.js';
-import { toCsv } from '../../services/helpers.js';
+import { toCsv, paymentBranchFilter } from '../../services/helpers.js';
+import { branchMatch } from '../../models/plugins.js';
+import { currentBranchId } from '../../utils/tenantContext.js';
 import { Expense, Purchase } from './model.js';
 import { customerBalances, LEDGER_PAYMENT } from './balances.js';
 import { rupeesStr, ymdBounds, ymdOf } from './util.js';
@@ -29,7 +31,8 @@ export const REPORTS = [
 
 export const allowedReports = (ctx) => REPORTS.filter((r) => r.perms.every((p) => can(ctx, p))).map(({ key, title }) => ({ key, title }));
 
-const SALES = (ctx, b) => ({ tenantId: ctx.tenantId, deletedAt: null, type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: b.from, $lt: b.to } });
+// Sales follow the branch picked in the topbar switcher (purchases, expenses and stock have no branch).
+const SALES = (ctx, b) => ({ tenantId: ctx.tenantId, deletedAt: null, ...branchMatch(), type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: b.from, $lt: b.to } });
 const SIGN = { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] };
 const sum = (rows, k) => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
 
@@ -151,7 +154,7 @@ const builders = {
   async parties(ctx, b) {
     const [docs, pays] = await Promise.all([
       BillingDoc.aggregate([{ $match: SALES(ctx, b) }, { $group: { _id: { c: '$customerId', t: '$type' }, name: { $first: '$customerSnapshot.name' }, total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
-      Payment.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...LEDGER_PAYMENT, receivedAt: { $gte: b.from, $lt: b.to } } }, { $group: { _id: '$customerId', total: { $sum: '$amount' } } }]),
+      paymentBranchFilter(ctx).then((pf) => Payment.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, $and: [LEDGER_PAYMENT, pf], receivedAt: { $gte: b.from, $lt: b.to } } }, { $group: { _id: '$customerId', total: { $sum: '$amount' } } }])),
     ]);
     const map = new Map();
     const row = (id, name) => { const k = String(id); if (!map.has(k)) map.set(k, { id: k, link: `/billing/ledger/customer/${k}`, customer: name || '', invoices: 0, billed: 0, credited: 0, received: 0 }); const r = map.get(k); if (name && !r.customer) r.customer = name; return r; };
@@ -167,7 +170,7 @@ const builders = {
   },
 
   async payments(ctx, b) {
-    const pays = await Payment.find({ tenantId: ctx.tenantId, receivedAt: { $gte: b.from, $lt: b.to } }).sort({ receivedAt: 1 })
+    const pays = await Payment.find({ tenantId: ctx.tenantId, ...(await paymentBranchFilter(ctx)), receivedAt: { $gte: b.from, $lt: b.to } }).sort({ receivedAt: 1 })
       .populate([{ path: 'customerId', select: 'name' }, { path: 'docId', select: 'number' }, { path: 'serviceId', select: 'ticketNo' }, { path: 'accountId', select: 'name' }]);
     const rows = pays.map((p) => ({
       id: p.docId ? String(p.docId._id) : null, link: p.docId ? `/billing/${p.docId._id}` : null, date: ymdOf(p.receivedAt), customer: p.customerId?.name || '',
@@ -257,6 +260,14 @@ const builders = {
   },
 };
 
+const COMPANY_WIDE = {
+  stock: 'Stock is held for the whole company, not per branch.',
+  purchases: 'Purchases are for the whole company: they have no branch.',
+  gst_purchases: 'Purchases and expenses are for the whole company: they have no branch.',
+  expenses: 'Expenses are for the whole company: they have no branch.',
+  pnl: 'Sales and cost of goods are this branch’s; purchases and expenses are for the whole company, as they have no branch.',
+};
+
 export async function runReport(ctx, key, q) {
   const def = REPORTS.find((r) => r.key === key);
   if (!def) throw ApiError.notFound('Report not found');
@@ -264,6 +275,8 @@ export async function runReport(ctx, key, q) {
   if (missing.length) throw ApiError.forbidden(`Missing permission: ${missing.join(', ')}`);
   const b = ymdBounds(q, { defaultFrom: 'month' });
   const out = await builders[key](ctx, b);
+  // Purchases, expenses and stock belong to the whole company: say so while one branch is viewed.
+  if (currentBranchId() && COMPANY_WIDE[key]) out.notes = [out.notes, COMPANY_WIDE[key]].filter(Boolean).join(' ');
   return { key, title: def.title, from: b.fromYmd, to: b.toYmd, ...out };
 }
 

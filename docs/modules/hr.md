@@ -12,7 +12,11 @@ Two backend modules and one frontend feature folder:
 ## What it does
 
 ### Attendance
-- **Check-in and check-out** from the browser with GPS (`lib/geo`). When offices are set up, the location is required and compared with the nearest office. A punch outside the radius is either **flagged** (saved with `outside: true`) or **blocked** (400 `OUTSIDE_OFFICE`, with the distance in `details`), depending on the `geofence` setting. GPS accuracy is given up to 100 m benefit of the doubt.
+- **Check-in and check-out** from the browser with GPS (`lib/geo`). The location is always required and saved with the punch (400 `LOCATION_REQUIRED` without `lat` and `lng`); the register shows it with a map link. When offices are set up, it is also compared with the nearest office, and GPS accuracy is given up to 100 m benefit of the doubt. The Today banner names the office it checks against, or says "the nearest office" when there are several (the demo has the head office and the Bhubaneswar and Kolkata branch offices). A punch outside the radius follows the `geofence` setting ("Punch outside the office radius" in Settings):
+  - **Allow and flag** (`flag`, the default): saved at once with `outside: true` and no approval. HR and the Super Admin (everyone with `leave.approve`) get an `attendance.outside` notification with who, in or out, the distance, the office and the time. The person who punched isn't notified, and punches inside the radius notify no one.
+  - **Ask for approval** (`request`): 400 `OUTSIDE_OFFICE` with `details.request`. The app opens the check in / out request, and the punch is made when HR or the Super Admin approves it.
+  - **Block** (`block`): 400 `OUTSIDE_OFFICE`, with the distance in `details`.
+- **Check in / out request** (Attendance request, "Not at office? Send request" in Ask for approval mode, "Forgot to check in or out? Send request" otherwise, or a day in the calendar): for a day worked away from the office or a forgotten punch, today or up to 30 days back. It sends the location pin, the times, **where they worked** (Office, Home, Customer site or Other place) and an optional reason. Nothing is picked for them. Send stays pressable, and pressing it with something missing names what to fill. Office and Home need nothing more. They are sent as the office's name (the nearest to the pin if there are several, or the one picked) and as "Home (work from home)". Only Customer site asks for the customer (from the CRM with `customers.view`, or typed). Other place asks for the place. The approver sees the place with how far the pin was from the office. Approving it makes the punch.
 - **Selfie** with each punch: off, optional or required. It is uploaded as a file with purpose `attendance.selfie`, and the API checks the purpose and tenant.
 - **Late marks** are counted after shift start plus grace minutes. There is no late mark on a day with an approved morning permission, or on a day off.
 - **Half day**: a day with fewer worked hours than `halfDayHours` counts as half.
@@ -27,7 +31,7 @@ Two backend modules and one frontend feature folder:
   8. Half leave
   9. Absent, today or upcoming
 - **Views**:
-  - My register: a month calendar with day details and selfies.
+  - My register: a month calendar with day details and selfies. Week-offs and holidays are green (a lime fill with darker lime text); Present is a bluer green, and every day also shows its label (check-in time, Off or the holiday's name). For HR and the Super Admin, a holiday's day details link to the Holidays page to rename, move or remove it.
   - Team today board: in, late, not in yet, on leave, absent, off.
   - Team register: month totals per person with rankings and a CSV export.
   - Overview: the whole organization, daily chart, rankings, leave in the next 14 days and the number of requests waiting.
@@ -36,7 +40,7 @@ Two backend modules and one frontend feature folder:
 ### Leave and permission
 - **Leave:** a type from settings, a date range or a half day (first or second half), and a reason. Days are counted as working days only, so week-offs and holidays are skipped. Overlapping requests return 409, with `details.clash`.
 - **Permission:** a date with a from and to time, at most 4 hours.
-- **Approvers** have `leave.approve`. Team leaders approve their team; roles with scope `all` or `attendance.manage` approve everyone. Approving your own request needs `attendance.manage`. The applicant's manager and organization-wide approvers are notified of new requests, and the applicant is notified of the decision.
+- **Approvers** are HR and the Super Admin only: `leave.approve` is kept to the Super Admin, the HR role and a company's own roles that work like HR, whatever a role or personal grant says. Admin staff and Sales admin see their branch's requests (`attendance.view_team`) without the approve buttons. Only the Super Admin decides their own request, so HR's own leave goes to the Super Admin. HR and the Super Admin are notified of new requests, and the applicant is notified of the decision.
 - **Cancelling:** a pending request is cancelled at once. An approved request needs a reason, and an approver must accept the cancellation (`/cancel-decide`).
 - **Company leave or permission** (for a festival, a power cut or an event) can go to everyone, which takes a snapshot of active members, or to chosen people. It can be cancelled for everyone or for some people. It is never taken from anyone's own leave.
 
@@ -66,7 +70,8 @@ Two backend modules and one frontend feature folder:
 
 ### Holidays and birthdays
 - **Year list:** government, festival or special day. **Office closed** feeds attendance and payroll; a special day stays a working day.
-- **Copy to next year** copies each day to the same date. Festival dates must then be checked by hand.
+- **Last Saturdays off** (`holidays.manage`: HR and the Super Admin): the last Saturday of every month in the chosen year becomes an office holiday (kind `special`, named "Last Saturday holiday" unless renamed, for all branches or one). Only days from today on are added, so earlier months' attendance and payroll do not change. A date that is already an office holiday for the same staff, or already has a day of that name, is skipped. Each day is an ordinary entry afterwards (rename, move or delete it) and carries `repeat: 'last-saturday'`.
+- **Copy to next year** copies each day to the same date. Festival dates must then be checked by hand. Last-Saturday days are not shifted: they go on the next year's last Saturdays.
 - **Birthdays:** today and the next 30 days, showing day and month only. The date of birth is stored on the HR profile, not on User. Anyone can set their own date of birth; `holidays.manage` can set anyone's (so can `payroll.manage`, in Team → Edit member).
 - **Birthday wishes:** sent by Birthday Automation (below).
 - **Date of birth and mobile number** are also set in Team → Edit member (`dob` on `POST /users` and `PATCH /users/:id`). `GET /users` returns `dob` only to people with `team.edit`.
@@ -86,6 +91,7 @@ Two backend modules and one frontend feature folder:
 | `PUT /attendance/settings` | `attendance.manage` |
 | `GET /attendance/register?month&userId` (others need view_team/manage; out of scope = 404) | `attendance.mark` |
 | `POST /attendance/corrections` | `attendance.manage` |
+| `POST /attendance/requests {lat, lng, accuracy?, type? \| date + checkIn?/checkOut?, where?: office\|home\|customer\|other, customerId?, place?, phone?, reason?}` (the reason is optional here, unlike leave, permission and week-off; `office` and `home` need no place; `customer` needs `customerId` or `place`; `customerId` only with `customer`) | `attendance.mark` (`customerId` also needs `customers.view`) |
 | `GET /attendance/board?date`, `GET /attendance/team?month`, `GET /attendance/team/export?month` (CSV) | `attendance.view_team` or `attendance.manage` |
 | `GET /attendance/overview?month` | `attendance.manage` |
 | `GET /leave?scope=mine\|team&status=…\|waiting&month&userId` | `leave.apply`, `leave.approve`, `attendance.view_team` or `attendance.manage` |
@@ -103,6 +109,7 @@ Two backend modules and one frontend feature folder:
 | `GET/POST /advances`, `PATCH/DELETE /advances/:id` | `advances.manage` |
 | `GET /holidays?year`, `GET /birthdays` | `holidays.view` |
 | `POST /holidays`, `POST /holidays/copy`, `PATCH/DELETE /holidays/:id`, `PUT /birthdays/:userId` | `holidays.manage` |
+| `POST /holidays/last-saturdays {year, name?, branchId?}` → `{added, skipped, dates}` (400 for a past year; 409 if a month's payroll is finalised) | `holidays.manage` |
 | `GET/PUT /birthdays/me` | any signed-in user |
 | `GET /birthday-automation` (tiles, today, upcoming, settings, channel readiness), `PUT /birthday-automation/settings`, `GET /birthday-automation/history?status&channel&q&page`, `POST /birthday-automation/history/:id/retry` | `birthdays.manage` |
 
@@ -124,14 +131,14 @@ The PT default is only a starting point. Set the slabs of your state.
 - `/attendance` (order 220). Tabs depend on permissions:
   - My attendance: everyone.
   - Team today and Team register: `attendance.view_team` or `attendance.manage`.
-  - Requests: `leave.approve`.
+  - Requests: `leave.approve` to decide; `attendance.view_team` or `attendance.manage` to see them.
   - Overview, Company leave and Settings: `attendance.manage`.
 - `/payroll` (order 230). The menu label is **Payroll** with `payroll.manage` and **My Salary** otherwise. Tabs:
   - Monthly payroll, Salary & bank, Bonus & deductions, and PF/ESI/PT: `payroll.manage`.
   - Advances: `advances.manage`.
   - My salary: `payroll.self`.
   - `?slip=<id>` opens a slip; the slip notification links there.
-- `/holidays` (order 240): the year list, next holiday, birthdays and the "My birthday" form. Managing the list needs `holidays.manage`.
+- `/holidays` (order 240): the year list, next holiday, birthdays and the "My birthday" form. Managing the list needs `holidays.manage`, and so does **Last Saturdays off**: it lists the year's remaining last Saturdays (struck through when already an office holiday), with a name and the branch it applies to.
 
 ## Demo seed
 
@@ -144,7 +151,7 @@ The PT default is only a starting point. Set the slabs of your state.
 - **Payroll:**
   - A bonus and an advance of ₹10,000, recovered at ₹2,500 a month.
   - Last month's payroll run and finalised.
-- **Holidays:** this year's holidays and special days. Birthdays are set so that one falls today and one in 3 days.
+- **Holidays:** this year's and next year's holidays and special days, and every last Saturday as an office holiday (unless that day already is one), seeded before attendance so the demo history treats them as days off. Birthdays are set so that one falls today and one in 3 days.
 
 ## Integration points for other modules
 

@@ -7,6 +7,7 @@ import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { toCsv, assertTenantUser } from '../../services/helpers.js';
+import { permissionFilter } from '../../services/access.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { Branch } from '../branches/index.js';
 import { Attendance, LeaveRequest, HrProfile } from './models.js';
@@ -62,10 +63,16 @@ export async function setPersonRules(ctx, userId, { rules }) {
 }
 
 // ---------- Check in / out ----------
+/**
+ * Every check-in and check-out saves where the person is: without a location there is no punch.
+ * With office locations set, the distance from the nearest office is saved too (and the geofence applies).
+ */
 async function buildPunch(ctx, settings, { lat, lng, accuracy, selfieId }, verb) {
   const offices = settings.offices || [];
   const hasLoc = Number.isFinite(lat) && Number.isFinite(lng);
-  if (offices.length && !hasLoc) throw ApiError.badRequest(`Turn on location to ${verb}. Your organization checks your distance from the office.`);
+  if (!hasLoc) {
+    throw new ApiError(400, 'LOCATION_REQUIRED', `Turn on location to ${verb}. Your location is saved with your attendance${offices.length ? ' and checked against the office' : ''}.`);
+  }
   let near = null, outside = false;
   if (offices.length) {
     near = nearestOffice(offices, { lat, lng });
@@ -81,9 +88,26 @@ async function buildPunch(ctx, settings, { lat, lng, accuracy, selfieId }, verb)
   if (settings.selfie === 'off' && selfieId) throw ApiError.badRequest('Selfies are turned off for attendance');
   const [selfie] = selfieId ? await assertFiles(ctx, [selfieId], { purpose: 'attendance.selfie' }) : [];
   return {
-    punch: { at: new Date(), ...(hasLoc ? { lat, lng, accuracy } : {}), distanceM: near?.distanceM, officeName: near?.office.name, outside, selfieId: selfie?._id, by: 'self' },
+    punch: { at: new Date(), lat, lng, accuracy, distanceM: near?.distanceM, officeName: near?.office.name, outside, selfieId: selfie?._id, by: 'self' },
     selfie, near,
   };
+}
+
+/** "14:05" → "2:05 pm". */
+const ampm = (hm) => { const [h, m] = hm.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };
+
+/**
+ * A check-in or check-out outside the office radius ("Allow and flag") needs no approval: it is saved
+ * at once, and HR and the Super Admin (the people who decide attendance, `leave.approve`) are told
+ * who punched, how far from which office and when. Punches at the office tell no one.
+ */
+async function tellOutside(ctx, kind, punch) {
+  if (!punch.outside) return;
+  const filter = await permissionFilter(ctx.tenantId, 'leave.approve');
+  const people = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $ne: ctx.userId }, ...filter }).select('_id').limit(25);
+  const title = `${ctx.userName} checked ${kind} outside the office`;
+  const body = `${fmtDistance(punch.distanceM)} from ${punch.officeName} at ${ampm(istHM(punch.at))}`;
+  for (const u of people) await notify(ctx.tenantId, u._id, { type: 'attendance.outside', title, body, link: '/attendance?tab=overview' });
 }
 
 export async function checkIn(ctx, input) {
@@ -103,6 +127,7 @@ export async function checkIn(ctx, input) {
     throw e;
   }
   if (selfie) await linkFiles(ctx, [selfie], { kind: 'Attendance', id: rec._id });
+  await tellOutside(ctx, 'in', punch);
   changed(ctx);
   return today(ctx);
 }
@@ -121,6 +146,7 @@ export async function checkOut(ctx, input) {
   );
   if (!rec) throw ApiError.conflict('You have already checked out today');
   if (selfie) await linkFiles(ctx, [selfie], { kind: 'Attendance', id: rec._id });
+  await tellOutside(ctx, 'out', punch);
   changed(ctx);
   return today(ctx);
 }
@@ -197,7 +223,7 @@ export async function today(ctx) {
     settings, rules: ruleView(effectiveRules(settings, period.rules(ctx.userId))), pendingRequests: pending,
     siteRequests: siteRequests.map((r) => ({
       id: String(r._id), type: r.site.type, time: istHM(r.site.at), outTime: r.site.outAt ? istHM(r.site.outAt) : null,
-      place: r.site.place, status: r.status, decidedByName: r.decidedByName || null,
+      where: r.site.where || null, place: r.site.place, status: r.status, decidedByName: r.decidedByName || null,
     })),
   };
 }

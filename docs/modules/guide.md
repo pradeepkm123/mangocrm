@@ -95,7 +95,7 @@ The module has no permission or plan feature of its own. Every recommendation co
 | project tasks | `projects.view` + `leads` |
 | payroll | `payroll.manage` + `attendance` |
 
-Each source reads through the module's own service with the person's `ctx`, so record scope (own, team, branch, all) is the same as on the page. A source that fails is skipped and listed in `partial`; the rest of the plan still shows, with a warning. Settings, snoozes and walkthrough progress belong to the person alone. Every query carries `tenantId`.
+Each source reads through the module's own service with the person's `ctx`, so record scope (own, team, branch, all) is the same as on the page. Under a branch picked in the Super Admin's switcher, the plan lists that branch's share of the work (to-dos as on the To-do page for that branch); items it leaves out stay open in the saved day plan and are settled on the next full read, never marked gone because of the branch view. A source that fails is skipped and listed in `partial`; the rest of the plan still shows, with a warning. Settings, snoozes and walkthrough progress belong to the person alone. Every query carries `tenantId`.
 
 ## API
 

@@ -8,7 +8,8 @@ const { Schema, model } = mongoose;
  * register shows "Holiday" instead of absent). Festivals and special days without it are listed
  * for information and greetings only. `branchId` limits the day to one branch's staff (null = all
  * branches). `wishSentAt` / `reminderSentAt` record the greeting on the day and the evening-before
- * reminder so the jobs never send twice.
+ * reminder so the jobs never send twice. `repeat: 'last-saturday'` marks a day added by "Last
+ * Saturdays off": copying the year puts it on the next year's last Saturdays, not the same date.
  */
 const holidaySchema = new Schema({
   date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
@@ -18,6 +19,7 @@ const holidaySchema = new Schema({
   greeting: { type: String, trim: true, maxlength: 300 },
   emoji: { type: String, trim: true, maxlength: 16 },
   branchId: { type: Schema.Types.ObjectId, ref: 'Branch', default: null },
+  repeat: { type: String, enum: ['last-saturday'], default: undefined },
   wishSentAt: { type: Date, default: null },
   reminderSentAt: { type: Date, default: null },
   createdBy: { type: Schema.Types.ObjectId, ref: 'User' },

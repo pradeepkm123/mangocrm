@@ -1,9 +1,10 @@
 import { Lead, Service, BillingDoc, Payment, Task, AuditLog } from '../models/index.js';
 import { OPEN_LEAD_STAGES, OPEN_SERVICE_STATUSES, LEAD_STAGES } from '../config/permissions.js';
 import { can, scopeFilter } from '../middleware/auth.js';
-import { lastMonths, resolveRange } from './helpers.js';
+import { lastMonths, resolveRange, paymentBranchFilter } from './helpers.js';
 import { branchMatch } from '../models/plugins.js';
 import { performance } from './team.service.js';
+import { branchTaskFilter } from './task.service.js';
 
 /**
  * Every number on the dashboard comes from these aggregations — nothing is hard-coded.
@@ -67,18 +68,20 @@ export async function overview(ctx, q, { sections } = {}) {
     const m = { tenantId: t, deletedAt: null };
     const dayStart = resolveRange({ range: 'today' });
     const months = lastMonths(12);
-    jobs.push(Promise.all([
-      Payment.aggregate([{ $match: { ...m, receivedAt: { $gte: r.from, $lt: r.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
-      Payment.aggregate([{ $match: { ...m, receivedAt: { $gte: dayStart.from, $lt: dayStart.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
+    // Payments follow the viewed branch through their invoice, ticket or customer.
+    const pm = paymentBranchFilter(ctx).then((pf) => ({ ...m, ...pf }));
+    jobs.push(pm.then((p) => Promise.all([
+      Payment.aggregate([{ $match: { ...p, receivedAt: { $gte: r.from, $lt: r.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
+      Payment.aggregate([{ $match: { ...p, receivedAt: { $gte: dayStart.from, $lt: dayStart.to } } }, { $group: { _id: null, total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
       BillingDoc.aggregate([{ $match: { ...m, ...branchMatch(), type: 'invoice', status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: r.from, $lt: r.to } } }, { $group: { _id: null, billed: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
       BillingDoc.aggregate([{ $match: { ...m, ...branchMatch(), type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } } }, { $group: { _id: null, due: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 }, overdue: { $sum: { $cond: [{ $lt: ['$dueDate', new Date()] }, { $subtract: ['$totals.grandTotal', '$amountPaid'] }, 0] } } } }]),
       // 12-month revenue trend (payments received), IST months
       Payment.aggregate([
-        { $match: { ...m, receivedAt: { $gte: months.from } } },
+        { $match: { ...p, receivedAt: { $gte: months.from } } },
         { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$receivedAt', timezone: 'Asia/Kolkata' } }, total: { $sum: '$amount' }, n: { $sum: 1 } } },
         { $sort: { _id: 1 } },
       ]),
-    ]).then(([collected, today, billed, due, trend]) => {
+    ])).then(([collected, today, billed, due, trend]) => {
       out.revenue = {
         collected: collected[0]?.total || 0, payments: collected[0]?.n || 0, collectedToday: today[0]?.total || 0, paymentsToday: today[0]?.n || 0,
         billed: billed[0]?.billed || 0, invoices: billed[0]?.n || 0, outstanding: due[0]?.due || 0, overdue: due[0]?.overdue || 0, unpaidInvoices: due[0]?.n || 0,
@@ -88,12 +91,16 @@ export async function overview(ctx, q, { sections } = {}) {
   }
 
   // "You have N open to-dos" and today's meetings are the caller's own (assigned to them), even for
-  // managers who can see the team's to-dos: the To-do page's "My list" counts the same way.
-  const tm = { tenantId: t, deletedAt: null, assigneeId: ctx.userId };
-  if (want('tasks')) jobs.push(Promise.all([
-    Task.countDocuments({ ...tm, done: false, date: { $lte: r.today } }),
-    Task.find({ ...tm, done: false, date: r.today, type: { $in: ['Meeting', 'Call'] } }).sort({ time: 1 }).limit(8).select('title time type related'),
-  ]).then(([pending, meetings]) => { out.tasks = { pending, todayMeetings: meetings }; }));
+  // managers who can see the team's to-dos: the To-do page's "My list" counts the same way, and
+  // follows the viewed branch the same way too.
+  const own = { tenantId: t, deletedAt: null, assigneeId: ctx.userId };
+  if (want('tasks')) jobs.push(branchTaskFilter(ctx, own).then((ofBranch) => {
+    const tm = { ...own, ...ofBranch };
+    return Promise.all([
+      Task.countDocuments({ ...tm, done: false, date: { $lte: r.today } }),
+      Task.find({ ...tm, done: false, date: r.today, type: { $in: ['Meeting', 'Call'] } }).sort({ time: 1 }).limit(8).select('title time type related'),
+    ]);
+  }).then(([pending, meetings]) => { out.tasks = { pending, todayMeetings: meetings }; }));
 
   if (want('activity') && (can(ctx, 'audit.view') || ctx.scope === 'all')) {
     jobs.push(AuditLog.find({ tenantId: t, action: { $not: /^auth\./ } }).sort({ createdAt: -1 }).limit(12).select('userName action summary createdAt entity entityId')

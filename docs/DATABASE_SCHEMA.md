@@ -71,7 +71,7 @@ The models live in `backend/src/models/core.js` and `backend/src/models/crm.js`.
 - **Customer:** `customerId`, `customerSnapshot` (frozen bill-to details).
 - **Links:** `serviceId`, `leadId`, `sourceDocId`.
 - **Status:** Draft, Sent, Approved, Rejected, Unpaid, Partially Paid, Paid, Cancelled or Converted.
-- **Tax and lines:** `interState`, `items[]` (product, name, hsn, qty, unit, unitPrice, discountPct, gstRate, plus server-computed amount, discount, taxable, cgst, sgst, igst and total), `extraDiscount`.
+- **Tax and lines:** `interState`, `items[]` (product, name, description (optional, e.g. serial numbers), hsn, qty, unit, unitPrice, discountPct, gstRate, plus server-computed amount, discount, taxable, cgst, sgst, igst and total), `extraDiscount`.
 - **Totals:** `totals` (subTotal, discount, taxable, cgst, sgst, igst, roundOff, grandTotal), `amountPaid`, virtual `balance`.
 - **Other:** `notes`, `terms`, `createdBy`, `approvedBy`, `approvedAt`.
 

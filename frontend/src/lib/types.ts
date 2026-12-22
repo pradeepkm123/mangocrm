@@ -183,6 +183,8 @@ export const DOC_LABEL: Record<DocType, string> = { quotation: 'Quotation', prof
 export type LineItem = {
   productId?: Id | null
   name: string
+  /** Printed under the name: serial numbers, warranty, model details (one per line). */
+  description?: string
   hsn?: string
   qty: number
   unit?: string
@@ -206,7 +208,7 @@ export type BillingDoc = {
   dueDate?: string
   validUntil?: string
   customerId: Id
-  customerSnapshot: { name: string; company?: string; gstin?: string; address?: string; state?: string; phone?: string; email?: string }
+  customerSnapshot: { name: string; company?: string; gstin?: string; address?: string; shippingAddress?: string; state?: string; phone?: string; email?: string }
   status: string
   interState: boolean
   items: LineItem[]

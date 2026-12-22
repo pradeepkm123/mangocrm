@@ -2,7 +2,8 @@ import { BillingDoc, Customer, Payment, Service } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId, can } from '../../middleware/auth.js';
 import { escapeRegex, pageMeta, parsePaging } from '../../utils/query.js';
-import { findScoped, toCsv } from '../../services/helpers.js';
+import { findScoped, toCsv, paymentBranchFilter } from '../../services/helpers.js';
+import { currentBranchId } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { AccountEntry, BillingAccount, Expense, Purchase, Vendor, VendorPayment } from './model.js';
@@ -56,17 +57,21 @@ async function collect(ctx, q) {
   const or = (list) => ({ $or: list.filter(Boolean) });
   const amt = (f) => (s?.amount != null ? { [f]: s.amount } : null);
 
+  // While one branch is viewed: that branch's money in (payments for its invoices, tickets and
+  // customers). Payments to vendors, expenses and account entries have no branch: All branches only.
+  const branchView = Boolean(currentBranchId());
+  const pf = await paymentBranchFilter(ctx);
   const want = {
     payment: see.payment && dir !== 'out',
-    vendor_payment: see.vendor_payment && dir !== 'in',
-    expense: see.expense && dir !== 'in',
-    entry: see.entry && !none,
+    vendor_payment: see.vendor_payment && dir !== 'in' && !branchView,
+    expense: see.expense && dir !== 'in' && !branchView,
+    entry: see.entry && !none && !branchView,
   };
   const entryKinds = dir === 'in' ? ['receipt'] : dir === 'out' ? ['payment'] : ['receipt', 'payment', 'contra'];
   const find = (on, Model, f, field) => (on ? Model.find(f).sort({ [field]: -1, _id: -1 }).limit(CAP + 1).lean() : Promise.resolve([]));
 
   const [pays, vpays, exps, ents] = await Promise.all([
-    find(want.payment, Payment, { ...t, receivedAt: range, ...all(onAcc, s && or([{ reference: s.rx }, { note: s.rx }, { mode: s.rx }, { customerId: { $in: s.customers } }, { docId: { $in: s.docs } }, { serviceId: { $in: s.services } }, amt('amount')])) }, 'receivedAt'),
+    find(want.payment, Payment, { ...t, receivedAt: range, ...all(pf.$or ? pf : null, onAcc, s && or([{ reference: s.rx }, { note: s.rx }, { mode: s.rx }, { customerId: { $in: s.customers } }, { docId: { $in: s.docs } }, { serviceId: { $in: s.services } }, amt('amount')])) }, 'receivedAt'),
     find(want.vendor_payment, VendorPayment, { ...t, paidAt: range, ...all(onAcc, s && or([{ reference: s.rx }, { note: s.rx }, { mode: s.rx }, { vendorId: { $in: s.vendors } }, { purchaseId: { $in: s.purchases } }, amt('amount')])) }, 'paidAt'),
     find(want.expense, Expense, { ...t, date: range, ...all(onAcc, s && or([{ payee: s.rx }, { description: s.rx }, { category: s.rx }, { reference: s.rx }, { vendorId: { $in: s.vendors } }, amt('total')])) }, 'date'),
     find(want.entry, AccountEntry, { ...t, date: range, kind: { $in: entryKinds }, ...all(acc ? { $or: [{ accountId: acc }, { toAccountId: acc }] } : null, s && or([{ party: s.rx }, { note: s.rx }, amt('amount')])) }, 'date'),
@@ -90,7 +95,7 @@ async function collect(ctx, q) {
     transfers: { n: moves.length, amount: sum(moves) },
     customerPayments: { n: customer.length, amount: sum(customer) },
   };
-  return { rows, totals, truncated, from: fromYmd, to: toYmd, kinds: Object.keys(see).filter((k) => see[k]) };
+  return { rows, totals, truncated, from: fromYmd, to: toYmd, kinds: Object.keys(see).filter((k) => see[k]), branchOnly: branchView ? Object.keys(see).filter((k) => see[k] && !want[k] && k !== 'payment') : [] };
 }
 
 /** Names for the rows about to be shown: parties, linked tickets/bills, accounts and who entered them. */
@@ -146,7 +151,7 @@ export async function timeline(ctx, q) {
   const r = await collect(ctx, q);
   const paging = parsePaging(q, { maxLimit: 100, defaultLimit: 25 });
   const data = await describe(ctx, r.rows.slice(paging.skip, paging.skip + paging.limit));
-  return { data, meta: { ...pageMeta(r.rows.length, paging), from: r.from, to: r.to, totals: r.totals, truncated: r.truncated, kinds: r.kinds } };
+  return { data, meta: { ...pageMeta(r.rows.length, paging), from: r.from, to: r.to, totals: r.totals, truncated: r.truncated, kinds: r.kinds, branchOnly: r.branchOnly } };
 }
 
 const DIR = { in: 'Received', out: 'Paid out', transfer: 'Transfer' };

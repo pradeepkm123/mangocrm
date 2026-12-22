@@ -4,7 +4,8 @@ import { User, Role, Tenant, Lead, Service, Task, Session } from '../models/inde
 import { PLANS, isAdminRole } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId, can } from '../middleware/auth.js';
-import { assertTenantUser } from './helpers.js';
+import { assertTenantUser, branchPeopleIds } from './helpers.js';
+import { branchMatch } from '../models/plugins.js';
 import { hashPassword, createInvite, changeEmail } from './auth.service.js';
 import { audit } from './audit.service.js';
 import { entitlement, platformConfig } from './plan.service.js';
@@ -35,7 +36,7 @@ async function managedMember(ctx, id, { self = false } = {}) {
   if (!user) throw ApiError.notFound('User not found');
   if (self && String(user._id) === String(ctx.userId)) return user;
   if (!isSuperAdmin(ctx)) {
-    const role = await Role.findOne({ tenantId: ctx.tenantId, _id: user.roleId }).select('key scope');
+    const role = await Role.findOne({ tenantId: ctx.tenantId, _id: user.roleId }).select('key scope worksLike');
     if (isAdminRole(role)) throw ApiError.forbidden('Only the Super Admin can change an admin');
   }
   return user;
@@ -57,7 +58,7 @@ async function saveDob(ctx, userId, dob) {
 
 export async function listUsers(ctx) {
   const users = await User.find({ tenantId: ctx.tenantId, ...memberFilter(ctx) }).sort({ status: 1, name: 1 })
-    .populate([{ path: 'roleId', select: 'name key scope' }, { path: 'managerId', select: 'name' }, { path: 'branchId', select: 'name code' }]);
+    .populate([{ path: 'roleId', select: 'name key scope worksLike' }, { path: 'managerId', select: 'name' }, { path: 'branchId', select: 'name code' }]);
   // Dates of birth only for people who edit members (they set them in Team → Edit member).
   const HrProfile = hrProfiles();
   if (!HrProfile || !can(ctx, 'team.edit')) return users;
@@ -73,8 +74,8 @@ export async function hierarchy(ctx) {
   const Branch = mongoose.models.Branch;
   const branches = Branch ? await Branch.find({ tenantId: ctx.tenantId, ...(ctx.branchLocked ? { _id: ctx.homeBranchId } : {}) }).sort({ name: 1 }).lean() : [];
   const users = await User.find({ tenantId: ctx.tenantId, status: { $ne: 'disabled' }, ...memberFilter(ctx) })
-    .select('name title branchId roleId status lastLoginAt').populate({ path: 'roleId', select: 'name key scope' }).lean();
-  const row = (u) => ({ id: String(u._id), name: u.name, title: u.title || null, status: u.status, lastLoginAt: u.lastLoginAt || null, role: u.roleId ? { name: u.roleId.name, key: u.roleId.key, scope: u.roleId.scope } : null });
+    .select('name title branchId roleId status lastLoginAt').populate({ path: 'roleId', select: 'name key scope worksLike' }).lean();
+  const row = (u) => ({ id: String(u._id), name: u.name, title: u.title || null, status: u.status, lastLoginAt: u.lastLoginAt || null, role: u.roleId ? { name: u.roleId.name, key: u.roleId.key, scope: u.roleId.scope, worksLike: u.roleId.worksLike || null } : null });
   const group = (list) => {
     const admins = list.filter((u) => isAdminRole(u.roleId) && u.roleId?.key !== 'tenant_admin');
     const byRole = new Map();
@@ -102,7 +103,7 @@ export async function hierarchy(ctx) {
 export async function logins(ctx) {
   const users = await User.find({ tenantId: ctx.tenantId, ...memberFilter(ctx) }).sort({ name: 1 })
     .select('name email phone status lastLoginAt branchId roleId lockedUntil')
-    .populate([{ path: 'roleId', select: 'name key scope' }, { path: 'branchId', select: 'name code' }]).lean();
+    .populate([{ path: 'roleId', select: 'name key scope worksLike' }, { path: 'branchId', select: 'name code' }]).lean();
   return users.map((u) => ({
     id: String(u._id), name: u.name, username: u.email, phone: u.phone || null, status: u.status,
     lastLoginAt: u.lastLoginAt || null, locked: Boolean(u.lockedUntil && u.lockedUntil > new Date()),
@@ -199,7 +200,7 @@ export async function updateUser(ctx, id, input) {
   await saveDob(ctx, user._id, dob);
   if (data.status === 'disabled') await Session.updateMany({ tenantId: ctx.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
   await audit(ctx, 'user.update', { entity: 'User', entityId: user._id, summary: `Updated ${user.name}`, changes: { ...data, ...(dob !== undefined ? { dob: dob ? 'changed' : 'removed' } : {}) } });
-  return user.populate({ path: 'roleId', select: 'name key scope' });
+  return user.populate({ path: 'roleId', select: 'name key scope worksLike' });
 }
 
 async function isLastAdmin(ctx, user) {
@@ -265,13 +266,15 @@ export async function updateMe(ctx, input) {
 /** Staff performance report used by Team and Reports. */
 export async function performance(ctx, { from, to }) {
   const t = ctx.tenantId;
+  // While one branch is viewed: its people, and its leads and tickets.
+  const people = await branchPeopleIds(ctx);
   const [leadsWon, leadsNew, jobsDone, tasksDone] = await Promise.all([
-    Lead.aggregate([{ $match: { tenantId: t, deletedAt: null, stage: 'Closed Won', stageChangedAt: { $gte: from, $lt: to } } }, { $group: { _id: '$assigneeId', n: { $sum: 1 }, value: { $sum: '$value' } } }]),
-    Lead.aggregate([{ $match: { tenantId: t, deletedAt: null, createdAt: { $gte: from, $lt: to } } }, { $group: { _id: '$assigneeId', n: { $sum: 1 } } }]),
-    Service.aggregate([{ $match: { tenantId: t, deletedAt: null, status: 'Resolved', completedAt: { $gte: from, $lt: to } } }, { $group: { _id: '$technicianId', n: { $sum: 1 } } }]),
+    Lead.aggregate([{ $match: { tenantId: t, deletedAt: null, ...branchMatch(), stage: 'Closed Won', stageChangedAt: { $gte: from, $lt: to } } }, { $group: { _id: '$assigneeId', n: { $sum: 1 }, value: { $sum: '$value' } } }]),
+    Lead.aggregate([{ $match: { tenantId: t, deletedAt: null, ...branchMatch(), createdAt: { $gte: from, $lt: to } } }, { $group: { _id: '$assigneeId', n: { $sum: 1 } } }]),
+    Service.aggregate([{ $match: { tenantId: t, deletedAt: null, ...branchMatch(), status: 'Resolved', completedAt: { $gte: from, $lt: to } } }, { $group: { _id: '$technicianId', n: { $sum: 1 } } }]),
     Task.aggregate([{ $match: { tenantId: t, deletedAt: null, done: true, doneAt: { $gte: from, $lt: to } } }, { $group: { _id: '$assigneeId', n: { $sum: 1 } } }]),
   ]);
-  const users = await User.find({ tenantId: t, status: 'active' }).select('name');
+  const users = await User.find({ tenantId: t, status: 'active', ...(people ? { _id: { $in: people } } : {}) }).select('name');
   const m = (rows) => new Map(rows.map((r) => [String(r._id), r]));
   const [w, nl, j, td] = [m(leadsWon), m(leadsNew), m(jobsDone), m(tasksDone)];
   return users.map((u) => {

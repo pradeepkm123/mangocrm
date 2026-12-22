@@ -1,7 +1,7 @@
 import { PayAdjustment, User } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
-import { assertTenantUser } from '../../services/helpers.js';
+import { assertTenantUser, branchPeopleIds } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
@@ -35,7 +35,10 @@ async function withRecoveries(ctx, advances) {
 
 export async function list(ctx, { userId, status } = {}) {
   const f = { tenantId: ctx.tenantId };
+  // The topbar branch switcher narrows the list to that branch's people.
+  const people = userId ? null : await branchPeopleIds(ctx);
   if (userId) f.userId = assertId(userId);
+  else if (people) f.userId = { $in: people };
   if (status && status !== 'open') f.status = status;
   const items = await withRecoveries(ctx, await Advance.find(f).sort({ givenOn: -1, createdAt: -1 }).limit(500).populate({ path: 'userId', select: 'name title' }));
   const shown = status === 'open' ? items.filter((a) => a.outstanding > 0) : items;

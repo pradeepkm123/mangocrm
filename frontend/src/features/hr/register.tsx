@@ -1,19 +1,30 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { toast } from 'sonner'
 import { AlertTriangle, CalendarSync, ChevronDown, Lock, MapPin, MapPinned, Palmtree, Sunrise } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
+import { mapsLink } from '@/lib/geo'
 import { cn, fmtDateTime } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Textarea } from '@/components/ui/form'
 import { Badge, ErrorState, KV, SkeletonRows } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
-import type { Day, Punch, RegisterRes, Summary } from './types'
+import type { Day, DayCode, Punch, RegisterRes, Summary } from './types'
 import type { ApplyKind } from './apply'
 import { CODE, LATE, MonthNav, SLOT, Stat, WAITING, dayLabel, distText, hm, num, rulesLine, t12, useServerErrors } from './ui'
 
 const PENDING: Record<string, string> = { leave: 'leave', permission: 'permission', weekoff: 'week-off change', attendance: 'attendance request' }
+
+/**
+ * Week offs and holidays are green: a lime fill, with darker lime text that keeps contrast. Present
+ * is a bluer green, and each day also carries its label (time vs Off / the holiday's name).
+ */
+export const OFF_DAY = { fill: '#65a30d', text: '#4d7c0f' }
+const isOffDay = (code: DayCode) => code === 'weekoff' || code === 'holiday'
+/** Text / badge colour of a day status. */
+const dayColor =(code: DayCode) => (isOffDay(code) ? OFF_DAY.text : CODE[code].color)
 
 /** Month tiles: present, absent, leave, morning / evening permissions, late, hours, working days. */
 export function SummaryStats({ s }: { s: Summary }) {
@@ -38,7 +49,7 @@ const LEGEND: { label: string; color: string; kind?: 'dot' | 'ring' | 'dash' }[]
   { label: SLOT.morning.label, color: SLOT.morning.color },
   { label: SLOT.evening.label, color: SLOT.evening.color },
   { label: 'Half day', color: CODE.half.color },
-  { label: 'Week off', color: CODE.weekoff.color },
+  { label: 'Week off & holiday', color: OFF_DAY.fill },
   { label: 'Waiting for approval', color: WAITING, kind: 'dash' },
   { label: 'Late in', color: LATE, kind: 'dot' },
 ]
@@ -84,6 +95,7 @@ export function Calendar({ days, today, onPick }: { days: Day[]; today: string; 
         {days.map((d) => {
           const c = CODE[d.code]
           const tint = c.color && d.code !== 'future' && d.code !== 'na'
+          const off = isOffDay(d.code)
           const waiting = d.pending.length > 0
           const slots = [...new Set(d.permissions.map((p) => p.slot).filter(Boolean))] as ('morning' | 'evening')[]
           return (
@@ -99,7 +111,7 @@ export function Calendar({ days, today, onPick }: { days: Day[]; today: string; 
                 d.code === 'future' || d.code === 'na' ? 'bg-surface text-faint' : '',
               )}
               style={{
-                ...(tint ? { background: `color-mix(in srgb, ${c.color} 13%, var(--surface))` } : {}),
+                ...(tint ? { background: off ? `color-mix(in srgb, ${OFF_DAY.fill} 18%, var(--surface))` : `color-mix(in srgb, ${c.color} 13%, var(--surface))` } : {}),
                 ...(waiting && d.date !== today ? { borderColor: WAITING } : {}),
               }}
             >
@@ -114,7 +126,7 @@ export function Calendar({ days, today, onPick }: { days: Day[]; today: string; 
                   {slots.map((s) => <span key={s} className="rounded px-1 text-[9px] font-extrabold leading-tight text-white" style={{ background: SLOT[s].color }} title={SLOT[s].label}>{SLOT[s].short}</span>)}
                 </span>
               )}
-              <span className="mt-auto w-full truncate text-[9.5px] font-bold leading-tight sm:text-[10.5px]" style={c.color ? { color: d.late ? LATE : c.color } : undefined}>
+              <span className="mt-auto w-full truncate text-[9.5px] font-bold leading-tight sm:text-[10.5px]" style={c.color ? { color: d.late ? LATE : dayColor(d.code) } : undefined}>
                 {d.in ? <span className="hidden sm:inline">{t12(d.in)}</span> : null}
                 {d.in ? <span className="sm:hidden">{d.minutes ? `${Math.round(d.minutes / 60)}h` : 'In'}</span> : cellLabel(d)}
               </span>
@@ -187,7 +199,12 @@ function PunchView({ label, p }: { label: string; p?: Punch | null }) {
       {(p.officeName || p.lat != null) && (
         <dd className={cn('mt-0.5 flex items-center gap-1 text-xs', p.outside ? 'text-warn' : 'text-dim')}>
           {!p.place && <MapPin className="h-3 w-3 shrink-0" />}
-          <span className="truncate">{p.officeName ? `${distText(p.distanceM)} from ${p.officeName}${p.outside && !p.place ? ' (outside)' : ''}` : 'Location recorded'}</span>
+          <span className="truncate">{p.officeName ? `${distText(p.distanceM)} from ${p.officeName}${p.outside && !p.place ? ' (outside)' : ''}` : 'Location saved'}</span>
+        </dd>
+      )}
+      {p.lat != null && p.lng != null && (
+        <dd className="mt-0.5 text-xs">
+          <a href={mapsLink({ lat: p.lat, lng: p.lng })} target="_blank" rel="noreferrer" className="font-bold text-accent hover:underline">View on map</a>
         </dd>
       )}
       {p.selfie && <img src={p.selfie.url} alt={`${label} selfie`} className="mt-1.5 h-20 w-20 rounded-xl border border-line object-cover" />}
@@ -275,7 +292,7 @@ export function DayDialog({ day, userId, name, locked, today, onClose, onApply, 
   return (
     <Dialog open onOpenChange={(o) => !o && close()} title={dayLabel(day.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} description={name}>
       <div className="flex flex-wrap items-center gap-2">
-        <Badge color={c.color || undefined}>{c.label}</Badge>
+        <Badge color={dayColor(day.code) || undefined}>{c.label}</Badge>
         {day.late && <Badge tone="bad">Late by {day.lateMinutes} min</Badge>}
         {day.extra && <Badge tone="ok">Worked on a day off</Badge>}
         {day.site && <Badge tone="info"><MapPin className="h-3 w-3" /> At a customer site</Badge>}
@@ -286,6 +303,12 @@ export function DayDialog({ day, userId, name, locked, today, onClose, onApply, 
         {day.swap === 'off' && <Badge>Week off moved here</Badge>}
         {day.swap === 'work' && <Badge>Working instead of the week off</Badge>}
       </div>
+      {can('holidays.manage') && (day.holiday || (day.date >= today && !day.off)) && (
+        <p className="mt-3 text-[13px] text-dim">
+          {day.holiday ? 'Rename, move or remove this holiday' : 'Make this day an office holiday'} on the{' '}
+          <Link to="/holidays" onClick={close} className="font-bold text-accent hover:underline">Holidays page</Link>.
+        </p>
+      )}
       <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
         <PunchView label="Check-in" p={day.checkIn} />
         <PunchView label="Check-out" p={day.checkOut} />

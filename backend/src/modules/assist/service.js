@@ -2,7 +2,8 @@ import { Task, BillingDoc, Lead } from '../../models/index.js';
 import { OPEN_LEAD_STAGES } from '../../config/permissions.js';
 import { can, hasFeature, scopeFilter } from '../../middleware/auth.js';
 import { branchMatch } from '../../models/plugins.js';
-import { resolveRange } from '../../services/helpers.js';
+import { resolveRange, peopleInView } from '../../services/helpers.js';
+import { branchTaskFilter } from '../../services/task.service.js';
 import { overview } from '../../services/dashboard.service.js';
 import { report as callReport } from '../calls/service.js';
 import { FieldVisit } from '../field/model.js';
@@ -86,21 +87,23 @@ export async function summary(ctx, { period = 'today' }) {
   }
 
   if (see.tasks) {
-    const mine = { tenantId: t, deletedAt: null, assigneeId: ctx.userId };
-    jobs.push(Promise.all([
-      Task.countDocuments({ ...mine, done: true, doneAt: { $gte: r.from, $lt: r.to } }),
-      Task.countDocuments({ ...mine, done: false, date: { $lte: r.toYmd } }),
-      Task.countDocuments({ ...mine, done: false, date: { $lt: r.today } }),
-    ]).then(([done, open, overdue]) => { out.tasks = { done, open, overdue }; }));
+    const own = { tenantId: t, deletedAt: null, assigneeId: ctx.userId };
+    // The caller's to-dos, kept to the branch picked in the topbar switcher like the To-do page.
+    jobs.push(branchTaskFilter(ctx, own).then((ofBranch) => {
+      const mine = { ...own, ...ofBranch };
+      return Promise.all([
+        Task.countDocuments({ ...mine, done: true, doneAt: { $gte: r.from, $lt: r.to } }),
+        Task.countDocuments({ ...mine, done: false, date: { $lte: r.toYmd } }),
+        Task.countDocuments({ ...mine, done: false, date: { $lt: r.today } }),
+      ]);
+    }).then(([done, open, overdue]) => { out.tasks = { done, open, overdue }; }));
   }
 
   if (see.field) {
-    const ids = fieldScope(ctx);
-    const match = { tenantId: t, deletedAt: null, date: { $gte: r.fromYmd, $lte: r.toYmd }, ...(ids ? { userId: { $in: ids } } : {}) };
-    jobs.push(FieldVisit.aggregate([
-      { $match: match },
+    jobs.push(peopleInView(ctx, fieldScope(ctx)).then((ids) => FieldVisit.aggregate([
+      { $match: { tenantId: t, deletedAt: null, date: { $gte: r.fromYmd, $lte: r.toYmd }, ...(ids ? { userId: { $in: ids } } : {}) } },
       { $group: { _id: null, visits: { $sum: 1 }, completed: { $sum: { $cond: [{ $ifNull: ['$checkOut.at', false] }, 1, 0] } }, people: { $addToSet: '$userId' } } },
-    ]).then(([v]) => {
+    ])).then(([v]) => {
       out.field = { team: can(ctx, 'field.view_team'), visits: v?.visits || 0, completed: v?.completed || 0, people: v?.people.length || 0 };
     }));
   }

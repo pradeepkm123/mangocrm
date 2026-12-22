@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { User, Role } from '../models/index.js';
-import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLES, SYSTEM_ROLE_SCOPE, permissionCatalog, isAdminRole } from '../config/permissions.js';
+import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLES, SYSTEM_ROLE_SCOPE, permissionCatalog, isAdminRole, roleMayHold } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { findScoped } from './helpers.js';
@@ -16,10 +16,14 @@ import { effectivePermissions, overridesFor, OVERRIDE_FIELDS } from './access.se
  *   features are cleared).
  * - Nobody can hand out a permission they do not hold themselves, nor change their own features.
  * - The Super Admin role is locked to every permission.
+ * - Powers kept to certain roles (ROLE_ONLY: deciding leave is HR's) are left out of any other role
+ *   and any other person's features when saved.
  */
 
 const clean = (list) => [...new Set((list || []).filter((p) => ALL_PERMISSIONS.includes(p)))].sort();
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+/** The list without the powers this role may not hold (see ROLE_ONLY). */
+const forRole = (role, list) => list.filter((p) => roleMayHold(role, p));
 const WORKS_LIKE = Object.keys(STANDARD_PERMISSIONS).filter((k) => k !== 'tenant_admin');
 /** Built-ins in their own order (Super Admin, Admin staff, Sales admin, Sales staff, Technician staff, Support staff). */
 const BUILT_IN_ORDER = SYSTEM_ROLES.map((r) => r.key);
@@ -51,8 +55,8 @@ export async function listRoles(ctx) {
  * keep = false: they get the new role set; overrides on the features that changed are dropped,
  * overrides on other features stay.
  */
-function nextOverrides(member, roleKey, before, after, keep) {
-  if (keep) return overridesFor(after, effectivePermissions({ key: roleKey, permissions: before }, member));
+function nextOverrides(member, role, before, after, keep) {
+  if (keep) return overridesFor(after, effectivePermissions({ key: role.key, worksLike: role.worksLike, permissions: before }, member));
   const added = after.filter((p) => !before.includes(p));
   const removed = before.filter((p) => !after.includes(p));
   const grants = (member.permGrants || []).filter((p) => !removed.includes(p) && !after.includes(p));
@@ -66,7 +70,7 @@ async function applyRoleChange(ctx, role, after, keep) {
   if (!sameSet(before, after)) {
     const members = await User.find({ tenantId: ctx.tenantId, roleId: role._id }).select(OVERRIDE_FIELDS);
     for (const u of members) {
-      const next = nextOverrides(u, role.key, before, after, keep);
+      const next = nextOverrides(u, role, before, after, keep);
       if (sameSet(clean(u.permGrants), next.permGrants) && sameSet(clean(u.permRevokes), next.permRevokes)) continue;
       await User.updateOne({ tenantId: ctx.tenantId, _id: u._id }, { $set: next });
       written += 1;
@@ -112,6 +116,7 @@ export async function saveRoles(ctx, { roles = [], create = [], remove = [], app
       worksLike = e.worksLike;
       if (!e.scope) scope = SYSTEM_ROLE_SCOPE[worksLike];
     }
+    after = forRole({ key: role.key, worksLike }, after);
     const name = e.name?.trim() || role.name;
     if (name.toLowerCase() !== role.name.trim().toLowerCase()) {
       if (names.has(name.toLowerCase())) throw ApiError.conflict(`A role named "${name}" already exists`);
@@ -128,7 +133,7 @@ export async function saveRoles(ctx, { roles = [], create = [], remove = [], app
     names.add(name.toLowerCase());
     if (!WORKS_LIKE.includes(c.worksLike)) throw ApiError.badRequest('Pick the built-in role this role works like');
     const base = all.find((r) => r.key === c.worksLike);
-    const permissions = clean(c.permissions ?? base?.permissions ?? STANDARD_PERMISSIONS[c.worksLike]);
+    const permissions = forRole({ worksLike: c.worksLike }, clean(c.permissions ?? base?.permissions ?? STANDARD_PERMISSIONS[c.worksLike]));
     assertCanGrant(ctx, permissions, `the new ${name} role`);
     fresh.push({ name, worksLike: c.worksLike, scope: SYSTEM_ROLE_SCOPE[c.worksLike], permissions });
   }
@@ -181,7 +186,7 @@ export async function createRole(ctx, data) {
   const worksLike = data.worksLike || null;
   if (worksLike && !WORKS_LIKE.includes(worksLike)) throw ApiError.badRequest('Pick the built-in role this role works like');
   const base = worksLike ? await Role.findOne({ tenantId: ctx.tenantId, key: worksLike }) : null;
-  const permissions = clean(data.permissions ?? base?.permissions ?? []);
+  const permissions = forRole({ worksLike }, clean(data.permissions ?? base?.permissions ?? []));
   assertCanGrant(ctx, permissions, 'a role');
   const role = await Role.create({
     name: data.name, permissions, worksLike, scope: data.scope || (worksLike ? SYSTEM_ROLE_SCOPE[worksLike] : 'own'),
@@ -224,7 +229,7 @@ function featuresView(ctx, user, role) {
   return {
     userId: String(user._id),
     name: user.name,
-    role: role ? { id: String(role._id), name: role.name, key: role.key, permissions: clean(role.permissions) } : null,
+    role: role ? { id: String(role._id), name: role.name, key: role.key, worksLike: role.worksLike || null, permissions: clean(role.permissions) } : null,
     grants: clean(user.permGrants),
     revokes: clean(user.permRevokes).filter((p) => role?.permissions.includes(p)),
     effective: [...effectivePermissions(role, user)].sort(),
@@ -249,7 +254,7 @@ export async function setMemberFeatures(ctx, id, { permissions, reset }) {
   if (role.key === 'tenant_admin') throw ApiError.badRequest('A Super Admin always has every feature');
   if (isAdminRole(role) && ctx.roleKey !== 'tenant_admin') throw ApiError.forbidden('Only the Super Admin can change an admin');
   const current = effectivePermissions(role, user);
-  const next = reset ? { permGrants: [], permRevokes: [] } : overridesFor(clean(role.permissions), clean(permissions));
+  const next = reset ? { permGrants: [], permRevokes: [] } : overridesFor(clean(role.permissions), forRole(role, clean(permissions)));
   const wanted = effectivePermissions(role, next);
   assertCanGrant(ctx, [...wanted].filter((p) => !current.has(p)), 'other people');
   await User.updateOne({ tenantId: ctx.tenantId, _id: user._id }, { $set: next });

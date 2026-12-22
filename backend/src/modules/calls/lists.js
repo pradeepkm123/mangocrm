@@ -2,7 +2,7 @@ import { Lead, User } from '../../models/index.js';
 import { userHasPermission } from '../../services/access.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
-import { localDate } from '../../services/helpers.js';
+import { localDate, branchPeopleIds } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
@@ -71,7 +71,9 @@ export async function preview(ctx, filter) {
 }
 
 export async function list(ctx) {
-  const f = { tenantId: ctx.tenantId, ...(can(ctx, 'lead_lists.manage') ? {} : { assigneeId: ctx.userId }) };
+  // A manager's view is kept to the lists of the branch picked in the topbar switcher (by assignee).
+  const people = can(ctx, 'lead_lists.manage') ? await branchPeopleIds(ctx) : null;
+  const f = { tenantId: ctx.tenantId, ...(can(ctx, 'lead_lists.manage') ? (people ? { assigneeId: { $in: people } } : {}) : { assigneeId: ctx.userId }) };
   const items = await LeadList.find(f).sort({ updatedAt: -1 }).limit(200).populate([{ path: 'assigneeId', select: 'name' }, { path: 'createdBy', select: 'name' }]);
   return items.map(listJson);
 }

@@ -204,6 +204,7 @@ export default function DocView() {
               { value: 'classic', label: 'Classic' },
               { value: 'modern', label: 'Modern' },
               { value: 'thermal', label: 'Thermal' },
+              { value: 'gst', label: 'GST' },
             ]}
           />
           <Button variant="secondary" onClick={() => window.print()}>

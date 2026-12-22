@@ -39,14 +39,16 @@ export default function AttendancePage() {
   const [request, setRequest] = useState<RequestState>(null)
   const seesTeam = can('attendance.view_team') || can('attendance.manage')
   const canApply = can('leave.apply')
+  // HR and the Super Admin decide requests; branch admins and Sales admins see their branch's requests.
+  const seesRequests = can('leave.approve') || seesTeam
   // Same query (and cache) as the "Waiting" list on the Requests tab.
   const waitingParams = { scope: 'team', status: 'waiting' }
-  const waiting = useQuery({ queryKey: ['attendance', 'leave', 'team', waitingParams], queryFn: () => get<LeaveReq[]>(`/leave${qs(waitingParams)}`), enabled: can('leave.approve') })
+  const waiting = useQuery({ queryKey: ['attendance', 'leave', 'team', waitingParams], queryFn: () => get<LeaveReq[]>(`/leave${qs(waitingParams)}`), enabled: seesRequests })
   const tabs: { value: Tab; label: string; show: boolean }[] = [
     { value: 'me', label: 'My attendance', show: true },
     { value: 'overview', label: 'MD overview', show: can('attendance.manage') },
     { value: 'team', label: 'Team report', show: seesTeam },
-    { value: 'requests', label: waiting.data?.length ? `Requests (${waiting.data.length})` : 'Requests', show: can('leave.approve') },
+    { value: 'requests', label: waiting.data?.length ? `Requests (${waiting.data.length})` : 'Requests', show: seesRequests },
     { value: 'settings', label: 'Settings', show: can('attendance.manage') },
   ]
   const visible = tabs.filter((t) => t.show)
@@ -215,24 +217,23 @@ function TodayBanner({ onRequest }: { onRequest: (outside?: Outside) => void }) 
   const q = useQuery({ queryKey: ['attendance', 'today'], queryFn: () => get<TodayRes>('/attendance/today'), refetchInterval: 5 * 60_000 })
   const punch = useMutation({
     mutationFn: async (kind: 'check-in' | 'check-out') => {
-      const s = q.data!.settings
-      let loc: { lat?: number; lng?: number; accuracy?: number } = {}
+      // Every check-in and check-out saves where you are: without a location there is no punch.
       last.current = null
       setLocating(true)
+      let p: GeoPoint
       try {
-        const p = await getPosition()
-        last.current = p
-        loc = { lat: p.lat, lng: p.lng, accuracy: p.accuracy }
-      } catch (e) {
-        // Location is required when the organization has set up offices.
-        if (s.offices.length) throw e
+        p = await getPosition()
       } finally {
         setLocating(false)
       }
-      return post(`/attendance/${kind}`, { ...loc, ...(selfie ? { selfieId: selfie.id } : {}) })
+      last.current = p
+      return post<TodayRes>(`/attendance/${kind}`, { lat: p.lat, lng: p.lng, ...(p.accuracy != null ? { accuracy: p.accuracy } : {}), ...(selfie ? { selfieId: selfie.id } : {}) })
     },
-    onSuccess: (_d, kind) => {
-      toast.success(kind === 'check-in' ? 'Checked in' : 'Checked out')
+    onSuccess: (d, kind) => {
+      // Outside the office ("Allow and flag"): saved without approval; HR and the Super Admin are told.
+      const p = kind === 'check-in' ? d?.checkIn : d?.checkOut
+      const done = kind === 'check-in' ? 'Checked in' : 'Checked out'
+      toast.success(p?.outside && p.officeName ? `${done}, ${distText(p.distanceM)} from ${p.officeName}. HR and the Super Admin are told.` : done)
       setSelfie(null)
       qc.invalidateQueries({ queryKey: ['attendance'] })
     },
@@ -258,14 +259,14 @@ function TodayBanner({ onRequest }: { onRequest: (outside?: Outside) => void }) 
   const next = !inP ? (waitingIn ? null : 'check-in') : !outP ? (waitingOut ? null : 'check-out') : null
   const needSelfie = settings.selfie === 'required' && !selfie
   const offices = settings.offices
-  const where = offices.map((o) => o.name).join(', ')
+  // Office names can hold commas ("Head office, Anna Salai"), so a list of them would not read.
+  const where = offices.length === 1 ? offices[0].name : 'the nearest office'
   const verb = next === 'check-out' ? 'check out' : 'check in'
-  const geoOff = geo === 'denied' && offices.length > 0
-  const location = !offices.length
-    ? 'Your location is saved with the punch when the browser allows it'
-    : geoOff ? `Location is off — turn on GPS to ${verb} at the office`
-      : geo === 'granted' ? `Location is on · checked against ${where}`
-        : `Your location is checked against ${where} when you ${verb}`
+  const geoOff = geo === 'denied'
+  const location = geoOff ? `Location is off — turn on GPS to ${verb}. Your location is saved with your attendance`
+    : !offices.length ? (geo === 'granted' ? 'Location is on · saved with your check-in and check-out' : `Your location is saved when you ${verb}`)
+      : geo === 'granted' ? `Location is on · saved and checked against ${where}`
+        : `Your location is saved and checked against ${where} when you ${verb}`
   const headline = outP ? 'You are checked out'
     : inP ? 'You are checked in'
       : waitingIn ? 'Your check-in is waiting for approval'
@@ -307,14 +308,18 @@ function TodayBanner({ onRequest }: { onRequest: (outside?: Outside) => void }) 
           {next && (
             <div className="flex items-center gap-2">
               {settings.selfie !== 'off' && <BannerSelfie value={selfie} onChange={setSelfie} required={settings.selfie === 'required'} />}
-              <Button size="lg" className="bg-white text-accent shadow-none hover:bg-white/90" loading={punch.isPending} disabled={needSelfie} onClick={() => punch.mutate(next)}>
+              {/* The banner's white pill (`light`); the primary variant's gradient would hide a plain bg-white. */}
+              <Button size="lg" variant="light" className="text-accent" loading={punch.isPending} disabled={needSelfie} onClick={() => punch.mutate(next)}>
                 {next === 'check-in' ? <LogIn className="h-4 w-4" /> : <LogOut className="h-4 w-4" />}
                 {locating ? 'Getting location…' : next === 'check-in' ? 'Check in' : 'Check out'}
               </Button>
             </div>
           )}
           {inP && outP ? <span className="text-[12.5px] font-bold">Day complete. See you tomorrow.</span> : (
-            <button type="button" onClick={() => onRequest()} className="text-xs font-bold underline underline-offset-2 opacity-90 hover:opacity-100">Not at office? Send request</button>
+            <button type="button" onClick={() => onRequest()} className="text-xs font-bold underline underline-offset-2 opacity-90 hover:opacity-100">
+              {/* Outside the office a check-in needs no request unless the company asks for approval or blocks it. */}
+              {offices.length && settings.geofence !== 'flag' ? 'Not at office? Send request' : 'Forgot to check in or out? Send request'}
+            </button>
           )}
         </div>
       </div>

@@ -44,22 +44,24 @@ export function tenantPlugin(schema) {
  * Branch (brand / office) tagging for multi-branch companies.
  * - Adds an optional branchId; a new record without one takes the request's branch (the branch
  *   being viewed, else the creator's own branch).
- * - While a user views one branch (topbar switcher), list reads (find / countDocuments) show that
- *   branch's records plus untagged ones. Reads by _id are not narrowed, so links across branches
- *   keep working; `.setOptions({ allBranches: true })` opts out. Aggregates add `branchMatch()`.
- * - A user held to their home branch (role scope 'branch') is narrowed everywhere: lists, reads by
- *   id and single-record writes (the allBranches opt-out stays for cross-branch counts and checks).
+ * - While the Super Admin views one branch (topbar switcher), list reads (find / countDocuments)
+ *   show that branch's records only; records with no branch show under "All branches". Reads by _id
+ *   are not narrowed, so links across branches keep working; `.setOptions({ allBranches: true })`
+ *   opts out. Aggregates add `branchMatch()`.
+ * - A user held to their home branch (role scope 'branch') sees their branch's records plus the
+ *   ones with no branch (shared by every branch), and is narrowed everywhere: lists, reads by id and
+ *   single-record writes (the allBranches opt-out stays for cross-branch counts and checks).
  */
 export function branchPlugin(schema) {
   schema.add({ branchId: { type: mongoose.Schema.Types.ObjectId, ref: 'Branch', default: null, index: true } });
   schema.pre(['find', 'countDocuments'], function narrowToBranch() {
-    const b = currentBranchId();
-    if (!b || this.getOptions().allBranches) return;
+    const v = branchValue();
+    if (!v || this.getOptions().allBranches) return;
     const f = this.getFilter();
     if ('branchId' in f) return;
     // Look-ups by id (links, populate) cross branches, except for someone held to their branch.
     if ('_id' in f && !branchLocked()) return;
-    this.where({ branchId: { $in: [b, null] } });
+    this.where({ branchId: v });
   });
   // Someone held to their branch (Admin staff, Sales admin) cannot open, change or delete another
   // branch's record by its id either: single-record reads and writes are narrowed the same way.
@@ -94,10 +96,21 @@ export function branchPlugin(schema) {
   });
 }
 
+/**
+ * How a branchId is matched while one branch is open, or null for all branches: the viewed branch
+ * alone for the Super Admin's switcher; the home branch plus no branch for someone held to theirs.
+ */
+export function branchValue() {
+  const b = currentBranchId();
+  if (!b) return null;
+  const id = new mongoose.Types.ObjectId(String(b));
+  return branchLocked() ? { $in: [id, null] } : id;
+}
+
 /** $match fragment for aggregates on branch-tagged models: {} when viewing all branches. */
 export function branchMatch() {
-  const b = currentBranchId();
-  return b ? { branchId: { $in: [new mongoose.Types.ObjectId(String(b)), null] } } : {};
+  const v = branchValue();
+  return v ? { branchId: v } : {};
 }
 
 /** Soft delete: records are flagged rather than removed; default queries hide them. */

@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils'
  * Branches (brands / offices) for multi-branch companies. A company with no branches sees nothing
  * here except the Settings panel to add the first one.
  */
-export type Branch = { id: string; name: string; code: string; phone: string; address: string; active: boolean; members: number }
+export type Branch = { id: string; name: string; code: string; phone: string; address: string; active: boolean; members: number; admin?: { id: string; name: string; title: string } | null }
 
 export function useBranches() {
   return useQuery({ queryKey: ['branches'], queryFn: () => get<Branch[]>('/branches'), staleTime: 5 * 60_000 })

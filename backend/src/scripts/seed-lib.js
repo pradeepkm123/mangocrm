@@ -12,13 +12,50 @@ import { logger } from '../utils/logger.js';
 import { runWithTenant } from '../utils/tenantContext.js';
 import { modules } from '../modules/index.js';
 import { Branch } from '../modules/branches/index.js';
-import { BRANCHES, STAFF, ORIGINAL_STAFF } from './demo-data.js';
+import { getSetting, setSetting } from '../services/settings.service.js';
+import { ATT_KEY } from '../modules/hr/calendar.js';
+import { BRANCHES, STAFF, ORIGINAL_STAFF, EAST_OFFICES } from './demo-data.js';
 import { populateCore, EXTRA_SOURCES } from './demo-core.js';
 import { rng, settleAuditTimes } from './demo-kit.js';
 import { showcaseLeads } from './demo-leads.js';
-import { seedBranchHierarchy } from './demo-branches.js';
+import { seedBranchHierarchy, EAST_BRANCHES } from './demo-branches.js';
 
 const X = { crossTenant: true };
+
+/** The east branches' pass of seedBranchHierarchy: its own random seed and number ranges. */
+const EAST_PASS = () => ({ R: rng(20261222), branches: EAST_BRANCHES, first: 100 });
+
+/**
+ * One-time, for a demo company made before Bhubaneswar and Kolkata were part of the demo: adds the
+ * two branches with their people and logins, customers, leads, service jobs, bills and payments
+ * (seedBranchHierarchy), and their offices after the company's own in the attendance settings.
+ * Nothing else is changed or removed. The new logins get the password of the other branch logins
+ * (admin.avadi@demo.local's), else DEMO_PASSWORD. Attendance days are not made up for them: they
+ * start with today. Returns null when there is no demo company or it already has either branch;
+ * otherwise { people, offices, problems }.
+ */
+export async function addEastBranches({ email = 'admin@demo.local' } = {}) {
+  const admin = await User.findOne({ email }).setOptions(X);
+  if (!admin) return null;
+  const tenantId = admin.tenantId;
+  if (await Branch.exists({ tenantId, code: { $in: EAST_BRANCHES.map(([code]) => code) } }).setOptions(X)) return null;
+  const tenant = await Tenant.findById(tenantId).setOptions(X);
+  const roles = Object.fromEntries((await Role.find({ tenantId, system: true }).setOptions(X)).map((r) => [r.key, r._id]));
+  const sibling = await User.findOne({ tenantId, email: 'admin.avadi@demo.local' }).select('+passwordHash').setOptions(X);
+  const hash = sibling?.passwordHash || (process.env.DEMO_PASSWORD ? await hashPassword(process.env.DEMO_PASSWORD) : null);
+  if (!hash) throw new Error('Set DEMO_PASSWORD: there is no other branch login to take the password from');
+  const before = await User.countDocuments({ tenantId }).setOptions(X);
+
+  return runWithTenant(tenantId, async () => {
+    const ctxFor = async (u) => buildContext(signAccess(u));
+    const problems = await seedBranchHierarchy({ tenant, people: { admin }, ctxFor, hash, roles, ...EAST_PASS() });
+    const ctx = await ctxFor(admin);
+    const offices = (await getSetting(ctx, ATT_KEY, {})).offices || [];
+    const add = EAST_OFFICES.filter((o) => !offices.some((x) => x.id === o.id));
+    if (add.length) await setSetting(ctx, ATT_KEY, { offices: [...offices, ...add] });
+    return { people: (await User.countDocuments({ tenantId }).setOptions(X)) - before, offices: add.map((o) => o.name), problems };
+  });
+}
 
 // The demo company's issue types (a security & automation installer): the desk's issue chips and filters.
 const DEMO_ISSUE_TYPES = [
@@ -80,8 +117,9 @@ const ORIGINAL = [
  *
  * Returns { email, password, failures, ms }: `failures` lists every part of the demo that could not
  * be built ({ module, error }); at boot they are only logged, so a broken demo never stops the API.
+ * `east: false` leaves out Bhubaneswar and Kolkata, as demos made before them were (see addEastBranches).
  */
-export async function seedDemo({ email = 'admin@demo.local' } = {}) {
+export async function seedDemo({ email = 'admin@demo.local', east = true } = {}) {
   if (await User.exists({ email }).setOptions(X)) return null;
   const started = Date.now();
   const password = process.env.DEMO_PASSWORD || `${crypto.randomBytes(5).toString('hex')}A1`;
@@ -119,7 +157,7 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
   return runWithTenant(tenant._id, async () => {
     const failures = [];
     const ctxFor = async (u) => buildContext(signAccess(u));
-    // The map module seeds receive: the original nine keys, plus `team` (all 22 people) and `branches`
+    // The map module seeds receive: the original nine keys, plus `team` (all 24 people) and `branches`
     // (non-enumerable, so seeds that walk Object.values(users) still see only the original nine).
     const users = Object.fromEntries(ORIGINAL.map(([k]) => [k, byKey[k]]));
     Object.defineProperty(users, 'team', { value: team, enumerable: false });
@@ -149,17 +187,21 @@ export async function seedDemo({ email = 'admin@demo.local' } = {}) {
         logger.error({ err, module: m.key }, 'module demo people seed failed');
       }
     }
-    // The branch hierarchy: Avadi, Guindy and Saidapet, each with its Admin staff, Sales admin, sales
-    // staff (6, 10, 15), technician and support staff, and the branch's own records. It runs after the
-    // people modules add and before the module seeds, so attendance, payroll, notes and the bell cover them too.
-    try {
-      for (const error of await seedBranchHierarchy({ tenant, people: byKey, ctxFor, R: rng(20261210), hash, roles: R })) {
-        failures.push({ module: 'branches', error });
-        logger.error({ module: 'branches', error }, 'demo seed: a branch hierarchy part failed');
+    // The branch hierarchy: Avadi, Guindy and Saidapet, then Bhubaneswar and Kolkata in a pass of their
+    // own (own random seed and number ranges, so the Chennai branches stay the same). Each has its Admin
+    // staff, Sales admin, sales staff (6, 10, 15; 5, 8), technician and support staff, and the branch's
+    // own records. It runs after the people modules add and before the module seeds, so attendance,
+    // payroll, notes and the bell cover them too.
+    for (const pass of [{ R: rng(20261210) }, ...(east ? [EAST_PASS()] : [])]) {
+      try {
+        for (const error of await seedBranchHierarchy({ tenant, people: byKey, ctxFor, hash, roles: R, ...pass })) {
+          failures.push({ module: 'branches', error });
+          logger.error({ module: 'branches', error }, 'demo seed: a branch hierarchy part failed');
+        }
+      } catch (err) {
+        failures.push({ module: 'branches', error: err?.message || String(err) });
+        logger.error({ err }, 'demo seed: branch hierarchy failed');
       }
-    } catch (err) {
-      failures.push({ module: 'branches', error: err?.message || String(err) });
-      logger.error({ err }, 'demo seed: branch hierarchy failed');
     }
     // Feature modules add their own demo data.
     for (const m of modules) {
@@ -206,6 +248,6 @@ async function populateDemo({ tenant, users, people, ctxFor, email, password }) 
     await tasks.create(ctx, { title, date: addDays(i - 1), time: `${String(10 + i).padStart(2, '0')}:00`, type: pick(['Call', 'Task', 'Meeting', 'Follow-up'], i), priority: pick(['High', 'Normal', 'Low'], i), assigneeId: String(i % 2 ? people.manager._id : people.admin._id), related: i < 2 ? { kind: 'lead', id: String(allLeads[i].id) } : undefined });
   }
 
-  logger.info({ email, password: process.env.DEMO_PASSWORD ? '(DEMO_PASSWORD)' : password, others: 'manager@ / leader@ / sales@ / tech@ / support@demo.local, 13 more, and the Avadi / Guindy / Saidapet branch logins such as admin.avadi@demo.local (see Team)' }, 'Demo organization seeded');
+  logger.info({ email, password: process.env.DEMO_PASSWORD ? '(DEMO_PASSWORD)' : password, others: 'manager@ / leader@ / sales@ / tech@ / support@demo.local, hr@ and finance@demo.local, 13 more, and the Avadi / Guindy / Saidapet / Bhubaneswar / Kolkata branch logins such as admin.avadi@demo.local and admin.kolkata@demo.local (see Team)' }, 'Demo organization seeded');
   return { email, password, problems: core.problems };
 }

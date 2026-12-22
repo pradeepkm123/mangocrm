@@ -18,7 +18,7 @@ import { ForSelect, WhenFields, nextSlot } from './when'
  * job delivers it as an in-app notification at the chosen date and time; it plays in the to-do list.
  * `date` (the day picked on the To-do page) is the default day when it is in the future.
  */
-export function VoiceMessage({ open, onOpenChange, date }: { open: boolean; onOpenChange: (o: boolean) => void; date?: string }) {
+export function VoiceMessage({ open, onOpenChange, date, assignee }: { open: boolean; onOpenChange: (o: boolean) => void; date?: string; assignee?: string }) {
   const qc = useQueryClient()
   const [clip, setClip] = useState<{ file: FileRef; seconds: number } | null>(null)
   const [title, setTitle] = useState('')
@@ -28,7 +28,7 @@ export function VoiceMessage({ open, onOpenChange, date }: { open: boolean; onOp
 
   useEffect(() => {
     if (!open) return
-    setClip(null); setTitle(''); setWhen(nextSlot(date)); setFor('')
+    setClip(null); setTitle(''); setWhen(nextSlot(date)); setFor(assignee || '')
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A recording that is thrown away (re-recorded or dialog closed without saving) is deleted again.

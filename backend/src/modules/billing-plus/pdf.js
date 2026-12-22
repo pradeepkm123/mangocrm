@@ -6,27 +6,12 @@ import { readFileBuffer } from '../../services/files.service.js';
 import { logger } from '../../utils/logger.js';
 import { getBillingSettings, getBillingSettingsPublic } from './settings.js';
 import { BillingAccount, Purchase } from './model.js';
+import { rupeesInWords } from './words.js';
+import { gstLayout } from './pdf-gst.js';
+
+export { rupeesInWords };
 
 const TITLE = { quotation: 'QUOTATION', proforma: 'PROFORMA INVOICE', invoice: 'TAX INVOICE', challan: 'DELIVERY CHALLAN', credit_note: 'CREDIT NOTE', purchase: 'PURCHASE BILL' };
-
-// ---------- amount in words (Indian system) ----------
-const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
-const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-const two = (n) => (n < 20 ? ONES[n] : `${TENS[Math.floor(n / 10)]}${n % 10 ? ` ${ONES[n % 10]}` : ''}`);
-const three = (n) => `${n >= 100 ? `${ONES[Math.floor(n / 100)]} Hundred${n % 100 ? ' ' : ''}` : ''}${n % 100 ? two(n % 100) : ''}`;
-export function rupeesInWords(paise) {
-  let n = Math.floor(Math.abs(paise) / 100);
-  if (!n) return 'Rupees Zero Only';
-  const parts = [];
-  const crore = Math.floor(n / 1e7); n %= 1e7;
-  const lakh = Math.floor(n / 1e5); n %= 1e5;
-  const thousand = Math.floor(n / 1e3); n %= 1e3;
-  if (crore) parts.push(`${three(crore)} Crore`);
-  if (lakh) parts.push(`${two(lakh)} Lakh`);
-  if (thousand) parts.push(`${two(thousand)} Thousand`);
-  if (n) parts.push(three(n));
-  return `Rupees ${parts.join(' ')} Only`;
-}
 
 const money = (p) => `Rs. ${((p || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const num = (p) => ((p || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -76,6 +61,7 @@ export async function printData(ctx, id) {
   const upi = ['invoice', 'proforma'].includes(d.type) && due > 0 ? await upiFor(s, { amount: due, note: d.number, payee: tenant.settings?.legalName || tenant.name }) : null;
   return {
     template: s.template, color: s.color, banks: s.banks || [], bank: await docBank(ctx, d, s), upiId: s.upiId || '', signName: s.signName || '',
+    jurisdiction: s.jurisdiction || '',
     logo: s.logo, signature: s.signature, seal: s.seal, showSeal: d.showSeal !== false,
     upi: upi ? { link: upi.link, qr: upi.dataUrl, amount: due } : null,
   };
@@ -99,7 +85,13 @@ export async function renderPdf(ctx, id, { template, kind = 'doc' } = {}) {
   const bank = kind === 'purchase' ? null : await docBank(ctx, d, s);
   const title = type === 'invoice' ? (bos ? 'BILL OF SUPPLY' : party?.gstin ? TITLE.invoice : 'INVOICE') : TITLE[type];
   const data = { d, type, org, party, due, s, logo, sign, seal, upi, bos, bank, title };
-  return tpl === 'thermal' ? thermal(data) : a4(data, tpl);
+  if (tpl === 'gst' && kind !== 'purchase') {
+    // The challan an invoice was made from (its delivery note) and the invoice a credit note is against.
+    const link = (docId) => (docId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: docId }).select('number type date').lean() : null);
+    const [source, against] = await Promise.all([link(d.sourceDocId), link(d.againstDocId)]);
+    return gstLayout({ ...data, source, against, jurisdiction: s.jurisdiction || '' });
+  }
+  return tpl === 'thermal' ? thermal(data) : a4(data, tpl === 'gst' ? 'classic' : tpl);
 }
 
 function collect(doc) {
@@ -186,11 +178,17 @@ function a4({ d, type, org, party, due, s, logo, sign, seal, upi, bos, bank, tit
   y = head(y);
   doc.font('Helvetica').fontSize(8.5);
   d.items.forEach((it, n) => {
-    const h = Math.max(16, doc.heightOfString(it.name, { width: cols[1].w * W - 6 }) + 8);
+    const desc = (it.description || '').trim();
+    const nameH = doc.font('Helvetica').fontSize(8.5).heightOfString(it.name, { width: cols[1].w * W - 6 });
+    const descH = desc ? doc.font('Helvetica-Oblique').fontSize(7.5).heightOfString(desc, { width: cols[1].w * W - 6 }) + 2 : 0;
+    doc.font('Helvetica').fontSize(8.5);
+    const h = Math.max(16, nameH + descH + 8);
     if (y + h > doc.page.height - 200) { doc.addPage(); y = head(36); doc.font('Helvetica').fontSize(8.5); }
     if (modern && n % 2) doc.rect(L, y, W, h).fill('#faf9fd');
     doc.fillColor(ink).font('Helvetica').fontSize(8.5);
-    cell(0, String(n + 1), y + 4); cell(1, it.name, y + 4); cell(2, it.hsn || '-', y + 4); cell(3, `${it.qty} ${it.unit || ''}`.trim(), y + 4);
+    cell(0, String(n + 1), y + 4); cell(1, it.name, y + 4);
+    if (desc) { doc.font('Helvetica-Oblique').fontSize(7.5).fillColor(dim); cell(1, desc, y + 4 + nameH + 2); doc.font('Helvetica').fontSize(8.5).fillColor(ink); }
+    cell(2, it.hsn || '-', y + 4); cell(3, `${it.qty} ${it.unit || ''}`.trim(), y + 4);
     cell(4, num(it.unitPrice), y + 4); cell(5, it.discountPct ? `${it.discountPct}%` : '-', y + 4);
     if (!bos) { cell(6, num(it.taxable), y + 4); cell(7, `${it.gstRate}%`, y + 4); }
     doc.font('Helvetica-Bold'); cell(cols.length - 1, num(it.total), y + 4);
@@ -282,6 +280,7 @@ function thermal({ d, type, org, party, due, s, upi, bos, title }) {
   rule();
   for (const it of d.items) {
     doc.font('Helvetica-Bold').fontSize(8).text(it.name, M, doc.y, { width: IW });
+    if (it.description) doc.font('Helvetica').fontSize(6.5).text(it.description, M, doc.y, { width: IW });
     pair(`  ${it.qty} x ${num(it.unitPrice)}${it.discountPct ? ` -${it.discountPct}%` : ''}${bos ? '' : ` @${it.gstRate}%`}`, num(it.total));
   }
   rule();

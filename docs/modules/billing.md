@@ -36,9 +36,26 @@ reports, print templates, PDFs and CSV import/export. Plan feature: `billing`.
 - **Overview / Insights** tabs: month figures, receivables ageing, payables, cash & bank, low stock,
   monthly sales vs received vs purchases vs expenses, top products/customers, collection
   efficiency, DSO — all aggregated from the database.
-- **Print & PDF:** browser print view and server PDF (`pdfkit`) in Classic, Modern (colour band) and
-  Thermal (80 mm) templates with logo, bank details, signature and a UPI QR (`qrcode`) for the
-  balance due.
+- **Print & PDF:** browser print view and server PDF (`pdfkit`) in Classic, Modern (colour band),
+  Thermal (80 mm) and GST format templates with logo, bank details, signature and a UPI QR
+  (`qrcode`) for the balance due.
+- **GST format** (`template: 'gst'`, `modules/billing-plus/pdf-gst.js` and
+  `frontend/src/features/billing/PrintGst.tsx`) is a boxed A4 layout in two forms:
+  - Invoices, challans and credit notes print as a tax invoice. It has seller, consignee and buyer
+    blocks with state codes, and a reference grid (delivery note, payment terms, other references,
+    vehicle). The items table has HSN, quantity with unit, rate, per, discount % and amount, followed
+    by the tax, discount and round-off lines. Below come the amount in words, an HSN/SAC tax summary
+    (IGST, or CGST + SGST) with the tax in words, the company PAN (from the GSTIN), bank details, a
+    declaration and the signatory. Long bills continue on the next page.
+  - Quotations and proformas print as a price sheet. It has the organization's name, address and
+    GSTIN in bands, bill-to and ship-to blocks, the number and date with bank details, then the items,
+    the tax by rate, the total in words, each terms line, a declaration and the signatory.
+  - Purchases keep the Classic layout.
+  - Boxes that have no field in MangoFlo stay blank to fill by hand: buyer's order no., dispatch doc
+    no., destination and terms of delivery.
+- **Line descriptions:** each line can carry a multi-line `description` (serial numbers, warranty,
+  model details). It prints under the item name in every template and is kept when a document is
+  converted.
 - **CSV import** (preview with row errors and duplicates → commit) and **export** for products,
   customers and vendors.
 
@@ -92,7 +109,8 @@ document editor/view.
 
 Bank accounts printed on documents (first one printed), UPI ID and payee name, default terms per
 document type, logo (`billing.logo`) and signature (`billing.signature`) with signatory name,
-template (classic / modern / thermal) and accent colour, allow negative stock, credit control
+template (classic / modern / thermal / gst) and accent colour, jurisdiction city (printed as
+"SUBJECT TO <CITY> JURISDICTION" in the GST format; blank leaves it out), allow negative stock, credit control
 (enforce limit, block when overdue, default credit days, grace days), expense categories.
 
 ## Integration points

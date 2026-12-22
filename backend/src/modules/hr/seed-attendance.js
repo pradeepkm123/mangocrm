@@ -1,6 +1,7 @@
 import { User, Customer } from '../../models/index.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { Holiday } from '../holidays/model.js';
+import { Branch } from '../branches/index.js';
 import { Attendance, LeaveRequest, CompanyLeave, HrProfile } from './models.js';
 import {
   ATT_KEY, ATT_DEFAULTS, todayYmd, addDays, dow, atIST, istHM, toMin, fromMin, lateInfo, lateAfterMin, effectiveRules,
@@ -50,12 +51,16 @@ export async function seedAttendance({ ctx, users = {} }) {
   const people = await User.find({ tenantId: tid, status: 'active' }).sort({ createdAt: 1, _id: 1 }).select('name branchId');
   if (!people.length) return { attendance: 0, requests: 0, grants: 0 };
 
-  // Office settings: keep what the organization has; add the office and the request mode.
+  // Office settings: keep what the organization has (the demo: "Allow and flag", so a punch outside
+  // the office needs no approval and HR and the Super Admin are told); add the office if missing.
   let settings = await getSetting(ctx, ATT_KEY, ATT_DEFAULTS);
   if (!settings.offices?.length) settings = await setSetting(ctx, ATT_KEY, { offices: [CHENNAI_OFFICE] });
-  if (settings.geofence !== 'request') settings = await setSetting(ctx, ATT_KEY, { geofence: 'request' });
   settings = { ...ATT_DEFAULTS, ...settings };
   const office = settings.offices[0];
+  // A branch with an office of its own (the office id is the branch code in lower case, as the demo's
+  // Bhubaneswar and Kolkata offices are) has its people check in there; everyone else at the first office.
+  const codeOf = new Map((await Branch.find({ tenantId: tid }).select('code').lean()).map((b) => [String(b._id), String(b.code || '').toLowerCase()]));
+  const officeOf = (u) => settings.offices.find((o) => o.id && o.id === codeOf.get(String(u.branchId))) || office;
   const leaveTypes = (settings.leaveTypes || []).map((t) => t.name);
   const typeOf = (wanted, i = 0) => (leaveTypes.includes(wanted) ? wanted : leaveTypes[i % Math.max(1, leaveTypes.length)] || 'Leave');
   const paidOf = (name) => (settings.leaveTypes || []).find((t) => t.name === name)?.paid !== false;
@@ -82,10 +87,13 @@ export async function seedAttendance({ ctx, users = {} }) {
   const usualWorking = (u, d) => !holidayFor(u, d) && !(rulesOf(u).weeklyOff || []).includes(dow(d)) && !(joinOf(u) && d < joinOf(u));
   const workingBetween = (u, from, to) => { const out = []; for (let d = from; d <= to; d = addDays(d, 1)) if (usualWorking(u, d)) out.push(d); return out; };
 
-  // The admin decides; the other people get the requests. The admin's own are decided by the sales manager.
+  // The admin decides; the other people get the requests. The admin's own are decided by HR (only HR
+  // and the Super Admin decide requests), or by the sales manager in a demo without an HR login.
   const decider = { decidedBy: ctx.userId, decidedByName: ctx.userName || 'Admin', decidedAt: new Date() };
   const me = people.find((p) => String(p._id) === String(ctx.userId)) || null;
-  const md = users.manager ? people.find((p) => String(p._id) === String(users.manager._id)) : null;
+  const hr = (users.team || []).find((u) => String(u.email || '').split('@')[0] === 'hr');
+  const second = hr || users.manager;
+  const md = second ? people.find((p) => String(p._id) === String(second._id)) : null;
   const mdDecides = md ? { decidedBy: md._id, decidedByName: md.name, decidedAt: new Date() } : decider;
   // Customers near the office, for site days picked from the CRM.
   const nearby = await Customer.find({ tenantId: tid, city: /chennai/i }).sort({ createdAt: 1 }).limit(4).select('name city phone');
@@ -302,6 +310,7 @@ export async function seedAttendance({ ctx, users = {} }) {
   const ops = [];
   for (const [ui, u] of people.entries()) {
     const rules = rulesOf(u);
+    const home = officeOf(u);
     const mine = byUser(u);
     const myGrants = grantsOf(u);
     const lateAfter = lateAfterMin(rules);
@@ -342,8 +351,8 @@ export async function seedAttendance({ ctx, users = {} }) {
 
       const punch = (m) => {
         const dLat = (noise(m, ui) - 0.5) * 0.0014, dLng = (noise(ui, m) - 0.5) * 0.0014;
-        const p = { lat: office.lat + dLat, lng: office.lng + dLng };
-        return { at: atIST(d, fromMin(m)), ...p, accuracy: 8 + Math.floor(noise(m, di) * 25), distanceM: Math.round(distanceM(office, p)), officeName: office.name, outside: false, by: 'self' };
+        const p = { lat: home.lat + dLat, lng: home.lng + dLng };
+        return { at: atIST(d, fromMin(m)), ...p, accuracy: 8 + Math.floor(noise(m, di) * 25), distanceM: Math.round(distanceM(home, p)), officeName: home.name, outside: false, by: 'self' };
       };
       const fromSite = (req, out = false) => ({
         at: out && req.site.type === 'both' ? req.site.outAt : req.site.at, lat: req.site.lat, lng: req.site.lng, accuracy: req.site.accuracy, distanceM: req.site.distanceM, officeName: req.site.officeName,

@@ -51,8 +51,22 @@ const three = (n: number) => `${n >= 100 ? ONES[Math.floor(n / 100)] + ' Hundred
 
 /** Indian-system amount in words, e.g. "Rupees One Lakh Twenty Thousand Only". */
 export function rupeesInWords(paise: number) {
-  let n = Math.floor(Math.abs(paise) / 100)
-  if (n === 0) return 'Rupees Zero Only'
+  return `Rupees ${rupeeWords(paise)} Only`
+}
+
+/** Rupees and paise in words: "Fifty Nine Thousand", "Fifty Nine Thousand and Twenty Paise". */
+export function amountWords(paise: number) {
+  const p = Math.abs(Math.round(paise || 0)) % 100
+  return p ? `${rupeeWords(paise)} and ${two(p)} Paise` : rupeeWords(paise)
+}
+
+/** Tax-invoice style: "INR Fifty Nine Thousand Only". */
+export const inrWords = (paise: number) => `INR ${amountWords(paise)} Only`
+
+/** Whole rupees in words ("Zero" for nothing). */
+function rupeeWords(paise: number) {
+  let n = Math.floor(Math.abs(paise || 0) / 100)
+  if (n === 0) return 'Zero'
   const parts: string[] = []
   const crore = Math.floor(n / 1e7); n %= 1e7
   const lakh = Math.floor(n / 1e5); n %= 1e5
@@ -61,5 +75,5 @@ export function rupeesInWords(paise: number) {
   if (lakh) parts.push(`${two(lakh)} Lakh`)
   if (thousand) parts.push(`${two(thousand)} Thousand`)
   if (n) parts.push(three(n))
-  return `Rupees ${parts.join(' ')} Only`
+  return parts.join(' ')
 }

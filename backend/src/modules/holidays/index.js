@@ -17,6 +17,7 @@ const holiday = z.object({
 });
 const yearQuery = z.object({ year: z.coerce.number().int().min(2000).max(2100).optional() });
 const copy = z.object({ from: z.number().int().min(2000).max(2099), to: z.number().int().min(2001).max(2100) });
+const lastSaturdays = z.object({ year: z.number().int().min(2000).max(2100), name: fields.str(100).min(2, 'Name the day').optional(), branchId: fields.optId });
 const dob = z.object({ dob: fields.ymd.nullable().or(z.literal('').transform(() => null)) });
 
 /**
@@ -33,6 +34,7 @@ export default {
     r.get('/holidays', P('holidays.view'), validate({ query: yearQuery }), async (req, res) => ok(res, await H.list(req.ctx, req.valid.query)));
     r.post('/holidays', P('holidays.manage'), validate({ body: holiday }), async (req, res) => ok(res, await H.create(req.ctx, req.body), undefined, 201));
     r.post('/holidays/copy', P('holidays.manage'), validate({ body: copy }), async (req, res) => ok(res, await H.copyYear(req.ctx, req.body)));
+    r.post('/holidays/last-saturdays', P('holidays.manage'), validate({ body: lastSaturdays }), async (req, res) => ok(res, await H.addLastSaturdays(req.ctx, req.body)));
     r.patch('/holidays/:id', P('holidays.manage'), validate({ body: holiday }), async (req, res) => ok(res, await H.update(req.ctx, req.params.id, req.body)));
     r.delete('/holidays/:id', P('holidays.manage'), async (req, res) => { await H.remove(req.ctx, req.params.id); res.status(204).end(); });
 

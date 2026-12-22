@@ -288,6 +288,8 @@ export const Product = model('Product', productSchema);
 const lineSchema = new Schema({
   productId: { type: ObjectId, ref: 'Product' },
   name: { type: String, required: true, maxlength: 200 },
+  // Printed under the item name: serial numbers, warranty, model details (one per line).
+  description: { type: String, trim: true, maxlength: 2000 },
   hsn: String,
   qty: { type: Number, required: true, min: 0 },
   unit: String,

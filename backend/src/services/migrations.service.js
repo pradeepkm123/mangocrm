@@ -1,5 +1,5 @@
 import { Tenant, Role, User } from '../models/index.js';
-import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES, RETIRED_ROLES } from '../config/permissions.js';
+import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES, RETIRED_ROLES, ROLE_ONLY, roleMayHold } from '../config/permissions.js';
 import { logger } from '../utils/logger.js';
 
 const X = { crossTenant: true };
@@ -15,9 +15,22 @@ const RETIRED_WORKS_LIKE = { sales_manager: 'sales_admin', team_leader: 'sales_a
  * - creates system roles that did not exist yet (e.g. Support staff, Admin staff, Sales admin);
  * - gives renamed system roles their new default name, unless an administrator renamed them;
  * - retires the dropped built-in roles (RETIRED_ROLES): deleted where nobody has them, otherwise kept
- *   as the company's own role (same features and reach) so nobody loses access.
+ *   as the company's own role (same features and reach) so nobody loses access;
+ * - (version 9) takes powers kept to certain roles (ROLE_ONLY: deciding leave is HR's and the Super
+ *   Admin's) away from every other role and person, so Roles & features shows what really applies.
  * Idempotent: each tenant records the version it was upgraded to.
  */
+/** Removes each ROLE_ONLY power from the roles, and the personal grants, that may not hold it. */
+async function dropKeptPowers(tenantId) {
+  const roles = await Role.find({ tenantId }).select('_id key worksLike').setOptions(X);
+  for (const perm of Object.keys(ROLE_ONLY)) {
+    const others = roles.filter((r) => !roleMayHold(r, perm)).map((r) => r._id);
+    if (!others.length) continue;
+    await Role.updateMany({ tenantId, _id: { $in: others } }, { $pull: { permissions: perm } }).setOptions(X);
+    await User.updateMany({ tenantId, roleId: { $in: others } }, { $pull: { permGrants: perm } }).setOptions({ ...X, withDeleted: true });
+  }
+}
+
 export async function upgradeTenantRoles() {
   const tenants = await Tenant.find({ $or: [{ 'settings.permVersion': { $lt: PERM_VERSION } }, { 'settings.permVersion': { $exists: false } }] }).setOptions(X);
   for (const t of tenants) {
@@ -47,6 +60,7 @@ export async function upgradeTenantRoles() {
         await Role.deleteOne({ _id: r._id, tenantId: t._id }).setOptions(X);
       }
     }
+    if (version < 9) await dropKeptPowers(t._id);
     await Tenant.updateOne({ _id: t._id }, { $set: { 'settings.permVersion': PERM_VERSION } }).setOptions(X);
     logger.info({ tenant: String(t._id), from: version, to: PERM_VERSION }, 'Upgraded system roles');
   }

@@ -9,14 +9,16 @@ import type { Page } from '@playwright/test'
  */
 
 type Punch = { time: string } | null
-type Today = { date: string; checkIn: Punch; checkOut: Punch; settings: { offices: { name: string }[] } }
+type Today = { date: string; checkIn: Punch; checkOut: Punch; settings: { offices: { name: string }[]; geofence: 'flag' | 'request' | 'block' } }
 type Day = { date: string; code: string; in: string | null; out: string | null; missingOut: boolean; pending: string[]; permissions: unknown[]; leaveType: string | null }
 type Register = { today: string; days: Day[]; rules: { shiftStart: string; shiftEnd: string; weeklyOff: number[] } }
 type Req = { id: string; kind: string; from: string; to: string; workDate?: string; reason: string; status: string; decidedByName?: string }
 type Customer = { id: string; name: string }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-const OFFICE_AWAY = { latitude: 13.0827, longitude: 80.2707 } // about 3 km from the demo office
+/** How the Today banner names where the location is checked: the one office, or "the nearest office". */
+const checkedAgainst = (t: Today) => (t.settings.offices.length > 1 ? 'the nearest office' : t.settings.offices[0]?.name)
+const OFFICE_AWAY ={ latitude: 13.0827, longitude: 80.2707 } // about 3 km from the demo office
 const t12 = (hm: string) => {
   const [h, m] = hm.split(':').map(Number)
   return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`
@@ -65,7 +67,7 @@ test('Attendance: today with a live clock, the three asks, My attendance first, 
     await expect(banner).toContainText('Worked')
     if (today.checkIn && !today.checkOut) await expect(banner.getByRole('button', { name: 'Check out' })).toBeVisible()
     if (!today.checkIn) await expect(banner.getByRole('button', { name: 'Check in' })).toBeVisible()
-    const office = today.settings.offices[0]?.name
+    const office = checkedAgainst(today)
     if (office) await expect(banner).toContainText(office) // where the location is checked
   })
 
@@ -110,14 +112,17 @@ test('Attendance: today with a live clock, the three asks, My attendance first, 
     if (others.length) {
       const other = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Other requests', exact: true }) })
       await expect(other.getByText(`${others.length} in other months`)).toBeVisible()
-      for (const r of others.slice(0, 6)) await expect(other.getByText(r.reason, { exact: true })).toBeVisible()
+      for (const r of others.slice(0, 6)) if (r.reason) await expect(other.getByText(r.reason, { exact: true })).toBeVisible() // optional on attendance requests
       const rejected = others.find((r) => r.status === 'rejected' && r.decidedByName)
       if (rejected && others.indexOf(rejected) < 6) await expect(other.getByText(`Rejected by ${rejected.decidedByName}`).first()).toBeVisible()
     }
   })
 
-  await test.step('"Not at office? Send request" opens the check in / out request for today', async () => {
-    await banner.getByRole('button', { name: 'Not at office? Send request' }).click()
+  // Outside the office a punch needs a request only when the company asks for approval or blocks it;
+  // with "Allow and flag" (the demo) the link is for a forgotten check-in or check-out.
+  const askLink = today.settings.offices.length && today.settings.geofence !== 'flag' ? 'Not at office? Send request' : 'Forgot to check in or out? Send request'
+  await test.step(`"${askLink}" opens the check in / out request for today`, async () => {
+    await banner.getByRole('button', { name: askLink }).click()
     const dialog = page.getByRole('dialog', { name: 'Check in / out request' })
     await expect(dialog).toBeVisible()
     await expect(dialog.getByRole('region', { name: 'Your location pin' })).toBeVisible()
@@ -223,8 +228,8 @@ test.describe('with the location allowed', () => {
     const { h, api } = await open(page)
     await page.goto('/attendance')
     const today = await api<Today>('/attendance/today')
-    const office = today.settings.offices[0]?.name
-    if (office) await expect(page.getByRole('region', { name: 'Today' })).toContainText(`Location is on · checked against ${office}`)
+    const office = checkedAgainst(today)
+    if (office) await expect(page.getByRole('region', { name: 'Today' })).toContainText(`Location is on · saved and checked against ${office}`)
 
     // A day in the last 30 with a check-in and no check-out, nothing waiting (the demo has one).
     const reg = await api<Register>('/attendance/register')
@@ -246,13 +251,23 @@ test.describe('with the location allowed', () => {
       await test.step('1 · the location pin is taken as it opens', async () => {
         const pin = dialog.getByRole('region', { name: 'Your location pin' })
         await expect(pin.getByText('Location captured')).toBeVisible()
-        if (office) await expect(pin).toContainText(`km from ${office}`)
+        // The pin names the office nearest to it: the head office, about 3 km away (the first office).
+        const nearest = today.settings.offices[0]?.name
+        if (nearest) await expect(pin).toContainText(`km from ${nearest}`)
         await expect(pin.getByRole('link', { name: 'View on map' })).toBeVisible()
       })
 
       const c = customers[0]
-      await test.step('2 · the customer is searched and picked from the CRM', async () => {
-        const which = dialog.getByRole('region', { name: 'Which customer' })
+      await test.step('2 · where they worked: nothing picked yet; Customer site asks for the customer, searched and picked from the CRM', async () => {
+        const which = dialog.getByRole('region', { name: 'Where you worked' })
+        const choices = which.getByRole('radiogroup', { name: 'Where did you work?' })
+        await expect(choices.getByRole('radio')).toHaveText(['Office', 'Home', 'Customer site', 'Other place'])
+        await expect(choices.getByRole('radio', { checked: true })).toHaveCount(0)
+        // Office and Home need no customer.
+        await choices.getByRole('radio', { name: 'Home', exact: true }).click()
+        await expect(which.getByText('Sent as Home (work from home). No customer needed.')).toBeVisible()
+        await expect(which.getByLabel('Search customer')).toHaveCount(0)
+        await choices.getByRole('radio', { name: 'Customer site', exact: true }).click()
         await which.getByLabel('Search customer').fill(c.name)
         const option = which.getByRole('radio', { name: new RegExp(`^${c.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) }).first()
         await option.click()
@@ -270,14 +285,14 @@ test.describe('with the location allowed', () => {
       const out = fromMin(Math.min(toMin(day!.in!) + 8 * 60, 23 * 60))
       const reason = `E2E forgot to check out ${Date.now()}`
       await dialog.getByLabel('Check-out time').fill(out)
-      await dialog.getByLabel('Reason', { exact: true }).fill(reason)
+      await dialog.getByLabel('Reason (optional)', { exact: true }).fill(reason)
       const sent = page.waitForResponse((r) => r.url().endsWith('/api/v1/attendance/requests') && r.request().method() === 'POST')
       await dialog.getByRole('button', { name: 'Send for approval' }).click()
       const res = await sent
       expect(res.status()).toBe(201)
       made = (await res.json()).data.id
       const body = res.request().postDataJSON()
-      expect(body).toMatchObject({ date: day!.date, checkOut: out, customerId: c.id, reason })
+      expect(body).toMatchObject({ date: day!.date, checkOut: out, where: 'customer', customerId: c.id, reason })
       expect(body.checkIn).toBeUndefined()
       expect(body.lat).toBeCloseTo(OFFICE_AWAY.latitude, 3)
       expect(body.lng).toBeCloseTo(OFFICE_AWAY.longitude, 3)

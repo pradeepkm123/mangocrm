@@ -1,6 +1,46 @@
 import { ApiError } from '../utils/errors.js';
-import { assertId, scopeFilter } from '../middleware/auth.js';
-import { User } from '../models/index.js';
+import { assertId, scopeFilter, scopeIds } from '../middleware/auth.js';
+import { User, BillingDoc, Service, Customer } from '../models/index.js';
+import { branchValue } from '../models/plugins.js';
+import { currentBranchId, branchLocked } from '../utils/tenantContext.js';
+
+/**
+ * Payments carry no branch of their own: while one branch is viewed, a payment is that branch's when
+ * its invoice is, else (no invoice) when its service ticket is, else when its customer is. {} = all.
+ */
+export async function paymentBranchFilter(ctx) {
+  const v = branchValue();
+  if (!v) return {};
+  const t = { tenantId: ctx.tenantId, branchId: v };
+  const [docs, tickets, customers] = await Promise.all([
+    BillingDoc.distinct('_id', { ...t, type: 'invoice' }),
+    Service.distinct('_id', t),
+    Customer.distinct('_id', t),
+  ]);
+  return { $or: [{ docId: { $in: docs } }, { docId: null, serviceId: { $in: tickets } }, { docId: null, serviceId: null, customerId: { $in: customers } }] };
+}
+
+/**
+ * Lists about people rather than branch-tagged records (to-dos, attendance, leave, payroll, field
+ * visits, calls) while the Super Admin views one branch in the topbar switcher: the ids of the people
+ * whose home branch it is, former members included. null = no narrowing: all branches, or someone
+ * held to their branch, whose role scope already keeps them to their branch's people.
+ */
+export async function branchPeopleIds(ctx) {
+  const b = currentBranchId();
+  if (!b || branchLocked()) return null;
+  const rows = await User.find({ tenantId: ctx.tenantId, branchId: b }).select('_id').setOptions({ withDeleted: true }).lean();
+  return rows.map((r) => r._id);
+}
+
+/** The people a people-based list shows: the role scope's ids (null = everyone), kept to the viewed branch. */
+export async function peopleInView(ctx, ids = scopeIds(ctx)) {
+  const people = await branchPeopleIds(ctx);
+  if (!people) return ids;
+  if (!ids) return people;
+  const keep = new Set(people.map(String));
+  return ids.filter((x) => keep.has(String(x)));
+}
 
 /** Find one record by id within the caller's tenant and record scope, or 404. */
 export async function findScoped(Model, ctx, id, scopeFields = []) {

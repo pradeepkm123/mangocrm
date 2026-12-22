@@ -1,8 +1,7 @@
 import { User, Role, Lead, Service, Payment, BillingDoc, AuditLog } from '../../models/index.js';
-import { branchMatch } from '../../models/plugins.js';
+import { branchMatch, branchValue } from '../../models/plugins.js';
 import { can, hasFeature, assertId, scopeIds } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
-import { currentBranchId } from '../../utils/tenantContext.js';
 import { localDate } from '../../services/helpers.js';
 import { CallLog } from '../calls/model.js';
 import { FieldDay, FieldVisit } from '../field/model.js';
@@ -72,11 +71,11 @@ export function rangeOf({ from, to } = {}, now = new Date()) {
 /** Active people the viewer's scope covers, in the branch being viewed, with their role names. */
 async function visiblePeople(ctx) {
   const ids = scopeIds(ctx);
-  const b = currentBranchId();
+  const b = branchValue();
   const users = await User.find({
     tenantId: ctx.tenantId, status: 'active',
     ...(ids ? { _id: { $in: ids } } : {}),
-    ...(b ? { branchId: { $in: [b, null] } } : {}),
+    ...(b ? { branchId: b } : {}),
   }).sort({ name: 1 }).select('name title roleId branchId');
   const roles = await Role.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set(users.map((u) => String(u.roleId)).filter(Boolean))] } }).select('name');
   const roleName = new Map(roles.map((r) => [String(r._id), r.name]));

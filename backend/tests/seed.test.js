@@ -52,7 +52,38 @@ describe('demo seed', () => {
       expect(await count('Customer', { branchId: b._id })).toBeGreaterThan(3);
       expect(await count('Service', { branchId: b._id })).toBeGreaterThan(2);
       expect(await count('BillingDoc', { branchId: b._id })).toBeGreaterThan(3);
+      // Money received: every branch's Payments page has rows (through its invoices, tickets and customers).
+      const pays = await api.get('/api/v1/payments?limit=1').set(auth).set('X-Branch', String(b._id));
+      expect(pays.body.meta.total, b.name).toBeGreaterThan(2);
     }
+  });
+
+  it('has Bhubaneswar and Kolkata, each with its Admin staff, local customers and its own office', async () => {
+    const EAST = [['Bhubaneswar', 'BBS', 'Odisha', '21', 'Bhubaneswar office, Saheed Nagar', 5], ['Kolkata', 'KOL', 'West Bengal', '19', 'Kolkata office, Park Street', 8]];
+    for (const [name, code, state, gst, office, sales] of EAST) {
+      const b = await M.Branch.findOne({ tenantId, code }).setOptions(X);
+      expect(b?.name).toBe(name);
+      const head = await M.User.findOne({ email: `admin.${name.toLowerCase()}@demo.local` }).setOptions(X);
+      expect((await M.Role.findById(head.roleId).setOptions(X)).key).toBe('branch_admin');
+      expect(String(head.branchId)).toBe(String(b._id));
+      const people = await M.User.find({ tenantId, branchId: b._id }).select('_id').setOptions(X);
+      expect(people).toHaveLength(sales + 4); // admin, sales admin, sales staff, technician, support staff
+      const custs = await M.Customer.find({ tenantId, branchId: b._id }).setOptions(X);
+      expect(custs.length).toBe(5);
+      expect(custs.every((c) => c.city === name && c.state === state)).toBe(true);
+      const gstins = custs.map((c) => c.gstin).filter(Boolean);
+      expect(gstins.length).toBeGreaterThan(0);
+      expect(gstins.every((g) => g.startsWith(gst) && !gstinProblem(g))).toBe(true);
+      // Their own punches are made at their branch's office, inside its radius.
+      const punches = await M.Attendance.find({ tenantId, userId: { $in: people.map((u) => u._id) }, 'checkIn.by': 'self' }).setOptions(X);
+      expect(punches.length).toBeGreaterThan(0);
+      expect(punches.every((p) => p.checkIn.officeName === office && p.checkIn.outside === false)).toBe(true);
+    }
+    // Everyone else still checks in at the head office.
+    const avadi = await M.Branch.findOne({ tenantId, code: 'AVD' }).setOptions(X);
+    const avadiPeople = await M.User.find({ tenantId, branchId: avadi._id }).select('_id').setOptions(X);
+    const avadiPunch = await M.Attendance.findOne({ tenantId, userId: { $in: avadiPeople.map((u) => u._id) }, 'checkIn.by': 'self' }).setOptions(X);
+    expect(avadiPunch.checkIn.officeName).toBe('Head office, Anna Salai');
   });
 
   it('has leads in every stage and source, with follow-ups and history', async () => {

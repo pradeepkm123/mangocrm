@@ -5,7 +5,7 @@ import { ApiError } from '../utils/errors.js';
 import { computeTotals } from '../utils/money.js';
 import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
 import { can, assertId, scopeFilter } from '../middleware/auth.js';
-import { findScoped, assertTenantRef, toCsv } from './helpers.js';
+import { findScoped, assertTenantRef, toCsv, paymentBranchFilter } from './helpers.js';
 import { audit } from './audit.service.js';
 import { moveStock } from './stock.service.js';
 import { assertFiles, linkFiles, loadFiles, signedUrl } from './files.service.js';
@@ -395,8 +395,8 @@ export async function getDoc(ctx, id) {
   const [payments, creditNotes, against, source, photos, signature] = await Promise.all([
     d.type === 'invoice' ? Payment.find({ tenantId: ctx.tenantId, docId: d._id }).sort({ receivedAt: -1 }).populate({ path: 'accountId', select: 'name kind' }) : [],
     d.type === 'invoice' ? BillingDoc.find({ tenantId: ctx.tenantId, type: 'credit_note', againstDocId: d._id }).select('number date status totals.grandTotal') : [],
-    d.againstDocId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: d.againstDocId }).select('number type') : null,
-    d.sourceDocId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: d.sourceDocId }).select('number type') : null,
+    d.againstDocId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: d.againstDocId }).select('number type date') : null,
+    d.sourceDocId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: d.sourceDocId }).select('number type date') : null,
     d.delivery?.photoIds?.length ? loadFiles(ctx, d.delivery.photoIds) : [],
     d.delivery?.signatureId ? loadFiles(ctx, [d.delivery.signatureId]) : [],
   ]);
@@ -611,7 +611,7 @@ export async function convertDoc(ctx, id, { to }, opts = {}) {
   const bankOk = src.bankAccountId && await BillingAccount.exists({ tenantId: ctx.tenantId, _id: src.bankAccountId, kind: 'bank', active: true });
   const doc = await createDoc(ctx, {
     type: to, customerId: String(src.customerId), serviceId: src.serviceId ? String(src.serviceId) : undefined,
-    items: src.items.map((i) => ({ productId: i.productId ? String(i.productId) : undefined, name: i.name, hsn: i.hsn, qty: i.qty, unit: i.unit, unitPrice: i.unitPrice, discountPct: i.discountPct, gstRate: i.gstRate })),
+    items: src.items.map((i) => ({ productId: i.productId ? String(i.productId) : undefined, name: i.name, description: i.description, hsn: i.hsn, qty: i.qty, unit: i.unit, unitPrice: i.unitPrice, discountPct: i.discountPct, gstRate: i.gstRate })),
     extraDiscount: src.extraDiscount, notes: src.notes, terms: src.terms, interState: src.interState,
     stockMode: fromChallan || src.stockMode === 'none' ? 'none' : 'auto',
     taxMode: src.taxMode || 'gst', reference: src.reference, roundOff: src.roundOff ?? true, showSeal: src.showSeal ?? true,
@@ -748,7 +748,8 @@ export async function removePayment(ctx, id) {
 }
 
 export async function listPayments(ctx, q) {
-  const f = { tenantId: ctx.tenantId };
+  // While one branch is viewed: the payments of its invoices, tickets and customers.
+  const f = { tenantId: ctx.tenantId, ...(await paymentBranchFilter(ctx)) };
   if (q.from || q.to) f.receivedAt = { ...(q.from ? { $gte: new Date(q.from) } : {}), ...(q.to ? { $lt: new Date(q.to) } : {}) };
   if (q.mode) f.mode = q.mode;
   if (q.accountId) f.accountId = q.accountId === 'none' ? null : assertId(q.accountId);

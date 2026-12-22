@@ -1,7 +1,7 @@
 import { User } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
-import { localDate, assertTenantUser } from '../../services/helpers.js';
+import { localDate, assertTenantUser, branchPeopleIds } from '../../services/helpers.js';
 import { currentBranchId } from '../../utils/tenantContext.js';
 import { Branch } from '../branches/index.js';
 import { audit } from '../../services/audit.service.js';
@@ -90,16 +90,71 @@ export async function remove(ctx, id) {
   changed(ctx);
 }
 
-/** Copy one year's list into the next, shifting dates by a year (skips names already present). */
+// ---------- Last Saturday of the month ----------
+export const LAST_SATURDAY = 'last-saturday';
+export const LAST_SATURDAY_NAME = 'Last Saturday holiday';
+
+/** The last Saturday of each month of a year (YYYY-MM-DD, January first). */
+export const lastSaturdays = (year) => Array.from({ length: 12 }, (_, i) => {
+  const end = new Date(Date.UTC(year, i + 1, 0)); // the month's last day
+  end.setUTCDate(end.getUTCDate() - ((end.getUTCDay() + 1) % 7)); // back to its Saturday
+  return end.toISOString().slice(0, 10);
+});
+
+/** A last-Saturday office holiday, ready to insert. */
+export const lastSaturdayDay = ({ tenantId, date, name = LAST_SATURDAY_NAME, branchId = null, createdBy }) => ({
+  tenantId, date, name, kind: 'special', isHoliday: true, emoji: '🗓️', branchId, repeat: LAST_SATURDAY, createdBy,
+});
+
+const sameBranch = (a, b) => String(a || '') === String(b || '');
+const sameName = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * Make the last Saturday of every month in `year` an office holiday, from today on: past days
+ * stay as they were, so earlier months' attendance and payroll do not change. A date that is
+ * already an office holiday for the same staff, or already has a day of this name, is skipped.
+ * Each day is an ordinary holiday afterwards: rename, move or delete it on the Holidays page.
+ */
+export async function addLastSaturdays(ctx, { year, name = LAST_SATURDAY_NAME, branchId }) {
+  const t = today();
+  if (year < Number(t.slice(0, 4))) throw ApiError.badRequest('Choose this year or a later one');
+  const branch = await checkBranch(ctx, branchId);
+  const dates = lastSaturdays(year).filter((d) => d >= t);
+  const existing = dates.length
+    ? await Holiday.find({ tenantId: ctx.tenantId, date: { $in: dates }, branchId: { $in: branch ? [branch._id, null] : [null] } }).select('date name isHoliday branchId')
+    : [];
+  const taken = (d) => existing.some((h) => h.date === d && ((h.isHoliday && (!h.branchId || sameBranch(h.branchId, branch?._id))) || (sameName(h.name, name) && sameBranch(h.branchId, branch?._id))));
+  const add = dates.filter((d) => !taken(d));
+  if (add.length) {
+    await assertOpen(ctx, add.map((d) => d.slice(0, 7)));
+    await Holiday.insertMany(add.map((date) => lastSaturdayDay({ tenantId: ctx.tenantId, date, name, branchId: branch?._id || null, createdBy: ctx.userId })));
+    await audit(ctx, 'holidays.last-saturdays', { entity: 'Holiday', summary: `Made ${add.length} last Saturday(s) of ${year} office holidays${branch ? ` for ${branch.name}` : ''}` });
+    changed(ctx);
+  }
+  return { added: add.length, skipped: dates.length - add.length, dates: add };
+}
+
+/**
+ * Copy one year's list into the next, shifting dates by a year (skips names already present).
+ * Last-Saturday days go on the next year's last Saturdays instead.
+ */
 export async function copyYear(ctx, { from, to }) {
   if (to !== from + 1) throw ApiError.badRequest('Copy into the following year only');
   const src = await Holiday.find({ tenantId: ctx.tenantId, date: { $gte: `${from}-01-01`, $lte: `${from}-12-31` } });
-  const existing = await Holiday.find({ tenantId: ctx.tenantId, date: { $gte: `${to}-01-01`, $lte: `${to}-12-31` } }).select('name');
+  const existing = await Holiday.find({ tenantId: ctx.tenantId, date: { $gte: `${to}-01-01`, $lte: `${to}-12-31` } }).select('date name branchId');
   const have = new Set(existing.map((h) => h.name.toLowerCase()));
   // Festivals that follow the lunar calendar move every year — check the copied dates.
-  const docs = src.filter((h) => !have.has(h.name.toLowerCase()) && h.date.slice(5) !== '02-29').map((h) => ({
+  const docs = src.filter((h) => h.repeat !== LAST_SATURDAY && !have.has(h.name.toLowerCase()) && h.date.slice(5) !== '02-29').map((h) => ({
     tenantId: ctx.tenantId, date: `${to}-${h.date.slice(5)}`, name: h.name, kind: h.kind, isHoliday: h.isHoliday, greeting: h.greeting, emoji: h.emoji, branchId: h.branchId || null, createdBy: ctx.userId,
   }));
+  // One set of last Saturdays per name and branch; a date that already has the day is skipped.
+  const repeats = new Map(src.filter((h) => h.repeat === LAST_SATURDAY).map((h) => [`${h.branchId || ''}|${h.name.toLowerCase()}`, h]));
+  for (const h of repeats.values()) {
+    for (const date of lastSaturdays(to)) {
+      if (existing.some((x) => x.date === date && sameName(x.name, h.name) && sameBranch(x.branchId, h.branchId))) continue;
+      docs.push({ tenantId: ctx.tenantId, date, name: h.name, kind: h.kind, isHoliday: h.isHoliday, greeting: h.greeting, emoji: h.emoji, branchId: h.branchId || null, repeat: LAST_SATURDAY, createdBy: ctx.userId });
+    }
+  }
   if (docs.length) await Holiday.insertMany(docs);
   await audit(ctx, 'holidays.copy', { entity: 'Holiday', summary: `Copied ${docs.length} day(s) from ${from} to ${to}` });
   changed(ctx);
@@ -115,7 +170,9 @@ export const birthdayOn = (year, dob) => `${year}-${dob.slice(5) === '02-29' && 
 /** Birthdays today and in the next 30 days. Only day and month are shared, never the year. */
 export async function birthdays(ctx) {
   const t = today();
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active' }).select('name title');
+  // The topbar branch switcher narrows the list to that branch's people.
+  const people = await branchPeopleIds(ctx);
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', ...(people ? { _id: { $in: people } } : {}) }).select('name title');
   const profiles = await HrProfile.find({ tenantId: ctx.tenantId, userId: { $in: users.map((u) => u._id) }, dob: { $exists: true, $ne: null } }).select('userId dob');
   const byId = new Map(users.map((u) => [String(u._id), u]));
   const y = Number(t.slice(0, 4));

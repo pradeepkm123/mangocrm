@@ -5,7 +5,9 @@ import { emitToTenant } from '../../realtime/socket.js';
 
 export const SETTINGS_KEY = 'billing.settings';
 export const DEFAULT_EXPENSE_CATEGORIES = ['Rent', 'Electricity', 'Salaries & wages', 'Travel & conveyance', 'Fuel', 'Office supplies', 'Internet & phone', 'Repairs & maintenance', 'Marketing', 'Bank charges', 'Other'];
-export const TEMPLATES = ['classic', 'modern', 'thermal'];
+// 'gst': boxed GST layout — invoices, challans and credit notes as a tax invoice with an HSN tax
+// summary; quotations and proformas as a price sheet with the bank details.
+export const TEMPLATES = ['classic', 'modern', 'thermal', 'gst'];
 
 export const DEFAULTS = {
   banks: [], // [{ label, holder, bankName, accountNo, ifsc, branch }]; the first one is printed on documents
@@ -18,6 +20,7 @@ export const DEFAULTS = {
   signName: '',
   template: 'classic',
   color: '#1f6f5c',
+  jurisdiction: '', // city for "Subject to <city> jurisdiction" at the foot of documents ('' = not printed)
   allowNegativeStock: false,
   credit: { enforceLimit: true, blockOverdue: false, defaultDays: 0, graceDays: 0 },
   expenseCategories: DEFAULT_EXPENSE_CATEGORIES,

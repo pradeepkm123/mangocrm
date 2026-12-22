@@ -4,6 +4,7 @@ import * as desk from '../../services/service.service.js';
 import { moveStock } from '../../services/stock.service.js';
 import { getSetting } from '../../services/settings.service.js';
 import { assertTenantRef, findScoped, localDate } from '../../services/helpers.js';
+import { branchValue } from '../../models/plugins.js';
 import * as advances from '../hr/advances.service.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
@@ -286,7 +287,10 @@ const ISSUE_POP = [
 const issueScope = (ctx) => (can(ctx, 'materials.approve') ? {} : scopeFilter(ctx, ['technicianId', 'helperId']));
 
 export async function listIssues(ctx, { status = 'open', q }) {
-  const base = { tenantId: ctx.tenantId, ...issueScope(ctx) };
+  // While one branch is viewed: the issues of its tickets.
+  const v = branchValue();
+  const tickets = v ? await Service.distinct('_id', { tenantId: ctx.tenantId, branchId: v }) : null;
+  const base = { tenantId: ctx.tenantId, ...issueScope(ctx), ...(tickets ? { serviceId: { $in: tickets } } : {}) };
   const f = { ...base, status: status === 'closed' ? 'closed' : { $ne: 'closed' } };
   if (q) {
     const rx = new RegExp(escapeRegex(q), 'i');

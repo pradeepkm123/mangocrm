@@ -137,12 +137,16 @@ describe('document lists: status tabs, filters, sorting and totals', () => {
     const other = (await A.post('/branches', { name: 'Trichy' })).body.data.id;
     const inB = await as(org, b).post('/billing/docs', { type: 'invoice', customerId: kavya.id, items: [line(700)], saveAs: 'final' });
     expect(inB.status).toBe(201);
+    // The six invoices made before there were branches have no branch: they show under All branches only.
     const fromOther = (await as(org, other).get('/billing/docs?type=invoice&summary=true&limit=50')).body;
-    expect(fromOther.meta.tabs.all).toBe(6);
+    expect(fromOther.meta.tabs.all).toBe(0);
     expect(fromOther.data.map((d) => d.number)).not.toContain(inB.body.data.number);
     const fromB = (await as(org, b).get('/billing/docs?type=invoice&summary=true&limit=50')).body;
-    expect(fromB.meta.tabs.all).toBe(7);
-    expect(fromB.meta.sums.total).toBe(1000000 + 70000);
+    expect(fromB.meta.tabs.all).toBe(1);
+    expect(fromB.meta.sums.total).toBe(70000);
+    const all = (await A.get('/billing/docs?type=invoice&summary=true&limit=50')).body;
+    expect(all.meta.tabs.all).toBe(7);
+    expect(all.meta.sums.total).toBe(1000000 + 70000);
     // Another organization sees none of it.
     const stranger = as(await newOrg('Stranger'));
     expect((await stranger.get('/billing/docs?type=invoice&summary=true')).body.meta.tabs.all).toBe(0);

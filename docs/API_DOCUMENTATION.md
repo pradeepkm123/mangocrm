@@ -17,9 +17,45 @@ The spec is generated from the router itself: request bodies come from the Zod v
 | Error envelope | `{ "error": { "code", "message", "details?" } }`. 422 `VALIDATION_ERROR` includes `details.fieldErrors`; 409 `DUPLICATE` includes the duplicates; 401, 403, 404 |
 | Money | Request bodies take **rupees** (decimals allowed). Responses return **paise** (integers) |
 | Tenancy | The tenant always comes from the token. Any `tenantId` in a body or query is ignored |
-| Branch | The Super Admin may send `X-Branch: <branchId>` to narrow lists to one branch (new records join it). It is ignored for everyone else: Admin staff and Sales admin always work in their home branch, other roles see what their scope allows |
+| Branch | The Super Admin may send `X-Branch: <branchId>` to narrow lists to one branch (new records join it). It is ignored for everyone else: Admin staff and Sales admin always work in their home branch, other roles see what their scope allows. See [Branch view](#branch-view) for what follows the branch |
 | Scope | List and detail endpoints filter by the role's scope: `all`, `team` (own records plus direct reports') or `own` |
 | Rate limit | 600 requests per minute per IP on `/api`; 30 requests per 15 minutes on the sign-in, registration and password endpoints |
+
+## Branch view
+
+When the Super Admin sends `X-Branch` (the topbar switcher), the answer holds that branch's data only. Records and people with no branch show under All branches (no header) only. Admin staff and Sales admin, who are held to their home branch, see their branch plus the records with no branch, as before.
+
+| Follows the branch | How |
+|---|---|
+| Leads, customers, service tickets, quotations and invoices, projects, warranty cases, credit approvals | The record's own branch |
+| Payments (`/payments`, `/billing/timeline`, dashboard revenue, billing overview and reports) | The invoice's branch; with no invoice, the ticket's; with neither, the customer's |
+| To-dos (`/tasks`, `/tasks/days`, the dashboard count, `/guide/today`) | Assigned to one of the branch's people, or linked to one of its leads, customers or tickets |
+| People lists: payroll employees, advances, leave (team), attendance calendar, staff report, performance, birthdays, field staff and plans, calls and call devices, lead lists, crew, material issues | The person's home branch |
+
+Not branch-tagged, so shown in full under All branches: purchases, expenses, vendors, stock, cash and bank accounts and their entries (`/billing/timeline` lists customer payments only and returns `meta.branchOnly` with the kinds it left out), settings, chat, WhatsApp, mail, notes, notifications, roles and the audit log. Holidays show the branch's plus the company-wide ones. Pickers (`/users/people`, `/services/technicians`) and personal pages (your own leave and attendance) are not narrowed. A record opened by id is never narrowed.
+
+`GET /branches` names each branch's Admin staff: `admin: { id, name, title }` (the earliest added if there are several), or `null`. When the Super Admin picks a branch, the To-do page opens on that person's list (`/tasks?userId=<admin id>`), greets them, and offers only the branch's people and "Everyone in" that branch. With no Admin staff, it opens on the branch's whole list.
+
+`/guide/today` under a branch lists that branch's share of the person's work. Items it leaves out stay open in the saved day plan; they are settled the next time the full list is read.
+
+## HR, Finance and leave approvals
+
+Two built-in roles work across every branch (scope `all`). Only the Super Admin gives, changes or resets them, as with the branch admins. The same holds for a company's own role that works like HR or Finance (`worksLike: 'hr' | 'finance'`, see `isAdminRole` in `config/permissions.js`). `PATCH /users/:id` with such a role answers 403 for anyone but the Super Admin, and Team → Branches (`GET /users/hierarchy`) lists those people with the admins. Member responses carry the role's `worksLike`.
+
+| Role | Gets |
+|---|---|
+| HR (`hr`) | Team (view, edit staff), attendance (team view and corrections), leave approvals, holidays, payroll, salary advances, Birthday Automation, to-dos, chat, mail |
+| Finance (`finance`) | Customers (view, export), billing (no delete), payments (no delete), purchases, vendors, expenses, cash & bank, reports, stock and products (view), payroll and advances, to-dos, chat, mail. The dashboard also shows cash & bank, what customers owe, what is owed to vendors and this month's expenses (`GET /billing/overview`) |
+
+Leave, permission, week-off and attendance requests are decided by **HR and the Super Admin only**. `leave.approve` is held only by the Super Admin, the HR role and a company's own roles that work like HR; it is dropped from any other role or personal grant (`ROLE_ONLY` in `config/permissions.js`), and the Roles & features catalog marks it `only: ["hr"]`. Admin staff and Sales admin see their branch's requests (`GET /leave?scope=team`, with `attendance.view_team`) and get `canDecide: false`; `POST /leave/:id/decide` answers 403 for them. Only the Super Admin decides their own request, so HR's own leave goes to the Super Admin. Upgrading a company to permission version 9 creates the two roles and removes `leave.approve` from every other role and personal grant.
+
+HR and the Super Admin (`holidays.manage`) can make the last Saturday of every month an office holiday with `POST /holidays/last-saturdays {year, name?, branchId?}`: days from today on are added as ordinary holidays (each one can be renamed, moved or deleted), days already off are skipped, and copying the year puts them on the next year's last Saturdays.
+
+Every `POST /attendance/check-in` and `POST /attendance/check-out` needs `lat` and `lng` (and takes `accuracy`). Without them the answer is 400 `LOCATION_REQUIRED` and no punch is saved. The location is stored on the punch, and the attendance register shows it with a map link.
+
+A punch outside the office radius follows the `geofence` setting. `flag` ("Allow and flag", the default and the demo's setting) saves it at once with `outside: true`, with no approval. It also sends an `attendance.outside` notification ("<name> checked in outside the office", "3.3 km from Head office at 8:07 pm", linking to `/attendance?tab=overview`) to everyone with `leave.approve`: HR, the Super Admin and roles that work like HR. The person who punched is never notified. `request` ("Ask for approval") and `block` answer 400 `OUTSIDE_OFFICE`; with `request`, `details.request` is true and the app opens the check in / out request. Punches inside the radius send no notification.
+
+`POST /attendance/requests` (a check in / out request for approval) takes `where`: `office`, `home`, `customer` or `other`. With `office` or `home` no customer or place is needed. The place is saved as the office's name (the one sent in `place` if it names an office, else the nearest) or as "Home (work from home)". `customer` needs `customerId` (with `customers.view`) or a typed `place`, and `other` needs `place`. `customerId` is accepted only with `customer` (422 otherwise). Requests without `where`, from older apps, work as before. `reason` is optional on this request (`LeaveRequest.reason` stays required for leave, permission and week-off), and the approver's notification leaves it out when it is empty. The request's `site.where` and `GET /attendance/today` → `siteRequests[].where` return it.
 
 ## Endpoints
 

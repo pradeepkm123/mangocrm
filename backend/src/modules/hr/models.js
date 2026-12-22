@@ -123,8 +123,8 @@ export const Attendance = model('Attendance', attendanceSchema);
  * - leave: a date range, optional half day;
  * - permission: a few hours on one date (morning = come in late, evening = leave early);
  * - weekoff: take `from` off instead of the usual week-off `workDate` of the same Monday–Sunday week;
- * - attendance: a check-in and/or check-out (`site`) from a customer site or forgotten at the
- *   office, with the location pin and the customer; it becomes the punch once approved.
+ * - attendance: a check-in and/or check-out (`site`) from the office, home, a customer site or
+ *   another place (or forgotten), with the location pin and the place; it becomes the punch once approved.
  * Cancelling an approved request needs approval again: `cancelRequest` holds the ask while the
  * request stays approved; approving it moves the request to `cancelled`.
  */
@@ -132,6 +132,8 @@ const siteSchema = new Schema({
   type: { type: String, enum: ['in', 'out', 'both'], required: true }, // both = a check-in and a check-out of the same day
   at: { type: Date, required: true }, // the check-in (in / both) or the check-out (out)
   outAt: Date, // both: the check-out
+  // Where they worked: at an office, from home, at a customer site or another place (unset on older requests).
+  where: { type: String, enum: ['office', 'home', 'customer', 'other'] },
   customerId: { type: ObjectId, ref: 'Customer' }, // the customer visited, when picked from the CRM
   place: { type: String, maxlength: 120 },
   phone: { type: String, maxlength: 20 },
@@ -159,7 +161,8 @@ const leaveSchema = new Schema({
   fromTime: { type: String, match: HM },
   toTime: { type: String, match: HM },
   days: { type: Number, default: 0 }, // working days requested (0.5 for a half day)
-  reason: { type: String, required: true, maxlength: 500 },
+  // Required for leave, permission and week-off; optional on an attendance request (where and the pin say most of it).
+  reason: { type: String, required: function () { return this.kind !== 'attendance'; }, maxlength: 500 },
   status: { type: String, enum: ['pending', 'approved', 'rejected', 'cancelled'], default: 'pending' },
   decidedBy: { type: ObjectId, ref: 'User' },
   decidedByName: String,

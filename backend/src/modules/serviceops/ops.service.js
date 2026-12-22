@@ -1,7 +1,7 @@
 import { Service, Payment, Product, Setting, Tenant, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
-import { resolveRange, localDate } from '../../services/helpers.js';
+import { resolveRange, localDate, branchPeopleIds } from '../../services/helpers.js';
 import { hasFeature } from '../../middleware/auth.js';
 import { branchMatch } from '../../models/plugins.js';
 import { Attendance, LeaveRequest } from '../hr/models.js';
@@ -138,7 +138,10 @@ export function monthRange(month) {
  * when they did field work.
  */
 export async function crewPeople(ctx) {
-  const crew = await desk.technicians(ctx);
+  // The branch picked in the topbar switcher keeps the crew to that branch's people.
+  const [all, people] = await Promise.all([desk.technicians(ctx), branchPeopleIds(ctx)]);
+  const inBranch = people && new Set(people.map(String));
+  const crew = inBranch ? all.filter((c) => inBranch.has(String(c.id))) : all;
   const users = await User.find({ tenantId: ctx.tenantId, _id: { $in: crew.map((c) => c.id) } }).populate({ path: 'roleId', select: 'permissions' }).select('roleId branchId photoFileId');
   const dispatchers = new Set(users.filter((u) => u.roleId?.permissions?.includes('services.assign')).map((u) => String(u._id)));
   const homeBranch = new Map(users.map((u) => [String(u._id), u.branchId ? String(u.branchId) : null]));

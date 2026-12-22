@@ -4,7 +4,8 @@ import { isoOf, ymdOf } from '../kit'
 import type { BDoc, BProduct, TaxMode } from '../types'
 
 /** One editable line of the document. Numbers stay strings while typing. */
-export type Row = { key: number; productId?: string; name: string; hsn: string; qty: string; unit: string; unitPrice: string; discountPct: string; gstRate: string }
+/** description: printed under the item name (serial numbers, warranty…). */
+export type Row = { key: number; productId?: string; name: string; description: string; hsn: string; qty: string; unit: string; unitPrice: string; discountPct: string; gstRate: string }
 
 /** Everything the editor can change. Compared with the loaded copy to know whether there are unsaved changes. */
 export type EditorForm = {
@@ -34,13 +35,13 @@ export type EditorForm = {
 export const STOCK_TYPES: DocType[] = ['invoice', 'challan', 'credit_note']
 
 let k = 0
-export const newRow = (p: Partial<Row> = {}): Row => ({ key: ++k, name: '', hsn: '', qty: '1', unit: 'Nos', unitPrice: '', discountPct: '', gstRate: '18', ...p })
+export const newRow = (p: Partial<Row> = {}): Row => ({ key: ++k, name: '', description: '', hsn: '', qty: '1', unit: 'Nos', unitPrice: '', discountPct: '', gstRate: '18', ...p })
 
 export const rowFromProduct = (p: BProduct, qty: string): Row =>
   newRow({ productId: p.id, name: p.name, hsn: p.hsn || '', unit: p.unit || 'Nos', qty, unitPrice: toRupees(p.price), gstRate: String(p.gstRate) })
 
 export const rowsFromDoc = (d: BDoc): Row[] =>
-  d.items.map((i) => newRow({ productId: i.productId || undefined, name: i.name, hsn: i.hsn || '', qty: String(i.qty), unit: i.unit || 'Nos', unitPrice: toRupees(i.unitPrice), discountPct: i.discountPct ? String(i.discountPct) : '', gstRate: String(i.gstRate) }))
+  d.items.map((i) => newRow({ productId: i.productId || undefined, name: i.name, description: i.description || '', hsn: i.hsn || '', qty: String(i.qty), unit: i.unit || 'Nos', unitPrice: toRupees(i.unitPrice), discountPct: i.discountPct ? String(i.discountPct) : '', gstRate: String(i.gstRate) }))
 
 export const docTypeOf = (v: string | null): DocType => (DOC_TYPES as readonly string[]).includes(v || '') ? (v as DocType) : 'quotation'
 
@@ -122,6 +123,7 @@ export function docBody(f: EditorForm, o: { editing: boolean; saveAs: 'draft' | 
     items: filledRows(f.rows).map((r) => ({
       productId: r.productId,
       name: r.name.trim(),
+      description: r.description.trim() || undefined,
       hsn: r.hsn || undefined,
       qty: Number(r.qty),
       unit: r.unit || undefined,

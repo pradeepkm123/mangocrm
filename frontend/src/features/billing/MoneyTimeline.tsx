@@ -39,7 +39,7 @@ export type MoneyRow = {
   by: { id: string; name: string } | null
 }
 type Totals = { in: number; out: number; net: number; n: number; transfers: { n: number; amount: number }; customerPayments: { n: number; amount: number } }
-type Timeline = { data: MoneyRow[]; meta: { total: number; page: number; limit: number; pages: number; from: string; to: string; totals: Totals; truncated: boolean; kinds: MoneyRow['source'][] } }
+type Timeline = { data: MoneyRow[]; meta: { total: number; page: number; limit: number; pages: number; from: string; to: string; totals: Totals; truncated: boolean; kinds: MoneyRow['source'][]; branchOnly?: MoneyRow['source'][] } }
 
 const MD = '(min-width: 768px)'
 const onMedia = (cb: () => void) => {
@@ -105,6 +105,7 @@ export function MoneyTimeline({ tabs }: { tabs: ReactNode }) {
   const unfiledCount = unfiled ? unfiled.n + (unfiled.nOut || 0) : 0
   const t = data?.meta.totals
   const missing = data ? (['payment', 'vendor_payment', 'expense', 'entry'] as const).filter((k) => !data.meta.kinds.includes(k)) : []
+  const companyWide = data?.meta.branchOnly || []
 
   const columns = useMoneyColumns(setFiling)
   const wide = useWide()
@@ -243,6 +244,7 @@ export function MoneyTimeline({ tabs }: { tabs: ReactNode }) {
                 </p>
                 {data.meta.truncated && <p className="mt-1 px-1 text-[12.5px] font-bold text-warn">Very busy period: only the latest 5,000 of each kind are listed and totalled. Choose a shorter period.</p>}
                 {missing.length > 0 && <p className="mt-1 px-1 text-[12.5px] text-faint">Not shown, as your role does not include them: {missing.map((k) => KIND_NAMES[k]).join(', ')}.</p>}
+                {companyWide.length > 0 && <p className="mt-1 px-1 text-[12.5px] text-faint">Not shown for one branch, as they have no branch (pick All branches to see them): {companyWide.map((k) => KIND_NAMES[k]).join(', ')}.</p>}
                 <Pagination page={data.meta.page} pages={data.meta.pages} total={data.meta.total} onPage={setPage} />
                 <div className="mt-3 grid gap-2 rounded-2xl border border-line bg-s2 p-3 sm:grid-cols-3">
                   <Total label="Net balance" sub="received − paid out" value={money(t.net)} tone={t.net < 0 ? 'bad' : undefined} />

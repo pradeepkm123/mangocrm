@@ -1,6 +1,7 @@
 import { localDate } from '../../services/helpers.js';
 import { Branch } from '../branches/index.js';
 import { Holiday } from './model.js';
+import { LAST_SATURDAY_NAME, lastSaturdayDay, lastSaturdays } from './service.js';
 
 const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10);
 const pad = (n) => String(n).padStart(2, '0');
@@ -101,6 +102,7 @@ export function yearDays(y) {
 
 /**
  * This year's and next year's holiday list and team dates of birth for the demo organization.
+ * The last Saturday of every month is an office holiday too (unless that day already is one).
  * Safe to run again: days already on the list (same date and name) are skipped.
  */
 export async function seedHolidays({ ctx }) {
@@ -112,6 +114,11 @@ export async function seedHolidays({ ctx }) {
   const docs = days
     .filter(([date, name]) => !have.has(`${date}|${name.toLowerCase()}`))
     .map(([date, name, kind, isHoliday, emoji, greeting]) => ({ tenantId: ctx.tenantId, date, name, kind, isHoliday, emoji, greeting, createdBy: ctx.userId }));
+  const officeOff = new Set(days.filter((d) => d[3]).map((d) => d[0]));
+  for (const date of [...lastSaturdays(y), ...lastSaturdays(y + 1)]) {
+    if (officeOff.has(date) || have.has(`${date}|${LAST_SATURDAY_NAME.toLowerCase()}`)) continue;
+    docs.push(lastSaturdayDay({ tenantId: ctx.tenantId, date, createdBy: ctx.userId }));
+  }
 
   // An organization with branches gets one local office holiday for its first branch.
   const branch = await Branch.findOne({ tenantId: ctx.tenantId }).sort({ name: 1 }).select('_id name');

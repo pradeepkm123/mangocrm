@@ -25,16 +25,16 @@ async function company(name) {
 }
 
 describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
-  it('ships only the Super Admin and five built-ins: Admin staff, Sales admin, Sales staff, Technician staff, Support staff', async () => {
+  it('ships the Super Admin and seven built-ins: Admin staff, Sales admin, Sales staff, Technician staff, Support staff, HR, Finance', async () => {
     const org = await newOrg('Roles');
     const roles = (await api.get(`${V}/roles`).set(org.auth)).body.data.roles;
     const by = Object.fromEntries(roles.map((r) => [r.key, r]));
-    expect(roles.filter((r) => r.system).map((r) => r.name).sort()).toEqual(['Admin staff', 'Sales admin', 'Sales staff', 'Super Admin', 'Support staff', 'Technician staff']);
+    expect(roles.filter((r) => r.system).map((r) => r.name).sort()).toEqual(['Admin staff', 'Finance', 'HR', 'Sales admin', 'Sales staff', 'Super Admin', 'Support staff', 'Technician staff']);
     expect(roles.filter((r) => !r.system)).toEqual([]);
     // Champions: the Super Admin and Admin staff by default.
     expect(by.tenant_admin.permissions).toContain('champions.view');
     expect(by.branch_admin.permissions).toContain('champions.view');
-    for (const k of ['sales_admin', 'sales_executive', 'technician', 'staff']) expect(by[k].permissions, k).not.toContain('champions.view');
+    for (const k of ['sales_admin', 'sales_executive', 'technician', 'staff', 'hr', 'finance']) expect(by[k].permissions, k).not.toContain('champions.view');
     expect(by.tenant_admin.name).toBe('Super Admin');
     expect(by.branch_admin).toMatchObject({ name: 'Admin staff', scope: 'branch' });
     expect(by.sales_admin).toMatchObject({ name: 'Sales admin', scope: 'branch' });
@@ -268,7 +268,8 @@ describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
     for (const k of ['team_leader', 'support_executive', 'read_only']) expect(by[k], k).toBeUndefined();
     // Someone has this one: now the company's own role, with the same features and reach.
     expect(by.sales_manager).toMatchObject({ name: 'Sales Manager', system: false, scope: 'all', worksLike: 'sales_admin' });
-    expect(by.sales_manager.permissions.sort()).toEqual([...LEGACY_ROLES.sales_manager.permissions].sort());
+    // …except deciding leave, which is HR's and the Super Admin's alone from version 9.
+    expect(by.sales_manager.permissions.sort()).toEqual(LEGACY_ROLES.sales_manager.permissions.filter((p) => p !== 'leave.approve').sort());
     expect((await api.get(`${V}/leads`).set(m.auth)).status).toBe(200);
     expect(by.branch_admin.permissions).toContain('champions.view');
     expect(by.tenant_admin.permissions).toContain('champions.view');

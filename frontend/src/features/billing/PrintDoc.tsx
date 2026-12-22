@@ -3,11 +3,13 @@ import { rupeesInWords } from '@/lib/money'
 import { cn, fmtDate } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { money } from './kit'
+import { PrintGst } from './PrintGst'
 import type { BDoc, PrintData, Template } from './types'
 
 /**
  * Browser print view of a billing document in the chosen template. Mirrors the server PDF:
- * classic (bordered A4), modern (colour header band) and thermal (80 mm roll).
+ * classic (bordered A4), modern (colour header band), thermal (80 mm roll) and the GST format
+ * (boxed tax invoice; quotations and proformas as a price sheet, see PrintGst).
  */
 export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template: Template }) {
   const tenant = useAuth((s) => s.profile?.tenant)
@@ -23,6 +25,9 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
   const accent = p?.color || '#1f6f5c'
   const credited = d.amountCredited || 0
   const showBalance = d.type === 'invoice' && d.status !== 'Cancelled'
+
+  if (template === 'gst')
+    return <PrintGst d={d} p={p} org={{ name: s?.legalName || tenant?.name || '', address: s?.address, state: s?.state, phone: s?.phone, email: s?.email, gstin: s?.gstin }} />
 
   if (template === 'thermal') {
     return (
@@ -46,6 +51,7 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
         {d.items.map((i, n) => (
           <div key={n} className="mb-1">
             <p className="font-bold">{i.name}</p>
+            {i.description && <p className="whitespace-pre-line text-[10.5px]">{i.description}</p>}
             <p className="flex justify-between">
               <span>
                 {i.qty} x {money(i.unitPrice)} {!bos && i.gstRate ? `+${i.gstRate}%` : ''}
@@ -140,7 +146,10 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
               {d.items.map((i, n) => (
                 <tr key={n} className={modern ? 'border-b border-[#f1f0f8]' : 'border-b border-[#15141f]/30'}>
                   <td className="px-2 py-2 text-[#9a98ad]">{n + 1}</td>
-                  <td className={cn('px-2 py-2 font-semibold', !modern && 'border-l border-[#15141f]')}>{i.name}</td>
+                  <td className={cn('px-2 py-2 font-semibold', !modern && 'border-l border-[#15141f]')}>
+                    {i.name}
+                    {i.description && <span className="mt-0.5 block whitespace-pre-line text-[11.5px] font-normal italic text-[#5f5d73]">{i.description}</span>}
+                  </td>
                   <td className={cn('px-2 py-2', !modern && 'border-l border-[#15141f]')}>{i.hsn || '—'}</td>
                   <td className={cn('px-2 py-2 text-right tabular-nums', !modern && 'border-l border-[#15141f]')}>
                     {i.qty} {i.unit}

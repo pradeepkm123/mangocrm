@@ -41,7 +41,19 @@ async function list(ctx) {
     { $group: { _id: '$branchId', n: { $sum: 1 } } },
   ]);
   const by = new Map(counts.map((c) => [String(c._id), c.n]));
-  return rows.map((b) => ({ id: String(b._id), name: b.name, code: b.code || '', phone: b.phone || '', address: b.address || '', active: b.active, members: by.get(String(b._id)) || 0 }));
+  // Who runs each branch: its Admin staff (the earliest added, if there are several). When the Super
+  // Admin picks the branch, the To-do page opens on this person's list.
+  const roles = await mongoose.models.Role.find({ tenantId: ctx.tenantId, key: 'branch_admin' }).select('_id').lean();
+  const heads = roles.length
+    ? await mongoose.models.User.find({ tenantId: ctx.tenantId, status: 'active', branchId: { $in: rows.map((b) => b._id) }, roleId: { $in: roles.map((r) => r._id) } })
+      .sort({ createdAt: 1, _id: 1 }).select('name title branchId').lean()
+    : [];
+  const admin = new Map();
+  for (const u of heads) if (!admin.has(String(u.branchId))) admin.set(String(u.branchId), { id: String(u._id), name: u.name, title: u.title || '' });
+  return rows.map((b) => ({
+    id: String(b._id), name: b.name, code: b.code || '', phone: b.phone || '', address: b.address || '', active: b.active,
+    members: by.get(String(b._id)) || 0, admin: admin.get(String(b._id)) || null,
+  }));
 }
 
 async function findBranch(ctx, id) {

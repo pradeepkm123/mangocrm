@@ -114,7 +114,8 @@ export const settings = z.object({
   upiName: optStr(80).or(z.literal('')),
   terms: z.partialRecord(z.enum(['invoice', 'quotation', 'proforma', 'challan', 'credit_note', 'purchase']), z.string().max(4000)).optional(),
   logoId: optId, signatureId: optId, sealId: optId, signName: optStr(80).or(z.literal('')),
-  template: z.enum(['classic', 'modern', 'thermal']).optional(),
+  template: z.enum(['classic', 'modern', 'thermal', 'gst']).optional(),
+  jurisdiction: optStr(60).or(z.literal('')),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1f6f5c').optional(),
   allowNegativeStock: z.boolean().optional(),
   credit: z.object({ enforceLimit: z.boolean().optional(), blockOverdue: z.boolean().optional(), defaultDays: z.coerce.number().int().min(0).max(365).optional(), graceDays: z.coerce.number().int().min(0).max(90).optional() }).optional(),
@@ -127,5 +128,5 @@ export const csvBody = z.object({
   update: z.boolean().optional(), // update records that already exist instead of skipping them
 });
 export const reportQuery = z.object({ from: ymd.optional(), to: ymd.optional(), format: z.enum(['json', 'csv']).optional() });
-export const pdfQuery = z.object({ template: z.enum(['classic', 'modern', 'thermal']).optional() });
+export const pdfQuery = z.object({ template: z.enum(['classic', 'modern', 'thermal', 'gst']).optional() });
 export const insightsQuery = z.object({ from: ymd.optional(), to: ymd.optional() });

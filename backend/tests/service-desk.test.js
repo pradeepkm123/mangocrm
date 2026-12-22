@@ -212,13 +212,15 @@ describe('dashboard service desk', () => {
     expect((await api.get(DESK)).status).toBe(401);
   });
 
-  it('narrows to the branch being viewed (plus untagged tickets)', async () => {
+  it('narrows to the branch being viewed (tickets with no branch show under All branches only)', async () => {
     const north = (await api.get(DESK).set(org.auth).set('X-Branch', branch.id)).body.data;
-    expect(north.issueTypes.total).toBe(9); // s10 is South's
+    expect(north.issueTypes.total).toBe(1); // s4 only; s10 is South's
     const southView = (await api.get(DESK).set(org.auth).set('X-Branch', south.id)).body.data;
-    expect(southView.issueTypes.total).toBe(9); // s4 is North's
+    expect(southView.issueTypes.total).toBe(1); // s10 only; s4 is North's
     expect(southView.tiles.inProgress).toBe(0);
-    expect(Object.fromEntries(southView.workload.map((w) => [w.id, w.n]))).toEqual({ [t1.id]: 1, [t2.id]: 1 });
+    // Open work: s4 (In Progress) is North's; South's s10 is finished.
+    expect(Object.fromEntries(north.workload.map((w) => [w.id, w.n]))).toEqual({ [t1.id]: 1 });
+    expect(southView.workload).toEqual([]);
   });
 
   it('keeps companies apart', async () => {

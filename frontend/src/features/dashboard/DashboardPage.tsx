@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, IndianRupee, PhoneCall, Target, TrendingUp, Trophy, Wallet } from 'lucide-react'
+import { AlertTriangle, Landmark, IndianRupee, PhoneCall, Receipt, Target, TrendingUp, Trophy, Truck, Wallet } from 'lucide-react'
 import { get, qs } from '@/lib/api'
 import { cn, inr, inrShort, ago, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
@@ -9,6 +9,7 @@ import { Panel, Skeleton, ErrorState } from '@/components/ui/misc'
 import { Input } from '@/components/ui/form'
 import { ColumnChart, HBarChart } from '@/components/charts'
 import type { AuditEntry } from '@/lib/types'
+import type { Overview } from '../billing/types'
 import { allowed } from '@/components/layout/nav'
 import { useLeadSheet } from '../leads/sheet-store'
 import { useTicketSheet } from '../services/sheet-store'
@@ -40,6 +41,24 @@ const RANGES = [
   ['year', 'This year'],
   ['custom', 'Custom'],
 ] as const
+
+/**
+ * Finance: where the money stands today, across every branch — cash & bank, what customers owe, what
+ * is owed to vendors and this month's expenses. The same figures as Billing → Overview (same query).
+ */
+function MoneyPosition() {
+  const can = useCan()
+  const { data: o } = useQuery({ queryKey: ['billing', 'overview'], queryFn: () => get<Overview>('/billing/overview') })
+  if (!o) return null
+  const tiles = [
+    o.accounts && can('accounts.view') && <Kpi key="cash" icon={<Landmark className="h-5 w-5" />} tone="ok" label="Cash & bank" value={inrShort(o.accounts.total)} sub={`${inr(o.accounts.cash)} cash · ${inr(o.accounts.bank)} bank`} to="/billing/accounts" />,
+    o.sales && <Kpi key="owed" icon={<IndianRupee className="h-5 w-5" />} tone="warn" label="Customers owe" value={inrShort(o.sales.receivable)} sub={`${inr(o.sales.overdue)} overdue`} to="/billing?tab=invoice&status=Unpaid" />,
+    o.payables && <Kpi key="payable" icon={<Truck className="h-5 w-5" />} tone="bad" label="We owe vendors" value={inrShort(o.payables.total)} sub={`${inr(o.payables.overdue)} overdue · ${o.payables.overdueBills} bill(s)`} to="/billing?tab=purchases" />,
+    o.expenses && <Kpi key="spent" icon={<Receipt className="h-5 w-5" />} label="Expenses this month" value={inrShort(o.expenses.month)} sub={`${o.expenses.n} expense(s)`} to="/billing?tab=expenses" />,
+  ].filter(Boolean)
+  if (!tiles.length) return null
+  return <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Money position">{tiles}</div>
+}
 
 function Kpi({ icon, label, value, sub, tone = 'accent', to }: { icon: ReactNode; label: string; value: ReactNode; sub?: ReactNode; tone?: 'accent' | 'ok' | 'bad' | 'warn' | 'info'; to?: string }) {
   const navigate = useNavigate()
@@ -96,6 +115,8 @@ export default function DashboardPage() {
   const rangeLabel = RANGES.find((r) => r[0] === range)?.[1].toLowerCase()
 
   const can = useCan()
+  // Finance logins (or a company role that works like Finance) also see where the money stands.
+  const finance = profile?.role.key === 'finance' || profile?.role.worksLike === 'finance'
   // MangoFlo Guide: the greeting speaks from today's plan once it is loaded (the figures below are unchanged).
   const guide = useGuide().data
   const sub = data
@@ -181,6 +202,7 @@ export default function DashboardPage() {
               <Kpi icon={<AlertTriangle className="h-5 w-5" />} tone="bad" label="Outstanding" value={inrShort(data.revenue.outstanding)} sub={`${inr(data.revenue.overdue)} overdue · ${data.revenue.unpaidInvoices} unpaid`} to="/billing?tab=invoice&status=Unpaid" />
             </div>
           )}
+          {finance && can('billing.view') && <MoneyPosition />}
           {data.leads && (
             <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
               <Kpi icon={<Target className="h-5 w-5" />} label="New leads" value={data.leads.created} sub={`${data.leads.total} total`} to="/leads" />

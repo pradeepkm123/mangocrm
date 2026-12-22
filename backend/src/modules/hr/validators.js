@@ -52,8 +52,11 @@ export const dateQuery = z.object({ date: ymd.optional() });
  * - From the check-in button outside the office radius: `type`, a punch now.
  * - From the request form (at a customer site, or forgot to check in / out): `date` (today or the
  *   last 30 days) with a check-in and/or check-out time.
- * The customer is picked from the CRM (`customerId`) or typed (`place`).
+ * `where` says where they worked: `office` (place: which office, else the nearest) and `home` need
+ * nothing more; `customer` takes a customer from the CRM (`customerId`) or typed (`place`); `other`
+ * (and older clients that send no `where`) types the place.
  */
+export const SITE_WHERE = ['office', 'home', 'customer', 'other'];
 export const siteRequest = z.object({
   type: z.enum(['in', 'out']).optional(),
   date: ymd.optional(),
@@ -62,14 +65,18 @@ export const siteRequest = z.object({
   lat: z.number().min(-90).max(90),
   lng: z.number().min(-180).max(180),
   accuracy: z.number().min(0).max(100000).optional(),
+  where: z.enum(SITE_WHERE).optional(),
   customerId: id.optional(),
   place: optStr(120),
   phone: fields.optPhone,
-  reason: str(300).min(3, 'Write the reason'),
+  reason: optStr(300), // optional: where they worked and the pin already explain most requests
 })
   .refine((v) => v.type || v.checkIn || v.checkOut, { message: 'Fill the check-in or the check-out time', path: ['checkIn'] })
   .refine((v) => !v.type || (!v.date && !v.checkIn && !v.checkOut), { message: 'Send either a punch now or a date with times', path: ['type'] })
-  .refine((v) => v.customerId || (v.place || '').length >= 2, { message: 'Pick the customer or type the place, e.g. the customer’s name or area', path: ['place'] });
+  .refine((v) => !v.customerId || !v.where || v.where === 'customer', { message: 'A customer goes with “Customer site”', path: ['customerId'] })
+  .refine((v) => v.where === 'office' || v.where === 'home' || v.customerId || (v.place || '').length >= 2, {
+    message: 'Pick the customer or type the place, e.g. the customer’s name or area', path: ['place'],
+  });
 
 /** One person's own shift rules; null clears them (back to the organization's). */
 export const personRules = z.object({

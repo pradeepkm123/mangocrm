@@ -151,7 +151,7 @@ export const product = {
 };
 
 const line = z.object({
-  productId: optId, name: str(200).min(1), hsn: optStr(12), qty: z.coerce.number().positive().max(1e6), unit: optStr(12),
+  productId: optId, name: str(200).min(1), description: optStr(2000), hsn: optStr(12), qty: z.coerce.number().positive().max(1e6), unit: optStr(12),
   unitPrice: rupees, discountPct: z.coerce.number().min(0).max(100).optional(), gstRate: z.coerce.number().min(0).max(28),
 });
 export const billing = {

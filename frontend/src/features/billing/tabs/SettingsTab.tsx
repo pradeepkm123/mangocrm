@@ -24,6 +24,7 @@ const TEMPLATES: { value: Template; label: string; hint: string }[] = [
   { value: 'classic', label: 'Classic', hint: 'Bordered A4 layout' },
   { value: 'modern', label: 'Modern', hint: 'A4 with a colour header band' },
   { value: 'thermal', label: 'Thermal', hint: '3-inch (80 mm) receipt printers' },
+  { value: 'gst', label: 'GST format', hint: 'Boxed A4: invoices, challans and credit notes as a tax invoice with an HSN tax summary; quotations and proformas as a price sheet with your bank details' },
 ]
 type Form = Omit<BillingSettings, 'logo' | 'signature' | 'seal' | 'expenseCategories'>
 
@@ -56,6 +57,7 @@ export default function SettingsTab() {
         sealId: seal[0]?.id || null,
         signName: v!.signName,
         template: v!.template,
+        jurisdiction: v!.jurisdiction || '',
         color: v!.color,
         allowNegativeStock: v!.allowNegativeStock,
         credit: v!.credit,
@@ -102,6 +104,9 @@ export default function SettingsTab() {
             <p className="-mt-2 text-xs text-faint">Each document can hide the seal and signature with “Show round seal & signature” in the editor.</p>
             <Field label="Signatory name" error={errors.signName}>
               <Input value={v.signName} maxLength={80} onChange={(e) => setV({ ...v, signName: e.target.value })} />
+            </Field>
+            <Field label="Jurisdiction city" error={errors.jurisdiction} hint="Printed at the foot of documents as “Subject to … jurisdiction”. Leave empty to leave it out.">
+              <Input value={v.jurisdiction || ''} maxLength={60} placeholder="e.g. Chennai" onChange={(e) => setV({ ...v, jurisdiction: e.target.value })} />
             </Field>
           </div>
         </Panel>

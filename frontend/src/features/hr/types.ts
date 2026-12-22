@@ -105,7 +105,8 @@ export type LeaveReq = {
   fromTime?: string
   toTime?: string
   days: number
-  reason: string
+  /** Always on leave, permission and week-off; optional on an attendance request. */
+  reason?: string
   status: 'pending' | 'approved' | 'rejected' | 'cancelled'
   decidedByName?: string
   decidedAt?: string
@@ -425,4 +426,5 @@ export type Advance = {
   writtenOff: number
 }
 
-export type Holiday = { id: string; date: string; name: string; kind: 'government' | 'festival' | 'special'; isHoliday: boolean; greeting?: string; emoji?: string; branchId?: string | null }
+/** `repeat: 'last-saturday'`: added by "Last Saturdays off"; copying the year moves it to next year's last Saturdays. */
+export type Holiday = { id: string; date: string; name: string; kind: 'government' | 'festival' | 'special'; isHoliday: boolean; greeting?: string; emoji?: string; branchId?: string | null; repeat?: 'last-saturday' | null }

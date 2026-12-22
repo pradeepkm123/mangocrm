@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "MangoFlo API",
-    "description": "Every endpoint of the MangoFlo API (573 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
+    "description": "Every endpoint of the MangoFlo API (574 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1747,14 +1747,14 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"lat\": -90,\n  \"lng\": -180,\n  \"reason\": \"\"\n}",
+              "raw": "{\n  \"lat\": -90,\n  \"lng\": -180\n}",
               "options": {
                 "raw": {
                   "language": "json"
                 }
               }
             },
-            "description": "Requires permission: attendance.mark\n\nOptional fields: type, date, checkIn, checkOut, accuracy, customerId, place, phone"
+            "description": "Requires permission: attendance.mark\n\nOptional fields: type, date, checkIn, checkOut, accuracy, where, customerId, place, phone, reason"
           }
         }
       ]
@@ -2550,7 +2550,7 @@
                 }
               }
             },
-            "description": "Requires permission: settings.manage\n\nOptional fields: banks, upiId, upiName, terms, logoId, signatureId, sealId, signName, template, color, allowNegativeStock, credit"
+            "description": "Requires permission: settings.manage\n\nOptional fields: banks, upiId, upiName, terms, logoId, signatureId, sealId, signName, template, jurisdiction, color, allowNegativeStock, credit"
           }
         },
         {
@@ -8583,6 +8583,40 @@
               }
             },
             "description": "Requires permission: holidays.manage"
+          }
+        },
+        {
+          "name": "POST /holidays/last-saturdays",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/holidays/last-saturdays",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "holidays",
+                "last-saturdays"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"year\": 2000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: holidays.manage\n\nOptional fields: name, branchId"
           }
         },
         {

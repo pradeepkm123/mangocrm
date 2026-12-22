@@ -2,7 +2,8 @@ import { Task, Lead, Customer, Service } from '../models/index.js';
 import { OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { can, hasFeature, scopeFilter, assertId } from '../middleware/auth.js';
-import { findScoped, assertTenantUser, localDate } from './helpers.js';
+import { findScoped, assertTenantUser, localDate, branchPeopleIds } from './helpers.js';
+import { currentBranchId } from '../utils/tenantContext.js';
 import { audit } from './audit.service.js';
 import { notify } from './notification.service.js';
 import { emitToTenant } from '../realtime/socket.js';
@@ -32,6 +33,22 @@ function listOwner(ctx, userId) {
 }
 
 /**
+ * While the Super Admin views one branch: the to-dos of that branch, i.e. assigned to one of its
+ * people or linked to one of its leads, customers or service tickets. {} otherwise. `match` is the
+ * list's own filter, used to look up only the records its to-dos are linked to.
+ */
+export async function branchTaskFilter(ctx, match) {
+  const people = await branchPeopleIds(ctx);
+  if (!people) return {};
+  const b = currentBranchId();
+  const linked = await Task.distinct('related.id', { ...match, tenantId: ctx.tenantId, deletedAt: null, 'related.id': { $ne: null } });
+  const ofBranch = linked.length
+    ? (await Promise.all(Object.values(REL).map((M) => M.find({ tenantId: ctx.tenantId, _id: { $in: linked }, branchId: b }).select('_id').lean()))).flat().map((d) => d._id)
+    : [];
+  return { $or: [{ assigneeId: { $in: people } }, { 'related.id': { $in: ofBranch } }] };
+}
+
+/**
  * Day view: tasks for the date + lead follow-ups due that date. Viewing today, both also carry what
  * is overdue: open tasks from earlier days (the To-do page lists them under "Overdue") and leads
  * whose follow-up date has passed. Leads come with their interest and the assignee's name, only
@@ -45,9 +62,10 @@ export async function day(ctx, { date, userId }) {
   const who = owner ? { assigneeId: owner } : scopeFilter(ctx, SCOPE);
   const dateFilter = d === today ? { $or: [{ date: d }, { date: { $lt: d }, done: false }] } : { date: d };
   const leadScope = scopeFilter(ctx, ['assigneeId', 'ownerId']);
+  const ofBranch = await branchTaskFilter(ctx, { $and: [who, dateFilter] });
   const [items, leads] = await Promise.all([
-    // $and: the scope and the date filter are both $or clauses; spreading them would drop the scope.
-    Task.find({ tenantId: ctx.tenantId, $and: [who, dateFilter] }).sort({ done: 1, time: 1, createdAt: 1 }).populate([{ path: 'assigneeId', select: 'name' }, { path: 'createdBy', select: 'name' }]),
+    // $and: the scope, the date filter and the branch are $or clauses; spreading them would drop one.
+    Task.find({ tenantId: ctx.tenantId, $and: [who, dateFilter, ofBranch] }).sort({ done: 1, time: 1, createdAt: 1 }).populate([{ path: 'assigneeId', select: 'name' }, { path: 'createdBy', select: 'name' }]),
     can(ctx, 'leads.view') && hasFeature(ctx, 'leads')
       ? Lead.find({ tenantId: ctx.tenantId, $and: [leadScope, owner ? { assigneeId: owner } : {}], stage: { $in: OPEN_LEAD_STAGES }, followUp: d === today ? { $lte: d } : d })
         .sort({ followUp: 1 }).limit(100).select('leadNo title firstName lastName phone stage followUp priority company interest assigneeId')
@@ -60,7 +78,9 @@ export async function day(ctx, { date, userId }) {
 /** Per-day counts for the date strip (same `userId` rule as the day view). */
 export async function days(ctx, { from, to, userId }) {
   const owner = listOwner(ctx, userId);
-  const match = { tenantId: ctx.tenantId, deletedAt: null, ...(owner ? { assigneeId: owner } : scopeFilter(ctx, SCOPE)), date: { $gte: from, $lte: to } };
+  const base = { tenantId: ctx.tenantId, deletedAt: null, ...(owner ? { assigneeId: owner } : scopeFilter(ctx, SCOPE)), date: { $gte: from, $lte: to } };
+  const ofBranch = await branchTaskFilter(ctx, base);
+  const match = ofBranch.$or ? { ...base, $and: [ofBranch] } : base;
   const rows = await Task.aggregate([{ $match: match }, { $group: { _id: '$date', n: { $sum: 1 }, open: { $sum: { $cond: ['$done', 0, 1] } } } }]);
   return Object.fromEntries(rows.map((r) => [r._id, { n: r.n, open: r.open }]));
 }

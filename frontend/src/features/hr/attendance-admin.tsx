@@ -23,11 +23,15 @@ function RequestList({ params, empty }: { params: Record<string, string>; empty:
   return <div className="grid gap-2 lg:grid-cols-2">{q.data.map((r) => <RequestCard key={r.id} r={r} showPerson />)}</div>
 }
 
-/** Waiting requests to decide, then everything in a month. */
+/** Waiting requests to decide, then everything in a month. Only HR and the Super Admin decide them. */
 export function Requests({ onMine }: { onMine: () => void }) {
+  const can = useCan()
   const [month, setMonth] = useState(currentMonth())
   return (
     <div className="space-y-4">
+      {!can('leave.approve') && (
+        <p className="rounded-xl bg-tint px-3 py-2 text-[13px] text-dim">HR or the Super Admin approves these requests. You can see them here.</p>
+      )}
       <Panel title="Waiting">
         <RequestList
           params={{ scope: 'team', status: 'waiting' }}
@@ -215,8 +219,8 @@ export function GiveDialog({ onClose }: { onClose: () => void }) {
 
 // ---------- Attendance settings ----------
 const GEOFENCE_HINT: Record<AttSettings['geofence'], string> = {
-  flag: 'The punch is saved and flagged for review.',
-  request: 'The person sends an attendance request with the place and reason; it becomes the punch once approved.',
+  flag: 'The check-in or check-out is saved at once, with no approval, and flagged. HR and the Super Admin get a notification with the distance.',
+  request: 'The person sends an attendance request with where they worked; it becomes the punch once HR or the Super Admin approves it.',
   block: 'The punch is refused with the distance shown.',
 }
 

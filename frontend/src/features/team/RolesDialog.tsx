@@ -13,7 +13,10 @@ import { Badge, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 import { useSession } from '../auth/session'
 
-export type CatalogItem = { key: string; label: string; group: string; feature?: string }
+/** `only`: role keys that may hold this feature (with the Super Admin and roles that work like them), e.g. approving leave: HR. */
+export type CatalogItem = { key: string; label: string; group: string; feature?: string; only?: string[]; onlyLabel?: string }
+/** The role a checklist is for: its key, or the built-in role it works like. */
+export type ChecklistRole = { key?: string | null; worksLike?: string | null }
 export type RolesRes = {
   roles: Role[]
   catalogue: Record<string, string[]>
@@ -45,15 +48,18 @@ export function Switch({ checked, onChange, label, hint }: { checked: boolean; o
 /**
  * The grouped features checklist (Menus, Actions, Billing, Settings lists, Attendance & pay, Features…).
  * `mark` adds a badge per row (e.g. "Added" / "Removed" against a role); features outside the plan say so.
+ * Features kept to certain roles (`only`) are locked off for every other `role`.
  */
-export function FeatureChecklist({ catalog, value, onToggle, disabled, mark }: {
+export function FeatureChecklist({ catalog, value, onToggle, disabled, mark, role }: {
   catalog: RolesRes['catalog']
   value: Set<string>
   onToggle?: (key: string, on: boolean) => void
   disabled?: boolean
   mark?: (key: string) => ReactNode
+  role?: ChecklistRole | null
 }) {
   const features = useAuth((s) => s.profile?.features)
+  const kept = (i: CatalogItem) => !!i.only && !i.only.some((k) => k === role?.key || k === role?.worksLike)
   return (
     <div className="grid gap-3">
       {catalog.groups.map((g) => (
@@ -62,11 +68,13 @@ export function FeatureChecklist({ catalog, value, onToggle, disabled, mark }: {
           <ul className="grid gap-1.5">
             {catalog.items.filter((i) => i.group === g).map((i) => {
               const off = i.feature && features && !features.includes(i.feature)
+              const lock = kept(i)
               return (
                 <li key={i.key}>
-                  <label className={cn('flex items-center gap-2.5 rounded-xl border border-line bg-s2 px-3 py-2 text-[13px] font-semibold', disabled ? 'cursor-default' : 'cursor-pointer hover:border-accent/40')}>
-                    <input type="checkbox" className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)] disabled:cursor-default" checked={value.has(i.key)} disabled={disabled} onChange={(e) => onToggle?.(i.key, e.target.checked)} />
+                  <label className={cn('flex items-center gap-2.5 rounded-xl border border-line bg-s2 px-3 py-2 text-[13px] font-semibold', disabled || lock ? 'cursor-default' : 'cursor-pointer hover:border-accent/40', lock && 'text-dim')}>
+                    <input type="checkbox" className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--accent)] disabled:cursor-default" checked={value.has(i.key) && !lock} disabled={disabled || lock} onChange={(e) => onToggle?.(i.key, e.target.checked)} />
                     <span className="min-w-0 flex-1">{i.label}</span>
+                    {lock && <Badge><Lock className="mr-1 inline h-3 w-3" />{i.onlyLabel || 'Not for this role'}</Badge>}
                     {off && <Badge>Not in your plan</Badge>}
                     {mark?.(i.key)}
                   </label>
@@ -222,7 +230,7 @@ export function RolesDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                       {featuresToggle(d.open, countIn(data.catalog, d.permissions), () => upd(r.id, { open: !d.open }))}
                       <span className="mt-2 text-xs text-faint">{d.remove ? 'Will be deleted' : `${r.users} ${r.users === 1 ? 'person' : 'people'}`}</span>
                     </div>
-                    {d.open && !d.remove && <div className="mt-3"><FeatureChecklist catalog={data.catalog} value={d.permissions} onToggle={(k, on) => upd(r.id, { permissions: toggleIn(d.permissions, k, on) })} /></div>}
+                    {d.open && !d.remove && <div className="mt-3"><FeatureChecklist catalog={data.catalog} role={{ key: r.key, worksLike: d.worksLike }} value={d.permissions} onToggle={(k, on) => upd(r.id, { permissions: toggleIn(d.permissions, k, on) })} /></div>}
                   </div>
                 )
               })}
@@ -237,7 +245,7 @@ export function RolesDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                   </div>
                   <p className="mt-1 text-xs text-faint">Sees records like a {nameOf(n.worksLike)} and starts with the same features.</p>
                   {featuresToggle(n.open, countIn(data.catalog, n.permissions), () => updNew(n.tempId, { open: !n.open }))}
-                  {n.open && <div className="mt-3"><FeatureChecklist catalog={data.catalog} value={n.permissions} onToggle={(k, on) => updNew(n.tempId, { permissions: toggleIn(n.permissions, k, on) })} /></div>}
+                  {n.open && <div className="mt-3"><FeatureChecklist catalog={data.catalog} role={{ worksLike: n.worksLike }} value={n.permissions} onToggle={(k, on) => updNew(n.tempId, { permissions: toggleIn(n.permissions, k, on) })} /></div>}
                 </div>
               ))}
             </div>
@@ -266,7 +274,7 @@ export function RolesDialog({ open, onOpenChange }: { open: boolean; onOpenChang
                         {featuresToggle(d.open, n, () => upd(r.id, { open: !d.open }))}
                         {d.open && (
                           <div className="mt-3">
-                            <FeatureChecklist catalog={data.catalog} value={d.permissions} onToggle={(k, on) => upd(r.id, { permissions: toggleIn(d.permissions, k, on), reset: false })} />
+                            <FeatureChecklist catalog={data.catalog} role={{ key: r.key }} value={d.permissions} onToggle={(k, on) => upd(r.id, { permissions: toggleIn(d.permissions, k, on), reset: false })} />
                             <button type="button" disabled={isStandard} onClick={() => upd(r.id, { permissions: new Set(data.standard[r.key] || []), reset: true })} className="mt-3 text-xs font-bold text-accent underline-offset-2 hover:underline disabled:cursor-default disabled:text-faint disabled:no-underline">
                               {isStandard ? 'Standard features' : 'Reset to standard'}
                             </button>

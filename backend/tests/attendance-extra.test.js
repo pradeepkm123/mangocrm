@@ -302,6 +302,53 @@ describe('attendance request form: a customer site, or a forgotten check-in or c
     expect(free.body.data.site.officeName).toBeUndefined();
   });
 
+  it('working at the office or from home needs no customer or place', async () => {
+    // From home: the place says so, the pin shows how far from the office.
+    const home = await ask(staff, { date: back(11), checkIn: '09:30', checkOut: '18:00', where: 'home', reason: 'Working from home on the release' });
+    expect(home.status).toBe(201);
+    expect(home.body.data.site).toMatchObject({ type: 'both', where: 'home', place: 'Home (work from home)', officeName: 'HQ', outside: true });
+    const asked = (await api.get(`${V}/notifications`).set(org.auth)).body.data.items.find((n) => n.type === 'leave.request' && n.body.includes('Working from home'));
+    expect(asked.body).toMatch(/at Home \(work from home\) \(\d+\.\d km from HQ\) — Working from home on the release$/);
+    expect((await decide(home.body.data.id)).status).toBe(200);
+    expect(dayOf(await register(staff, { month: monthOf(back(11)) }), back(11))).toMatchObject({ in: '09:30', out: '18:00', site: { place: 'Home (work from home)' } });
+
+    // At the office (forgot to check in): the office it names, else the nearest.
+    const office = await ask(staff, { date: back(13), checkIn: '09:40', where: 'office', place: 'HQ', lat: 13.0605, lng: 80.2497, accuracy: 10, reason: 'Forgot to check in' });
+    expect(office.status).toBe(201);
+    expect(office.body.data.site).toMatchObject({ where: 'office', place: 'HQ', outside: false });
+    const named = await ask(tech, { date: back(13), checkIn: '09:40', where: 'office', place: 'Somewhere else', reason: 'Forgot to check in' });
+    expect(named.body.data.site).toMatchObject({ where: 'office', place: 'HQ' });
+    const noOffice = await newOrg('SiteFormNoOffice2');
+    expect((await ask(noOffice, { date: back(11), checkIn: '09:30', where: 'office', reason: 'Forgot to check in' })).body.data.site).toMatchObject({ where: 'office', place: 'Office' });
+
+    // A customer site or another place still needs it; a customer goes only with "Customer site".
+    expect((await ask(tech, { date: back(15), checkIn: '09:30', where: 'customer' })).status).toBe(422);
+    expect((await ask(tech, { date: back(15), checkIn: '09:30', where: 'other', place: 'X' })).status).toBe(422);
+    expect((await ask(tech, { date: back(15), checkIn: '09:30', where: 'home', customerId: customer.id })).status).toBe(422);
+    const site = await ask(tech, { date: back(15), checkIn: '09:30', where: 'customer', customerId: customer.id });
+    expect(site.body.data.site).toMatchObject({ where: 'customer', place: 'Aravind Stores, Kumbakonam' });
+    // Older apps send no `where`: a customer counts as a customer site, a typed place stays as typed.
+    const old = await ask(staff, { date: back(15), checkIn: '09:30', place: 'Bank, Anna Salai', reason: 'Bank work for the office' });
+    expect(old.status).toBe(201);
+    expect(old.body.data.site.where).toBeUndefined();
+    expect(old.body.data.site.place).toBe('Bank, Anna Salai');
+  });
+
+  it('the reason is optional on an attendance request, never on leave', async () => {
+    for (const [n, reason] of [[17, undefined], [19, '   ']]) {
+      const r = await ask(staff, { date: back(n), checkIn: '09:30', where: 'home', reason });
+      expect(r.status).toBe(201);
+      expect(r.body.data.reason).toBeUndefined();
+    }
+    const told = (await api.get(`${V}/notifications`).set(org.auth)).body.data.items.filter((x) => x.type === 'leave.request' && x.body.includes('Home (work from home)'));
+    expect(told.length).toBeGreaterThan(0);
+    for (const x of told) expect(x.body).not.toMatch(/— (undefined)?$/);
+    // Leave, permission and week-off still need one.
+    const leave = await api.post(`${V}/leave`).set(staff.auth).send({ kind: 'leave', leaveType: 'Casual Leave', from: addDays(today, 10) });
+    expect(leave.status).toBe(422);
+    expect(JSON.stringify(leave.body.error)).toContain('reason');
+  });
+
   it('shows today’s whole-day request with both times on Today and the team board', async () => {
     const nowMin = toMin(istNow());
     if (nowMin < 120) return; // too early in the day for two past times
@@ -474,12 +521,14 @@ describe('demo seed', () => {
     const byMail = async (e) => User.findOne({ tenantId, email: e }).setOptions({ crossTenant: true });
     const users = { admin: owner };
     for (const k of ['manager', 'leader', 'sales', 'sales2', 'tech', 'tech2', 'support', 'staff']) users[k] = await byMail(`${k}@demo.local`);
-    // The admin's own month: requests decided by the sales manager, a whole day at a CRM customer's
+    // The admin's own month: requests decided by HR (only HR and the Super Admin decide), a whole day at a CRM customer's
     // site sent afterwards, and a recent day checked in without a check-out.
     const mine = reqs.filter((r) => String(r.userId) === String(owner._id));
     expect(new Set(mine.map((r) => r.status))).toEqual(new Set(['approved', 'rejected', 'pending']));
     expect(new Set(mine.map((r) => r.kind))).toEqual(new Set(['leave', 'permission', 'attendance']));
-    expect(mine.filter((r) => r.decidedBy).every((r) => String(r.decidedBy) === String(admin._id) && r.decidedByName === admin.name)).toBe(true);
+    const hr = await byMail('hr@demo.local');
+    expect(mine.some((r) => r.decidedBy)).toBe(true);
+    expect(mine.filter((r) => r.decidedBy).every((r) => String(r.decidedBy) === String(hr._id) && r.decidedByName === hr.name)).toBe(true);
     const siteDay = mine.find((r) => r.kind === 'attendance' && r.site.type === 'both');
     expect(siteDay.site.customerId).toBeTruthy();
     const siteRec = await Attendance.findOne({ ...q, userId: owner._id, date: siteDay.from });

@@ -3,7 +3,7 @@ import { userHasPermission, permissionFilter } from '../../services/access.servi
 import { entitlement, platformConfig } from '../../services/plan.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter, inScope } from '../../middleware/auth.js';
-import { resolveRange, toCsv } from '../../services/helpers.js';
+import { resolveRange, toCsv, peopleInView } from '../../services/helpers.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
@@ -112,6 +112,14 @@ async function whoFilter(ctx, userId) {
   return can(ctx, 'calls.view_team') ? scopeFilter(ctx, ['userId']) : { userId: ctx.userId };
 }
 
+/** whoFilter for lists and counts: a team view is also kept to the branch picked in the topbar switcher. */
+async function listWho(ctx, userId) {
+  const who = await whoFilter(ctx, userId);
+  if (userId || !can(ctx, 'calls.view_team')) return who;
+  const ids = await peopleInView(ctx);
+  return ids ? { userId: { $in: ids } } : who;
+}
+
 async function visibleCall(ctx, id) {
   const c = await CallLog.findOne({ tenantId: ctx.tenantId, _id: assertId(id), ...(await whoFilter(ctx)) });
   if (!c) throw ApiError.notFound('Call not found');
@@ -186,7 +194,10 @@ const deviceJson = (d, track = 'all') => {
 
 /** Registered phones: managers (calls.view_team / calls.manage) see their scope's phones, others only their own. */
 export async function listDevices(ctx) {
-  const f = { tenantId: ctx.tenantId, revokedAt: null, ...(can(ctx, 'calls.view_team') || can(ctx, 'calls.manage') ? scopeFilter(ctx, ['userId']) : { userId: ctx.userId }) };
+  const team = can(ctx, 'calls.view_team') || can(ctx, 'calls.manage');
+  // A team's phones are kept to the branch picked in the topbar switcher.
+  const ids = team ? await peopleInView(ctx) : null;
+  const f = { tenantId: ctx.tenantId, revokedAt: null, ...(team ? (ids ? { userId: { $in: ids } } : {}) : { userId: ctx.userId }) };
   const items = await CallDevice.find(f).sort({ createdAt: -1 }).populate(USER_POP);
   const tracks = await tracksOf(ctx, [...new Set(items.map((d) => String(d.userId?._id || d.userId)))]);
   return items.map((d) => deviceJson(d, tracks.get(String(d.userId?._id || d.userId)) || 'all'));
@@ -345,7 +356,7 @@ function listFilter(ctx, who, q) {
 }
 
 export async function list(ctx, q) {
-  const who = await whoFilter(ctx, q.userId);
+  const who = await listWho(ctx, q.userId);
   const filter = listFilter(ctx, who, q);
   const paging = parsePaging(q, { defaultLimit: 30 });
   const [items, total] = await Promise.all([
@@ -356,7 +367,7 @@ export async function list(ctx, q) {
 }
 
 export async function counts(ctx, { userId }) {
-  const who = await whoFilter(ctx, userId);
+  const who = await listWho(ctx, userId);
   const rows = await CallLog.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...who } }, { $group: { _id: '$status', n: { $sum: 1 } } }]);
   const out = Object.fromEntries(CALL_STATUSES.map((s) => [s, 0]));
   let all = 0;
@@ -522,7 +533,7 @@ const cnt = (cond) => ({ $sum: { $cond: [cond, 1, 0] } });
 
 /** Per person for a date range: incoming, outgoing, missed, talk time, and what happened to the call leads. */
 export async function report(ctx, { from, to, userId }) {
-  const who = await whoFilter(ctx, userId);
+  const who = await listWho(ctx, userId);
   const r = resolveRange({ range: 'custom', from, to });
   const match = { tenantId: ctx.tenantId, deletedAt: null, startedAt: { $gte: r.from, $lt: r.to }, ...who };
   const [byUser, byDay] = await Promise.all([

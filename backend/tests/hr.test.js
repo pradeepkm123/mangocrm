@@ -3,6 +3,7 @@ import { useTestApp, api, newOrg, addMember } from './helpers.js';
 import { computeSlip, ptFor, PAY_DEFAULTS } from '../src/modules/hr/payroll.service.js';
 import { dayStatus, summarise, ATT_DEFAULTS } from '../src/modules/hr/calendar.js';
 import { localDate } from '../src/services/helpers.js';
+import { lastSaturdays } from '../src/modules/holidays/service.js';
 
 useTestApp();
 
@@ -136,6 +137,52 @@ describe('attendance check-in and settings', () => {
     expect(far.body.data.checkIn.distanceM).toBeGreaterThan(3000);
   });
 
+  it('saves an outside check-in and check-out with no approval and tells HR and the Super Admin', async () => {
+    const o = await newOrg('Outside'); // the trial plan allows five people per organization
+    await setOffice(o); // "Allow and flag"
+    const hr = await addMember(o, 'hr');
+    const staff = await addMember(o, 'sales_executive');
+    const mate = await addMember(o, 'technician');
+    const outside = (who) => api.get(`${V}/notifications`).set(who.auth)
+      .then((r) => r.body.data.items.filter((n) => n.type === 'attendance.outside'));
+
+    // At the office: saved, and no one is told.
+    const near = await api.post(`${V}/attendance/check-in`).set(mate.auth).send({ lat: 13.0605, lng: 80.2497 });
+    expect(near.status).toBe(201);
+    expect(await outside(hr)).toHaveLength(0);
+    expect(await outside(o)).toHaveLength(0);
+
+    // About 4 km away: the punch itself, not a request to approve.
+    const inn = await api.post(`${V}/attendance/check-in`).set(staff.auth).send({ lat: 13.09, lng: 80.27, accuracy: 20 });
+    expect(inn.status).toBe(201);
+    expect(inn.body.data.checkIn).toMatchObject({ outside: true, officeName: 'HQ' });
+    expect(inn.body.data.siteRequests ?? []).toHaveLength(0);
+    for (const who of [hr, o]) {
+      const [n] = await outside(who);
+      expect(n.title).toMatch(/^sales_executive \d+ checked in outside the office$/);
+      expect(n.body).toMatch(/^\d+\.\d km from HQ at \d{1,2}:\d{2} (am|pm)$/);
+      expect(n.link).toBe('/attendance?tab=overview');
+    }
+    // The person who punched and other staff are not told.
+    expect(await outside(staff)).toHaveLength(0);
+    expect(await outside(mate)).toHaveLength(0);
+
+    const out = await api.post(`${V}/attendance/check-out`).set(staff.auth).send({ lat: 13.09, lng: 80.27 });
+    expect(out.status).toBe(200);
+    expect(out.body.data.checkOut.outside).toBe(true);
+    for (const who of [hr, o]) {
+      const titles = (await outside(who)).map((n) => n.title);
+      expect(titles).toHaveLength(2);
+      expect(titles.some((t) => /checked out outside the office$/.test(t))).toBe(true);
+    }
+    expect(await outside(mate)).toHaveLength(0);
+
+    // HR's own outside punch tells the Super Admin, not HR.
+    expect((await api.post(`${V}/attendance/check-in`).set(hr.auth).send({ lat: 13.09, lng: 80.27 })).status).toBe(201);
+    expect(await outside(hr)).toHaveLength(2);
+    expect((await outside(o)).some((n) => /^hr \d+ checked in/.test(n.title))).toBe(true);
+  });
+
   it('blocks outside punches in block mode and requires location when an office is set', async () => {
     await setOffice(org, { geofence: 'block' });
     const c = await addMember(org, 'technician');
@@ -195,7 +242,7 @@ describe('register, corrections and team views', () => {
     const lv = await api.post(`${V}/leave`).set(mate.auth).send({ kind: 'leave', leaveType: 'Sick Leave', from: leaveDay, reason: 'Fever and cold' });
     expect(lv.status).toBe(201);
     expect(lv.body.data).toMatchObject({ status: 'pending', days: 1, paid: true });
-    expect((await api.post(`${V}/leave/${lv.body.data.id}/decide`).set(leader.auth).send({ status: 'approved' })).status).toBe(200);
+    expect((await api.post(`${V}/leave/${lv.body.data.id}/decide`).set(org.auth).send({ status: 'approved' })).status).toBe(200);
     const late = await api.post(`${V}/attendance/corrections`).set(org.auth).send({ userId: mate.id, date: lateDay, checkIn: '10:20', checkOut: '18:45', reason: 'Biometric was down' });
     expect(late.status).toBe(200);
     expect(late.body.data).toMatchObject({ code: 'present', late: true, in: '10:20', out: '18:45' });
@@ -274,18 +321,23 @@ describe('leave and permission workflow', () => {
     other = await addMember(org, 'technician');
   });
 
-  it('notifies approvers, lets the team leader approve, and notifies the applicant', async () => {
+  it('notifies the Super Admin, shows the request to the team leader, and lets only HR or the Super Admin decide', async () => {
     const r = await api.post(`${V}/leave`).set(mate.auth).send({ kind: 'leave', leaveType: 'Casual Leave', from: futureWorking[0], to: futureWorking[1], reason: 'Family function' });
     expect(r.status).toBe(201);
     expect(r.body.data.days).toBe(2);
+    const adminNotes = await api.get(`${V}/notifications`).set(org.auth);
+    expect(adminNotes.body.data.items.some((n) => n.type === 'leave.request')).toBe(true);
+    // The team leader no longer decides leave: no request to decide in the bell.
     const leaderNotes = await api.get(`${V}/notifications`).set(leader.auth);
-    expect(leaderNotes.body.data.items.some((n) => n.type === 'leave.request')).toBe(true);
+    expect(leaderNotes.body.data.items.some((n) => n.type === 'leave.request')).toBe(false);
     expect((await api.post(`${V}/leave/${r.body.data.id}/decide`).set(mate.auth).send({ status: 'approved' })).status).toBe(403); // no leave.approve
+    // The leader still sees the team's request, without the approve buttons.
     const waiting = await api.get(`${V}/leave`).query({ scope: 'team', status: 'waiting' }).set(leader.auth);
-    expect(waiting.body.data.find((x) => x.id === r.body.data.id).canDecide).toBe(true);
-    const ok = await api.post(`${V}/leave/${r.body.data.id}/decide`).set(leader.auth).send({ status: 'approved', note: 'Enjoy' });
+    expect(waiting.body.data.find((x) => x.id === r.body.data.id).canDecide).toBe(false);
+    expect((await api.post(`${V}/leave/${r.body.data.id}/decide`).set(leader.auth).send({ status: 'approved' })).status).toBe(403);
+    const ok = await api.post(`${V}/leave/${r.body.data.id}/decide`).set(org.auth).send({ status: 'approved', note: 'Enjoy' });
     expect(ok.body.data.status).toBe('approved');
-    expect((await api.post(`${V}/leave/${r.body.data.id}/decide`).set(leader.auth).send({ status: 'rejected' })).status).toBe(409);
+    expect((await api.post(`${V}/leave/${r.body.data.id}/decide`).set(org.auth).send({ status: 'rejected' })).status).toBe(409);
     const notes = await api.get(`${V}/notifications`).set(mate.auth);
     expect(notes.body.data.items.some((n) => n.type === 'leave.approved')).toBe(true);
     const clash = await api.post(`${V}/leave`).set(mate.auth).send({ kind: 'leave', leaveType: 'Sick Leave', from: futureWorking[1], reason: 'Overlap test' });
@@ -300,14 +352,15 @@ describe('leave and permission workflow', () => {
 
     const a = (await api.post(`${V}/leave`).set(mate.auth).send({ kind: 'leave', leaveType: 'Casual Leave', from: futureWorking[7], half: 'second', reason: 'Doctor visit' })).body.data;
     expect(a.days).toBe(0.5);
-    await api.post(`${V}/leave/${a.id}/decide`).set(leader.auth).send({ status: 'approved' });
+    await api.post(`${V}/leave/${a.id}/decide`).set(org.auth).send({ status: 'approved' });
     expect((await api.post(`${V}/leave/${a.id}/cancel`).set(mate.auth).send({})).status).toBe(400); // reason needed
     const asked = await api.post(`${V}/leave/${a.id}/cancel`).set(mate.auth).send({ reason: 'Appointment moved' });
     expect(asked.body.data).toMatchObject({ status: 'approved', cancelRequest: { reason: 'Appointment moved' } });
     expect((await api.post(`${V}/leave/${a.id}/cancel`).set(mate.auth).send({ reason: 'again' })).status).toBe(409);
-    const done = await api.post(`${V}/leave/${a.id}/cancel-decide`).set(leader.auth).send({ approve: true });
+    expect((await api.post(`${V}/leave/${a.id}/cancel-decide`).set(leader.auth).send({ approve: true })).status).toBe(403);
+    const done = await api.post(`${V}/leave/${a.id}/cancel-decide`).set(org.auth).send({ approve: true });
     expect(done.body.data.status).toBe('cancelled');
-    expect((await api.post(`${V}/leave/${a.id}/cancel-decide`).set(leader.auth).send({ approve: true })).status).toBe(409);
+    expect((await api.post(`${V}/leave/${a.id}/cancel-decide`).set(org.auth).send({ approve: true })).status).toBe(409);
   });
 
   it('handles short permissions and their limits', async () => {
@@ -320,9 +373,9 @@ describe('leave and permission workflow', () => {
     expect((await api.post(`${V}/leave`).set(mate.auth).send({ kind: 'leave', leaveType: 'Vacation', from: d, reason: 'Unknown type' })).status).toBe(400);
   });
 
-  it('keeps approvers to their team and needs someone else for their own leave', async () => {
+  it('leaves deciding to HR and the Super Admin, even for the leader’s own leave', async () => {
     const o = (await api.post(`${V}/leave`).set(other.auth).send({ kind: 'leave', leaveType: 'Casual Leave', from: futureWorking[3], reason: 'Personal' })).body.data;
-    expect((await api.post(`${V}/leave/${o.id}/decide`).set(leader.auth).send({ status: 'approved' })).status).toBe(404);
+    expect((await api.post(`${V}/leave/${o.id}/decide`).set(leader.auth).send({ status: 'approved' })).status).toBe(403);
     const own = (await api.post(`${V}/leave`).set(leader.auth).send({ kind: 'leave', leaveType: 'Casual Leave', from: futureWorking[4], reason: 'Personal' })).body.data;
     expect((await api.post(`${V}/leave/${own.id}/decide`).set(leader.auth).send({ status: 'approved' })).status).toBe(403);
     const rej = await api.post(`${V}/leave/${o.id}/decide`).set(org.auth).send({ status: 'rejected', note: 'Busy week' });
@@ -379,6 +432,57 @@ describe('holidays and birthdays', () => {
     expect((await api.patch(`${V}/holidays/${h.body.data.id}`).set(b.auth).send({ date, name: 'Hijack', kind: 'festival', isHoliday: true })).status).toBe(404);
     expect((await api.delete(`${V}/holidays/${h.body.data.id}`).set(b.auth)).status).toBe(404);
     expect((await api.delete(`${V}/holidays/${h.body.data.id}`).set(org.auth)).status).toBe(204);
+  });
+
+  it('finds the last Saturday of every month', () => {
+    expect(lastSaturdays(2026)).toEqual(['2026-01-31', '2026-02-28', '2026-03-28', '2026-04-25', '2026-05-30', '2026-06-27', '2026-07-25', '2026-08-29', '2026-09-26', '2026-10-31', '2026-11-28', '2026-12-26']);
+    for (const y of [2027, 2028]) {
+      for (const d of lastSaturdays(y)) {
+        expect(dow(d)).toBe(6);
+        expect(addDays(d, 7).slice(0, 7)).not.toBe(d.slice(0, 7)); // no later Saturday in the month
+      }
+    }
+  });
+
+  it('makes every last Saturday an office holiday from today on, editable like any day, and copies them onto next year’s last Saturdays', async () => {
+    const o = await newOrg('LastSaturday');
+    const s = await addMember(o, 'staff');
+    const y = Number(today.slice(0, 4));
+    const next = lastSaturdays(y + 1);
+    const add = (who, body) => api.post(`${V}/holidays/last-saturdays`).set(who.auth).send(body);
+    expect((await add(s, { year: y + 1 })).status).toBe(403);
+    expect((await add(o, { year: y - 1 })).status).toBe(400);
+
+    // A day that is already an office holiday stays as it is.
+    expect((await api.post(`${V}/holidays`).set(o.auth).send({ date: next[2], name: 'Company Day', kind: 'special', isHoliday: true })).status).toBe(201);
+    const r = await add(o, { year: y + 1 });
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({ added: 11, skipped: 1 });
+    expect(r.body.data.dates).toEqual(next.filter((d) => d !== next[2]));
+    expect((await add(o, { year: y + 1 })).body.data).toMatchObject({ added: 0, skipped: 12 });
+    // This year: only today on, so earlier months' attendance and payroll stay as they were.
+    expect((await add(o, { year: y })).body.data.dates).toEqual(lastSaturdays(y).filter((d) => d >= today));
+
+    // The register shows it as a holiday, by name, for the staff.
+    const reg = await register(s, { month: next[0].slice(0, 7) });
+    expect(reg.body.data.days.find((d) => d.date === next[0])).toMatchObject({ code: 'holiday', off: 'holiday', holiday: 'Last Saturday holiday' });
+    const list = (await api.get(`${V}/holidays`).query({ year: y + 1 }).set(s.auth)).body.data.items;
+    const jan = list.find((h) => h.date === next[0]);
+    expect(jan).toMatchObject({ name: 'Last Saturday holiday', isHoliday: true, kind: 'special', repeat: 'last-saturday' });
+
+    // Moved to the Friday: an ordinary edit.
+    const fri = addDays(next[0], -1);
+    expect((await api.patch(`${V}/holidays/${jan.id}`).set(o.auth).send({ date: fri, name: jan.name, kind: jan.kind, isHoliday: true })).status).toBe(200);
+    const moved = (await register(s, { month: next[0].slice(0, 7) })).body.data.days;
+    expect(moved.find((d) => d.date === fri).code).toBe('holiday');
+    expect(moved.find((d) => d.date === next[0]).code).not.toBe('holiday');
+
+    // Copying the year puts the days on the next year's last Saturdays, not the same dates.
+    const copy = await api.post(`${V}/holidays/copy`).set(o.auth).send({ from: y + 1, to: y + 2 });
+    expect(copy.body.data.copied).toBe(13); // Company Day + 12 last Saturdays
+    const after = (await api.get(`${V}/holidays`).query({ year: y + 2 }).set(o.auth)).body.data.items;
+    expect(after.filter((h) => h.repeat === 'last-saturday').map((h) => h.date)).toEqual(lastSaturdays(y + 2));
+    expect((await api.post(`${V}/holidays/copy`).set(o.auth).send({ from: y + 1, to: y + 2 })).body.data.copied).toBe(0);
   });
 
   it('shows today’s birthdays from the HR profile without the birth year', async () => {

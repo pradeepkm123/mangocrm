@@ -3,7 +3,7 @@ import { PackageOpen, Trash2 } from 'lucide-react'
 import type { LineItem } from '@/lib/types'
 import { cn, inr } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Input, Select } from '@/components/ui/form'
+import { Input, Select, Textarea } from '@/components/ui/form'
 import { GST_RATES, rupeeInput } from '../kit'
 import type { BProduct } from '../types'
 import { rowInvalid, type Row } from './form'
@@ -36,6 +36,8 @@ export function LinesEditor({
   onChange: (key: number, p: Partial<Row>) => void
   onRemove: (key: number) => void
 }) {
+  // Lines whose description box is open (one with text in it always shows the box).
+  const [described, setDescribed] = useState<Set<number>>(() => new Set())
   if (!rows.length)
     return (
       <div className="flex flex-col items-center rounded-2xl border border-dashed border-line px-6 py-10 text-center">
@@ -80,6 +82,22 @@ export function LinesEditor({
                   <span className={cn('mt-1 block text-[11px]', short ? 'font-bold text-bad' : 'text-faint')}>
                     {p.stock} {p.unit} in stock{short ? ' — not enough' : ''}
                   </span>
+                )}
+                {r.description || described.has(r.key) ? (
+                  <Textarea
+                    className="mt-2 min-h-0 text-[13px]"
+                    rows={Math.min(8, Math.max(2, r.description.split('\n').length))}
+                    maxLength={2000}
+                    value={r.description}
+                    autoFocus={described.has(r.key) && !r.description}
+                    placeholder="Serial numbers, warranty, model details — one per line"
+                    aria-label={`Description of item ${n}`}
+                    onChange={(e) => onChange(r.key, { description: e.target.value })}
+                  />
+                ) : (
+                  <button type="button" className="mt-1 text-[12px] font-semibold text-accent hover:underline" onClick={() => setDescribed((s) => new Set(s).add(r.key))}>
+                    + Description (serial numbers, warranty)
+                  </button>
                 )}
               </div>
               <Cell label="HSN/SAC">

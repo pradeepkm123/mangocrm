@@ -42,7 +42,8 @@ export const BRANCHES = [
 ];
 
 /**
- * The 13 people added to the original nine logins.
+ * The 15 people added to the original nine logins (the last two: the HR and Finance logins,
+ * hr@demo.local and finance@demo.local, who work across every branch).
  * [emailLocal, name, roleKey, title, phone, branchCode, managerKey]; managerKey is a users-map key
  * (admin, manager, leader, support) or an emailLocal of this list.
  */
@@ -60,6 +61,8 @@ export const STAFF = [
   ['ganesh', 'Ganesh Pandian', 'sales_executive', 'Sales Executive', '9840000020', 'MDU', 'meenakshi'],
   ['karuppasamy', 'Karuppasamy P', 'technician', 'Field Technician', '9840000021', 'MDU', 'meenakshi'],
   ['selvi', 'Selvi Murugesan', 'staff', 'Office Assistant', '9840000022', 'MDU', 'meenakshi'],
+  ['hr', 'Harini Gopal', 'hr', 'HR Manager', '9840000031', 'CHN', 'admin'],
+  ['finance', 'Ashwin Natarajan', 'finance', 'Finance Manager', '9840000032', 'CHN', 'admin'],
 ];
 
 /** Titles, managers and branches for the original nine (keys of the users map). */
@@ -134,10 +137,20 @@ export const stateOf = (city) => STATE_OF[city] || 'Tamil Nadu';
 const PIN_BASE = {
   Chennai: 600001, Coimbatore: 641001, Madurai: 625001, Bengaluru: 560001, Trichy: 620001, Hyderabad: 500001,
   Vellore: 632001, Salem: 636001, Hosur: 635109, Kochi: 682001, Erode: 638001, Tiruppur: 641601, Palakkad: 678001,
-  Ooty: 643001, Virudhunagar: 626001, Rameswaram: 623526, Theni: 625531,
+  Ooty: 643001, Virudhunagar: 626001, Rameswaram: 623526, Theni: 625531, Bhubaneswar: 751001, Kolkata: 700001,
 };
-const BIG = new Set(['Chennai', 'Coimbatore', 'Madurai', 'Bengaluru', 'Trichy', 'Hyderabad']);
+const BIG = new Set(['Chennai', 'Coimbatore', 'Madurai', 'Bengaluru', 'Trichy', 'Hyderabad', 'Bhubaneswar', 'Kolkata']);
 export const pincodeOf = (city, k = 0) => (PIN_BASE[city] ? String(PIN_BASE[city] + (BIG.has(city) ? k % 20 : 0)) : undefined);
+
+/**
+ * Attendance offices of the east branches (Bhubaneswar and Kolkata, see demo-branches.js), next to
+ * the head office. The id is the branch code in lower case, so the demo's punches for a branch's
+ * people are made at their own office.
+ */
+export const EAST_OFFICES = [
+  { id: 'bbs', name: 'Bhubaneswar office, Saheed Nagar', lat: 20.2893, lng: 85.8446, radius: 200 },
+  { id: 'kol', name: 'Kolkata office, Park Street', lat: 22.5534, lng: 88.3522, radius: 200 },
+];
 
 /** Contact names for the generated prospects. */
 export const MALE = ['Senthil', 'Arun', 'Balaji', 'Dinesh', 'Hari', 'Jagan', 'Mani', 'Naveen', 'Prabhu', 'Rajesh', 'Saravanan', 'Vasanth', 'Yogesh', 'Ashok', 'Gopal', 'Karthikeyan', 'Murali', 'Sathish', 'Vijay', 'Anbu', 'Ilango', 'Madhan', 'Raghav', 'Siva', 'Thiru', 'Kumaran'];
@@ -226,7 +239,7 @@ export const CUSTOMERS = [
   ['Mr. Muthukumar T', 'Theni Cardamom Traders', 'Bodi Road', 'Theni', 'MDU'],
 ];
 
-const GST_STATE = { 'Tamil Nadu': '33', Karnataka: '29', Kerala: '32', Telangana: '36', Maharashtra: '27' };
+const GST_STATE = { 'Tamil Nadu': '33', Karnataka: '29', Kerala: '32', Telangana: '36', Maharashtra: '27', Odisha: '21', 'West Bengal': '19' };
 const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 /** A well-formed sample GSTIN for a state (checksum not computed; clearly demo data). */
 export function sampleGstin(state, i) {

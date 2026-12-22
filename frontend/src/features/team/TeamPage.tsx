@@ -6,6 +6,7 @@ import { del, get, patch, post, put } from '@/lib/api'
 import type { Member, Role } from '@/lib/types'
 import { ago, cn, fmtDateTime, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
+import { useBranch } from '@/store/branch'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select, Checkbox, Segmented } from '@/components/ui/form'
 import { Avatar, Badge, Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
@@ -15,6 +16,7 @@ import { useBranches } from '../settings/Branches'
 import { MemberPayRules } from '../hr/MemberPayRules'
 import { FeatureChecklist, RolesButton, useRoles } from './RolesDialog'
 import { MemberFeatures } from './MemberFeatures'
+import { RolePicker } from './RolePicker'
 
 type LoginEvent = { id: string; email: string; success: boolean; reason?: string; ip?: string; userAgent?: string; createdAt: string }
 type Tab = 'members' | 'branches' | 'roles' | 'usernames' | 'logins'
@@ -22,10 +24,13 @@ type Tab = 'members' | 'branches' | 'roles' | 'usernames' | 'logins'
 type Preset = { roleKey?: string; branchId?: string }
 
 /**
- * Admin-level roles: the Super Admin, and anyone who runs a branch (Admin staff, Sales admin, or a
- * custom role that works like them). Only the Super Admin adds or manages them; the API enforces it.
+ * Admin-level roles: the Super Admin, anyone who runs a branch (Admin staff, Sales admin, or a custom
+ * role that works like them), HR and Finance (and custom roles that work like them). Only the Super
+ * Admin adds or manages them; the API enforces it.
  */
-const isAdminRole = (r?: { key: string; scope: string } | null) => !!r && (r.key === 'tenant_admin' || r.scope === 'branch')
+const OFFICE = ['hr', 'finance']
+const isAdminRole = (r?: { key: string; scope: string; worksLike?: string | null } | null) =>
+  !!r && (r.key === 'tenant_admin' || r.scope === 'branch' || OFFICE.includes(r.key) || OFFICE.includes(r.worksLike || ''))
 
 /** What the signed-in person may do on this page (the API applies the same rules). */
 function useTeamRights() {
@@ -36,8 +41,8 @@ function useTeamRights() {
   return {
     me, superAdmin, locked, can,
     /** May the caller change, reset or remove this member? */
-    manages: (u: { id: string; roleId?: { key: string; scope: string } | null; role?: { key: string; scope?: string } | null }) => {
-      const r = u.roleId || (u.role ? { key: u.role.key, scope: u.role.scope || '' } : null)
+    manages: (u: { id: string; roleId?: { key: string; scope: string; worksLike?: string | null } | null; role?: { key: string; scope?: string; worksLike?: string | null } | null }) => {
+      const r = u.roleId || (u.role ? { key: u.role.key, scope: u.role.scope || '', worksLike: u.role.worksLike } : null)
       return superAdmin || !isAdminRole(r)
     },
     /** Roles the caller may give someone. */
@@ -101,7 +106,12 @@ function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (
   const confirm = useConfirm()
   const branches = (useBranches().data || []).filter((b) => b.active)
   const [q, setQ] = useState('')
-  const [branch, setBranch] = useState('')
+  // The branch filter starts at the branch picked in the topbar switcher and follows it; a pick
+  // made here holds until the switcher changes.
+  const viewed = useBranch((s) => s.branchId)
+  const [pick, setPick] = useState<{ under: string | null; value: string } | null>(null)
+  const branch = pick && pick.under === viewed ? pick.value : viewed || ''
+  const setBranch = (value: string) => setPick({ under: viewed, value })
   const [role, setRole] = useState('')
   const [temp, setTemp] = useState<{ name: string; username: string; password: string } | null>(null)
   const reset = useMutation({
@@ -202,7 +212,8 @@ function TempPassword({ value, onClose }: { value: { name: string; username: str
 function MemberForm({ open, onOpenChange, member, preset, roles, members }: { open: boolean; onOpenChange: (o: boolean) => void; member: Member | null; preset: Preset; roles: Role[]; members: Member[] }) {
   const qc = useQueryClient()
   const { can, superAdmin, locked, me, assignable } = useTeamRights()
-  const catalog = useRoles().data?.catalog
+  const rolesData = useRoles().data
+  const catalog = rolesData?.catalog
   const branches = (useBranches().data || []).filter((b) => b.active)
   const home = me?.user.branchId || ''
   const [v, setV] = useState({ name: '', email: '', phone: '', dob: '', title: '', roleId: '', managerId: '', branchId: '', status: 'active', setPassword: false, password: '' })
@@ -219,13 +230,16 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
     setV(member
       ? { name: member.name, email: member.email, phone: member.phone || '', dob: member.dob || '', title: member.title || '', roleId: member.roleId?.id || '', managerId: member.managerId?.id || '', branchId: member.branchId?.id || '', status: member.status === 'disabled' ? 'disabled' : 'active', setPassword: false, password: '' }
       : { name: '', email: '', phone: '', dob: '', title: '', roleId: firstRole, managerId: '', branchId: locked ? home : preset.branchId || '', status: 'active', setPassword: false, password: '' })
-  }, [open, member, roles, preset.roleKey, preset.branchId]) // eslint-disable-line react-hooks/exhaustive-deps
+    // Not on every change of the role list: a role created from the Role field (or a refetch) keeps what was typed.
+  }, [open, member, roles.length > 0, preset.roleKey, preset.branchId]) // eslint-disable-line react-hooks/exhaustive-deps
   const role = roles.find((r) => r.id === v.roleId)
   const runsBranch = role?.scope === 'branch'
   // Roles offered: the ones the caller may give, plus the member's current role.
   const offered = roles.filter((r) => assignable(r) || r.id === member?.roleId?.id)
   const admins = offered.filter(isAdminRole)
   const staff = offered.filter((r) => !isAdminRole(r))
+  // A role typed in the Role field can be created as a new one that works like a built-in role the caller may give.
+  const bases = (rolesData?.worksLike || []).map((k) => roles.find((r) => r.system && r.key === k)).filter((r): r is Role => !!r && assignable(r)).map((r) => ({ key: r.key, name: r.name }))
   const showAccess = !member && can('roles.manage') && !!catalog && !!role && role.key !== 'tenant_admin'
   const chosen = access ?? new Set(role?.permissions || [])
 
@@ -263,10 +277,14 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
         <Field label="Mobile number" error={errors.phone} hint="Birthday wishes on WhatsApp go here"><Input value={v.phone} onChange={s('phone')} inputMode="tel" /></Field>
         <Field label="Date of birth" error={errors.dob} hint="For birthday wishes; colleagues see only the day and month"><Input type="date" value={v.dob} max={ymd()} onChange={s('dob')} /></Field>
         <Field label="Role" error={errors.roleId} hint={runsBranch ? 'Sees and manages only their branch' : role?.scope === 'all' ? 'Sees every branch' : undefined}>
-          <Select value={v.roleId} onChange={(e) => { setV({ ...v, roleId: e.target.value }); setAccess(null) }}>
-            {admins.length > 0 && <optgroup label={superAdmin ? 'Admins (only you can add these)' : 'Admins'}>{admins.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup>}
-            <optgroup label="Staff">{staff.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup>
-          </Select>
+          <RolePicker
+            value={v.roleId}
+            onChange={(roleId) => { setV((x) => ({ ...x, roleId })); setAccess(null) }}
+            groups={[...(admins.length ? [{ label: superAdmin ? 'Admins (only you can add these)' : 'Admins', roles: admins }] : []), { label: 'Staff', roles: staff }]}
+            taken={roles.map((r) => r.name)}
+            bases={bases}
+            canCreate={can('roles.manage')}
+          />
         </Field>
         {locked ? (
           <Field label="Branch" hint="People you add join your branch"><Input value={homeName || '—'} disabled /></Field>
@@ -298,7 +316,7 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
                   <Button size="sm" variant="soft" onClick={() => setAccess(null)}>Tick the usual set for this role</Button>
                   <Button size="sm" variant="ghost" onClick={() => setAccess(new Set())}>Clear all</Button>
                 </div>
-                <FeatureChecklist catalog={catalog} value={chosen} onToggle={(k, on) => { const n = new Set(chosen); if (on) n.add(k); else n.delete(k); setAccess(n) }} />
+                <FeatureChecklist catalog={catalog} role={role} value={chosen} onToggle={(k, on) => { const n = new Set(chosen); if (on) n.add(k); else n.delete(k); setAccess(n) }} />
               </div>
             )}
           </section>

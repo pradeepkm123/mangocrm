@@ -9,6 +9,8 @@ import { del, get, patch, qs } from '@/lib/api'
 import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
 import { addDays, cn, fmtYmd, greet, greetName, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
+import { useBranch } from '@/store/branch'
+import { useBranches } from '../settings/Branches'
 import { allowed } from '@/components/layout/nav'
 import { Button, buttonClass } from '@/components/ui/button'
 import { useConfirm } from '@/components/ui/dialog'
@@ -173,14 +175,27 @@ export default function TodoPage() {
   const today = ymd()
   const date = sp.get('date') || today
   const say = sp.get('say') === '1'
-  // Whose list: 'me' (default), '' = everyone the role's scope shows, or a person's id (tasks.assign).
-  const [userId, setUserId] = useState('me')
   const can = useCan()
   const profile = useAuth((s) => s.profile)
   const me = profile?.user
   const qc = useQueryClient()
   const confirm = useConfirm()
   const { data: people } = usePeople()
+  // A branch picked in the topbar switcher (the Super Admin's) makes this that branch's page: it opens
+  // on the list of the person who runs it (its Admin staff), greets them, and offers its people only.
+  const viewed = useBranch((s) => s.branchId)
+  const { data: branches } = useBranches()
+  const branch = viewed ? branches?.find((b) => b.id === viewed) : undefined
+  const homeHere = Boolean(branch && me?.branchId === branch.id)
+  const listDefault = branch ? branch.admin?.id || (homeHere ? 'me' : '') : 'me'
+  // Whose list: 'me', '' = everyone the role's scope shows (the branch's people under a branch), or a
+  // person's id (tasks.assign). A pick holds until the switcher changes.
+  const [pick, setPick] = useState<{ under: string | null; value: string } | null>(null)
+  const userId = pick && pick.under === viewed ? pick.value : listDefault
+  const setUserId = (value: string) => setPick({ under: viewed, value })
+  const listPeople = branch ? (people || []).filter((p) => p.branchId === branch.id) : people || []
+  const owner = userId === 'me' ? me : userId ? listPeople.find((p) => p.id === userId) || people?.find((p) => p.id === userId) : undefined
+  const greetAs = owner ? owner.name : branch && userId === '' ? branch.name : me?.name
   const [form, setForm] = useState<{ open: boolean; task?: Task }>({ open: false })
   const [speak, setSpeak] = useState(false)
   const [voice, setVoice] = useState(false)
@@ -315,9 +330,9 @@ export default function TodoPage() {
         {seeChampions && <ChampionsChip onOpen={() => setChampions(true)} />}
         <div className={`flex flex-wrap items-end justify-between gap-3 ${seeChampions ? 'mt-3' : ''}`}>
           <div className="min-w-0">
-            <div className="kick">To-do list</div>
+            <div className="kick">To-do list{branch ? ` · ${branch.name}` : ''}</div>
             <h1 className="page-title mt-0.5 text-[28px] font-extrabold leading-[1.12] tracking-tight md:text-[34px]">
-              {greet()}, {greetName(me?.name)}.<br />
+              {greet()}, {greetName(greetAs)}.<br />
               <em className="bg-[linear-gradient(90deg,var(--accent),#b46cf0)] bg-clip-text not-italic text-transparent">{date === today ? 'Here’s your day.' : date < today ? 'Looking back.' : 'Plan ahead.'}</em>
             </h1>
             <p className="mt-1.5 text-[13.5px] text-dim">
@@ -327,9 +342,9 @@ export default function TodoPage() {
           <div className="flex flex-wrap items-center gap-2">
             {can('tasks.assign') && people && people.length > 1 && (
               <Select className="w-auto rounded-full" value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Whose list">
-                <option value="me">My list</option>
-                {profile?.role.scope !== 'own' && <option value="">{profile?.role.scope === 'team' ? 'My team' : 'Everyone'}</option>}
-                {people.filter((p) => p.id !== me?.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {(!branch || homeHere) && <option value="me">My list</option>}
+                {profile?.role.scope !== 'own' && <option value="">{branch ? `Everyone in ${branch.name}` : profile?.role.scope === 'team' ? 'My team' : 'Everyone'}</option>}
+                {listPeople.filter((p) => p.id !== me?.id).map((p) => <option key={p.id} value={p.id}>{p.name}{p.id === branch?.admin?.id ? ' (Admin)' : ''}</option>)}
               </Select>
             )}
             {can('tasks.create') && <Button variant="soft" onClick={() => setSpeak(true)}><Mic className="h-4 w-4" /> Say a reminder</Button>}
@@ -555,8 +570,8 @@ export default function TodoPage() {
         </aside>
       </div>
       <SpeakReminder open={speak} onOpenChange={setSpeak} />
-      <VoiceMessage open={voice} onOpenChange={setVoice} date={date} />
-      <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} date={date} />
+      <VoiceMessage open={voice} onOpenChange={setVoice} date={date} assignee={owner && owner.id !== me?.id ? owner.id : undefined} />
+      <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} date={date} assignee={owner && owner.id !== me?.id ? owner.id : undefined} />
       {seeChampions && <ChampionsDialog open={champions} onOpenChange={setChampions} />}
     </div>
   )

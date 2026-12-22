@@ -1,10 +1,10 @@
 import { BillingDoc, Customer, Payment, Product } from '../../models/index.js';
 import { branchMatch } from '../../models/plugins.js';
 import { can } from '../../middleware/auth.js';
-import { localDate } from '../../services/helpers.js';
+import { localDate, paymentBranchFilter } from '../../services/helpers.js';
 import { ApiError } from '../../utils/errors.js';
 import { AccountEntry, BillingAccount, Expense, Purchase, Vendor, VendorPayment } from './model.js';
-import { customerBalances, vendorBalances } from './balances.js';
+import { branchCustomerIds, customerBalances, vendorBalances } from './balances.js';
 import { addDaysYmd, istStart, monthKeys, ymdBounds } from './util.js';
 
 /**
@@ -204,12 +204,14 @@ export async function insights(ctx, q = {}) {
   };
   const perDay = (Model, match, field, v, g, n) => Model.aggregate([{ $match: match }, { $group: { _id: IST_DAY(field), v: { $sum: v }, g: { $sum: g }, n: { $sum: n } } }]);
   const gross = { $cond: [IS_INVOICE, '$totals.grandTotal', 0] };
+  // While one branch is viewed: payments for its invoices, tickets and customers, and what its customers owe.
+  const [pf, branchCustomers] = await Promise.all([paymentBranchFilter(ctx), branchCustomerIds(ctx)]);
 
   const [salesDays, purchaseDays, expenseDays, receivedDays, flow, recv, pay, custRows, vendRows, lines, balances, vbal, counts, inventory, expenseCats, activeCats] = await Promise.all([
     perDay(BillingDoc, { ...issued, type: { $in: ['invoice', 'credit_note'] }, ...both('date') }, 'date', { $multiply: ['$totals.grandTotal', SIGN] }, gross, { $cond: [IS_INVOICE, 1, 0] }),
     see.purchases ? perDay(Purchase, { ...t, status: { $ne: 'Cancelled' }, ...both('date') }, 'date', '$totals.grandTotal', '$totals.grandTotal', 1) : [],
     see.expenses ? perDay(Expense, { ...t, ...both('date') }, 'date', '$total', '$total', 1) : [],
-    perDay(Payment, { ...t, ...both('receivedAt') }, 'receivedAt', '$amount', '$amount', 1),
+    perDay(Payment, { ...t, ...pf, ...both('receivedAt') }, 'receivedAt', '$amount', '$amount', 1),
     cashFlow(ctx, p, t),
     aging(BillingDoc, { ...t, ...branchMatch(), type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } }, { $max: [0, { $subtract: [{ $subtract: ['$totals.grandTotal', '$amountPaid'] }, { $ifNull: ['$amountCredited', 0] }] }] }, 'customerId'),
     see.purchases ? aging(Purchase, { ...t, status: { $in: ['Unpaid', 'Partially Paid'] } }, { $max: [0, { $subtract: ['$totals.grandTotal', '$amountPaid'] }] }, 'vendorId') : null,
@@ -221,7 +223,7 @@ export async function insights(ctx, q = {}) {
       { $group: { _id: { $ifNull: ['$items.productId', { $toLower: { $trim: { input: '$items.name' } } }] }, productId: { $first: '$items.productId' }, name: { $first: '$items.name' }, amount: { $sum: { $multiply: ['$items.taxable', SIGN] } }, units: { $sum: { $multiply: ['$items.qty', SIGN] } }, orders: { $addToSet: { $cond: [IS_INVOICE, '$_id', null] } } } },
       { $sort: { amount: -1, name: 1 } },
     ]),
-    customerBalances(ctx),
+    customerBalances(ctx, branchCustomers),
     see.purchases ? vendorBalances(ctx) : null,
     Promise.all([
       see.customers ? Customer.countDocuments({ tenantId: ctx.tenantId }) : null,

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Cake, CalendarHeart, Copy, Gift, Plus, Trash2 } from 'lucide-react'
+import { Cake, CalendarHeart, CalendarRange, Copy, Gift, Plus, Trash2 } from 'lucide-react'
 import { del, get, patch, post, put, qs } from '@/lib/api'
 import { cn, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
@@ -42,6 +42,7 @@ export default function HolidaysPage() {
   const [year, setYear] = useState(thisYear)
   const [filter, setFilter] = useState<Filter>('all')
   const [edit, setEdit] = useState<Holiday | 'new' | null>(null)
+  const [saturdays, setSaturdays] = useState(false)
   const [give, setGive] = useState(false)
   const [special, setSpecial] = useState(false)
   const manage = can('holidays.manage')
@@ -106,6 +107,7 @@ export default function HolidaysPage() {
                 { value: 'special', label: `Special days${count('special')}` },
               ]}
             />
+            {manage && <Button size="sm" variant="secondary" className="ml-auto" disabled={!d} onClick={() => setSaturdays(true)}><CalendarRange className="h-4 w-4" /> Last Saturdays off</Button>}
           </div>
           {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !d ? <SkeletonRows /> : !items.length ? (
             <Empty title={`Nothing listed for ${year}`} action={manage ? <Button onClick={() => setEdit('new')}><Plus className="h-4 w-4" /> Add day</Button> : undefined}>
@@ -129,6 +131,7 @@ export default function HolidaysPage() {
                           <b className="block break-words text-[13.5px]">{h.name}</b>
                           <span className="mt-0.5 flex flex-wrap gap-1">
                             {h.isHoliday && <Badge tone="ok">Office holiday</Badge>}
+                            {h.repeat === 'last-saturday' && <Badge>Every last Saturday</Badge>}
                             <Badge color={KIND[h.kind].color}>{KIND[h.kind].label}</Badge>
                             <BranchChip id={h.branchId} />
                             {!past && <Badge tone={n === 0 ? 'accent' : 'neutral'}>{inDaysText(n)}</Badge>}
@@ -158,6 +161,7 @@ export default function HolidaysPage() {
         </div>
       </div>
       {edit && <HolidayDialog holiday={edit === 'new' ? null : edit} year={year} onClose={() => setEdit(null)} />}
+      {saturdays && d && <LastSaturdaysDialog year={year} today={d.today} items={all} onClose={() => setSaturdays(false)} />}
       {give && <GiveDialog onClose={() => setGive(false)} />}
       {special && <SpecialLeaveDialog onClose={() => setSpecial(false)} />}
     </div>
@@ -225,6 +229,87 @@ function MyBirthday() {
         </div>
       </form>
     </Panel>
+  )
+}
+
+/** The last Saturday of each month of a year (the server works these out the same way). */
+const lastSaturdays = (y: number) => Array.from({ length: 12 }, (_, i) => {
+  const end = new Date(Date.UTC(y, i + 1, 0))
+  end.setUTCDate(end.getUTCDate() - ((end.getUTCDay() + 1) % 7))
+  return end.toISOString().slice(0, 10)
+})
+type LastSatRes = { added: number; skipped: number; dates: string[] }
+
+/**
+ * "Last Saturdays off": every month's last Saturday of the year becomes an office holiday, from
+ * today on. Days that are already office holidays are left as they are. Each one is an ordinary
+ * day on the list afterwards (rename, move or delete it), and "Copy to next year" puts them on
+ * next year's last Saturdays.
+ */
+function LastSaturdaysDialog({ year, today, items, onClose }: { year: number; today: string; items: Holiday[]; onClose: () => void }) {
+  const qc = useQueryClient()
+  const branches = (useBranches().data || []).filter((b) => b.active)
+  const [f, setF] = useState({ name: 'Last Saturday holiday', branchId: '' })
+  const { errors, onError } = useServerErrors()
+  const dates = lastSaturdays(year).filter((d) => d >= today)
+  const off = (d: string) => items.some((h) => h.date === d && ((h.isHoliday && (!h.branchId || h.branchId === f.branchId)) || (h.name.trim().toLowerCase() === f.name.trim().toLowerCase() && (h.branchId || '') === f.branchId)))
+  const fresh = dates.filter((d) => !off(d))
+  const save = useMutation({
+    mutationFn: () => post<LastSatRes>('/holidays/last-saturdays', { year, name: f.name, branchId: f.branchId || null }),
+    onSuccess: (r) => {
+      toast.success(r.added ? `${r.added === 1 ? 'Added 1 last Saturday as an office holiday' : `Added ${r.added} last Saturdays as office holidays`}${r.skipped ? ` · ${r.skipped} already off` : ''}` : 'Every last Saturday is already off')
+      qc.invalidateQueries({ queryKey: ['holidays'] })
+      qc.invalidateQueries({ queryKey: ['attendance'] })
+      onClose()
+    },
+    onError,
+  })
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Last Saturdays off · ${year}`}
+      description="The last Saturday of every month becomes an office holiday: attendance shows Holiday, and payroll does not count it as a working day."
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>Cancel</Button>
+          <Button form="last-saturdays-form" type="submit" loading={save.isPending} disabled={!fresh.length}>
+            {fresh.length ? `Add ${fresh.length} day${fresh.length === 1 ? '' : 's'}` : 'Nothing to add'}
+          </Button>
+        </>
+      }
+    >
+      <form id="last-saturdays-form" className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
+        <div>
+          <b className="block text-xs font-bold uppercase tracking-wider text-faint">{dates.length ? 'Days' : 'No last Saturdays left this year'}</b>
+          {dates.length > 0 && (
+            <ul className="mt-1.5 flex flex-wrap gap-1.5" aria-label="Last Saturdays">
+              {dates.map((d) => (
+                <li key={d} title={off(d) ? 'Already an office holiday' : undefined}>
+                  <Badge tone={off(d) ? 'neutral' : 'ok'} className={cn(off(d) && 'line-through opacity-60')}>
+                    {dayLabel(d, { day: 'numeric', month: 'short' })}
+                    {off(d) && <span className="sr-only"> (already an office holiday)</span>}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="mt-1.5 text-xs text-dim">
+            {year === Number(today.slice(0, 4)) ? 'From today on; earlier months stay as they are. ' : ''}
+            Each day can be renamed, moved to another date or deleted later, like any other day on the list.
+          </p>
+        </div>
+        <Field label="Name" error={errors.name}><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} maxLength={100} /></Field>
+        {branches.length > 0 && (
+          <Field label="Applies to" error={errors.branchId} hint={f.branchId ? "Only this branch's staff get the days." : undefined}>
+            <Select value={f.branchId} onChange={(e) => setF({ ...f, branchId: e.target.value })}>
+              <option value="">All branches</option>
+              {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+            </Select>
+          </Field>
+        )}
+      </form>
+    </Dialog>
   )
 }
 

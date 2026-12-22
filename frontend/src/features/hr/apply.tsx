@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, Loader2, LocateFixed, MapPin, MapPinOff, Moon, Search, Sun } from 'lucide-react'
+import { Building2, Check, House, Loader2, LocateFixed, MapPin, MapPinned, MapPinOff, Moon, Search, Store, Sun } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
 import { getPosition, haversineKm, mapsLink, type GeoPoint } from '@/lib/geo'
 import { cn, ymd } from '@/lib/utils'
@@ -206,6 +206,21 @@ export function ApplyDialog({ onClose, person, initial = 'leave', date }: { onCl
 export type OutsideInfo = { distanceM: number; radius: number; office: string }
 type Pin = { state: 'locating' | 'ok' | 'error'; point?: GeoPoint; error?: string }
 type PickCustomer = { id: string; name: string; company?: string; phone?: string; city?: string }
+/** Where the person worked. Only a customer site asks for the customer; another place asks for its name. */
+type Where = 'office' | 'home' | 'customer' | 'other'
+const WHERE = [
+  { value: 'office' as const, label: <><Building2 className="h-3.5 w-3.5" aria-hidden /> Office</> },
+  { value: 'home' as const, label: <><House className="h-3.5 w-3.5" aria-hidden /> Home</> },
+  { value: 'customer' as const, label: <><Store className="h-3.5 w-3.5" aria-hidden /> Customer site</> },
+  { value: 'other' as const, label: <><MapPinned className="h-3.5 w-3.5" aria-hidden /> Other place</> },
+]
+const REASON_EXAMPLE: Record<Where | '', string> = {
+  '': 'e.g. Forgot to check in at the office',
+  office: 'e.g. Forgot to check in at the office',
+  home: 'e.g. Working from home on the app release',
+  customer: 'e.g. Camera installation at customer site',
+  other: 'e.g. Bank work for the office',
+}
 const DAYS_BACK = 30
 const nowHM = () => new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const geoError = (e: unknown) => (e instanceof Error ? e.message : 'Your location is not available right now.')
@@ -218,9 +233,10 @@ function pinLine(p: GeoPoint, offices: AttSettings['offices']) {
 }
 
 /**
- * Check in / out request: at a customer site, or forgot to check in or out. Sends the location pin,
- * the customer (picked from the CRM when the person may see customers, else typed), the day (today or
- * the last 30 days) with a check-in and/or check-out time, and a reason. `outside` opens it from a
+ * Check in / out request: worked at the office (forgot to check in or out), from home, at a customer
+ * site or another place. Sends the location pin, where they worked (a customer is asked for only at
+ * a customer site: picked from the CRM when the person may see customers, else typed), the day (today
+ * or the last 30 days) with a check-in and/or check-out time, and a reason. `outside` opens it from a
  * punch made beyond the office radius, with that pin and the time now filled in; `date` opens it on a day.
  */
 export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: () => void; outside?: { type: 'in' | 'out'; point: GeoPoint; info: OutsideInfo }; date?: string }) {
@@ -229,6 +245,10 @@ export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: (
   const today = ymd()
   const seesCustomers = can('customers.view')
   const [pin, setPin] = useState<Pin>(outside ? { state: 'ok', point: outside.point } : { state: 'locating' })
+  // Nothing is picked for them: the office, home and a customer site are all common.
+  const [where, setWhere] = useState<Where | ''>('')
+  const [officePick, setOfficePick] = useState('')
+  const [tried, setTried] = useState(false) // Send was pressed with something missing: say what
   const [q, setQ] = useState('')
   const [dq, setDq] = useState('')
   const [customer, setCustomer] = useState<PickCustomer | null>(null)
@@ -237,7 +257,11 @@ export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: (
   const settings = useQuery({ queryKey: ['attendance', 'settings'], queryFn: () => get<AttSettings>('/attendance/settings') })
   const reg = useRegister(undefined, f.date.slice(0, 7))
   const day = reg.data?.days.find((d) => d.date === f.date) || null
-  const customers = useQuery({ queryKey: ['customers', 'pick', dq], queryFn: () => get<PickCustomer[]>(`/customers/pick${qs({ q: dq || undefined })}`), enabled: seesCustomers })
+  const customers = useQuery({ queryKey: ['customers', 'pick', dq], queryFn: () => get<PickCustomer[]>(`/customers/pick${qs({ q: dq || undefined })}`), enabled: seesCustomers && where === 'customer' })
+  const offices = settings.data?.offices || []
+  // The office: the one they pick, else the nearest to the pin.
+  const nearest = pin.point && offices.length ? [...offices].sort((a, b) => haversineKm(pin.point!, a) - haversineKm(pin.point!, b))[0].name : offices[0]?.name || ''
+  const office = officePick || nearest
 
   // The pin is taken as the dialog opens (already there when it opens from a punch outside the office).
   useEffect(() => {
@@ -275,8 +299,12 @@ export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: (
       ...(sendIn ? { checkIn: f.checkIn } : {}),
       ...(sendOut ? { checkOut: f.checkOut } : {}),
       lat: pin.point!.lat, lng: pin.point!.lng, ...(pin.point!.accuracy != null ? { accuracy: pin.point!.accuracy } : {}),
-      ...(customer ? { customerId: customer.id } : { place: f.place.trim() }),
-      reason: f.reason,
+      where,
+      ...(where === 'office' ? (office ? { place: office } : {})
+        : where === 'home' ? {}
+          : where === 'customer' && customer ? { customerId: customer.id }
+            : { place: f.place.trim() }),
+      ...(f.reason.trim() ? { reason: f.reason.trim() } : {}),
     }),
     onSuccess: () => {
       toast.success('Attendance request sent for approval')
@@ -285,7 +313,22 @@ export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: (
     },
     onError,
   })
-  const ready = pin.state === 'ok' && (!!customer || f.place.trim().length >= 2) && (sendIn || sendOut) && !order && f.reason.trim().length >= 3
+  const placeOk = where === 'office' || where === 'home' || (where === 'customer' && !!customer) || ((where === 'customer' || where === 'other') && f.place.trim().length >= 2)
+  // What is still missing. Send stays pressable and, when pressed, says what to fill (the reason is optional).
+  const need = {
+    pin: pin.state === 'locating' ? 'Wait for your location to be captured' : pin.state === 'error' ? 'Allow your location and press Get my location' : null,
+    where: !where ? 'Pick where you worked: Office, Home, Customer site or Other place' : null,
+    place: !where || placeOk ? null : where === 'other' ? 'Type where you were' : seesCustomers ? 'Pick the customer or type the place' : 'Type the customer’s name or area',
+    time: !sendIn && !sendOut ? 'Fill the check-in time, the check-out time, or both' : null,
+  }
+  const firstMissing = need.pin ? 'pin' : need.where || need.place ? 'where' : need.time ? 'time' : null
+  const ready = !firstMissing && !order
+  const submit = () => {
+    if (ready) return save.mutate()
+    setTried(true)
+    if (firstMissing) requestAnimationFrame(() => document.querySelector(`#site-form [data-part="${firstMissing}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+  }
+  const shown = (msg: string | null) => (tried ? msg || undefined : undefined)
   const pinAt = pin.point ? pinLine(pin.point, settings.data?.offices || []) : null
   return (
     <Dialog
@@ -293,12 +336,12 @@ export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: (
       onOpenChange={(o) => !o && onClose()}
       title="Check in / out request"
       description={outside
-        ? `You are ${distText(outside.info.distanceM)} from ${outside.info.office} (allowed: ${distText(outside.info.radius)}). Your location pin and the customer are sent to your approver.`
-        : 'For when you are at a customer site or forgot to check in. Your location pin and the customer are sent to your approver.'}
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button form="site-form" type="submit" loading={save.isPending} disabled={!ready}>Send for approval</Button></>}
+        ? `You are ${distText(outside.info.distanceM)} from ${outside.info.office} (allowed: ${distText(outside.info.radius)}). Your location pin and where you worked are sent to your approver.`
+        : 'For a day you worked from home or at a customer site, or forgot to check in or out. Your location pin and where you worked are sent to your approver.'}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button form="site-form" type="submit" loading={save.isPending} disabled={hasIn && hasOut}>Send for approval</Button></>}
     >
-      <form id="site-form" className="space-y-5" onSubmit={(e) => { e.preventDefault(); if (ready) save.mutate() }}>
-        <section className="space-y-2" aria-label="Your location pin">
+      <form id="site-form" className="space-y-5" onSubmit={(e) => { e.preventDefault(); submit() }}>
+        <section className="space-y-2" aria-label="Your location pin" data-part="pin">
           <h3 className={sectionTitle}>1 · Your location pin</h3>
           <div className={cn('flex flex-wrap items-center gap-3 rounded-2xl border px-3 py-2.5', pin.state === 'ok' ? 'border-ok/40 bg-ok-d' : pin.state === 'error' ? 'border-bad/30 bg-bad-d' : 'border-line bg-s2')} role="status">
             {pin.state === 'locating' ? <Loader2 className="h-5 w-5 shrink-0 animate-spin text-accent" /> : pin.state === 'ok' ? <MapPin className="h-5 w-5 shrink-0 text-ok" /> : <MapPinOff className="h-5 w-5 shrink-0 text-bad" />}
@@ -318,11 +361,35 @@ export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: (
               <Button size="sm" variant={pin.state === 'ok' ? 'ghost' : 'primary'} onClick={locate}><LocateFixed className="h-3.5 w-3.5" /> {pin.state === 'ok' ? 'Again' : 'Get my location'}</Button>
             )}
           </div>
+          {shown(need.pin) && <p role="alert" className="text-xs font-semibold text-bad">{need.pin}</p>}
         </section>
 
-        <section className="space-y-2" aria-label="Which customer">
-          <h3 className={sectionTitle}>2 · Which customer did you go to?</h3>
-          {seesCustomers && (
+        <section className="space-y-3" aria-label="Where you worked" data-part="where">
+          <h3 className={sectionTitle}>2 · Where did you work?</h3>
+          <Segmented<Where | ''>
+            value={where}
+            onChange={(w) => { setWhere(w); setF({ ...f, place: '' }); setCustomer(null) }}
+            options={WHERE}
+            label="Where did you work?"
+            className={cn('grid w-full grid-cols-2 sm:flex [&>button]:justify-center [&>button]:whitespace-nowrap sm:[&>button]:grow', shown(need.where) && 'border-bad')}
+          />
+          {shown(need.where) && <p role="alert" className="-mt-1 text-xs font-semibold text-bad">{need.where}</p>}
+          {where === 'office' && (offices.length > 1 ? (
+            <Field label="Which office?">
+              <Select value={office} onChange={(e) => setOfficePick(e.target.value)}>
+                {offices.map((o) => <option key={o.name} value={o.name}>{o.name}</option>)}
+              </Select>
+            </Field>
+          ) : (
+            <p className="text-xs text-dim">Sent as {office ? <b className="text-fg">{office}</b> : 'the office'}. No customer needed.</p>
+          ))}
+          {where === 'home' && <p className="text-xs text-dim">Sent as <b className="text-fg">Home (work from home)</b>. No customer needed.</p>}
+          {where === 'other' && (
+            <Field label="Where were you?" error={errors.place || shown(need.place)}>
+              <Input value={f.place} maxLength={120} onChange={(e) => setF({ ...f, place: e.target.value })} placeholder="e.g. Bank, Anna Salai" />
+            </Field>
+          )}
+          {where === 'customer' && seesCustomers && (
             <>
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" />
@@ -353,29 +420,31 @@ export function AttendanceRequestDialog({ onClose, outside, date }: { onClose: (
               </div>
             </>
           )}
-          <Field label={seesCustomers ? 'Not in the list? Type the place / customer' : 'Where did you go? (customer or place)'} error={errors.place}>
-            <Input value={f.place} maxLength={120} onChange={(e) => { setF({ ...f, place: e.target.value }); if (e.target.value) setCustomer(null) }} placeholder="e.g. New customer site, Srirangam" />
-          </Field>
+          {where === 'customer' && (
+            <Field label={seesCustomers ? 'Not in the list? Type the place / customer' : 'Which customer? (name or area)'} error={errors.place || shown(need.place)}>
+              <Input value={f.place} maxLength={120} onChange={(e) => { setF({ ...f, place: e.target.value }); if (e.target.value) setCustomer(null) }} placeholder="e.g. New customer site, Srirangam" />
+            </Field>
+          )}
         </section>
 
-        <section className="space-y-3" aria-label="Date and time">
+        <section className="space-y-3" aria-label="Date and time" data-part="time">
           <h3 className={sectionTitle}>3 · Date &amp; time</h3>
           <Field label="Date" error={errors.date} hint={f.date ? fullDay(f.date) : undefined}>
             <Input type="date" value={f.date} min={addDays(today, -DAYS_BACK)} max={today} onChange={(e) => setF({ ...f, date: e.target.value || today })} />
           </Field>
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Check-in time" error={errors.checkIn}>
+            <Field label="Check-in time" error={errors.checkIn || (!hasIn ? shown(need.time && 'Fill the check-in or check-out time') : undefined)}>
               <Input type="time" value={hasIn ? day!.in! : f.checkIn} disabled={hasIn} onChange={(e) => setF({ ...f, checkIn: e.target.value })} />
             </Field>
-            <Field label="Check-out time" error={errors.checkOut || (order ? 'Must be after the check-in' : undefined)}>
+            <Field label="Check-out time" error={errors.checkOut || (order ? 'Must be after the check-in' : hasIn ? shown(need.time && 'Fill the check-out time') : undefined)}>
               <Input type="time" value={hasOut ? day!.out! : f.checkOut} disabled={hasOut} onChange={(e) => setF({ ...f, checkOut: e.target.value })} />
             </Field>
           </div>
           {note && <p className={cn('text-xs', hasIn && hasOut ? 'font-semibold text-warn' : 'text-dim')}>{note}</p>}
         </section>
 
-        <Field label="Reason" error={errors.reason}>
-          <Textarea value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} maxLength={300} rows={3} placeholder="e.g. Camera installation at customer site" />
+        <Field label="Reason (optional)" error={errors.reason}>
+          <Textarea value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} maxLength={300} rows={3} placeholder={REASON_EXAMPLE[where]} />
         </Field>
       </form>
     </Dialog>
