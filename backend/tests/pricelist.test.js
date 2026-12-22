@@ -38,7 +38,7 @@ describe('Price List', () => {
 
     // Nothing put up yet.
     expect((await api.get(`${V}/price-list`).set(sales.auth)).body.data).toBeNull();
-    expect((await api.get(`${V}/price-list/pdf`).set(sales.auth)).status).toBe(404);
+    expect((await api.get(`${V}/price-list/file`).set(sales.auth)).status).toBe(404);
 
     const bytes = await pdf();
     const { res } = await putUp(org, bytes);
@@ -52,7 +52,7 @@ describe('Price List', () => {
       expect(perms, k).toContain('price_list.view');
       expect(perms, k).not.toContain('price_list.manage');
       expect((await api.get(`${V}/price-list`).set(who.auth)).body.data.name, k).toBe('Price list.pdf');
-      const file = await api.get(`${V}/price-list/pdf`).set(who.auth).buffer(true).parse((r, cb) => {
+      const file = await api.get(`${V}/price-list/file`).set(who.auth).buffer(true).parse((r, cb) => {
         const chunks = [];
         r.on('data', (c) => chunks.push(c)).on('end', () => cb(null, Buffer.concat(chunks)));
       });
@@ -91,26 +91,64 @@ describe('Price List', () => {
 
     expect((await api.delete(`${V}/price-list`).set(org.auth)).status).toBe(204);
     expect((await api.get(`${V}/price-list`).set(sales.auth)).body.data).toBeNull();
-    expect((await api.get(`${V}/price-list/pdf`).set(sales.auth)).status).toBe(404);
+    expect((await api.get(`${V}/price-list/file`).set(sales.auth)).status).toBe(404);
     expect((await FileObject.findById(second.id).setOptions(X).lean()).deletedAt).toBeTruthy();
     expect((await api.delete(`${V}/price-list`).set(org.auth)).status).toBe(404);
     expect(await auditActions(org)).toContain('price_list.delete');
   });
 
-  it('takes only a real PDF that the Super Admin uploaded for the price list', async () => {
+  it('takes PDF, Excel, CSV, Word, pictures and text, and serves each as its own type', async () => {
+    const org = await newOrg('Formats');
+    const sales = await addMember(org, 'sales_executive');
+    const { buildXlsx } = await import('../src/modules/backup/xlsx.js');
+    const { zipSync, strToU8 } = await import('fflate');
+    const docx = Buffer.from(zipSync({ '[Content_Types].xml': strToU8('<Types/>'), 'word/document.xml': strToU8('<w:document><w:body><w:p><w:r><w:t>Prices</w:t></w:r></w:p></w:body></w:document>') }));
+    const samples = [
+      ['Prices.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', Buffer.from(buildXlsx([{ name: 'Cameras', columns: ['Item', 'Price'], rows: [['Dome camera', 2450]] }]))],
+      ['Prices.csv', 'text/csv', Buffer.from('Item,Price\nDome camera,2450\n')],
+      ['Prices.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', docx],
+      ['Prices.jpg', 'image/jpeg', Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex')],
+      ['Prices.png', 'image/png', Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex')],
+      ['Prices.webp', 'image/webp', Buffer.concat([Buffer.from('RIFF'), Buffer.from([20, 0, 0, 0]), Buffer.from('WEBPVP8 ')])],
+      ['Prices.txt', 'text/plain', Buffer.from('Dome camera  Rs. 2,450\n')],
+      ['Prices.pdf', 'application/pdf', await pdf()],
+    ];
+    for (const [name, type, bytes] of samples) {
+      const { res } = await putUp(org, bytes, { name, type });
+      expect(res.status, `${name}: ${JSON.stringify(res.body)}`).toBe(200);
+      expect(res.body.data).toMatchObject({ name, mime: type, size: bytes.length });
+      const got = await api.get(`${V}/price-list/file`).set(sales.auth).buffer(true).parse((r, cb) => {
+        const chunks = [];
+        r.on('data', (c) => chunks.push(c)).on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+      expect(got.status, name).toBe(200);
+      expect(got.headers['content-type'], name).toContain(type);
+      expect(got.headers['content-disposition'], name).toMatch(type === 'application/pdf' || type.startsWith('image/') ? /^inline/ : /^attachment/);
+      expect(Buffer.compare(got.body, bytes), name).toBe(0);
+    }
+  });
+
+  it('takes only real files of those types, uploaded by the Super Admin for the price list', async () => {
     const org = await newOrg('Checks');
     const hr = await addMember(org, 'hr');
     const fileOf = async (who, buffer, opts) => (await upload(who, buffer, opts)).body.data.id;
     const put = (fileId) => api.put(`${V}/price-list`).set(org.auth).send({ fileId });
+    const refused = async (buffer, opts, message) => {
+      const r = await put(await fileOf(org, buffer, opts));
+      expect(r.status, opts.name).toBe(400);
+      expect(r.body.error.message, opts.name).toMatch(message);
+    };
 
-    const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
-    const notPdf = await put(await fileOf(org, png, { name: 'prices.png', type: 'image/png' }));
-    expect(notPdf.status).toBe(400);
-    expect(notPdf.body.error.message).toMatch(/must be a PDF/);
-
-    const renamed = await put(await fileOf(org, Buffer.from('Item,Price\nCamera,2450\n'), { name: 'prices.pdf' }));
-    expect(renamed.status).toBe(400);
-    expect(renamed.body.error.message).toMatch(/not a PDF/);
+    // A type the page cannot show (the file store takes GIFs for chat, not for the price list).
+    await refused(Buffer.from('GIF89a0000'), { name: 'prices.gif', type: 'image/gif' }, /cannot be shown on the Price List page/);
+    // Old Excel files are not taken by the file store at all.
+    expect((await upload(org, Buffer.from('d0cf11e0a1b11ae1', 'hex'), { name: 'prices.xls', type: 'application/vnd.ms-excel' })).status).toBe(400);
+    // Files whose contents are not what their type says.
+    await refused(Buffer.from('Item,Price\nCamera,2450\n'), { name: 'prices.pdf' }, /not a real PDF/);
+    await refused(Buffer.from('PK\u0003\u0004 just a zip'), { name: 'prices.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }, /not a real Excel/);
+    await refused(Buffer.from('PK\u0003\u0004 xl/workbook.xml'), { name: 'prices.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }, /not a real Word/);
+    await refused(Buffer.from([0x4d, 0x5a, 0x00, 0x00, 0x01]), { name: 'prices.csv', type: 'text/csv' }, /not a real CSV/);
+    await refused(Buffer.from('not a picture'), { name: 'prices.png', type: 'image/png' }, /not a real PNG/);
 
     const otherPurpose = await put(await fileOf(org, await pdf(), { purpose: 'chat.media' }));
     expect(otherPurpose.status).toBe(400);

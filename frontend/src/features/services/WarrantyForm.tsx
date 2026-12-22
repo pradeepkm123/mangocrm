@@ -6,10 +6,10 @@ import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
-import { Plus, Search, X } from 'lucide-react'
+import { Plus, Search, ShieldCheck, X } from 'lucide-react'
 import { get, patch, post, qs } from '@/lib/api'
 import type { Customer, FileRef } from '@/lib/types'
-import { ymd } from '@/lib/utils'
+import { cn, fmtDate, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Dialog } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -18,6 +18,7 @@ import { FileList, PhotoPicker, VoiceRecorder } from '@/components/media'
 import { applyServerErrors, clean, errMsg } from '../shared'
 import { EngineerSelect } from './EngineerPick'
 import { GST_STATES, gstinProblem, INDIAN_STATES, type GstinLookup } from './ops'
+import { WARRANTY_STATE, monthsText, useInventoryConnection, type WarrantyCheck } from '../warehouse/types'
 
 /** A W&S vendor (brand service centre or repair vendor); `ServicePartner` in the API. */
 export type Partner = {
@@ -83,10 +84,14 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
   const [giveNow, setGiveNow] = useState(false)
   const [sentOn, setSentOn] = useState(ymd())
   const [branch, setBranch] = useState('')
+  const inventory = useInventoryConnection()
+  const [checking, setChecking] = useState(false)
+  const [checked, setChecked] = useState<{ text: string; tone: 'ok' | 'bad' | 'dim' } | null>(null)
   const form = useForm<CaseValues>({ resolver: zodResolver(caseSchema), defaultValues: { kind: 'Warranty', item: '', brand: '', model: '', serial: '', qty: '1', problem: '', customerNote: '', accessories: '', purchaseDate: '', handling: 'undecided', engineerId: '', partnerId: '', docketNo: '', chargeType: 'free', customerCharge: '' } })
   useEffect(() => {
     if (open) {
       form.reset()
+      setChecked(null)
       setPhotos([])
       setVoices([])
       setGiveNow(false)
@@ -131,6 +136,37 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
     if (v.handling === 'offsite' && !v.partnerId) return form.setError('partnerId', { message: 'Choose the W&S vendor' })
     form.handleSubmit((x) => m.mutate(x))()
   }
+  /** Looks the serial number up in the inventory software and fills the empty product fields. */
+  const checkWarranty = async () => {
+    const serial = form.getValues('serial').trim()
+    setChecked(null)
+    if (serial.length < 3) return form.setError('serial', { message: 'Type at least 3 characters of the serial number' })
+    form.clearErrors('serial')
+    setChecking(true)
+    try {
+      const r = await get<WarrantyCheck>(`/warehouse/warranty${qs({ code: serial })}`)
+      // A scanned QR code's text ("serial,model,…") becomes just the serial number.
+      if (r.code && r.code !== serial) form.setValue('serial', r.code.slice(0, 80))
+      if (!r.found) return setChecked({ text: 'Not found in the inventory software', tone: 'dim' })
+      const fill = (k: 'item' | 'brand' | 'model' | 'purchaseDate', val?: string | null) => val && !form.getValues(k).trim() && form.setValue(k, val, { shouldValidate: k === 'item' })
+      const p = r.product
+      fill('brand', p.brand?.slice(0, 80))
+      fill('model', p.model?.slice(0, 80))
+      fill('item', (p.description && p.description.length <= 160 ? p.description : [p.subCategory, p.category].filter(Boolean).join(' ') || p.model)?.slice(0, 160))
+      if (r.warranty.start) fill('purchaseDate', ymd(new Date(r.warranty.start)))
+      const w = r.warranty
+      if (w.state === 'active') form.setValue('kind', 'Warranty')
+      if (w.state === 'expired') form.setValue('kind', 'Repair')
+      setChecked({
+        tone: w.state === 'active' ? 'ok' : w.state === 'expired' ? 'bad' : 'dim',
+        text: [WARRANTY_STATE[w.state].label, monthsText(w.months), w.end && `${w.state === 'expired' ? 'ended' : 'ends'} ${fmtDate(w.end)}`, r.customer && `sold to ${r.customer.name}`].filter(Boolean).join(' · '),
+      })
+    } catch (err) {
+      errMsg(err)
+    } finally {
+      setChecking(false)
+    }
+  }
   const e = form.formState.errors
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title="New warranty / service case" description="Pick the customer who gave the product, note what they gave, and (if it goes out now) the W&S vendor it is sent to." className="max-w-2xl" footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} onClick={submit}>Create case</Button></>}>
@@ -145,7 +181,16 @@ export function CaseForm({ open, onOpenChange, customer: initial, serviceId }: {
           <Field label="Item" error={e.item?.message}><Input {...form.register('item')} placeholder="e.g. DVR 8 channel, CCTV camera, UPS" /></Field>
           <Field label="Brand"><Input {...form.register('brand')} placeholder="e.g. Hikvision" /></Field>
           <Field label="Model"><Input {...form.register('model')} /></Field>
-          <Field label="Serial number"><Input {...form.register('serial')} /></Field>
+          {inventory.data?.connected ? (
+            <Field label="Serial number" error={e.serial?.message} hint={checked ? <span className={cn(checked.tone === 'ok' && 'text-ok', checked.tone === 'bad' && 'text-bad')}>{checked.text}</span> : 'Check fills the product and purchase date from the inventory software.'}>
+              <div className="flex gap-2">
+                <Input {...form.register('serial')} />
+                <Button variant="secondary" loading={checking} onClick={checkWarranty}><ShieldCheck className="h-4 w-4" /> Check</Button>
+              </div>
+            </Field>
+          ) : (
+            <Field label="Serial number"><Input {...form.register('serial')} /></Field>
+          )}
           <Field label="Quantity" error={e.qty?.message}><Input {...form.register('qty')} inputMode="numeric" /></Field>
           <Field label="Purchase date"><Input {...form.register('purchaseDate')} type="date" /></Field>
           <BranchField value={branch} onChange={setBranch} />

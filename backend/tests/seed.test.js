@@ -141,13 +141,40 @@ describe('demo seed', () => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c)).on('end', () => cb(null, Buffer.concat(chunks)));
     };
-    const file = await api.get('/api/v1/price-list/pdf').set(auth).buffer(true).parse(binary);
+    const file = await api.get('/api/v1/price-list/file').set(auth).buffer(true).parse(binary);
     expect(file.status).toBe(200);
     expect(file.body.subarray(0, 5).toString()).toBe('%PDF-');
     expect(file.body.length).toBe(pl.body.data.size);
     const sales = await api.post('/api/v1/auth/login').send({ email: 'sales@demo.local', password: r.password });
     const seen = await api.get('/api/v1/price-list').set({ Authorization: `Bearer ${sales.body.data.accessToken}` });
     expect(seen.body.data.id).toBe(pl.body.data.id);
+  });
+
+  it('has sample inventory data on the Inventory page, with units in and out of warranty', async () => {
+    const get = async (path) => {
+      const res = await api.get(`/api/v1/warehouse/${path}`).set(auth);
+      expect(res.status, path).toBe(200);
+      return res.body.data;
+    };
+    expect(await get('connection')).toMatchObject({ connected: true, demo: true });
+    const stock = await get('stock');
+    expect(stock.view.stock).toBeGreaterThan(0);
+    const account = stock.accounts.find((a) => a.by === 'account');
+    const own = await get(`stock?account=${account.id}`);
+    expect(own.view.received).toBeGreaterThan(own.view.sold);
+    expect((await get('products')).total).toBeGreaterThanOrEqual(20);
+    const newest = await get('dispatches?limit=1');
+    expect(newest.totals.invoices).toBeGreaterThan(50);
+    const fresh = await get(`warranty?code=${encodeURIComponent(newest.items[0].barcodes[0])}`);
+    expect(fresh).toMatchObject({ found: true, warranty: { state: 'active', from: 'dispatch' } });
+    const oldest = await get('dispatches?limit=1&sort=oldest');
+    expect((await get(`warranty?code=${encodeURIComponent(oldest.items[0].barcodes[0])}`)).warranty.state).toBe('expired');
+    for (const kind of ['inward', 'outward', 'sales']) {
+      const report = await get(`reports/${kind}?limit=1`);
+      expect(report.totals.entries, kind).toBeGreaterThan(0);
+      // Invented brands only.
+      expect(report.brands.every((b) => ['Clearview', 'Northstar', 'Vistaguard'].includes(b)), kind).toBe(true);
+    }
   });
 
   it('fills every call-leads tab, the phones list and the report', async () => {

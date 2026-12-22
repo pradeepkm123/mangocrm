@@ -85,6 +85,7 @@ Suggested layout inside the folder:
 | Sequence numbers | `nextSeq(tenantId, key)` (`models/core.js`) |
 | CSV | `toCsv / parseCsv` (`services/helpers.js`) |
 | Email | `utils/mailer.js` (reports `delivered:false` without `SMTP_URL`) |
+| Reading the company's inventory software | `withInventory(ctx, async (db) => …)` (`modules/warehouse/connection.js`): `db` is read only (`find`, `findOne`, `aggregate`, `countDocuments`, `distinct`, with a time limit; `$out` and `$merge` are refused). Connection errors become a plain 503 `INVENTORY_UNREACHABLE`, and a 409 `INVENTORY_NOT_CONNECTED` when the Super Admin has not connected it. The address is a secret (`warehouse.connection`) |
 
 ### Tests
 
@@ -113,7 +114,7 @@ export default {
 ### Navigation
 
 - **Menu order** (`order`) follows the reference:
-  - 10 To-do, 20 Dashboard, 30 My Jobs, 40 Payments, 50 Services, 60 Customers, 70 Team, 80 Leads, 90 Billing, 100 Companies, 110 Staff report.
+  - 10 To-do, 20 Dashboard, 30 My Jobs, 40 Payments, 50 Services, 60 Customers, 70 Team, 80 Leads, 90 Billing, 95 Price List, 96 Inventory, 100 Companies, 110 Staff report.
   - 120 Field Visits, 130 Call leads, 140 Mail, 150 Chat, 160 WhatsApp, 170 Bulk WhatsApp, 180 WhatsApp Templates.
   - 190 Projects, 200 Warranty & Service, 210 Issues, 220 Attendance, 230 Payroll / My Salary, 240 Holidays, 1000 Profile.
 - **Access:**
@@ -133,7 +134,7 @@ export default {
 | API | `lib/api.ts` (`get`, `post`, `patch`, `put`, `del`, `qs`, `download`) with TanStack Query. Start query keys with the entity name your backend emits: `emitToTenant(tid, 'changed', { entity: 'attendance' })` invalidates every `['attendance', …]` query (`lib/socket.ts`). |
 | Photos, attachments, voice notes | `components/media.tsx` (`PhotoPicker`, `AttachButton`, `FileList`, `VoiceRecorder`) and `lib/files.ts` (`uploadFile`, `uploadPhoto`) |
 | Location | `lib/geo.ts` (`getPosition`, `watchPosition`, `haversineKm`, `mapsLink`) |
-| Showing a PDF on the page | `PdfViewer` in `features/pricelist/PdfViewer.tsx` (PDF.js, loaded only with that page; works in the Android app, which has no PDF viewer of its own). Give it a `Blob` and a `key` per PDF |
+| Showing a file on the page | `FileViewer` in `features/pricelist/FileViewer.tsx`: picks the viewer by type: `PdfViewer` (PDF.js, loaded only with that page; works in the Android app, which has no PDF viewer of its own), Excel/CSV as a table, Word as text and tables, pictures, text. The readers are in `features/pricelist/office.ts` (on top of the zip reader in `features/billing/xlsx.ts`). Give it a `Blob`, its type and a `key` per file |
 | Maps | `const MapView = lazy(() => import('@/components/map'))`, with points and an optional path polyline (OpenStreetMap) |
 | Charts | `components/charts.tsx`. Follow the existing chart style: thin marks, recessive grid, tooltips. |
 | Money and dates | `lib/utils.ts` (`inr`, `fmtDate`, `ymd`, `addDays`), `lib/money.ts` |

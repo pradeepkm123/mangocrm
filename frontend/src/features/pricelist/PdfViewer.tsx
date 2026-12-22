@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { ExternalLink, MoveHorizontal, ZoomIn, ZoomOut } from 'lucide-react'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/misc'
-import { isApp, loadNative } from '@/lib/app'
-import { errMsg } from '../shared'
+import { CannotShow, ScrollBox, ZoomBar } from './ViewerParts'
+import { useWidth } from './viewer-kit'
 
 /**
  * Shows a PDF on the page, drawn with PDF.js, so it looks the same in every browser and inside the
@@ -18,26 +16,17 @@ const loadPdfjs = async () => {
   return pdfjs
 }
 
-const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
 /** Fit width never draws a page wider than this, so a wide screen does not blow it up. */
 const MAX_FIT = 960
 type Size = { w: number; h: number }
 type Opened = { pdf: PDFDocumentProxy; sizes: Size[] }
 
-/** The PDF in the phone's PDF app (Android app) or a new browser tab: when it cannot be drawn here. */
-async function openOutside(blob: Blob, name: string) {
-  if (isApp()) return (await loadNative()).openDocument(blob, name)
-  const url = URL.createObjectURL(blob)
-  if (!window.open(url, '_blank')) window.location.href = url
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
-}
-
 export function PdfViewer({ blob, name, label }: { blob: Blob; name: string; label: string }) {
   const [doc, setDoc] = useState<Opened | null>(null)
   const [failed, setFailed] = useState(false)
   const [zoom, setZoom] = useState(1)
-  const [width, setWidth] = useState(0)
   const [box, setBox] = useState<HTMLDivElement | null>(null)
+  const width = useWidth(box)
 
   // Open the PDF and read every page's size (cheap), so the pages keep their place before they are drawn.
   useEffect(() => {
@@ -67,50 +56,16 @@ export function PdfViewer({ blob, name, label }: { blob: Blob; name: string; lab
     }
   }, [blob])
 
-  // Fit width follows the box (window resized, phone turned).
-  useEffect(() => {
-    if (!box) return
-    const ro = new ResizeObserver(([e]) => setWidth(Math.floor(e.contentRect.width)))
-    ro.observe(box)
-    return () => ro.disconnect()
-  }, [box])
-
-  if (failed)
-    return (
-      <div className="flex flex-col items-center gap-3 px-6 py-14 text-center">
-        <p className="font-extrabold">This PDF can’t be shown on this screen</p>
-        <p className="max-w-sm text-[13px] text-dim">{isApp() ? 'Open it in the phone’s PDF app instead.' : 'Open it in a new tab instead.'}</p>
-        <Button variant="secondary" onClick={() => openOutside(blob, name).catch(errMsg)}>
-          <ExternalLink className="h-4 w-4" /> Open the PDF
-        </Button>
-      </div>
-    )
+  if (failed) return <CannotShow blob={blob} name={name} what="PDF" />
 
   const first = doc?.sizes[0]
   const fit = first && width ? Math.min(width - 32, MAX_FIT) / first.w : 1
   const scale = fit * zoom
-  const step = (d: 1 | -1) => setZoom((z) => ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, ZOOMS.indexOf(z) + d))])
   const pages = doc?.sizes.length ?? 0
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
-        <span className="mr-auto text-[13px] text-dim" role="status">
-          {doc ? `${pages} page${pages === 1 ? '' : 's'}` : 'Opening the PDF…'}
-        </span>
-        <Button size="icon" variant="ghost" onClick={() => step(-1)} disabled={!doc || zoom === ZOOMS[0]} aria-label="Zoom out">
-          <ZoomOut className="h-4 w-4" />
-        </Button>
-        <span className="w-12 text-center text-[13px] font-bold tabular-nums" aria-live="polite" aria-label={`Zoom ${Math.round(zoom * 100)} percent`}>
-          {Math.round(zoom * 100)}%
-        </span>
-        <Button size="icon" variant="ghost" onClick={() => step(1)} disabled={!doc || zoom === ZOOMS[ZOOMS.length - 1]} aria-label="Zoom in">
-          <ZoomIn className="h-4 w-4" />
-        </Button>
-        <Button size="sm" variant="secondary" onClick={() => setZoom(1)} disabled={!doc || zoom === 1}>
-          <MoveHorizontal className="h-4 w-4" /> Fit width
-        </Button>
-      </div>
-      <div ref={setBox} tabIndex={0} aria-label={label} className="h-[75vh] min-h-[420px] overflow-auto bg-s2 outline-none focus-visible:ring-2 focus-visible:ring-accent">
+      <ZoomBar status={doc ? `${pages} page${pages === 1 ? '' : 's'}` : 'Opening the PDF…'} zoom={zoom} onZoom={setZoom} ready={!!doc} />
+      <ScrollBox label={label} boxRef={setBox}>
         {!doc || !width ? (
           <div className="mx-auto max-w-[720px] p-4">
             <Skeleton className="aspect-[1/1.414] w-full rounded-lg" />
@@ -122,7 +77,7 @@ export function PdfViewer({ blob, name, label }: { blob: Blob; name: string; lab
             ))}
           </div>
         )}
-      </div>
+      </ScrollBox>
     </div>
   )
 }

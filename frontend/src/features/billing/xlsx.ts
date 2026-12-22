@@ -120,3 +120,15 @@ export async function xlsxToCsv(file: Blob): Promise<string> {
   if (!lines.length) throw new Error('The first sheet is empty')
   return lines.join('\n')
 }
+
+/**
+ * The parts of a zip file (an .xlsx or .docx), each unzipped when asked for; null when it has none
+ * by that name. Used by the Price List viewer (features/pricelist/office.ts).
+ */
+export function openZip(buf: ArrayBuffer) {
+  const zip = entries(buf)
+  return async (name: string) => {
+    const e = zip.get(name)
+    return e ? readEntry(buf, e) : null
+  }
+}
