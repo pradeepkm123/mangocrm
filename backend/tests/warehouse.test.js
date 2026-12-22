@@ -360,4 +360,46 @@ describe('Inventory (the inventory software, read only)', () => {
     expect(actions).toContain('warehouse.disconnect');
     expect(await snapshot(inv)).toBe(before);
   });
+
+  it('a company that saved no address reads the one in the server settings (INVENTORY_MONGO_URI)', async () => {
+    const other = await newOrg('Server Side');
+    await setOrgPlan(other, 'enterprise');
+    const otherTech = await addMember(other, 'technician');
+    const { Tenant } = await import('../src/models/index.js');
+    const name = (await Tenant.findById(other.user.tenantId).setOptions({ crossTenant: true }).lean()).name;
+    const state = async (who = other) => (await get('/warehouse/connection', who)).body.data;
+    try {
+      process.env.INVENTORY_MONGO_URI = uri;
+      const s = await state();
+      expect(s).toMatchObject({ connected: true, demo: false, server: true, host: mongoose.connection.host, database: INV, savedAt: null });
+      expect(JSON.stringify(s)).not.toContain('mongodb://');
+      expect((await get('/warehouse/stock', other)).body.data.view.stock).toBe(127);
+      expect(await state(otherTech)).toEqual({ connected: true });
+      expect((await get('/warehouse/warranty?code=SN-A1', otherTech)).body.data.warranty.state).toBe('active');
+      // Nothing is saved for the company, so Disconnect leaves it on the server's address.
+      expect((await api.delete(`${V}/warehouse/connection`).set(other.auth)).status).toBe(204);
+      expect((await state()).server).toBe(true);
+      // An address the company saves itself comes first.
+      expect((await api.put(`${V}/warehouse/connection`).set(org.auth).send({ uri })).status).toBe(200);
+      expect(await state(org)).toMatchObject({ connected: true, server: false });
+      // INVENTORY_COMPANY keeps it to the companies named there (by name or id).
+      process.env.INVENTORY_COMPANY = 'Someone Else Ltd';
+      expect(await state()).toEqual({ connected: false });
+      expect((await get('/warehouse/stock', other)).status).toBe(409);
+      expect((await state(org)).connected).toBe(true);
+      process.env.INVENTORY_COMPANY = ` someone else ltd , ${name.toUpperCase()} `;
+      expect((await state()).server).toBe(true);
+      process.env.INVENTORY_COMPANY = String(other.user.tenantId);
+      expect((await state()).server).toBe(true);
+      // Something that is not a MongoDB address is not used.
+      process.env.INVENTORY_COMPANY = '';
+      process.env.INVENTORY_MONGO_URI = 'not an address';
+      expect(await state()).toEqual({ connected: false });
+    } finally {
+      process.env.INVENTORY_MONGO_URI = '';
+      process.env.INVENTORY_COMPANY = '';
+    }
+    expect(await state()).toEqual({ connected: false });
+    expect(await snapshot(inv)).toBe(before);
+  });
 });

@@ -7,6 +7,8 @@ import type { Tone } from '@/components/ui/misc'
 export type Connection = {
   connected: boolean
   demo?: boolean
+  /** Through the address in the server's settings (INVENTORY_MONGO_URI); nothing saved for the company. */
+  server?: boolean
   host?: string | null
   database?: string | null
   user?: string | null

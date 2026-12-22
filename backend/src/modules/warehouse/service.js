@@ -3,7 +3,7 @@ import { ApiError } from '../../utils/errors.js';
 import { can } from '../../middleware/auth.js';
 import { audit } from '../../services/audit.service.js';
 import { getSetting, setSetting, hasSecret, setSecret } from '../../services/settings.service.js';
-import { KEY, parseUri, describe, openClient, forget, withInventory } from './connection.js';
+import { KEY, parseUri, describe, openClient, forget, withInventory, serverAddress } from './connection.js';
 
 /**
  * Reads of the inventory software's database (see connection.js: read only). Field names are the
@@ -74,12 +74,18 @@ export const ODD_QUANTITY = 1_000_000;
 
 // ---------------------------------------------------------------- connection
 
-/** Whether the inventory software is connected; details only for those who see the Inventory page. */
+/**
+ * Whether the inventory software is connected; details only for those who see the Inventory page.
+ * `server`: through the address in the server's settings (nothing saved for the company).
+ */
 export async function status(ctx) {
-  if (!(await hasSecret(ctx, KEY))) return { connected: false };
+  const saved = await hasSecret(ctx, KEY);
+  const server = saved ? null : serverAddress(ctx);
+  if (!saved && !server) return { connected: false };
   if (!can(ctx, 'warehouse.view')) return { connected: true };
+  if (server) return { connected: true, demo: false, server: true, ...describe(server), savedAt: null, savedBy: null };
   const s = await getSetting(ctx, KEY);
-  return { connected: true, demo: Boolean(s.demo), host: s.host || null, database: s.database || null, user: s.user || null, savedAt: s.savedAt || null, savedBy: s.savedBy || null };
+  return { connected: true, demo: Boolean(s.demo), server: false, host: s.host || null, database: s.database || null, user: s.user || null, savedAt: s.savedAt || null, savedBy: s.savedBy || null };
 }
 
 const countsOf = async (db) => {

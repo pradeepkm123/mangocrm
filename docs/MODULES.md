@@ -85,7 +85,7 @@ Suggested layout inside the folder:
 | Sequence numbers | `nextSeq(tenantId, key)` (`models/core.js`) |
 | CSV | `toCsv / parseCsv` (`services/helpers.js`) |
 | Email | `utils/mailer.js` (reports `delivered:false` without `SMTP_URL`) |
-| Reading the company's inventory software | `withInventory(ctx, async (db) => …)` (`modules/warehouse/connection.js`): `db` is read only (`find`, `findOne`, `aggregate`, `countDocuments`, `distinct`, with a time limit; `$out` and `$merge` are refused). Connection errors become a plain 503 `INVENTORY_UNREACHABLE`, and a 409 `INVENTORY_NOT_CONNECTED` when the Super Admin has not connected it. The address is a secret (`warehouse.connection`) |
+| Reading the company's inventory software | `withInventory(ctx, async (db) => …)` (`modules/warehouse/connection.js`): `db` is read only (`find`, `findOne`, `aggregate`, `countDocuments`, `distinct`, with a time limit; `$out` and `$merge` are refused). Connection errors become a plain 503 `INVENTORY_UNREACHABLE`, and a 409 `INVENTORY_NOT_CONNECTED` when the Super Admin has not connected it. The address is a secret (`warehouse.connection`); a company that saved none reads the server's `INVENTORY_MONGO_URI` (kept to the companies in `INVENTORY_COMPANY` when set) |
 
 ### Tests
 

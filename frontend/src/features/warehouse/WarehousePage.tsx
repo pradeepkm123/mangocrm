@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Boxes, ChartColumn, Info, PackageSearch, PlugZap, ShieldCheck, Truck, Unplug, Warehouse } from 'lucide-react'
-import { del } from '@/lib/api'
+import { del, get } from '@/lib/api'
 import { fmtDateTime } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
@@ -50,9 +50,12 @@ export default function WarehousePage() {
   }, [asked, tab, setSp])
 
   const disconnect = useMutation({
-    mutationFn: () => del('/warehouse/connection'),
-    onSuccess: () => {
-      toast.success('Inventory disconnected')
+    mutationFn: async () => {
+      await del('/warehouse/connection')
+      return get<Connection>('/warehouse/connection')
+    },
+    onSuccess: (next) => {
+      toast.success(next.server ? 'Disconnected. The address in the server settings is used now.' : 'Inventory disconnected')
       qc.invalidateQueries({ queryKey: [KEY] })
     },
     onError: errMsg,
@@ -78,9 +81,11 @@ export default function WarehousePage() {
           manage &&
           c?.connected && (
             <>
-              <Button variant="ghost" className="text-bad" loading={disconnect.isPending} onClick={askDisconnect}>
-                <Unplug className="h-4 w-4" /> Disconnect
-              </Button>
+              {!c.server && (
+                <Button variant="ghost" className="text-bad" loading={disconnect.isPending} onClick={askDisconnect}>
+                  <Unplug className="h-4 w-4" /> Disconnect
+                </Button>
+              )}
               <Button variant="secondary" onClick={() => setChanging(true)}>
                 <PlugZap className="h-4 w-4" /> {c.demo ? 'Connect yours' : 'Change'}
               </Button>
@@ -121,7 +126,13 @@ export default function WarehousePage() {
           <Suspense fallback={<SkeletonRows rows={6} />}>
             {tab === 'stock' ? <StockTab /> : tab === 'products' ? <ProductsTab /> : tab === 'dispatches' ? <DispatchesTab /> : tab === 'reports' ? <ReportsTab /> : <WarrantyTab />}
           </Suspense>
-          {manage && !c.demo && c.savedAt && (
+          {manage && c.server && (
+            <p className="mt-4 text-xs text-faint">
+              Connected through the server settings (INVENTORY_MONGO_URI)
+              {c.user ? ` · database user ${c.user}` : ''}
+            </p>
+          )}
+          {manage && !c.demo && !c.server && c.savedAt && (
             <p className="mt-4 text-xs text-faint">
               Connected {fmtDateTime(c.savedAt)}
               {c.savedBy ? ` by ${c.savedBy}` : ''}

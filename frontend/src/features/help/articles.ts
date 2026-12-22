@@ -277,7 +277,7 @@ export const ARTICLES: Article[] = [
     also: 'godown depot account products barcode invoices inward outward store sales report export csv connect database mongodb',
     access: [{ perm: 'warehouse.view' }],
     steps: [
-      { text: 'The first time, open **Inventory** in the menu, paste the inventory software’s database address in **Inventory database address** and tap **Connect**. Use a database user that can only read; the CRM never changes anything in the inventory software.', access: { perm: 'warehouse.manage' } },
+      { text: 'The first time, open **Inventory** in the menu, paste the inventory software’s database address in **Inventory database address** and tap **Connect**. When the server already has the address in its settings (INVENTORY_MONGO_URI), Inventory is connected without this step. Use a database user that can only read; the CRM never changes anything in the inventory software.', access: { perm: 'warehouse.manage' } },
       'Open **Inventory** in the menu. **Stock details** shows stock by product group for all warehouses; pick a warehouse in **Warehouse** to see what it received, sold and has left.',
       '**Products** shows every product with its stock, dealer price, MRP and warranty. Tap a category tile, or use the search and **Stock** filter.',
       '**Invoices & dispatches** lists every dispatch line with its barcodes. Filter by customer, sales person or period, tap a line to see all of it, and tap **Export CSV** to download the list.',

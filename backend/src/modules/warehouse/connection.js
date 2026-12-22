@@ -9,8 +9,9 @@ import { getSecret } from '../../services/settings.service.js';
 /**
  * The company's inventory software keeps its own MongoDB database. The CRM reads it and never writes
  * to it: the Super Admin pastes the database address once (stored encrypted per company, see
- * setSecret), and every query goes through readOnly() below, which offers find, aggregate (without
- * $out or $merge), countDocuments and distinct only. A read-only database user is still recommended.
+ * setSecret), or the server has it in INVENTORY_MONGO_URI (see serverAddress), and every query goes
+ * through readOnly() below, which offers find, aggregate (without $out or $merge), countDocuments and
+ * distinct only. A read-only database user is still recommended.
  */
 export const KEY = 'warehouse.connection';
 
@@ -129,6 +130,38 @@ export function plainError(e) {
 export const notConnected = () =>
   new ApiError(409, 'INVENTORY_NOT_CONNECTED', 'The inventory software is not connected yet. The Super Admin connects it on the Inventory page.');
 
+let badServerAddress = false;
+/**
+ * The inventory database in the server's settings (INVENTORY_MONGO_URI), parsed, or null. A company
+ * that has not saved an address of its own reads this one, so the company running the CRM sees its
+ * inventory without pasting anything. INVENTORY_COMPANY (company names or ids, comma-separated) keeps
+ * it to those companies: set it before other companies use this CRM. Read on each call; never shown.
+ */
+export function serverAddress(ctx) {
+  const uri = String(process.env.INVENTORY_MONGO_URI || '').trim();
+  if (!uri) return null;
+  const only = String(process.env.INVENTORY_COMPANY || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (only.length && !only.includes(String(ctx.tenantId)) && !only.includes(String(ctx.tenantName || '').trim().toLowerCase())) return null;
+  try {
+    return parseUri(uri);
+  } catch (e) {
+    if (!badServerAddress) logger.warn({ reason: e.message }, 'INVENTORY_MONGO_URI is not a usable MongoDB address, so it is not used');
+    badServerAddress = true;
+    return null;
+  }
+}
+
+/** The address a company reads: its own saved one, else the server's (see serverAddress). */
+async function addressOf(ctx) {
+  const saved = await getSecret(ctx, KEY);
+  if (saved) return saved;
+  const server = serverAddress(ctx);
+  return server ? { uri: server.uri, server: true } : null;
+}
+
 /** Opens a client for an address and checks it answers; the caller closes it. */
 export async function openClient(secret) {
   if (secret?.demo) return { client: null, db: readOnly(mongoose.connection.getClient().db(demoDbName())) };
@@ -185,7 +218,7 @@ sweep.unref?.();
 
 /** The company's inventory database (read only), or 409 when it is not connected. */
 export async function inventoryDb(ctx) {
-  const secret = await getSecret(ctx, KEY);
+  const secret = await addressOf(ctx);
   if (!secret) throw notConnected();
   const id = String(ctx.tenantId);
   const fp = fingerprint(secret);
