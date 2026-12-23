@@ -21,6 +21,7 @@ import { ListsPanel } from './Lists'
 import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
 import { BankAccountsPanel, ServiceReportPanel, ServiceTypesPanel } from '../services/SettingsPanels'
 import { OfficeLocationPanel } from '../hr/office-location'
+import { MangoCompanyPanel } from './MangoPanels'
 
 const EMPTY: string[] = []
 
@@ -128,6 +129,7 @@ export default function SettingsPage() {
             <Select value={v.leadAutoAssign || 'off'} onChange={s('leadAutoAssign')}><option value="off">Off — assign to the creator</option><option value="round_robin">Round robin</option></Select>
           </Field>
         </Panel>
+        <MangoCompanyPanel />
         <ServiceTypesPanel initial={data.settings.issueTypes || EMPTY} />
         <ServiceReportPanel />
         <BankAccountsPanel />

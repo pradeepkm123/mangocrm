@@ -209,9 +209,21 @@ export type Reply =
   | { kind: 'inventory' }
   | { kind: 'warranty'; code: string }
   | { kind: 'store'; focus: StoreFocus; store: string; period: PeriodKey }
+  | { kind: 'create'; form: FormKey }
   | { kind: 'hello' }
   | { kind: 'thanks' }
   | { kind: 'none' }
+
+/**
+ * "Add a new customer", "new lead": Mango fills in that form by conversation. The how-to guide for
+ * it is in the list only for people who may add one, so nobody else is offered the form. "How do I
+ * add a customer" still gets the guide.
+ */
+export type FormKey = 'customer' | 'lead' | 'service'
+export const FORM_ARTICLE: Record<FormKey, string> = { customer: 'customers', lead: 'add-lead', service: 'service-job' }
+const CREATE =
+  /\b(?:add|create|new|register|make|enter|save)(?:\s+(?:a|an|the|one|new|another|fresh|me|up))*\s+(customer|client|party|lead|enquiry|inquiry|prospect|service ticket|ticket|service request|service job|complaint)\b/
+const HOW = /\b(how|where|steps?|guide|explain|teach|way|can i|should i|what is|tutorial)\b/
 
 /** A store's sales report, or the products that move fastest (sell most). */
 export type StoreFocus = 'sales' | 'fast'
@@ -311,6 +323,16 @@ export function reply(query: string, articles: Article[], { stores = true } = {}
     const alone = !asked && query.trim().split(/\s+/).length === 1 ? serialIn(query, false) : null
     const code = asked ? serialIn(query) : alone && alone.length >= 8 ? alone : null
     if (code) return { kind: 'warranty', code }
+  }
+
+  // "Hey Mango, add a new customer": that form, by conversation.
+  {
+    const n = normalise(query)
+    const m = n.match(CREATE)
+    if (m && !HOW.test(n)) {
+      const form: FormKey = /^(customer|client|part)/.test(m[1]) ? 'customer' : /^(service|ticket|complaint)/.test(m[1]) ? 'service' : 'lead'
+      if (articles.some((a) => a.id === FORM_ARTICLE[form])) return { kind: 'create', form }
+    }
   }
 
   // "sales report on north depot", "which product is moving fast in north": that store's sales, from

@@ -24,6 +24,7 @@ import { CalendarLinks } from '../tasks/CalendarLinks'
 import { ListsPanel } from './Lists'
 import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
 import { ServiceTypesCard } from './ServiceTypes'
+import { MangoVoicePanel } from './MangoPanels'
 
 type Sess = { id: string; ip?: string; userAgent?: string; createdAt: string }
 type EmailChange = { emailDelivered?: boolean; devVerifyLink?: string }
@@ -318,6 +319,7 @@ export default function ProfilePage() {
         <ServiceTypesCard kind="job" className="lg:col-span-2" />
         {canMail && <MyEmailPanel />}
         <DevicePanel />
+        <MangoVoicePanel />
         <CalendarLinks />
         <Panel title="Active sessions" className="lg:col-span-2" actions={<Button size="sm" variant="secondary" loading={logoutAll.isPending} onClick={() => logoutAll.mutate()}><LogOut className="h-4 w-4" /> Sign out everywhere</Button>}>
           <ul className="divide-y divide-line">
