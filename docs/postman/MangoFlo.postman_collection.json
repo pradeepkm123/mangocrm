@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "MangoFlo API",
-    "description": "Every endpoint of the MangoFlo API (588 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
+    "description": "Every endpoint of the MangoFlo API (607 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1333,6 +1333,385 @@
               ]
             },
             "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "GET /assist/forms",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/forms",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "forms"
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "POST /assist/forms/:key/check",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/forms/:key/check",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "forms",
+                ":key",
+                "check"
+              ],
+              "variable": [
+                {
+                  "key": "key",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"field\": \"\",\n  \"value\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "GET /assist/mango",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/mango",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "mango"
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "PUT /assist/mango/settings",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/mango/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "mango",
+                "settings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: settings.manage\n\nOptional fields: maxLevel, briefing, handsFree, employeeVoices"
+          }
+        },
+        {
+          "name": "POST /assist/run",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/run",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "run"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"skill\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication\n\nOptional fields: args, confirm, stepUp, lang"
+          }
+        },
+        {
+          "name": "POST /assist/step-up",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/step-up",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "step-up"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"password\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "GET /assist/voice",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/voice",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "voice"
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "POST /assist/voice",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/voice",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "voice"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"prints\": [],\n  \"consent\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication\n\nOptional fields: lock"
+          }
+        },
+        {
+          "name": "PATCH /assist/voice",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/voice",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "voice"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lock\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "DELETE /assist/voice",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/voice",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "voice"
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "POST /assist/voice/check",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/voice/check",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "voice",
+                "check"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"print\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "GET /assist/voice/profiles",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/voice/profiles",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "voice",
+                "profiles"
+              ]
+            },
+            "description": "Requires permission: settings.manage"
+          }
+        },
+        {
+          "name": "DELETE /assist/voice/profiles/:userId",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/assist/voice/profiles/:userId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "assist",
+                "voice",
+                "profiles",
+                ":userId"
+              ],
+              "variable": [
+                {
+                  "key": "userId",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: settings.manage"
           }
         }
       ]
@@ -16867,6 +17246,166 @@
       ]
     },
     {
+      "name": "Vacancies",
+      "item": [
+        {
+          "name": "GET /vacancies",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/vacancies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "vacancies"
+              ],
+              "query": [
+                {
+                  "key": "state",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires permission: vacancies.view"
+          }
+        },
+        {
+          "name": "POST /vacancies",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/vacancies",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "vacancies"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"\",\n  \"type\": \"full_time\",\n  \"openings\": 1,\n  \"description\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: vacancies.manage\n\nOptional fields: department, branchId, experience, salary, skills, howToApply, closesOn, status"
+          }
+        },
+        {
+          "name": "GET /vacancies/:id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/vacancies/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "vacancies",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: vacancies.view"
+          }
+        },
+        {
+          "name": "PATCH /vacancies/:id",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/vacancies/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "vacancies",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"\",\n  \"type\": \"full_time\",\n  \"openings\": 1,\n  \"description\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: vacancies.manage\n\nOptional fields: department, branchId, experience, salary, skills, howToApply, closesOn, status"
+          }
+        },
+        {
+          "name": "DELETE /vacancies/:id",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/vacancies/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "vacancies",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: vacancies.manage"
+          }
+        }
+      ]
+    },
+    {
       "name": "Warehouse",
       "item": [
         {
@@ -17264,6 +17803,46 @@
                 },
                 {
                   "key": "category",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires permission: warehouse.view"
+          }
+        },
+        {
+          "name": "GET /warehouse/store-sales",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/warehouse/store-sales",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "warehouse",
+                "store-sales"
+              ],
+              "query": [
+                {
+                  "key": "store",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "from",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "to",
                   "value": "",
                   "disabled": true,
                   "description": "Optional"

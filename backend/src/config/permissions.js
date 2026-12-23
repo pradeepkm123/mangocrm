@@ -48,6 +48,9 @@ export const MODULES = {
   // Admin by default). warehouse.manage connects or disconnects that database (SUPER_ADMIN_ONLY).
   // Not the CRM's own stock (inventory.*, in Billing).
   warehouse: ['view', 'manage'],
+  // Job Vacancies: the company's open jobs. Everyone sees them; only HR and the Super Admin post, edit
+  // and delete them (vacancies.manage, kept to HR by ROLE_ONLY).
+  vacancies: ['view', 'manage'],
 };
 
 export const ALL_PERMISSIONS = Object.entries(MODULES).flatMap(([m, acts]) => acts.map((a) => `${m}.${a}`));
@@ -61,7 +64,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 11;
+export const PERM_VERSION = 12;
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [
@@ -106,6 +109,11 @@ export const ROLE_ADDITIONS = {
   // Inventory (the company's inventory software, read only): the Super Admin only (the upgrade gives the
   // Super Admin every permission); other roles get it only when given in Roles & features.
   11: {},
+  // Job Vacancies: every role sees them (EVERY_ROLE_ADDITIONS); HR posts, edits and deletes them (and
+  // the Super Admin, who gets every permission). No other role can hold vacancies.manage (ROLE_ONLY).
+  12: {
+    hr: ['vacancies.manage'],
+  },
 };
 
 /**
@@ -114,6 +122,7 @@ export const ROLE_ADDITIONS = {
  */
 export const EVERY_ROLE_ADDITIONS = {
   10: ['price_list.view'],
+  12: ['vacancies.view'],
 };
 
 /**
@@ -192,7 +201,7 @@ const BASE_ROLES = [
     permissions: [
       'dashboard.view', 'team.view', 'team.edit',
       ...SELF_SERVICE, 'attendance.view_team', 'attendance.manage', 'leave.approve',
-      'holidays.manage', 'payroll.manage', 'advances.manage', 'birthdays.manage',
+      'holidays.manage', 'payroll.manage', 'advances.manage', 'birthdays.manage', 'vacancies.manage',
       'tasks.view', 'tasks.create', 'tasks.edit', 'tasks.assign', 'mail.use',
     ],
   },
@@ -228,10 +237,11 @@ export const SUPER_ADMIN_ONLY = ['team.create', 'price_list.manage', 'warehouse.
  * Powers kept to certain roles: whatever a role's checklist or a personal grant says, only the Super
  * Admin, these roles and the company's own roles that work like them hold them (access.service drops
  * them for anyone else, and Roles & features shows them locked). Leave, permission, week-off and
- * attendance requests are decided by HR and the Super Admin only.
+ * attendance requests are decided by HR and the Super Admin only, and job vacancies are posted,
+ * edited and deleted by them only.
  */
-export const ROLE_ONLY = { 'leave.approve': ['hr'] };
-export const ROLE_ONLY_LABEL = { 'leave.approve': 'HR and Super Admin only' };
+export const ROLE_ONLY = { 'leave.approve': ['hr'], 'vacancies.manage': ['hr'] };
+export const ROLE_ONLY_LABEL = { 'leave.approve': 'HR and Super Admin only', 'vacancies.manage': 'HR and Super Admin only' };
 export const roleMayHold = (role, perm) => !ROLE_ONLY[perm] || role?.key === 'tenant_admin' || ROLE_ONLY[perm].includes(role?.key) || ROLE_ONLY[perm].includes(role?.worksLike);
 
 /** Company-wide office roles that, like the branch admins, only the Super Admin assigns or manages. */
@@ -262,6 +272,7 @@ export const PERMISSION_META = {
   'reports.view': { group: 'Menus', label: 'Reports — sales, GST, payments and staff performance' },
   'price_list.view': { group: 'Menus', label: 'Price List — see the company price list (only the Super Admin changes it)' },
   'warehouse.view': { group: 'Menus', label: 'Inventory — warehouse stock, products, dispatches, reports and warranty from the inventory software (read only)' },
+  'vacancies.view': { group: 'Menus', label: 'Job Vacancies — see the company’s open jobs' },
   // ---- Actions ----
   'services.create': { group: 'Actions', label: 'Create services & jobs', feature: 'service' },
   'services.assign': { group: 'Actions', label: 'Assign technician, decide discount requests', feature: 'service' },
@@ -328,6 +339,7 @@ export const PERMISSION_META = {
   'holidays.view': { group: 'Attendance & pay', label: 'See the holiday calendar', feature: 'attendance' },
   'holidays.manage': { group: 'Attendance & pay', label: 'Edit the holiday calendar', feature: 'attendance' },
   'birthdays.manage': { group: 'Attendance & pay', label: 'Birthday Automation — wishes on WhatsApp and email, settings and delivery history' },
+  'vacancies.manage': { group: 'Attendance & pay', label: 'Job Vacancies — post, edit and delete the company’s open jobs' },
   'payroll.self': { group: 'Attendance & pay', label: 'See own salary slips', feature: 'attendance' },
   'payroll.manage': { group: 'Attendance & pay', label: 'Payroll — staff salaries & salary download', feature: 'attendance' },
   'advances.manage': { group: 'Attendance & pay', label: 'Give salary advances', feature: 'attendance' },

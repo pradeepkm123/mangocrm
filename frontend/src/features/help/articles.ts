@@ -635,6 +635,23 @@ export const ARTICLES: Article[] = [
     page: 'Holidays',
   },
   {
+    id: 'job-vacancies',
+    title: 'Job vacancies',
+    keys: 'vacancy vacancies job jobs opening openings hiring',
+    also: 'recruit recruitment refer referral career careers position hire',
+    access: [{ perm: 'vacancies.view' }],
+    steps: [
+      'Open **Job Vacancies** in the menu to see the jobs the company is hiring for. Type in the search box to find a job by its title, skill or branch.',
+      'Tap a job to see what it involves, the skills, the salary, the last day to apply and **How to apply**. Know someone who fits? Tell HR.',
+      { text: 'To post one, tap **Post a vacancy**, fill in the **Job title**, **Type**, **Openings** and **About the job**, add the branch, salary, skills and last day if you like, and tap **Post**. Everyone sees it straight away.', access: { perm: 'vacancies.manage' } },
+      { text: 'To change one, tap it and then **Edit**. Set **Status** to **On hold** or **Closed** to take it off everyone’s list while keeping it, or tap **Delete** to remove it. A job also closes by itself after its last day to apply.', access: { perm: 'vacancies.manage' } },
+      { text: 'Use **Open**, **On hold**, **Closed** and **All** above the list to see each group. Only HR and the Super Admin post, edit and delete vacancies; everyone else can only view the open ones.', access: { perm: 'vacancies.manage' } },
+    ],
+    to: '/vacancies',
+    page: 'Job Vacancies',
+    related: ['holidays'],
+  },
+  {
     id: 'birthday-automation',
     title: 'Birthday Automation',
     keys: 'birthday wish wishes automatic greeting',

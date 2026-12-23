@@ -294,6 +294,22 @@ describe('demo seed', () => {
     expect(y.categories.find((c) => c.key === 'services').rows.length).toBeGreaterThanOrEqual(2);
   });
 
+  it('has job vacancies posted by HR: open ones for everyone, and on hold and closed ones for HR', async () => {
+    const hr = await M.User.findOne({ email: 'hr@demo.local' }).setOptions(X);
+    expect(await count('Vacancy')).toBeGreaterThanOrEqual(6);
+    expect(await count('Vacancy', { createdBy: { $ne: hr._id } })).toBe(0);
+    expect((await distinct('Vacancy', 'branchId')).length).toBeGreaterThanOrEqual(3);
+    const all = (await api.get('/api/v1/vacancies').set(auth)).body.data;
+    expect(all.counts.open).toBeGreaterThanOrEqual(4);
+    expect(all.counts.on_hold).toBeGreaterThanOrEqual(1);
+    expect(all.counts.closed).toBeGreaterThanOrEqual(1);
+    const login = await api.post('/api/v1/auth/login').send({ email: 'staff@demo.local', password: r.password });
+    const staff = (await api.get('/api/v1/vacancies').set({ Authorization: `Bearer ${login.body.data.accessToken}` })).body.data;
+    expect(staff.manage).toBe(false);
+    expect(staff.items.length).toBe(all.counts.open);
+    expect(staff.items.every((v) => v.state === 'open')).toBe(true);
+  });
+
   it('fills every Service Flow card, and has engineers who are free, busy and away', async () => {
     const c = (await api.get('/api/v1/services/counts?period=month').set(auth)).body.data;
     for (const k of ['all', 'unassigned', 'new', 'assigned', 'in_progress', 'pending', 'billing', 'payment', 'resolved']) expect(c[k], k).toBeGreaterThan(0);

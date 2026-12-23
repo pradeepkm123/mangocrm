@@ -1,13 +1,15 @@
-# HR: attendance, leave, payroll, advances, holidays
+# HR: attendance, leave, payroll, advances, holidays, job vacancies
 
-Two backend modules and one frontend feature folder:
+Backend modules and frontend feature folders:
 
 | Part | Folder | Plan feature |
 |---|---|---|
 | Attendance, leave and permission, company leave, payroll, advances | `backend/src/modules/hr/` | `attendance` (every path returns 402 `PLAN_UPGRADE_REQUIRED` without it) |
 | Holidays and birthdays | `backend/src/modules/holidays/` | none (every plan) |
 | Birthday Automation | `backend/src/modules/birthdays/` | none (every plan) |
+| Job Vacancies | `backend/src/modules/vacancies/` | none (every plan) |
 | Pages `/attendance`, `/payroll`, `/holidays` | `frontend/src/features/hr/` | same as the API |
+| Page `/vacancies` | `frontend/src/features/vacancies/` | none |
 
 ## What it does
 
@@ -82,6 +84,13 @@ Two backend modules and one frontend feature folder:
 - **Delivery history** (`BirthdayWish`): one row per person, birthday and channel, with the address, status and the provider's answer. A row is "sent" only when the SMTP server or Meta accepted it. If a channel is not set up, or the person has no email or mobile number, the row is "failed" with the reason. A failed row can be sent again. Demo-seed rows are marked `sample` and cannot be sent again.
 - **The page:** tiles for today's birthdays, the next 30 days, messages sent and failed messages, all counted from the data. Also today's list with each channel's status, upcoming birthdays, people without a date of birth, the settings and a greeting preview.
 
+### Job Vacancies (`vacancies.view`: everyone; `vacancies.manage`: HR and the Super Admin only)
+- **Who does what:** every role sees the open jobs (`vacancies.view`, given to every role, the company's own roles included; it can be taken away in Roles & features). Only HR and the Super Admin post, edit and delete them (`vacancies.manage`). Like deciding leave, it is kept to HR (`ROLE_ONLY`): no other role, company role (unless it works like HR) or personal grant can hold it, and Roles & features shows it locked as "HR and Super Admin only".
+- **A vacancy:** job title, department, branch (or any branch), type (full-time, part-time, contract, internship), openings (1–999), experience, salary (free text, such as "₹18,000 – ₹25,000 a month"), up to 20 skills, the description, how to apply, the last day to apply (optional) and the status: open, on hold or closed.
+- **Open, on hold, closed:** people who only view see the open jobs. A job past its last day to apply counts as closed, even while its status is still open. HR and the Super Admin also see those on hold and closed, with a count of each. An open job cannot be given a last day that has passed: move the date, clear it, or close the job.
+- **Branches:** while a branch is picked in the topbar switcher, only that branch's jobs and the any-branch jobs are listed.
+- **Deleting** marks the vacancy deleted (kept for the audit trail); posting, editing and deleting are in the audit log (`vacancies.create`, `.update`, `.delete`).
+
 ## Endpoints (`/api/v1`)
 
 | Method and path | Permission |
@@ -112,10 +121,12 @@ Two backend modules and one frontend feature folder:
 | `POST /holidays/last-saturdays {year, name?, branchId?}` → `{added, skipped, dates}` (400 for a past year; 409 if a month's payroll is finalised) | `holidays.manage` |
 | `GET/PUT /birthdays/me` | any signed-in user |
 | `GET /birthday-automation` (tiles, today, upcoming, settings, channel readiness), `PUT /birthday-automation/settings`, `GET /birthday-automation/history?status&channel&q&page`, `POST /birthday-automation/history/:id/retry` | `birthdays.manage` |
+| `GET /vacancies?state=open\|on_hold\|closed` → `{today, manage, items, counts?}` (people who only view always get the open ones and no counts), `GET /vacancies/:id` (404 for them when the job is not open) | `vacancies.view` |
+| `POST /vacancies` (201), `PATCH /vacancies/:id` (the whole vacancy; optional fields left out are cleared), `DELETE /vacancies/:id` (204). 400 for an open job whose last day has passed, or another company's branch | `vacancies.manage` |
 
 Request bodies take money in rupees; responses are in integer paise. Dates are IST `YYYY-MM-DD`, months `YYYY-MM`.
 
-Every mutation emits `changed` with entity `attendance`, `payroll` or `holidays`. The frontend query keys start with the same words, so open pages refresh.
+Every mutation emits `changed` with entity `attendance`, `payroll`, `holidays` or `vacancies`. The frontend query keys start with the same words, so open pages refresh.
 
 ## Settings
 
@@ -140,6 +151,8 @@ The PT default is only a starting point. Set the slabs of your state.
   - `?slip=<id>` opens a slip; the slip notification links there.
 - `/holidays` (order 240): the year list, next holiday, birthdays and the "My birthday" form. Managing the list needs `holidays.manage`, and so does **Last Saturdays off**: it lists the year's remaining last Saturdays (struck through when already an office holiday), with a name and the branch it applies to.
 
+- `/vacancies` (order 248, **Job Vacancies**): the list with search, each job's badges (openings, branch, days left) and its details. With `vacancies.manage`: **Post a vacancy**, the Open / On hold / Closed / All filter with counts, and Edit and Delete in a job's details.
+
 ## Demo seed
 
 - **Attendance settings:**
@@ -152,6 +165,8 @@ The PT default is only a starting point. Set the slabs of your state.
   - A bonus and an advance of ₹10,000, recovered at ₹2,500 a month.
   - Last month's payroll run and finalised.
 - **Holidays:** this year's and next year's holidays and special days, and every last Saturday as an office holiday (unless that day already is one), seeded before attendance so the demo history treats them as days off. Birthdays are set so that one falls today and one in 3 days.
+
+- **Job vacancies:** six jobs posted by HR across the branches: four open (one with no last day), one on hold and one closed.
 
 ## Integration points for other modules
 
@@ -167,6 +182,7 @@ The PT default is only a starting point. Set the slabs of your state.
   - There is one shift for the whole organization. There are no per-person shifts or rosters.
   - Overnight shifts (check-out after midnight) are not supported.
   - There is no overtime calculation.
+- **Job vacancies:** there are no applications or candidate tracking in the CRM; the job says how to apply, and HR handles the rest. Posting a job does not send a notification; the menu and the page show it.
 - **Field attendance:** there is no "request attendance" flow for people who work away from the office. Out-of-radius punches are flagged, or blocked in block mode.
 - **Leave balances:** there are no leave balances or yearly quotas. Leave types are paid or unpaid only.
 - **Payroll scope:**

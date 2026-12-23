@@ -19,7 +19,7 @@ const RETIRED_WORKS_LIKE = { sales_manager: 'sales_admin', team_leader: 'sales_a
  * - (version 9) takes powers kept to certain roles (ROLE_ONLY: deciding leave is HR's and the Super
  *   Admin's) away from every other role and person, so Roles & features shows what really applies;
  * - gives every role, the company's own roles included, the permissions added for all of them in later
- *   versions (EVERY_ROLE_ADDITIONS, e.g. version 10: seeing the Price List).
+ *   versions (EVERY_ROLE_ADDITIONS, e.g. version 10: seeing the Price List; version 12: Job Vacancies).
  * Idempotent: each tenant records the version it was upgraded to.
  */
 /** Removes each ROLE_ONLY power from the roles, and the personal grants, that may not hold it. */

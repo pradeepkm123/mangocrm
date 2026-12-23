@@ -269,8 +269,8 @@ describe('branch hierarchy: Super Admin, branch admins and their staff', () => {
     // Someone has this one: now the company's own role, with the same features and reach.
     expect(by.sales_manager).toMatchObject({ name: 'Sales Manager', system: false, scope: 'all', worksLike: 'sales_admin' });
     // …except deciding leave, which is HR's and the Super Admin's alone from version 9; and like every
-    // role it sees the Price List from version 10.
-    expect(by.sales_manager.permissions.sort()).toEqual([...LEGACY_ROLES.sales_manager.permissions.filter((p) => p !== 'leave.approve'), 'price_list.view'].sort());
+    // role it sees the Price List from version 10 and Job Vacancies from version 12.
+    expect(by.sales_manager.permissions.sort()).toEqual([...LEGACY_ROLES.sales_manager.permissions.filter((p) => p !== 'leave.approve'), 'price_list.view', 'vacancies.view'].sort());
     expect((await api.get(`${V}/leads`).set(m.auth)).status).toBe(200);
     expect(by.branch_admin.permissions).toContain('champions.view');
     expect(by.tenant_admin.permissions).toContain('champions.view');
