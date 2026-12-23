@@ -723,8 +723,9 @@ describe('warranty & service: filters, on-site work, transport details, vendor p
     const r = await api.get(`${V}/warranty/engineers`).set(support.auth);
     expect(r.status).toBe(200);
     const me = r.body.data.find((e) => e.id === tech.id);
-    expect(me).toMatchObject({ state: 'free', jobs: 0, leave: null, permission: { from: '00:00', to: '23:59', now: true } });
-    expect(Object.keys(me).sort()).toEqual(['id', 'jobs', 'leave', 'name', 'permission', 'role', 'state']);
+    // No one in this company checks in, so having no open job is enough to be free.
+    expect(me).toMatchObject({ state: 'free', jobs: 0, leave: null, permission: { from: '00:00', to: '23:59', now: true }, presence: 'not_in' });
+    expect(Object.keys(me).sort()).toEqual(['id', 'jobs', 'leave', 'name', 'permission', 'presence', 'role', 'state']);
     expect((await api.get(`${V}/warranty/engineers`).set(sales.auth)).status).toBe(403);
   });
 });

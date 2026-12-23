@@ -56,7 +56,7 @@ export function EngineersDialog({ open, onOpenChange }: { open: boolean; onOpenC
       title="Service engineers"
       description={
         <>
-          <b className="text-fg">Free</b> = no job assigned right now (Assigned / On-process / Pending).{' '}
+          <b className="text-fg">Free</b> = {q.data?.needsCheckIn ? 'checked in, with ' : ''}no job assigned right now (Assigned / On-process / Pending).{' '}
           {n == null ? null : n > 0 ? (
             <><b className="text-bad">{n} ticket{n === 1 ? '' : 's'} not assigned</b> — tap Assign on a free engineer.</>
           ) : 'Every ticket has an engineer.'}
@@ -75,7 +75,7 @@ export function EngineersDialog({ open, onOpenChange }: { open: boolean; onOpenC
         <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
       ) : !rows.length ? (
         <Empty title={group === 'free' ? 'Nobody is free right now' : group === 'away' ? 'Nobody is away today' : group === 'busy' ? 'Nobody is busy' : 'No service engineers yet'}>
-          {group === 'free' ? 'Everyone has open jobs or is away. Check the Busy list for the lightest load.' : group === 'all' ? 'People with a technician role appear here.' : null}
+          {group === 'free' ? `Everyone has open jobs or is away${q.data?.needsCheckIn ? ' (on leave, or not checked in)' : ''}. Check the Busy list for the lightest load.` : group === 'all' ? 'People with a technician role appear here.' : null}
         </Empty>
       ) : (
         <ul className="space-y-2.5" aria-label="Engineers">
@@ -100,10 +100,11 @@ function EngineerRow({ e, attendance, onAssign, onOpenJob }: { e: Engineer; atte
     ? <Badge tone="ok">Free</Badge>
     : e.state === 'busy'
       ? <Badge tone="info">Busy · {e.jobs.length} job{e.jobs.length === 1 ? '' : 's'}</Badge>
-      : <Badge>{e.leave?.kind === 'weekoff' ? 'Week-off' : e.leave?.half ? `On leave (${e.leave.half} half)` : 'On leave'}</Badge>
+      : <Badge>{!e.leave ? (e.checkOut ? 'Checked out' : 'Not checked in') : e.leave.kind === 'weekoff' ? 'Week-off' : e.leave.half ? `On leave (${e.leave.half} half)` : 'On leave'}</Badge>
   const last = e.lastDone ? `last job done ${fmtDateTime(e.lastDone.at)}` : null
-  const presence = e.state === 'away'
-    ? { icon: <CalendarOff className="h-3.5 w-3.5 text-faint" />, text: [e.leave?.kind === 'weekoff' ? 'Week-off today' : 'On leave today', last].filter(Boolean).join(' · ') }
+  // Away by leave shows the leave; away for not being at work (attendance on) shows the punches below.
+  const presence = e.state === 'away' && e.leave
+    ? { icon: <CalendarOff className="h-3.5 w-3.5 text-faint" />, text: [e.leave.kind === 'weekoff' ? 'Week-off today' : 'On leave today', last].filter(Boolean).join(' · ') }
     : !attendance
       ? { icon: null, text: last ? last.charAt(0).toUpperCase() + last.slice(1) : 'No job finished yet' }
       : e.checkIn
@@ -192,7 +193,7 @@ function AssignPicker({ engineer, onClose }: { engineer: Engineer | null; onClos
           )}
           {engineer.state === 'away' && (
             <p className="flex items-start gap-2 rounded-2xl border border-bad/30 bg-bad-d px-3.5 py-2.5 text-[13px] font-bold text-bad" role="status">
-              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {engineer.name} is away today.
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {engineer.name} {engineer.leave ? 'is away today' : engineer.checkOut ? 'has checked out for today' : 'has not checked in yet'}.
             </p>
           )}
           {q.error ? (

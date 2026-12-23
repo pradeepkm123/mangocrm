@@ -313,10 +313,14 @@ describe('demo seed', () => {
   it('fills every Service Flow card, and has engineers who are free, busy and away', async () => {
     const c = (await api.get('/api/v1/services/counts?period=month').set(auth)).body.data;
     for (const k of ['all', 'unassigned', 'new', 'assigned', 'in_progress', 'pending', 'billing', 'payment', 'resolved']) expect(c[k], k).toBeGreaterThan(0);
-    const { counts, engineers } = (await api.get('/api/v1/crew/engineers').set(auth)).body.data;
-    expect(counts.free).toBeGreaterThan(0);
+    const { counts, engineers, needsCheckIn } = (await api.get('/api/v1/crew/engineers').set(auth)).body.data;
+    expect(needsCheckIn).toBe(true); // the demo has attendance, so Free also means checked in today
     expect(counts.busy).toBeGreaterThan(0);
     expect(counts.away).toBeGreaterThan(0);
+    // People with no open job and no leave: free once checked in (before the shift nobody is in yet).
+    const idle = engineers.filter((e) => !e.jobs.length && !e.leave);
+    expect(idle.length).toBeGreaterThan(0);
+    for (const e of idle) expect(e.state, e.name).toBe(e.checkIn && !e.checkOut ? 'free' : 'away');
     expect(engineers.filter((e) => e.state === 'free').every((e) => e.lastDone)).toBe(true);
     // Office billing: one ticket waits with a saved quotation, and a billed one takes payment.
     const billing = (await api.get('/api/v1/services?tab=billing').set(auth)).body.data;

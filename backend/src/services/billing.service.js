@@ -382,12 +382,28 @@ export async function listDocs(ctx, q) {
   return { data, meta: { ...pageMeta(total, paging), ...(summary ? { tabs, sums } : {}) } };
 }
 
+/**
+ * Per document type, for the Billing Desk title line and tabs, in the branch open at the top.
+ * n counts every document (the tab's "All" list, drafts and cancelled included); total and paid
+ * count issued documents only (no drafts or cancelled). Invoices also get net (invoiced less issued
+ * credit notes) and due (still to be received on unpaid and part-paid invoices, after payments and
+ * credit notes).
+ */
 export async function docCounts(ctx) {
+  const issued = { $not: [{ $in: ['$status', ['Cancelled', 'Draft']] }] };
   const rows = await BillingDoc.aggregate([
-    { $match: { tenantId: ctx.tenantId, deletedAt: null } },
-    { $group: { _id: '$type', n: { $sum: 1 }, total: { $sum: '$totals.grandTotal' }, paid: { $sum: '$amountPaid' } } },
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, ...branchMatch() } },
+    { $group: {
+      _id: '$type', n: { $sum: 1 },
+      total: { $sum: { $cond: [issued, '$totals.grandTotal', 0] } },
+      paid: { $sum: { $cond: [issued, '$amountPaid', 0] } },
+      due: { $sum: { $cond: [{ $in: ['$status', PAYABLE] }, { $max: [0, { $subtract: ['$totals.grandTotal', { $add: ['$amountPaid', { $ifNull: ['$amountCredited', 0] }] }] }] }, 0] } },
+    } },
   ]);
-  return Object.fromEntries(rows.map((r) => [r._id, { n: r.n, total: r.total, paid: r.paid }]));
+  const out = Object.fromEntries(rows.map((r) => [r._id, { n: r.n, total: r.total, paid: r.paid }]));
+  const inv = rows.find((r) => r._id === 'invoice');
+  if (inv) Object.assign(out.invoice, { net: inv.total - (out.credit_note?.total || 0), due: inv.due });
+  return out;
 }
 
 export async function getDoc(ctx, id) {

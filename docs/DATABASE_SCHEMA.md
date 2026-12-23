@@ -53,7 +53,7 @@ The models live in `backend/src/models/core.js` and `backend/src/models/crm.js`.
 **Lead:**
 - `leadNo` (unique per tenant), `title`, `firstName`, `lastName`, `company`, `email`, `phone`, `whatsapp`, `location`
 - `source`, `industry`, `interest`, `value` (paise), `priority` (Hot | Warm | Cold)
-- `stage` (New Enquiry, Contacted, Site Visit, Quotation, Negotiation, Closed Won, Closed Lost), `score` (0–100), `followUp`, `lostReason`
+- `stage` (New Enquiry, Contacted, Site Visit, Quotation, Negotiation, Closed Won, Closed Lost), `score` (0–100, worked out on save from the stage and priority, see `utils/leadScore.js`; `npm run leads:rescore` updates leads saved before), `followUp`, `lostReason`
 - `assigneeId`, `ownerId`, `tags[]`, `custom`, `notes[]`, `history[]` (from, to, by, at, note)
 - `convertedAt`, `customerId`, `stageChangedAt`
 

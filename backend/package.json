@@ -12,6 +12,7 @@
     "start": "node src/server.js",
     "seed": "node src/scripts/seed.js",
     "demo:east": "node src/scripts/add-east-branches.js",
+    "leads:rescore": "node src/scripts/rescore-leads.js",
     "postman": "node src/scripts/postman.js",
     "lint": "eslint src tests",
     "format": "prettier --write src tests"

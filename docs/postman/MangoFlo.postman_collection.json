@@ -9571,7 +9571,7 @@
                 }
               }
             },
-            "description": "Requires permission: leads.create\n\nOptional fields: branchId, title, lastName, company, email, phone, whatsapp, location, source, industry, interest, value, priority, stage, score, followUp, assigneeId, tags, custom, lostReason, note, allowDuplicate"
+            "description": "Requires permission: leads.create\n\nOptional fields: branchId, title, lastName, company, email, phone, whatsapp, location, source, industry, interest, value, priority, stage, followUp, assigneeId, tags, custom, lostReason, note, allowDuplicate"
           }
         },
         {
@@ -9827,7 +9827,7 @@
                 }
               }
             },
-            "description": "Requires permission: leads.edit\n\nOptional fields: branchId, title, firstName, lastName, company, email, phone, whatsapp, location, source, industry, interest, value, priority, stage, score, followUp, assigneeId, tags, custom, lostReason"
+            "description": "Requires permission: leads.edit\n\nOptional fields: branchId, title, firstName, lastName, company, email, phone, whatsapp, location, source, industry, interest, value, priority, stage, followUp, assigneeId, tags, custom, lostReason"
           }
         },
         {

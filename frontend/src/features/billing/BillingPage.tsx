@@ -65,7 +65,7 @@ export default function BillingPage() {
     if (asked && asked !== tab) setSp(new URLSearchParams({ tab }), { replace: true })
   }, [asked, tab, setSp])
   const counts = useQuery({ queryKey: ['billing', 'tab-counts'], queryFn: () => get<Record<string, number>>('/billing/tab-counts') })
-  const sums = useQuery({ queryKey: ['billing', 'counts'], queryFn: () => get<Record<string, { n: number; total: number; paid: number }>>('/billing/counts') })
+  const sums = useQuery({ queryKey: ['billing', 'counts'], queryFn: () => get<Record<string, { n: number; total: number; paid: number; net?: number; due?: number }>>('/billing/counts') })
   const inv = sums.data?.invoice
   const docType = (DOC_TYPES as readonly string[]).includes(tab) ? (tab as DocType) : null
   const [creating, setCreating] = useState(false)
@@ -77,7 +77,7 @@ export default function BillingPage() {
         <PageHeader
           kicker="Accounts"
           title="Billing Desk"
-          subtitle={inv ? `${inrShort(inv.total)} invoiced · ${inrShort(inv.total - inv.paid)} not yet paid` : 'Invoices, purchases, expenses, stock and books'}
+          subtitle={inv ? `${inrShort(inv.net ?? inv.total)} invoiced · ${inrShort(inv.due ?? inv.total - inv.paid)} not yet paid` : 'Invoices, purchases, expenses, stock and books'}
           actions={
             <>
               {can('accounts.view') && (

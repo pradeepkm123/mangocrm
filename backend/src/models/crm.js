@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { applyCommon, toJsonPlugin, branchPlugin } from './plugins.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES } from '../config/permissions.js';
 import { signedUrl } from '../utils/fileUrl.js';
+import { leadScore } from '../utils/leadScore.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -86,6 +87,14 @@ const leadSchema = new Schema({
 }, { timestamps: true });
 applyCommon(leadSchema);
 leadSchema.plugin(branchPlugin);
+// The score is MangoFlo's own estimate from the stage and priority (utils/leadScore.js): worked out
+// on every save, and on load for leads saved before that, so it never shows a stale number.
+leadSchema.pre('validate', function scoreLead() { this.score = leadScore(this); });
+leadSchema.post('init', function scoreLoaded() {
+  if (!this.isSelected('stage') || !this.isSelected('priority')) return;
+  const s = leadScore(this);
+  if (this.score !== s) this.score = s;
+});
 leadSchema.index({ tenantId: 1, leadNo: 1 }, { unique: true });
 leadSchema.index({ tenantId: 1, stage: 1, updatedAt: -1 });
 leadSchema.index({ tenantId: 1, phone: 1 });

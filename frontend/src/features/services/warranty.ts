@@ -19,6 +19,8 @@ export type EngineerChoice = {
   jobs: number
   leave: { kind: 'leave' | 'weekoff'; half: 'first' | 'second' | null } | null
   permission: { from: string; to: string; now: boolean } | null
+  /** Today's attendance: checked in, checked out, or not in yet; null when attendance is off. */
+  presence: 'in' | 'out' | 'not_in' | null
 }
 
 /** Engineers the warranty desk can pick, for people who open or update cases. */
@@ -33,5 +35,6 @@ export function availability(e: EngineerChoice) {
   if (e.leave) return e.leave.kind === 'weekoff' ? 'Week-off today' : e.leave.half ? `On leave (${e.leave.half} half)` : 'On leave today'
   if (e.permission) return e.permission.now ? `On permission till ${e.permission.to}` : `Permission ${e.permission.from}–${e.permission.to}`
   if (e.state === 'busy') return `Busy · ${e.jobs} open job${e.jobs === 1 ? '' : 's'}`
+  if (e.state === 'away') return e.presence === 'out' ? 'Checked out today' : 'Not checked in yet'
   return 'Free now'
 }

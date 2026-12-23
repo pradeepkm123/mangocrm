@@ -137,7 +137,7 @@ export default function LeadsPage() {
           </>
         }
       />
-      <StatTabs items={tabs} active={f.due ? 'due' : f.stage} onSelect={(k) => (k === 'due' ? set({ due: 'today', stage: '', view: 'list' }) : set({ stage: k, due: '', view: k ? 'list' : view }))} />
+      <StatTabs items={tabs} active={f.due ? 'due' : f.stage} onSelect={(k) => (k === 'due' ? set({ due: 'due', stage: '', view: 'list' }) : set({ stage: k, due: '', view: k ? 'list' : view }))} />
 
       <Panel>
         <div className="mb-3 flex flex-wrap items-center gap-2">

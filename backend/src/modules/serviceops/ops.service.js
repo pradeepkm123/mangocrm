@@ -152,8 +152,10 @@ export async function crewPeople(ctx) {
 /**
  * Service engineers right now, for the desk's "Free engineers" pop-up: each person's open jobs
  * (as technician or helper), today's check-in and approved leave (when attendance is on), and
- * the last job they finished. Free = no open job and not away; busy = has open jobs; away = on
- * approved leave or week-off today. Dispatchers only appear while they hold an open job.
+ * the last job they finished. Free = no open job, not away and, where the company uses attendance
+ * (needsCheckIn: the feature is on and someone checked in this past week), checked in and not yet
+ * checked out; busy = has open jobs; away = on approved leave or week-off today, or (needsCheckIn)
+ * not checked in yet or already checked out. Dispatchers only appear while they hold an open job.
  * `permission`: an approved short permission today that has not ended yet ({ from, to, now }).
  */
 export async function engineers(ctx) {
@@ -162,7 +164,8 @@ export async function engineers(ctx) {
   const attendanceOn = hasFeature(ctx, 'attendance');
   const OPEN = ['Assigned', 'In Progress', 'Work Pending'];
   const clock = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false });
-  const [jobs, punches, leaves, lastDone, permits] = await Promise.all([
+  const weekAgo = localDate('Asia/Kolkata', new Date(Date.now() - 6 * 864e5));
+  const [jobs, punches, leaves, lastDone, permits, recentPunch] = await Promise.all([
     Service.find({ tenantId: ctx.tenantId, status: { $in: OPEN }, $or: [{ technicianId: { $in: oid } }, { helperId: { $in: oid } }] })
       .sort({ status: 1, scheduledAt: 1, createdAt: 1 }).limit(500)
       .populate([{ path: 'customerId', select: 'name' }, { path: 'technicianId', select: 'name' }, { path: 'helperId', select: 'name' }])
@@ -179,7 +182,9 @@ export async function engineers(ctx) {
       { $group: { _id: '$who', at: { $first: '$doneAt' }, ticketNo: { $first: '$ticketNo' } } },
     ]),
     attendanceOn ? LeaveRequest.find({ tenantId: ctx.tenantId, userId: { $in: oid }, status: 'approved', kind: 'permission', from: today, toTime: { $gt: clock } }).sort({ fromTime: 1 }).select('userId fromTime toTime') : [],
+    attendanceOn ? Attendance.exists({ tenantId: ctx.tenantId, date: { $gte: weekAgo } }) : null,
   ]);
+  const needsCheckIn = Boolean(recentPunch);
   const permit = new Map();
   for (const p of permits) if (!permit.has(String(p.userId))) permit.set(String(p.userId), { from: p.fromTime, to: p.toTime, now: p.fromTime <= clock });
   const byUser = new Map(crew.map((c) => [c.id, []]));
@@ -205,7 +210,8 @@ export async function engineers(ctx) {
       const open = byUser.get(c.id);
       const l = leave.get(c.id);
       const a = punch.get(c.id);
-      const state = l ? 'away' : open.length ? 'busy' : 'free';
+      const atWork = !needsCheckIn || Boolean(a?.checkIn?.at && !a?.checkOut?.at);
+      const state = l ? 'away' : open.length ? 'busy' : atWork ? 'free' : 'away';
       return {
         id: c.id, name: c.name, phone: c.phone || null, role: c.role || null, photoUrl: photo.get(c.id) || null, state,
         jobs: open,
@@ -218,7 +224,7 @@ export async function engineers(ctx) {
     .sort((x, y) => rank[x.state] - rank[y.state] || x.jobs.length - y.jobs.length || x.name.localeCompare(y.name));
   const counts = { free: 0, busy: 0, away: 0, all: rows.length };
   for (const r of rows) counts[r.state] += 1;
-  return { engineers: rows, counts, attendance: attendanceOn, today };
+  return { engineers: rows, counts, attendance: attendanceOn, needsCheckIn, today };
 }
 
 export async function crewStats(ctx, { month } = {}) {

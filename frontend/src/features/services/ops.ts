@@ -109,7 +109,8 @@ export type Engineer = {
   leave: { kind: 'leave' | 'weekoff'; half: 'first' | 'second' | null } | null
   lastDone: { at: string; ticketNo: number } | null
 }
-export type EngineersBoard = { engineers: Engineer[]; counts: { free: number; busy: number; away: number; all: number }; attendance: boolean; today: string }
+/** needsCheckIn: the company uses attendance (someone checked in this past week), so Free also means checked in. */
+export type EngineersBoard = { engineers: Engineer[]; counts: { free: number; busy: number; away: number; all: number }; attendance: boolean; needsCheckIn: boolean; today: string }
 
 export type MaterialIssue = {
   id: Id

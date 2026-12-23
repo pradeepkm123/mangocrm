@@ -2,6 +2,8 @@ import mongoose from 'mongoose';
 import { Lead, Customer, User, Tenant, Service, nextSeq } from '../models/index.js';
 import { permissionFilter, branchAudience } from './access.service.js';
 import { creationBranchId } from '../utils/tenantContext.js';
+import { branchMatch } from '../models/plugins.js';
+import { leadScoreExpr } from '../utils/leadScore.js';
 import { LEAD_STAGES, OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, parseSort, pageMeta } from '../utils/query.js';
@@ -28,10 +30,12 @@ function listFilter(ctx, q, tz) {
     const r = resolveRange({ range: 'custom', from: q.from || '2000-01-01', to: q.to || localDate(tz) }, tz);
     f.createdAt = { $gte: r.from, $lt: r.to };
   }
+  // Open leads by follow-up date: due today, overdue (before today), or due = both, which is what
+  // the "Follow-ups due" tile counts.
   if (q.due) {
     const today = localDate(tz);
     f.stage = q.stage || { $in: OPEN_LEAD_STAGES };
-    f.followUp = q.due === 'today' ? today : { $lt: today };
+    f.followUp = q.due === 'today' ? today : q.due === 'overdue' ? { $lt: today } : { $lte: today };
   }
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
@@ -58,9 +62,20 @@ export async function list(ctx, q) {
   return { data: items, meta: pageMeta(total, paging) };
 }
 
-/** Stage counts + pipeline value for the stage tabs. */
+/**
+ * Stores every lead's worked-out score (utils/leadScore.js), for leads saved before MangoFlo worked
+ * it out, so sorting by score is right for them too. Only the score field changes ("last updated"
+ * stays), across all companies; running it again changes nothing. Returns how many leads changed.
+ */
+export async function rescoreAll() {
+  const expr = leadScoreExpr();
+  const r = await Lead.collection.updateMany({ $expr: { $ne: [{ $ifNull: ['$score', null] }, expr] } }, [{ $set: { score: expr } }]);
+  return r.modifiedCount;
+}
+
+/** Stage counts + pipeline value for the stage tabs, for the branch open at the top (like the list). */
 export async function stats(ctx) {
-  const match = { tenantId: ctx.tenantId, deletedAt: null, ...scopeFilter(ctx, SCOPE) };
+  const match = { tenantId: ctx.tenantId, deletedAt: null, ...scopeFilter(ctx, SCOPE), ...branchMatch() };
   const today = localDate();
   const [byStage, due] = await Promise.all([
     Lead.aggregate([{ $match: match }, { $group: { _id: '$stage', n: { $sum: 1 }, value: { $sum: '$value' } } }]),

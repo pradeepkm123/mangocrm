@@ -121,28 +121,49 @@ describe('service desk status cards and filters', () => {
 });
 
 describe('service engineers', () => {
+  it('counts everyone without an open job as free while the company does not use check-in', async () => {
+    const org = await newOrg('No punches');
+    const idle = await addMember(org, 'technician');
+    const { engineers, counts, needsCheckIn } = (await api.get(`${V}/crew/engineers`).set(org.auth)).body.data;
+    expect(needsCheckIn).toBe(false);
+    expect(engineers.find((e) => e.id === idle.id)).toMatchObject({ state: 'free', checkIn: null });
+    expect(counts).toMatchObject({ free: 1, all: 1 });
+  });
+
   it('groups engineers into free, busy and away with their jobs, check-in and last job done', async () => {
     const org = await newOrg('Engineers');
-    const [busy, helperTech, free, away] = await Promise.all([1, 2, 3, 4].map(() => addMember(org, 'technician')));
+    const [busy, helperTech, free, away, notIn, gone] = await Promise.all([1, 2, 3, 4, 5, 6].map(() => addMember(org, 'technician')));
     const job = await newTicket(org, { technicianId: busy.id, helperId: helperTech.id, customerName: 'Lakshmi Traders' });
     const doneJob = await newTicket(org, { technicianId: free.id });
     await finish(org, free, doneJob.id);
     const today = localDate();
-    await Attendance.create({ tenantId: org.user.tenantId, userId: busy.id, date: today, checkIn: { at: new Date() } });
-    await LeaveRequest.create({ tenantId: org.user.tenantId, userId: away.id, kind: 'leave', from: today, to: today, days: 1, reason: 'Unwell', status: 'approved' });
+    const t = org.user.tenantId;
+    await Attendance.create({ tenantId: t, userId: busy.id, date: today, checkIn: { at: new Date() } });
+    await Attendance.create({ tenantId: t, userId: free.id, date: today, checkIn: { at: new Date() } });
+    await Attendance.create({ tenantId: t, userId: gone.id, date: today, checkIn: { at: new Date(Date.now() - 4 * 3600e3) }, checkOut: { at: new Date() } });
+    await LeaveRequest.create({ tenantId: t, userId: away.id, kind: 'leave', from: today, to: today, days: 1, reason: 'Unwell', status: 'approved' });
 
     expect((await api.get(`${V}/crew/engineers`).set(busy.auth)).status).toBe(403); // technicians cannot see the board
     const r = await api.get(`${V}/crew/engineers`).set(org.auth);
     expect(r.status).toBe(200);
-    const { engineers, counts } = r.body.data;
+    const { engineers, counts, needsCheckIn } = r.body.data;
+    expect(needsCheckIn).toBe(true); // people check in here, so Free also means checked in
     const row = (u) => engineers.find((e) => e.id === u.id);
     expect(row(busy)).toMatchObject({ state: 'busy', checkIn: expect.any(String) });
     expect(row(busy).jobs).toEqual([expect.objectContaining({ id: job.id, ticketNo: job.ticketNo, status: 'Assigned', customer: 'Lakshmi Traders', role: 'tech' })]);
-    expect(row(helperTech)).toMatchObject({ state: 'busy' });
+    expect(row(helperTech)).toMatchObject({ state: 'busy', checkIn: null }); // an open job keeps them busy, checked in or not
     expect(row(helperTech).jobs[0]).toMatchObject({ role: 'helper', partner: expect.any(String) });
-    expect(row(free)).toMatchObject({ state: 'free', checkIn: null, lastDone: { ticketNo: doneJob.ticketNo } });
+    expect(row(free)).toMatchObject({ state: 'free', checkIn: expect.any(String), checkOut: null, lastDone: { ticketNo: doneJob.ticketNo } });
     expect(row(away)).toMatchObject({ state: 'away', leave: { kind: 'leave', half: null } });
-    expect(counts).toMatchObject({ free: 1, busy: 2, away: 1, all: 4 });
+    expect(row(notIn)).toMatchObject({ state: 'away', leave: null, checkIn: null });
+    expect(row(gone)).toMatchObject({ state: 'away', leave: null, checkOut: expect.any(String) });
+    expect(counts).toMatchObject({ free: 1, busy: 2, away: 3, all: 6 });
+    // The warranty desk's picker says why someone is away.
+    const choices = (await api.get(`${V}/warranty/engineers`).set(org.auth)).body.data;
+    const choice = (u) => choices.find((e) => e.id === u.id);
+    expect(choice(free)).toMatchObject({ state: 'free', presence: 'in' });
+    expect(choice(notIn)).toMatchObject({ state: 'away', presence: 'not_in' });
+    expect(choice(gone)).toMatchObject({ state: 'away', presence: 'out' });
     // A profile photo comes back as a signed link; no photo is null.
     expect(row(busy).photoUrl).toBeNull();
     const fileId = new User()._id; // any ObjectId: the link is signed from the id

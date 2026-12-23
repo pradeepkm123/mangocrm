@@ -130,7 +130,7 @@ test('moves an on-site case with the engineer’s work status', async ({ page, p
   // Every engineer comes with today's availability.
   const options = (await engineer.locator('option').allTextContents()).slice(1)
   expect(options.length).toBeGreaterThan(0)
-  for (const o of options) expect(o).toMatch(/ — (Free now|Busy · \d+ open jobs?|On leave( \(\w+ half\))? ?(today)?|Week-off today|On permission till \d\d:\d\d|Permission \d\d:\d\d–\d\d:\d\d)$/)
+  for (const o of options) expect(o).toMatch(/ — (Free now|Busy · \d+ open jobs?|On leave( \(\w+ half\))? ?(today)?|Week-off today|Not checked in yet|Checked out today|On permission till \d\d:\d\d|Permission \d\d:\d\d–\d\d:\d\d)$/)
   await engineer.selectOption({ index: 1 })
   const c = await createCase(page, dialog)
 

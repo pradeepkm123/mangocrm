@@ -79,7 +79,6 @@ const leadBase = {
   value: rupees.optional(),
   priority: z.enum(LEAD_PRIORITIES).optional(),
   stage: z.enum(LEAD_STAGES).optional(),
-  score: z.coerce.number().int().min(0).max(100).optional(),
   followUp: ymd.optional().or(z.literal('').transform(() => null)).nullable(),
   assigneeId: optId,
   tags,
@@ -96,7 +95,7 @@ export const lead = {
   convert: z.object({ customerId: optId, createService: z.boolean().optional(), issueType: optStr(100) }),
   list: z.object({
     q: optStr(100), stage: z.enum(LEAD_STAGES).optional(), priority: z.enum(LEAD_PRIORITIES).optional(),
-    assigneeId: id.optional(), source: optStr(60), due: z.enum(['today', 'overdue']).optional(),
+    assigneeId: id.optional(), source: optStr(60), due: z.enum(['today', 'overdue', 'due']).optional(),
     from: ymd.optional(), to: ymd.optional(), // created between these IST days (inclusive)
     page: z.coerce.number().optional(), limit: z.coerce.number().optional(), sort: optStr(60), view: z.enum(['list', 'board']).optional(),
   }),

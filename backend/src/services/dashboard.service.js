@@ -3,6 +3,7 @@ import { OPEN_LEAD_STAGES, OPEN_SERVICE_STATUSES, LEAD_STAGES } from '../config/
 import { can, scopeFilter } from '../middleware/auth.js';
 import { lastMonths, resolveRange, paymentBranchFilter } from './helpers.js';
 import { branchMatch } from '../models/plugins.js';
+import { leadScoreExpr } from '../utils/leadScore.js';
 import { performance } from './team.service.js';
 import { branchTaskFilter } from './task.service.js';
 
@@ -27,7 +28,7 @@ export async function overview(ctx, q, { sections } = {}) {
     jobs.push(Promise.all([
       Lead.countDocuments(m),
       Lead.countDocuments({ ...m, createdAt: { $gte: r.from, $lt: r.to } }),
-      Lead.aggregate([{ $match: { ...m, stage: { $in: OPEN_LEAD_STAGES } } }, { $group: { _id: null, n: { $sum: 1 }, value: { $sum: '$value' }, weighted: { $sum: { $multiply: ['$value', { $divide: [{ $ifNull: ['$score', 0] }, 100] }] } } } }]),
+      Lead.aggregate([{ $match: { ...m, stage: { $in: OPEN_LEAD_STAGES } } }, { $group: { _id: null, n: { $sum: 1 }, value: { $sum: '$value' }, weighted: { $sum: { $multiply: ['$value', { $divide: [leadScoreExpr(), 100] }] } } } }]),
       Lead.aggregate([{ $match: { ...m, stage: { $in: ['Closed Won', 'Closed Lost'] }, stageChangedAt: { $gte: r.from, $lt: r.to } } }, { $group: { _id: '$stage', n: { $sum: 1 }, value: { $sum: '$value' } } }]),
       Lead.countDocuments({ ...m, stage: { $in: OPEN_LEAD_STAGES }, followUp: r.today }),
       Lead.countDocuments({ ...m, stage: { $in: OPEN_LEAD_STAGES }, followUp: { $lt: r.today } }),

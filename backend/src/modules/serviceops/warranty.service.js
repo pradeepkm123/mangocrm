@@ -644,13 +644,15 @@ export async function removePartnerPayment(ctx, id) {
 // ---------------- Engineers to pick for an on-site case ----------------
 
 /**
- * Service engineers with how available they are today: free, busy (open jobs), away (leave or
- * week-off) and short permission. Only counts, no job or customer details, so the warranty desk
- * sees no more than it needs to choose who takes care of a product.
+ * Service engineers with how available they are today: free, busy (open jobs), away (leave,
+ * week-off, or with attendance on not checked in yet / checked out) and short permission. Only
+ * counts, no job or customer details, so the warranty desk sees no more than it needs to choose who
+ * takes care of a product. presence: 'in', 'out' or 'not_in' today; null when attendance is off.
  */
 export async function engineerChoices(ctx) {
   const board = await engineersBoard(ctx);
-  return board.engineers.map((e) => ({ id: e.id, name: e.name, role: e.role, state: e.state, jobs: e.jobs.length, leave: e.leave, permission: e.permission || null }));
+  const presence = (e) => (!board.attendance ? null : e.checkOut ? 'out' : e.checkIn ? 'in' : 'not_in');
+  return board.engineers.map((e) => ({ id: e.id, name: e.name, role: e.role, state: e.state, jobs: e.jobs.length, leave: e.leave, permission: e.permission || null, presence: presence(e) }));
 }
 
 // ---------------- Overdue alerts (module job) ----------------

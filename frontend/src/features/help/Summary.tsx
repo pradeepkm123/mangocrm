@@ -97,7 +97,7 @@ export function SummaryCard({ data, at, onNavigate }: { data: Summary; at: strin
     rows.push({ label: 'Leads', text: `${n(leads.added, 'lead')} added${leads.won ? `, ${leads.won} won` : ''}`, to: '/leads', access: { perm: 'leads.view', feature: 'leads' } })
     const f = leads.followUps
     const parts = [`${f.today} due today`, f.overdue ? `${f.overdue} overdue` : '', month && f.laterThisMonth ? `${f.laterThisMonth} later this month` : ''].filter(Boolean)
-    rows.push({ label: 'Follow-ups', text: parts.join(', '), to: '/leads?due=today', access: { perm: 'leads.view', feature: 'leads' } })
+    rows.push({ label: 'Follow-ups', text: parts.join(', '), to: '/leads?due=due', access: { perm: 'leads.view', feature: 'leads' } })
   }
   if (calls) {
     rows.push({
