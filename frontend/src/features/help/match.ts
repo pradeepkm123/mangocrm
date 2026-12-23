@@ -18,11 +18,11 @@ const STOP = new Set(
 /** Short forms, other spellings and words with the same meaning → the word the articles use. */
 const SYN: Record<string, string> = {
   // billing
-  inv: 'invoice', invc: 'invoice', invoic: 'invoice', invoicing: 'invoice', bills: 'bill', billing: 'bill',
+  inv: 'invoice', invc: 'invoice', invoic: 'invoice', invoicing: 'invoice', invoices: 'invoice', bills: 'bill', billing: 'bill',
   qt: 'quotation', qtn: 'quotation', quote: 'quotation', quot: 'quotation', quotations: 'quotation', estimation: 'estimate',
   pay: 'payment', pymt: 'payment', pmt: 'payment', paymt: 'payment', payments: 'payment', received: 'receive', receipt: 'receive', collection: 'collect', collected: 'collect',
   prod: 'product', prods: 'product', item: 'product', items: 'product', products: 'product', catalog: 'catalogue',
-  inventory: 'stock', qty: 'quantity', godowns: 'godown',
+  inventory: 'stock', qty: 'quantity', godowns: 'godown', dispatches: 'dispatch', dispatched: 'dispatch',
   purchases: 'purchase', expenses: 'expense', vendors: 'vendor', suppliers: 'supplier',
   // sales
   leads: 'lead', enquiries: 'enquiry', inquiry: 'enquiry', inquiries: 'enquiry', prospects: 'prospect',
@@ -54,6 +54,8 @@ const PAIRS: Record<string, string> = {
   'follow up': 'followup', 'call back': 'callback', 'check in': 'checkin', 'punch in': 'checkin', 'check out': 'checkout', 'punch out': 'checkout',
   'to do': 'todo', 'pay slip': 'payslip', 'salary slip': 'payslip', 'week off': 'weekoff', 'what s app': 'whatsapp', 'whats app': 'whatsapp',
   'f u': 'followup', 'thank you': 'thank',
+  // The Inventory Sales page ("inventory" alone also means the Billing Desk's own stock).
+  'inventory sales': 'inventorysales', 'stock sales': 'inventorysales', 'store sales': 'storesales',
 }
 
 /** Action words help separate "add product" from "product stock" but never decide alone. */
@@ -204,9 +206,16 @@ export type Reply =
   | { kind: 'answer'; article: Article; score: number }
   | { kind: 'suggest'; articles: Article[] }
   | { kind: 'summary'; period: 'today' | 'month' }
+  | { kind: 'inventory' }
+  | { kind: 'warranty'; code: string }
+  | { kind: 'store'; focus: StoreFocus; store: string; period: PeriodKey }
   | { kind: 'hello' }
   | { kind: 'thanks' }
   | { kind: 'none' }
+
+/** A store's sales report, or the products that move fastest (sell most). */
+export type StoreFocus = 'sales' | 'fast'
+export type PeriodKey = 'today' | 'yesterday' | 'week' | 'month' | 'lastmonth' | 'days30' | 'year' | 'all'
 
 /** An answer needs one strong word (or two weaker ones) and a clear lead over the next article. */
 const ANSWER_AT = 2.5
@@ -214,8 +223,79 @@ const CLEAR_LEAD = 1.4
 /** Below this nothing is close enough to suggest. */
 const SUGGEST_AT = 1.5
 
-/** What to answer. `articles` must already be limited to what the person may use. */
-export function reply(query: string, articles: Article[]): Reply {
+/**
+ * Inventory Sales (the inventory software): its guide is in the list only for people who may open the
+ * page, and the warranty check's only for those who may check warranties, so the figures and the
+ * check below are offered to nobody else.
+ */
+export const INVENTORY_ARTICLE = 'inventory-software'
+export const WARRANTY_ARTICLE = 'warranty-check'
+/** What the inventory figures are about: "inventory sales summary", "stock today", "dispatches this month". */
+const INVENTORY_WORDS = new Set(['inventorysales', 'stock', 'dispatch', 'warehouse'])
+/** Words that ask for figures rather than steps: "how much stock", "total dispatches". */
+const FIGURE_WORDS = new Set(['much', 'many', 'total', 'count', 'figure', 'figures'])
+const WARRANTY_WORDS = ['warranty', 'serial', 'barcode']
+
+/**
+ * A serial number or barcode in the question: letters and digits together, or 6 or more digits (with
+ * `digitsOnly`). A QR code's text counts up to its first comma, as on the Warranty check.
+ */
+export function serialIn(query: string, digitsOnly = true): string | null {
+  for (const raw of query.split(/\s+/)) {
+    const w = raw.split(',')[0].replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')
+    if (w.length < 4 || w.length > 60 || !/^[A-Za-z0-9][A-Za-z0-9/_.-]*$/.test(w) || !/\d/.test(w)) continue
+    if (/[A-Za-z]/.test(w) || (digitsOnly && w.length >= 6)) return w
+  }
+  return null
+}
+
+/** "moving fast", "fast moving", "top selling", "best sellers", "most sold", "high demand". */
+const FAST =
+  /\b(fast\w*|quick\w*)\b.*\b(mov\w*|sell\w*|sold)\b|\b(mov\w*|sell\w*)\b.*\b(fast\w*|quick\w*)\b|\b(top|best|most|highest|high)\s+(\w+\s+)?(selling|sold|moving|sellers?|movers?|demand)\b|\bbest\s?sellers?\b/
+const SALES = /\b(sales|sale|sold|selling|revenue|business|turnover)\b/
+const REPORT = /\b(reports?|summary|performance|details)\b/
+/** Words that say a store is meant, without naming one. */
+const STORE_WORDS = new Set('shop shops store stores branch branches showroom outlet outlets warehouse warehouses godown godowns depot counter location place area'.split(' '))
+/** Words of a store-sales question that are not the store's name. */
+const NOT_A_NAME = new Set(
+  [
+    'sales sale sold sell sells selling seller sellers revenue business turnover report reports summary details detail performance status figures figure numbers',
+    'fast fastest faster quick quickly moving move moves movement mover movers top best most highest high demand product products item items model models',
+    'which need know want list see check find much many total count units unit value inventory stock also only just now currently sir madam',
+    'today todays yesterday week weeks weekly month months monthly year years yearly last past previous this current all time overall ever till date far days day',
+    'target targets goal goals growth trend trends graph chart analysis compare comparison data kindly provide share send wise per each every brand brands category categories person persons people staff',
+  ]
+    .join(' ')
+    .split(' '),
+)
+
+/** The period a question asks about, if it names one. */
+export function periodIn(query: string): PeriodKey | null {
+  const n = normalise(query)
+  if (/\b(all time|overall|ever|till date|so far|since start)\b/.test(n)) return 'all'
+  if (/\b(last|previous|past) month\b/.test(n)) return 'lastmonth'
+  if (/\byesterday\b/.test(n)) return 'yesterday'
+  if (/\btodays?\b/.test(n)) return 'today'
+  if (/\b(30|thirty) days\b/.test(n)) return 'days30'
+  if (/\bweek\b|\bweekly\b|\b7 days\b/.test(n)) return 'week'
+  if (/\bmonth\b|\bmonthly\b/.test(n)) return 'month'
+  if (/\byear\b|\byearly\b/.test(n)) return 'year'
+  return null
+}
+
+/** The store a question names ("sales report on north depot shop" → "north"); '' when none. */
+export function storeIn(query: string, vocab: Set<string>): string {
+  return normalise(query)
+    .split(' ')
+    .filter((w) => w && !STOP.has(w) && !NOT_A_NAME.has(w) && !STORE_WORDS.has(w) && !/^\d+$/.test(w) && !vocab.has(SYN[w] || w))
+    .join(' ')
+}
+
+/**
+ * What to answer. `articles` must already be limited to what the person may use. `stores: false`
+ * leaves out store sales (the answer to give when no store has the name typed).
+ */
+export function reply(query: string, articles: Article[], { stores = true } = {}): Reply {
   const vocab = vocabulary(articles)
   for (const w of ['summary', 'today', 'month', 'hello', 'thank']) vocab.add(w)
   const { terms, unknown } = understand(query, vocab)
@@ -224,9 +304,33 @@ export function reply(query: string, articles: Article[]): Reply {
   const content = terms.filter((t) => !SUMMARY_WORDS.includes(t.term))
   const period = has('month') ? 'month' : 'today'
 
+  // "check warranty CV2410A00123", or the serial number alone: the warranty of that unit.
+  if (articles.some((a) => a.id === WARRANTY_ARTICLE)) {
+    const asked = WARRANTY_WORDS.some(has)
+    // Alone, only something that looks like a serial number: 8 or more letters and digits together.
+    const alone = !asked && query.trim().split(/\s+/).length === 1 ? serialIn(query, false) : null
+    const code = asked ? serialIn(query) : alone && alone.length >= 8 ? alone : null
+    if (code) return { kind: 'warranty', code }
+  }
+
+  // "sales report on north depot", "which product is moving fast in north": that store's sales, from
+  // the inventory software ("moving fast" with no store: the whole company's).
+  if (stores && articles.some((a) => a.id === INVENTORY_ARTICLE)) {
+    const n = normalise(query)
+    const store = storeIn(query, vocab)
+    if (FAST.test(n)) return { kind: 'store', focus: 'fast', store, period: periodIn(query) || 'days30' }
+    const shop = n.split(' ').some((w) => STORE_WORDS.has(w))
+    if (store && (SALES.test(n) || (shop && REPORT.test(n)))) return { kind: 'store', focus: 'sales', store, period: periodIn(query) || 'month' }
+  }
+
   // "today summary", "this month summary", "summary", or just "today" / "this month" / "today report".
   if (has('summary') && !content.length) return { kind: 'summary', period }
   if ((has('today') || has('month')) && !content.length && !unknown.length) return { kind: 'summary', period }
+
+  // "inventory sales summary", "how much stock", "dispatches today": the inventory software's figures.
+  const figures = has('summary') || has('today') || has('month') || normalise(query).split(' ').some((w) => FIGURE_WORDS.has(w))
+  const about = content.filter((t) => !FIGURE_WORDS.has(t.term))
+  if (figures && about.length && about.every((t) => INVENTORY_WORDS.has(t.term)) && articles.some((a) => a.id === INVENTORY_ARTICLE)) return { kind: 'inventory' }
 
   // Only spelling guesses and as many words we don't know: too unsure to answer ("fly a kite").
   if (terms.length && terms.every((t) => t.fuzzy < 1) && unknown.length >= terms.length) return { kind: 'none' }

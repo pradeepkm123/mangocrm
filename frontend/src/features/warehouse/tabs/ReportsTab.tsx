@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, ChartColumn } from 'lucide-react'
 import { get, qs } from '@/lib/api'
@@ -150,9 +151,19 @@ function Table({ kind }: { kind: ReportKind }) {
   )
 }
 
-/** Inward, outward and store-sales reports from the inventory software. */
+const kindOf = (s: string | null): ReportKind | null => KINDS.find((k) => k.value === s)?.value ?? null
+
+/** Inward, outward and store-sales reports from the inventory software (`?report=sales` opens one, as Help links do). */
 export default function ReportsTab() {
-  const [kind, setKind] = useState<ReportKind>('inward')
+  const [sp] = useSearchParams()
+  const linked = kindOf(sp.get('report'))
+  const [kind, setKind] = useState<ReportKind>(linked || 'inward')
+  // Another link while the tab is open: show that report instead.
+  const [seen, setSeen] = useState(linked)
+  if (linked !== seen) {
+    setSeen(linked)
+    if (linked) setKind(linked)
+  }
   return (
     <div className="space-y-4">
       <Segmented label="Report" value={kind} onChange={setKind} options={KINDS.map((k) => ({ value: k.value, label: k.label }))} />

@@ -8,6 +8,6 @@ import type { ModuleDef } from '@/modules'
  * Not the Billing Desk's own stock (/billing?tab=inventory).
  */
 export default {
-  nav: [{ order: 96, to: '/warehouse', label: 'Inventory', icon: Warehouse, kicker: 'Warehouse', perm: 'warehouse.view' }],
+  nav: [{ order: 96, to: '/warehouse', label: 'Inventory Sales', icon: Warehouse, kicker: 'Warehouse', perm: 'warehouse.view' }],
   routes: [{ path: '/warehouse', perm: 'warehouse.view', element: lazy(() => import('./WarehousePage')) }],
 } satisfies ModuleDef

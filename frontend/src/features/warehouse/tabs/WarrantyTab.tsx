@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 import { get, qs } from '@/lib/api'
@@ -8,10 +9,21 @@ import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { KEY, type WarrantyCheck } from '../types'
 import { WarrantyResult } from '../WarrantyResult'
 
-/** Warranty of any unit by its serial number or barcode. */
+/** Warranty of any unit by its serial number or barcode (`?code=` checks one straight away, as Help links do). */
 export default function WarrantyTab() {
-  const [text, setText] = useState('')
-  const [code, setCode] = useState('')
+  const [sp] = useSearchParams()
+  const linked = (sp.get('code') || '').trim().slice(0, 300)
+  const [text, setText] = useState(linked)
+  const [code, setCode] = useState(linked.length >= 3 ? linked : '')
+  // Another link while the tab is open (Help's "See its history"): check that one instead.
+  const [seen, setSeen] = useState(linked)
+  if (linked !== seen) {
+    setSeen(linked)
+    if (linked.length >= 3) {
+      setText(linked)
+      setCode(linked)
+    }
+  }
   const q = useQuery({ queryKey: [KEY, 'warranty', code], queryFn: () => get<WarrantyCheck>(`/warehouse/warranty${qs({ code })}`), enabled: code.length >= 3, retry: false })
   const typed = text.trim()
 

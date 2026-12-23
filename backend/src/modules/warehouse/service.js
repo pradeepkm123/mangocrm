@@ -524,6 +524,138 @@ export const reportCsv = (kind) => [
   { label: 'Note', get: (r) => (r.odd ? 'Quantity looks wrong; left out of the totals' : '') },
 ];
 
+// ---------------------------------------------------------------- one store's sales (Mango in Help)
+
+/**
+ * The warehouse account or store a few typed words name ("north", "south depot"): a warehouse whose
+ * name is the words, else one whose name, account or place holds them; else a store name in the
+ * store receipts, store sales or dispatches that holds them. Several equally good warehouses: none
+ * (the caller lists them, so the person can pick one).
+ */
+async function findStore(db, words) {
+  // Letters and digits only, so "north delhi" finds "North [Delhi]".
+  const plain = (s) => str(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const w = plain(words);
+  const parts = [...new Set(w.split(' ').filter((x) => x.length >= 3))];
+  const accounts = await accountsOf(db);
+  const named = (a) => plain(a.name);
+  const about = (a) => [a.name, a.account, a.place].map(plain).join(' ');
+  const levels = [
+    accounts.filter((a) => named(a) === w),
+    accounts.filter((a) => named(a).includes(w) || (named(a).length >= 4 && w.includes(named(a)))),
+    accounts.filter((a) => [a.account, a.place].some((x) => x && plain(x).includes(w))),
+    // Every word somewhere in its name, account or place; then any one word in its name.
+    parts.length ? accounts.filter((a) => parts.every((p) => about(a).includes(p))) : [],
+    accounts.filter((a) => parts.some((p) => named(a).split(' ').some((n) => n.startsWith(p)))),
+  ];
+  for (const list of levels) {
+    const byId = [...new Map(list.map((a) => [a.id, a])).values()];
+    if (byId.length === 1) return { account: byId[0] };
+    if (byId.length > 1) return { choices: byId.map((a) => a.name) };
+  }
+  // A store name in the store receipts, store sales or dispatches: the whole words, else any one.
+  for (const q of [w, ...parts]) {
+    if (!q) continue;
+    const r = contains(q);
+    const names = await Promise.all(['stockoutwards', 'storeinwards', 'dispatches'].map((c) => db.collection(c).aggregate([{ $match: { storeName: r } }, { $group: { _id: text('$storeName'), n: { $sum: 1 } } }, { $sort: { n: -1 } }, { $limit: 1 }]).toArray()));
+    const hit = names.flat().sort((a, b) => b.n - a.n)[0];
+    if (hit) return { store: hit._id };
+  }
+  return { choices: [], known: accounts.map((a) => a.name) };
+}
+
+/** Totals, the products that sold most and the sales people, for a list of sales (store sales or dispatches). */
+async function salesOf(C, at, match, range, value) {
+  const [res] = await C.aggregate([
+    { $match: { ...match, ...(range && { [at]: range }) } },
+    { $addFields: { _q: num('$quantity'), _ok: { $lte: [num('$quantity'), ODD_QUANTITY] } } },
+    { $addFields: { _v: value } },
+    {
+      $facet: {
+        totals: [{ $group: { _id: null, entries: { $sum: 1 }, units: { $sum: { $cond: ['$_ok', '$_q', 0] } }, value: { $sum: { $cond: ['$_ok', '$_v', 0] } } } }],
+        top: [
+          { $match: { _ok: true } },
+          { $group: { _id: { $toUpper: text('$modelNo') }, model: { $first: text('$modelNo') }, subCategory: { $first: text('$subCategory') }, category: { $first: text('$category') }, units: { $sum: '$_q' }, value: { $sum: '$_v' }, entries: { $sum: 1 } } },
+          { $match: { _id: { $ne: '' } } },
+          { $sort: { units: -1, value: -1, _id: 1 } },
+          { $limit: 5 },
+        ],
+        people: [
+          { $match: { _ok: true } },
+          { $group: { _id: { $toUpper: text('$salePerson') }, name: { $first: text('$salePerson') }, units: { $sum: '$_q' }, value: { $sum: '$_v' } } },
+          { $match: { _id: { $ne: '' } } },
+          { $sort: { value: -1, units: -1, _id: 1 } },
+          { $limit: 3 },
+        ],
+      },
+    },
+  ]).toArray();
+  const t = res.totals[0] || {};
+  return {
+    totals: { entries: t.entries || 0, units: t.units || 0, value: paise(t.value) },
+    top: res.top.map((p) => ({ model: p.model, subCategory: p.subCategory, category: p.category, units: p.units, value: paise(p.value), entries: p.entries })),
+    people: res.people.map((p) => ({ name: p.name, units: p.units, value: paise(p.value) })),
+  };
+}
+
+const dayOf = async (C, at, match, dir) => validDate((await C.find(match, { projection: { [at]: 1 } }).sort({ [at]: dir }).limit(1).toArray())[0]?.[at]);
+
+/**
+ * One store's sales for a period, or the whole company's when no store is named: for a store, what it
+ * sold on (store sales, like its account on Stock details), what it received and what was dispatched
+ * to it; for the company, its dispatches. `top`: the products that sold most (moving fastest); with
+ * none in the period, the best sellers of all its sales instead (`topAllTime`).
+ */
+export function storeSales(ctx, { store, from, to } = {}) {
+  return withInventory(ctx, async (db) => {
+    const range = dateRange(from, to);
+    let found = null;
+    if (str(store)) {
+      found = await findStore(db, store);
+      if (!found.account && !found.store) return { found: false, store: str(store), choices: found.choices, known: found.known || [] };
+    }
+    const a = found?.account;
+    const name = a ? a.name : found?.store;
+    const C = db.collection(name ? 'stockoutwards' : 'dispatches');
+    const field = name ? 'createdAt' : 'dispatchDate';
+    const match = !name ? {} : a?.userId ? { userId: { $in: [a.userId, oid(a.userId)].filter(Boolean) } } : { storeName: contains(name) };
+    const value = name ? { $multiply: [num('$price'), '$_q'] } : lineValue;
+    const [sales, last, first, received, dispatched] = await Promise.all([
+      salesOf(C, field, match, range, value),
+      dayOf(C, field, match, -1),
+      dayOf(C, field, match, 1),
+      name ? salesOf(db.collection('storeinwards'), 'createdAt', match, range, { $multiply: [num('$dealerPrice'), '$_q'] }) : null,
+      name ? salesOf(db.collection('dispatches'), 'dispatchDate', { storeName: contains(name) }, range, lineValue) : null,
+    ]);
+    let { top } = sales;
+    const topAllTime = !top.length && Boolean(range);
+    if (topAllTime) top = (await salesOf(C, field, match, null, value)).top;
+    const models = top.map((p) => p.model).filter(Boolean);
+    // Brand, and the group when the sale itself has none, from the product list.
+    const products = models.length
+      ? await db.collection('products').find({ $or: models.map((m) => ({ model: new RegExp(`^\\s*${esc(m)}\\s*$`, 'i') })) }, { projection: { model: 1, brand: 1, category: 1, subCategory: 1 } }).toArray()
+      : [];
+    const productOf = (m) => products.find((b) => sameText(b.model, m));
+    return {
+      found: true,
+      basis: name ? 'store' : 'company',
+      store: a ? { name: a.name, account: a.account, place: a.place, id: a.id } : name ? { name, account: null, place: null, id: null } : null,
+      from: from || null,
+      to: to || null,
+      sales: sales.totals,
+      people: sales.people,
+      top: top.map((p) => {
+        const q = productOf(p.model);
+        return { ...p, brand: str(q?.brand) || null, subCategory: p.subCategory || str(q?.subCategory), category: p.category || str(q?.category) };
+      }),
+      topAllTime,
+      first,
+      last,
+      ...(name ? { received: { entries: received.totals.entries, units: received.totals.units }, dispatched: dispatched.totals } : {}),
+    };
+  });
+}
+
 // ---------------------------------------------------------------- warranty
 
 const unitMonths = (n, unit) => {

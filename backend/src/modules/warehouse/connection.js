@@ -128,7 +128,7 @@ export function plainError(e) {
 }
 
 export const notConnected = () =>
-  new ApiError(409, 'INVENTORY_NOT_CONNECTED', 'The inventory software is not connected yet. The Super Admin connects it on the Inventory page.');
+  new ApiError(409, 'INVENTORY_NOT_CONNECTED', 'The inventory software is not connected yet. The Super Admin connects it on the Inventory Sales page.');
 
 let badServerAddress = false;
 /**

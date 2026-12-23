@@ -114,7 +114,7 @@ export default {
 ### Navigation
 
 - **Menu order** (`order`) follows the reference:
-  - 10 To-do, 20 Dashboard, 30 My Jobs, 40 Payments, 50 Services, 60 Customers, 70 Team, 80 Leads, 90 Billing, 95 Price List, 96 Inventory, 100 Companies, 110 Staff report.
+  - 10 To-do, 20 Dashboard, 30 My Jobs, 40 Payments, 50 Services, 60 Customers, 70 Team, 80 Leads, 90 Billing, 95 Price List, 96 Inventory Sales, 100 Companies, 110 Staff report.
   - 120 Field Visits, 130 Call leads, 140 Mail, 150 Chat, 160 WhatsApp, 170 Bulk WhatsApp, 180 WhatsApp Templates.
   - 190 Projects, 200 Warranty & Service, 210 Issues, 220 Attendance, 230 Payroll / My Salary, 240 Holidays, 1000 Profile.
 - **Access:**

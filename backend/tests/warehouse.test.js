@@ -339,6 +339,48 @@ describe('Inventory (the inventory software, read only)', () => {
     expect((await api.delete(`${V}/warehouse/connection`).set(keeper.auth)).status).toBe(403);
   });
 
+  it('one store’s sales and its fastest-moving products, found by a few words; the whole company without one', async () => {
+    const today = ymdIst(new Date());
+    const look = async (q, who = org) => {
+      const r = await get(`/warehouse/store-sales?${new URLSearchParams(q)}`, who);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      return r.body.data;
+    };
+    // The NORTH warehouse account: its store sales, what it received and what was dispatched to it.
+    const north = await look({ store: 'north', from: ymdIst(ago(30)), to: today });
+    expect(north).toMatchObject({
+      found: true,
+      basis: 'store',
+      store: { name: 'NORTH', account: 'North Account', place: 'Delhi' },
+      sales: { entries: 1, units: 12, value: 12 * 2500 * 100 },
+      received: { entries: 1, units: 5 },
+      dispatched: { entries: 0, units: 0, value: 0 },
+      topAllTime: false,
+    });
+    expect(north.top).toEqual([expect.objectContaining({ model: 'AC-IP4', brand: 'Acme', units: 12, value: 3_000_000 })]);
+    expect(north.people).toEqual([{ name: 'Seller', units: 12, value: 3_000_000 }]);
+    expect(Math.abs(new Date(north.last) - ago(5))).toBeLessThan(DAY);
+    // Its place finds it too; a period without sales still names its best sellers, from all its sales.
+    expect((await look({ store: 'Delhi' })).store.name).toBe('NORTH');
+    // Extra words and marks do not stop it: every word in its name or place, else one word of its name.
+    expect((await look({ store: '[North]' })).store.name).toBe('NORTH');
+    expect((await look({ store: 'river, pune' })).store.name).toBe('river side');
+    expect((await look({ store: 'kindly river' })).store.name).toBe('river side');
+    const quiet = await look({ store: 'north', from: ymdIst(ago(55)), to: ymdIst(ago(45)) });
+    expect(quiet).toMatchObject({ sales: { entries: 0, units: 0 }, topAllTime: true, received: { entries: 1, units: 30 }, dispatched: { entries: 1, units: 10 } });
+    expect(quiet.top[0].model).toBe('AC-IP4');
+    // A store name in the receipts or dispatches, and a name that is nowhere.
+    expect((await look({ store: 'pune' })).store.name).toBe('river side');
+    expect(await look({ store: 'Nowhere Mart' })).toMatchObject({ found: false, store: 'Nowhere Mart', known: expect.arrayContaining(['NORTH', 'river side']) });
+    // No store: the whole company's dispatches (a line with no quantity counts its price once).
+    const company = await look({ from: ymdIst(ago(30)), to: today });
+    expect(company).toMatchObject({ found: true, basis: 'company', store: null, sales: { entries: 2, units: 2, value: 1_040_100 + 750_000 } });
+    expect(company.top[0]).toMatchObject({ model: 'BT-N08', brand: 'Beta', units: 2 });
+    expect(company.people[0].name).toBe('Sita');
+    // Only those who see Inventory Sales.
+    for (const who of [tech, branchAdmin, sales]) expect((await get('/warehouse/store-sales?store=north', who)).status).toBe(403);
+  });
+
   it('only reads: the inventory database is exactly as it was, and writes are refused', async () => {
     expect(await snapshot(inv)).toBe(before);
     const { readOnly } = await import('../src/modules/warehouse/connection.js');

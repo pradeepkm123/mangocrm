@@ -64,7 +64,7 @@ export default function WarehousePage() {
     const c = conn.data
     const body = c?.demo
       ? 'The sample inventory data stops showing here. Connect your inventory software to see your own.'
-      : 'The Inventory page and the warranty check stop showing its data until you connect again. Nothing in the inventory software changes.'
+      : 'The Inventory Sales page and the warranty check stop showing its data until you connect again. Nothing in the inventory software changes.'
     if ((await confirm({ title: 'Disconnect the inventory software?', body, confirm: 'Disconnect', danger: true })).ok) disconnect.mutate()
   }
 
@@ -75,7 +75,7 @@ export default function WarehousePage() {
     <div className="page-in">
       <PageHeader
         kicker="Warehouse"
-        title="Inventory"
+        title="Inventory Sales"
         subtitle={subtitle}
         actions={
           manage &&

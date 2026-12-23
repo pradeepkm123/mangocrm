@@ -4,12 +4,15 @@ import { useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, BarChart3, Compass, LayoutList, Loader2, Mic, MicOff, RotateCcw, SendHorizontal, Sparkles, X } from 'lucide-react'
 import { useAuth } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
-import { ApiError, get } from '@/lib/api'
-import { APP_NAME, cn, greetName } from '@/lib/utils'
+import { ApiError, get, qs } from '@/lib/api'
+import { APP_NAME, cn, greetName, ymd } from '@/lib/utils'
 import type { Profile } from '@/lib/types'
 import { ARTICLES, START_TOPICS, type Article, type HelpAccess, type Step } from './articles'
-import { reply } from './match'
+import { INVENTORY_ARTICLE, WARRANTY_ARTICLE, reply, type PeriodKey, type StoreFocus } from './match'
 import { SummaryCard, type Period, type Summary } from './Summary'
+import { InventoryCard, StoreCard, WarrantyCard, type InventoryFigures } from './InventoryCards'
+import { periodRange } from './periods'
+import type { Connection, Dispatches, Stock, StoreSales, WarrantyCheck } from '../warehouse/types'
 import { Mascot } from '../guide/Mascot'
 import { askAi, useAiStatus, useGuide, type GuideToday } from '../guide/data'
 import { answerFrom, asItem, flowsOnPage, guideIntent, myFlows, type GuideAnswer, type GuideIntent } from '../guide/assist'
@@ -26,6 +29,11 @@ type Msg =
   | { id: string; from: 'bot'; kind: 'article'; article: string }
   | { id: string; from: 'bot'; kind: 'suggest'; articles: string[] }
   | { id: string; from: 'bot'; kind: 'summary'; data: Summary; at: string }
+  | { id: string; from: 'bot'; kind: 'inventory'; data: InventoryFigures; at: string }
+  | { id: string; from: 'bot'; kind: 'warranty'; data: WarrantyCheck }
+  | { id: string; from: 'bot'; kind: 'store'; data: Extract<StoreSales, { found: true }>; focus: StoreFocus; period: PeriodKey; demo: boolean; at: string }
+  /** No store had the name typed (or several did): the stores to pick from. */
+  | { id: string; from: 'bot'; kind: 'stores'; text: string; names: string[]; focus: StoreFocus; period: PeriodKey }
   | { id: string; from: 'bot'; kind: 'error'; text: string; period: Period }
   | { id: string; from: 'bot'; kind: 'guide'; intent: GuideIntent; answer: GuideAnswer }
   | { id: string; from: 'bot'; kind: 'ai'; answer: GuideAnswer }
@@ -33,8 +41,14 @@ type Bot = Extract<Msg, { from: 'bot' }>
 /** Omit that keeps each member of a union apart. */
 type NewBot = Bot extends infer B ? (B extends Bot ? Omit<B, 'id'> : never) : never
 
-/** `ask`: send this as a question; `flow`: start that MangoFlo Guide walkthrough. */
-type Chip = { label: string; summary?: Period; article?: string; topics?: true; ask?: string; flow?: string }
+/**
+ * `ask`: send this as a question; `flow`: start that MangoFlo Guide walkthrough; `figures`: Inventory
+ * Sales figures; `store`: that store's sales or fastest-moving products (by its exact name).
+ */
+type StoreAsk = { name: string; focus: StoreFocus; period: PeriodKey }
+type Chip = { label: string; summary?: Period; article?: string; topics?: true; ask?: string; flow?: string; figures?: true; store?: StoreAsk }
+
+const nowText = () => new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
 
 const STORE_PREFIX = 'help:chat:'
 const MAX_MESSAGES = 80
@@ -160,10 +174,81 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     setBusy(true)
     try {
       const data = await get<Summary>(`/assist/summary?period=${period}`)
-      const at = new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
-      push(bot({ from: 'bot', kind: 'summary', data, at }))
+      push(bot({ from: 'bot', kind: 'summary', data, at: nowText() }))
     } catch (e) {
       push(bot({ from: 'bot', kind: 'error', text: (e as Error).message || 'Something went wrong.', period }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function notConnected() {
+    if (mine.some((a) => a.id === 'inventory-connect')) push(bot({ from: 'bot', kind: 'text', text: 'The inventory software isn’t connected yet, so there are no figures to show. Here’s how to connect it:' }), bot({ from: 'bot', kind: 'article', article: 'inventory-connect' }))
+    else push(bot({ from: 'bot', kind: 'text', text: 'The inventory software isn’t connected yet, so there are no figures to show. Ask the Super Admin to connect it on the Inventory Sales page.' }))
+  }
+
+  /** Inventory Sales figures, read from the inventory software like the page reads them. */
+  async function inventoryFigures() {
+    setBusyText('Reading the inventory software…')
+    setBusy(true)
+    try {
+      const conn = await get<Connection>('/warehouse/connection')
+      if (!conn.connected) return notConnected()
+      const today = ymd()
+      const dispatched = (from: string) => get<Dispatches>(`/warehouse/dispatches${qs({ limit: 1, from, to: today })}`).then((d) => d.totals)
+      const [stock, day, month] = await Promise.all([get<Stock>('/warehouse/stock'), dispatched(today), dispatched(`${today.slice(0, 8)}01`)])
+      const v = stock.view
+      const top = v.id === 'all' && 'stock' in v ? v.groups.filter((g) => !g.general && g.stock > 0).slice(0, 3).map((g) => ({ name: g.name, stock: g.stock })) : []
+      const figures: InventoryFigures = {
+        demo: Boolean(conn.demo),
+        stock: { total: 'stock' in v ? v.stock : 0, products: 'products' in v ? v.products : 0, top },
+        today: day,
+        month,
+      }
+      push(bot({ from: 'bot', kind: 'inventory', data: figures, at: nowText() }))
+    } catch (e) {
+      push(bot({ from: 'bot', kind: 'text', text: `I couldn’t read the inventory software: ${(e as Error).message || 'something went wrong'}` }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /**
+   * One store's sales report, or the products moving fastest there (with no store, across the whole
+   * company), from the inventory software. `q`: the question typed, answered as usual when no store
+   * has the name in it ("sales target").
+   */
+  async function storeSales({ name, focus, period }: StoreAsk, q?: string) {
+    setBusyText(focus === 'fast' ? 'Finding what sells most…' : 'Reading the store sales…')
+    setBusy(true)
+    try {
+      const conn = await get<Connection>('/warehouse/connection')
+      if (!conn.connected) return notConnected()
+      const data = await get<StoreSales>(`/warehouse/store-sales${qs({ store: name, ...periodRange(period) })}`)
+      if (data.found) return push(bot({ from: 'bot', kind: 'store', data, focus, period, demo: Boolean(conn.demo), at: nowText() }))
+      const several = !!data.choices?.length
+      const other = q ? reply(q, mine, { stores: false }) : null
+      const meant = other?.kind === 'answer' ? other.article.id : null
+      const text = several
+        ? `More than one store or warehouse matches “${data.store}”. Which one do you mean?`
+        : `${meant ? `If you meant a store or warehouse called “${data.store}”, there is none in the inventory software.` : `I couldn’t find a store or warehouse called “${data.store}” in the inventory software.`}${data.known.length ? ' These are the ones it has:' : ''}`
+      push(...(meant ? [bot({ from: 'bot', kind: 'article', article: meant })] : []), bot({ from: 'bot', kind: 'stores', text, names: (several ? data.choices! : data.known).slice(0, 8), focus, period }))
+    } catch (e) {
+      push(bot({ from: 'bot', kind: 'text', text: `I couldn’t read the store sales: ${(e as Error).message || 'something went wrong'}` }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** One unit's warranty, checked in the inventory software by its serial number or barcode. */
+  async function warrantyOf(code: string) {
+    setBusyText('Checking the warranty…')
+    setBusy(true)
+    try {
+      const data = await get<WarrantyCheck>(`/warehouse/warranty${qs({ code })}`)
+      push(bot({ from: 'bot', kind: 'warranty', data }))
+    } catch (e) {
+      push(bot({ from: 'bot', kind: 'text', text: `I couldn’t check the warranty: ${(e as Error).message || 'something went wrong'}` }))
     } finally {
       setBusy(false)
     }
@@ -219,6 +304,9 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     if (intent) return void guide(intent, q)
     const r = reply(q, mine)
     if (r.kind === 'summary') return void summary(r.period)
+    if (r.kind === 'inventory') return void inventoryFigures()
+    if (r.kind === 'warranty') return void warrantyOf(r.code)
+    if (r.kind === 'store') return void storeSales({ name: r.store, focus: r.focus, period: r.period }, q)
     if (r.kind === 'answer') return push(bot({ from: 'bot', kind: 'article', article: r.article.id }))
     if (r.kind === 'suggest') return push(bot({ from: 'bot', kind: 'suggest', articles: r.articles.map((a) => a.id) }))
     if (r.kind === 'hello') return push(bot({ from: 'bot', kind: 'text', text: `Hi ${firstName}! What would you like to do?` }))
@@ -246,7 +334,9 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       const f = flowById(c.flow)
       push(bot({ from: 'bot', kind: 'guide', intent: 'guide', answer: { text: `Starting **${f?.title}**: ${f?.outcome} Follow the highlighted steps.` } }))
       if (useTour.getState().start(c.flow)) onNavigate()
-    } else if (c.summary) void summary(c.summary)
+    } else if (c.figures) void inventoryFigures()
+    else if (c.store) void storeSales(c.store)
+    else if (c.summary) void summary(c.summary)
     else if (c.article) push(bot({ from: 'bot', kind: 'article', article: c.article }))
     else if (c.topics) push(bot({ from: 'bot', kind: 'topics' }))
   }
@@ -305,13 +395,41 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     { label: 'Done today', ask: 'done today' },
   ]
   const flowChip = (id: string): Chip | null => { const f = flowById(id); return f ? { label: f.title, flow: f.id } : null }
-  const startChips = (): Chip[] => [guideChips[0], { label: 'Guide me', ask: 'guide me' }, ...summaryChips, ...START_TOPICS.map(articleChip).filter((c): c is Chip => !!c).slice(0, 7), { label: 'All topics', topics: true }]
+  /** Inventory Sales figures, for those who may open Inventory Sales. */
+  const figuresChips: Chip[] = mine.some((a) => a.id === INVENTORY_ARTICLE) ? [{ label: 'Inventory Sales summary', figures: true }] : []
+  const chips = (...ids: string[]) => ids.map(articleChip).filter((c): c is Chip => !!c)
+  const startChips = (): Chip[] => [guideChips[0], { label: 'Guide me', ask: 'guide me' }, ...summaryChips, ...figuresChips, ...START_TOPICS.map(articleChip).filter((c): c is Chip => !!c).slice(0, 7), { label: 'All topics', topics: true }]
   function chipsFor(m: Bot): Chip[] {
     switch (m.kind) {
       case 'article': {
         const rel = (byId.get(m.article)?.related || []).map(articleChip).filter((c): c is Chip => !!c).slice(0, 3)
-        return [...rel, { label: 'All topics', topics: true }]
+        const inventory = m.article.startsWith('inventory-') && m.article !== 'inventory-connect'
+        return [...(inventory ? figuresChips : []), ...rel, { label: 'All topics', topics: true }]
       }
+      case 'inventory':
+        return [...chips('inventory-dispatches', 'inventory-reports', WARRANTY_ARTICLE), { label: 'All topics', topics: true }]
+      case 'warranty':
+        return [...chips(WARRANTY_ARTICLE), ...figuresChips, { label: 'All topics', topics: true }]
+      case 'store': {
+        const name = m.data.store?.name || ''
+        const again = (focus: StoreFocus, period: PeriodKey, label: string): Chip => ({ label, store: { name, focus, period } })
+        const other: [PeriodKey, string][] = (
+          [
+            ['month', 'this month'],
+            ['lastmonth', 'last month'],
+            ['all', 'all time'],
+          ] as [PeriodKey, string][]
+        ).filter(([p]) => p !== m.period)
+        const what = m.focus === 'fast' ? 'Moving fast' : 'Sales report'
+        return [
+          ...(name ? [m.focus === 'fast' ? again('sales', 'month', `Sales report for ${name}`) : again('fast', 'days30', `What’s moving fast at ${name}?`)] : []),
+          ...other.slice(0, 2).map(([p, t]) => again(m.focus, p, `${what}, ${t}`)),
+          ...figuresChips,
+          { label: 'All topics', topics: true },
+        ]
+      }
+      case 'stores':
+        return [...m.names.map((name) => ({ label: name, store: { name, focus: m.focus, period: m.period } })), { label: 'All topics', topics: true }]
       case 'suggest':
         return [...m.articles.map(articleChip).filter((c): c is Chip => !!c), { label: 'All topics', topics: true }]
       case 'summary':
@@ -348,6 +466,14 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
         return <>I couldn’t load the summary: {m.text}</>
       case 'summary':
         return <SummaryCard data={m.data} at={m.at} onNavigate={onNavigate} />
+      case 'inventory':
+        return <InventoryCard data={m.data} at={m.at} onNavigate={onNavigate} />
+      case 'warranty':
+        return <WarrantyCard r={m.data} onNavigate={onNavigate} />
+      case 'store':
+        return <StoreCard data={m.data} focus={m.focus} period={m.period} demo={m.demo} at={m.at} onNavigate={onNavigate} />
+      case 'stores':
+        return m.text
       case 'guide':
       case 'ai':
         return <AssistAnswer a={m.answer} onNavigate={onNavigate} />
@@ -398,7 +524,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
             </div>
           ) : (
             <div key={m.id} data-msg="bot" className="space-y-2.5">
-              <Bubble wide={m.kind === 'article' || m.kind === 'summary' || (m.kind === 'guide' && !!(m.answer.items?.length || m.answer.done?.length))}>{content(m)}</Bubble>
+              <Bubble wide={m.kind === 'article' || m.kind === 'summary' || m.kind === 'inventory' || m.kind === 'warranty' || m.kind === 'store' || (m.kind === 'guide' && !!(m.answer.items?.length || m.answer.done?.length))}>{content(m)}</Bubble>
               {i === last && !busy && (
                 <div className="flex flex-wrap gap-2" role="group" aria-label="Suggestions">
                   {chipsFor(m).map((c) => (
@@ -408,7 +534,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
                       onClick={() => pick(c)}
                       className="inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 py-1.5 text-left text-[13px] font-semibold text-fg transition hover:border-accent/50 hover:text-accent"
                     >
-                      {c.summary && <BarChart3 className="h-4 w-4 shrink-0 text-accent" aria-hidden />}
+                      {(c.summary || c.figures || c.store) && <BarChart3 className="h-4 w-4 shrink-0 text-accent" aria-hidden />}
                       {c.topics && <LayoutList className="h-4 w-4 shrink-0 text-accent" aria-hidden />}
                       {c.flow && <Compass className="h-4 w-4 shrink-0 text-accent" aria-hidden />}
                       {c.ask && <Sparkles className="h-4 w-4 shrink-0 text-accent" aria-hidden />}

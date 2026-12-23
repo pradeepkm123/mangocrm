@@ -107,6 +107,27 @@ export type Report = {
   limit: number
 }
 
+export type SalesTotals = { entries: number; units: number; value: number }
+/** GET /warehouse/store-sales: one store's sales (store sales) or, with no store, the company's dispatches. */
+export type StoreSales =
+  | { found: false; store: string; choices?: string[]; known: string[] }
+  | {
+      found: true
+      basis: 'store' | 'company'
+      store: { name: string; account: string | null; place: string | null; id: string | null } | null
+      from: string | null
+      to: string | null
+      sales: SalesTotals
+      people: { name: string; units: number; value: number }[]
+      /** The products that sold most (moving fastest); from all its sales when `topAllTime`. */
+      top: { model: string; brand: string | null; subCategory: string; category: string; units: number; value: number; entries: number }[]
+      topAllTime: boolean
+      first: string | null
+      last: string | null
+      received?: { entries: number; units: number }
+      dispatched?: SalesTotals
+    }
+
 export type WarrantyState = 'active' | 'expired' | 'replaced' | 'not_started' | 'unknown'
 export type WarrantyEvent = { at: string; kind: 'inward' | 'dispatch' | 'store' | 'sale' | 'replacement' | 'service' | 'rma'; title: string; detail: string | null }
 export type WarrantyCheck =

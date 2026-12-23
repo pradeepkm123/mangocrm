@@ -19,6 +19,7 @@ const V = {
   dispatchFilter: z.object({ q: text(120), customer: text(200), salesPerson: text(120), from: ymd, to: ymd, sort: z.enum(['newest', 'oldest', 'value', 'units']).default('newest') }),
   reportFilter: z.object({ from: ymd, to: ymd, brand: text(120), category: text(120) }),
   warranty: z.object({ code: z.string().trim().min(3, 'Type at least 3 characters').max(300) }),
+  storeSales: z.object({ store: text(80), from: ymd, to: ymd }),
 };
 V.dispatches = V.dispatchFilter.extend({ page, limit: limit(25) });
 V.report = V.reportFilter.extend({ page, limit: limit(25) });
@@ -63,6 +64,7 @@ export default {
     r.get('/warehouse/reports/:kind/export', view, validate({ params: kind, query: V.reportFilter }), async (req, res) =>
       csvOut(res, `${REPORT_NAME[req.params.kind]}-${today()}`, toCsv(await S.reportCsvRows(req.ctx, req.params.kind, req.valid.query), S.reportCsv(req.params.kind))),
     );
+    r.get('/warehouse/store-sales', view, validate({ query: V.storeSales }), async (req, res) => ok(res, await S.storeSales(req.ctx, req.valid.query)));
     r.get('/warehouse/warranty', viewOrWarranty, validate({ query: V.warranty }), async (req, res) => ok(res, await S.warranty(req.ctx, req.valid.query.code)));
   },
   seed: async ({ users, ctxFor }) => {
