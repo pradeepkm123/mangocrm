@@ -41,7 +41,7 @@ const clean = (s: string) =>
   s
     .toLowerCase()
     .replace(/[’']/g, '')
-    .replace(/[^\p{L}\p{N}@.+\s-]/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}@.+\s-]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 /** Words people put around an answer: "please", "hey mango", "ok". */

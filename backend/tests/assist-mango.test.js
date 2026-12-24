@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { useTestApp, api, newOrg, addMember, setOrgPlan } from './helpers.js';
+import { wordsOf } from '../src/modules/assist/agents/memory.js';
+import { nameWords } from '../src/modules/assist/agents/common.js';
 
 useTestApp();
 
@@ -203,6 +205,17 @@ describe('Mango business skills', () => {
     expect(f.proposal.args.id).toMatch(/^[a-f0-9]{24}$/);
     expect((await run(sales, 'memory.forget', f.proposal.args, { confirm: true })).body.data.done).toBe(true);
     expect((await run(sales, 'memory.find', { q: 'sample traders pays' })).body.data.empty).toBe(true);
+  });
+
+  it('keeps Tamil and Hindi words whole in notes and names, and finds a Tamil note', async () => {
+    // A vowel sign belongs to its letter: "கேமரா" is one word, not "க" and "மர".
+    expect(wordsOf('கேமரா விலை ஜனவரியில் உயரும்')).toEqual(['கேமரா', 'விலை', 'ஜனவரியில்', 'உயரும்']);
+    expect(wordsOf('सोमवार को भुगतान')).toEqual(['सोमवार', 'को', 'भुगतान']);
+    expect(nameWords('Dr. ரவி சங்கர்')).toEqual(['ரவி', 'சங்கர்']);
+    const text = 'கேமரா விலை ஜனவரியில் உயரும்';
+    const p = (await run(sales, 'memory.save', { text })).body.data;
+    expect((await run(sales, 'memory.save', p.proposal.args, { confirm: true })).body.data.done).toBe(true);
+    expect((await run(sales, 'memory.find', { q: 'கேமரா விலை' })).body.data.rows[0].title).toBe(text);
   });
 
   it('gives the business summary and what needs attention from the records', async () => {

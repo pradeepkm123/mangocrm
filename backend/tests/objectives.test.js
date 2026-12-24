@@ -216,4 +216,24 @@ describe('knowledge centre: answers name their document', () => {
     expect(scorePassage(['refunds'], 'Refund in 5 days', 'Policy')).toEqual({ hits: 1, score: 1 });
     expect(scorePassage(['policy'], 'Refund in 5 days', 'Policy')).toEqual({ hits: 0, score: 0 });
   });
+
+  it('a Tamil or Hindi question keeps its words whole and finds its document', async () => {
+    // A vowel sign belongs to its letter: "கொள்கை" is one word, not "க", "ள", "க"; "what" / "என்ன" / "क्या" say nothing.
+    expect(words('நம் விடுப்பு கொள்கை என்ன?')).toEqual(['விடுப்பு', 'கொள்கை']);
+    expect(words('हमारी छुट्टी नीति क्या है?')).toEqual(['छुट्टी', 'नीति']);
+    const ta = (await api.post(`${V}/knowledge`).set(org.auth).send({
+      title: 'விடுப்பு கொள்கை',
+      body: 'ஒவ்வொரு ஊழியருக்கும் ஆண்டுக்கு 12 நாள் விடுப்பு உண்டு.\n\nவிடுப்புக்கு இரண்டு நாள் முன்பே விண்ணப்பிக்க வேண்டும்.',
+    })).body.data;
+    const en = (await api.post(`${V}/knowledge`).set(org.auth).send({ title: 'Leave policy', body: 'Staff get 12 days of paid leave a year. Apply in the app two days before.' })).body.data;
+    const a = (await api.get(`${V}/knowledge/ask`).query({ q: 'நம் விடுப்பு கொள்கை என்ன?' }).set(sales.auth)).body.data;
+    expect(a.answer).toMatchObject({ text: 'ஒவ்வொரு ஊழியருக்கும் ஆண்டுக்கு 12 நாள் விடுப்பு உண்டு.', source: { id: ta.id, title: 'விடுப்பு கொள்கை' } });
+    // Tamil around an English topic word finds the English document.
+    const mixed = (await api.get(`${V}/knowledge/ask`).query({ q: 'நம் leave கொள்கை என்ன?' }).set(sales.auth)).body.data;
+    expect(mixed.answer.source).toMatchObject({ id: en.id, title: 'Leave policy' });
+    // Through Mango, answered in Tamil with the source named.
+    const m = await api.post(`${V}/assist/run`).set(sales.auth).send({ skill: 'knowledge.answer', args: { question: 'நம் விடுப்பு கொள்கை என்ன?' }, lang: 'ta' });
+    expect(m.status, JSON.stringify(m.body)).toBe(200);
+    expect(m.body.data.say).toMatch(/\(ஆதாரம்: “விடுப்பு கொள்கை”, பதிப்பு 1\.\)$/);
+  });
 });

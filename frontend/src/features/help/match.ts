@@ -72,7 +72,8 @@ export function normalise(s: string): string {
     .replace(/[̀-ͯ]/g, '')
     .replace(/&/g, ' and ')
     .replace(/(\p{L})[-'’](\p{L})/gu, '$1$2') // to-do → todo, follow-up → followup, what's → whats
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    // \p{M}: Tamil and Hindi vowel signs stay, so "சரி" and "हाँ" are still words (Latin accents went above).
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim()
 }
 

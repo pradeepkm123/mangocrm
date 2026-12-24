@@ -82,8 +82,14 @@ export async function removeDoc(ctx, docId) {
 // ------------------------------------------------------------------------------------------------
 // Answering
 
-const STOP = new Set('a an and are as at be by can do does for from how i if in is it its me my of on or our should the their them there this to us was we what when where which who why will with you your'.split(' '));
-export const words = (s) => (String(s).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).filter((w) => w.length > 1 && !STOP.has(w));
+// The little words of a question, in English, Tamil and Hindi ("what", "என்ன", "क्या"): they say nothing about the topic.
+const STOP = new Set([
+  ...'a an and are as at be by can do does for from how i if in is it its me my of on or our should the their them there this to us was we what when where which who why will with you your'.split(' '),
+  ...'என்ன எது எவை எப்படி எங்கே எப்போது யார் ஏன் நம் நமது நம்முடைய எங்கள் உங்கள் என் இது அது ஒரு மற்றும் உள்ளது இருக்கிறது பற்றி சொல்லுங்கள் சொல்'.split(' '),
+  ...'क्या है हैं का की के को में से पर और हम हमारा हमारी हमारे मेरा मेरी यह वह कैसे कब कहाँ कहां कौन क्यों एक बारे बताओ बताइए'.split(' '),
+]);
+// Letters with their vowel signs (\p{M}): without them a Tamil or Hindi word falls apart ("கொள்கை" into "க", "ள", "க").
+export const words = (s) => (String(s).toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || []).filter((w) => w.length > 1 && !STOP.has(w));
 // Same word, or one is the start of the other for longer words (refund / refunds / refunded).
 const hit = (q, w) => q === w || (q.length >= 4 && w.length >= 4 && (w.startsWith(q) || q.startsWith(w)));
 

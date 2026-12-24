@@ -35,7 +35,8 @@ const TITLES = new Set(['mr', 'mrs', 'ms', 'miss', 'mister', 'missus', 'dr', 'do
 
 /** The words of a name, in lower case, without punctuation or a title in front ("Dr. Ravi" → ["ravi"]). */
 export function nameWords(s) {
-  const w = String(s || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // \p{M}: a Tamil or Hindi name keeps its vowel signs ("ரவி" stays one word).
+  const w = String(s || '').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
   while (w.length > 1 && TITLES.has(w[0])) w.shift();
   return w;
 }

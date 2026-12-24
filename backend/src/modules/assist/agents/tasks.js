@@ -29,7 +29,7 @@ async function people(ctx) {
  */
 export async function resolvePeople(ctx, said) {
   const all = await people(ctx);
-  const text = String(said).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ');
+  const text = String(said).toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ');
   const words = text.split(/\s+/).filter(Boolean);
   if (words.some((w) => ['everyone', 'everybody'].includes(w)) || /\b(all|whole|entire) (staff|team|company|people)\b/.test(text)) return { people: all, by: 'everyone' };
   const core = words.filter((w) => !FILLER.has(w)).map(singular);

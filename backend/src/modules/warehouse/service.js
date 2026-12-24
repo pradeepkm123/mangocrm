@@ -534,7 +534,7 @@ export const reportCsv = (kind) => [
  */
 async function findStore(db, words) {
   // Letters and digits only, so "north delhi" finds "North [Delhi]".
-  const plain = (s) => str(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const plain = (s) => str(s).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
   const w = plain(words);
   const parts = [...new Set(w.split(' ').filter((x) => x.length >= 3))];
   const accounts = await accountsOf(db);

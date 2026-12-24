@@ -7,8 +7,8 @@ import { t, plural, shortDate } from './common.js';
 const STOP = new Set('a an the and or but of to in on at for from by with is are was were be been it its this that these those i me my we our you your he she they them their his her what which who when where how do does did not no yes please remember note keep mind know about forget tell say said'.split(' '));
 const MAX_PER_PERSON = 300;
 
-/** The words a memory is found by: lower case, without little words, each once. */
-export const wordsOf = (text) => [...new Set(String(text).toLowerCase().normalize('NFKC').split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w)))].slice(0, 40);
+/** The words a memory is found by: lower case, without little words, each once; Tamil and Hindi words keep their vowel signs. */
+export const wordsOf = (text) => [...new Set(String(text).toLowerCase().normalize('NFKC').split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length > 1 && !STOP.has(w)))].slice(0, 40);
 
 /** What this person may read: their own notes and the company's. */
 const visible = (ctx) => ({ tenantId: ctx.tenantId, $or: [{ scope: 'me', userId: ctx.userId }, { scope: 'company' }] });

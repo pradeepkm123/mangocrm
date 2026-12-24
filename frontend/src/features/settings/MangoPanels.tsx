@@ -231,7 +231,7 @@ const PHRASES = [
   'Record the payment received by bank transfer',
 ]
 const pickPhrases = () => [...PHRASES].sort(() => Math.random() - 0.5).slice(0, 3)
-const wordsOf = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 2)
+const wordsOf = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 2)
 /** How much of the sentence was really read: the words the speech service heard. */
 const readShare = (phrase: string, heard: string) => {
   const want = wordsOf(phrase)
