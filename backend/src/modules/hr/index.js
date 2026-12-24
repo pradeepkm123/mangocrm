@@ -45,6 +45,7 @@ export default {
     // ---------- Leave & permission ----------
     r.get('/leave', anyOf('leave.apply', 'leave.approve', 'attendance.view_team', 'attendance.manage'), validate({ query: S.leaveList }), L.list);
     r.get('/leave/working-days', anyOf('leave.apply', 'attendance.manage'), validate({ query: S.workingDaysQuery }), L.workingDays);
+    r.get('/leave/balances', anyOf('leave.apply', 'leave.approve', 'attendance.view_team', 'attendance.manage'), validate({ query: S.balancesQuery }), L.balances);
     r.post('/leave', anyOf('leave.apply', 'attendance.manage'), validate({ body: S.apply }), L.apply);
     r.post('/leave/:id/decide', P('leave.approve'), validate({ body: S.decide }), L.decide);
     r.post('/leave/:id/cancel', P('leave.apply'), validate({ body: S.cancel }), L.cancel);

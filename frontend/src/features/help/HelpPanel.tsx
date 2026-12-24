@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, AudioLines, BarChart3, Compass, LayoutList, Loader2, Mic, MicOff, Minus, RotateCcw, SendHorizontal, Sparkles, Square, X } from 'lucide-react'
 import { useAuth } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
-import { ApiError, get, post, qs } from '@/lib/api'
+import { ApiError, events, get, post, qs, stream } from '@/lib/api'
 import { APP_NAME, cn, greetName, inr, ymd } from '@/lib/utils'
 import type { Profile } from '@/lib/types'
 import { ARTICLES, START_TOPICS, type Article, type HelpAccess, type Step } from './articles'
@@ -14,6 +14,7 @@ import { FormCard } from './FormCard'
 import { SkillCard, type SkillStage } from './SkillCard'
 import { missingText, pageId, skillIntent, type MangoInfo, type SkillAnswer, type SkillId } from './skills'
 import { useMango } from './mangoStore'
+import { sentenceLang, unwake } from './lang'
 import { canRecord, startRecording } from './recorder'
 import { voicePrint } from './voiceprint'
 import { VoiceWave } from './VoiceWave'
@@ -22,8 +23,10 @@ import { InventoryCard, StoreCard, WarrantyCard, type InventoryFigures } from '.
 import { periodRange } from './periods'
 import { WARRANTY_STATE, type Connection, type Dispatches, type Stock, type StoreSales, type WarrantyCheck } from '../warehouse/types'
 import { Mascot } from '../guide/Mascot'
-import { askAi, useAiStatus, useGuide, type GuideLang, type GuideToday } from '../guide/data'
-import { answerFrom, asItem, flowsOnPage, guideIntent, myFlows, type GuideAnswer, type GuideIntent } from '../guide/assist'
+import { useAiStatus, useGuide, type GuideLang, type GuideToday } from '../guide/data'
+import { answerFrom, flowsOnPage, guideIntent, myFlows, type GuideAnswer, type GuideIntent } from '../guide/assist'
+import { skillLabel } from '../mango/labels'
+import { ChatAnswer } from './ChatAnswer'
 import { AssistAnswer } from '../guide/AssistAnswer'
 import { canListen, listen } from '../guide/listen'
 import { effectiveLang, sayItem, speak, stopSpeaking } from '../guide/voice'
@@ -33,8 +36,10 @@ import { useTour } from '../guide/tour/store'
 type Msg =
   | { id: string; from: 'me'; text: string }
   | { id: string; from: 'bot'; kind: 'hello' | 'none' | 'topics' }
-  | { id: string; from: 'bot'; kind: 'text'; text: string }
-  | { id: string; from: 'bot'; kind: 'article'; article: string }
+  /** `greet`: the greeting voice mode starts with. */
+  | { id: string; from: 'bot'; kind: 'text'; text: string; greet?: true; approve?: ApproveAsk }
+  /** `approve`: the person asked Mango for an action above its level; the article says how, and Mango offers to ask. */
+  | { id: string; from: 'bot'; kind: 'article'; article: string; approve?: ApproveAsk }
   | { id: string; from: 'bot'; kind: 'suggest'; articles: string[] }
   | { id: string; from: 'bot'; kind: 'summary'; data: Summary; at: string }
   | { id: string; from: 'bot'; kind: 'inventory'; data: InventoryFigures; at: string }
@@ -45,11 +50,16 @@ type Msg =
   /** A form Mango is filling in by conversation: where it is, and what Mango said this turn. */
   | { id: string; from: 'bot'; kind: 'form'; form: FormDef; draft: Draft; say: string; dup?: { name: string | null; to?: string } | null; choices?: FormChoice[] }
   /** A business answer, or a proposal waiting for yes (POST /assist/run). */
-  | { id: string; from: 'bot'; kind: 'skill'; answer: SkillAnswer; args: Record<string, unknown>; stage: SkillStage; error?: string }
+  /** `viaApproval`: Mango is working out an approval request (its choices file the request). */
+  | { id: string; from: 'bot'; kind: 'skill'; answer: SkillAnswer; args: Record<string, unknown>; stage: SkillStage; error?: string; viaApproval?: true }
   | { id: string; from: 'bot'; kind: 'error'; text: string; period: Period }
   | { id: string; from: 'bot'; kind: 'guide'; intent: GuideIntent; answer: GuideAnswer }
   | { id: string; from: 'bot'; kind: 'ai'; answer: GuideAnswer }
+  /** The AI's answer in a chat (POST /assist/chat), with the cards it was made from as sources. */
+  | { id: string; from: 'bot'; kind: 'chat'; text: string; sources?: ChatSource[]; refused?: boolean }
 type Bot = Extract<Msg, { from: 'bot' }>
+type ChatSource = { n: number; title: string; to?: string }
+type ChatDone = { conversationId: string; text: string; sources: ChatSource[]; refused: boolean }
 type FormMsg = Extract<Msg, { kind: 'form' }>
 type SkillMsg = Extract<Msg, { kind: 'skill' }>
 /** Several records match what was said for a field (a customer's name): pick one. */
@@ -63,15 +73,15 @@ type NewBot = Bot extends infer B ? (B extends Bot ? Omit<B, 'id'> : never) : ne
  * ask that detail of the form being filled in; `resume`: go on with a form left open.
  */
 type StoreAsk = { name: string; focus: StoreFocus; period: PeriodKey }
-type Chip = { label: string; summary?: Period; article?: string; topics?: true; ask?: string; flow?: string; figures?: true; store?: StoreAsk; field?: string; resume?: true; run?: { skill: SkillId; args: Record<string, unknown> }; confirm?: true; stopSkill?: true; pickValue?: { field: string; value: string } }
+/** An action above the company's Mango level: what to file for approval (POST /assist/approvals). */
+type ApproveAsk = { skill: SkillId; args: Record<string, unknown>; said?: string }
+type Chip = { label: string; summary?: Period; article?: string; topics?: true; ask?: string; flow?: string; figures?: true; store?: StoreAsk; field?: string; resume?: true; run?: { skill: SkillId; args: Record<string, unknown> }; confirm?: true; stopSkill?: true; pickValue?: { field: string; value: string }; approve?: ApproveAsk }
 
 const open = (m: Msg | undefined): m is FormMsg => !!m && m.from === 'bot' && m.kind === 'form' && (m.draft.stage === 'filling' || m.draft.stage === 'confirm')
 /** A proposal still waiting for yes (or the password). */
 const waiting = (m: Msg | undefined): m is SkillMsg => !!m && m.from === 'bot' && m.kind === 'skill' && m.stage === 'proposal'
 const YES = /^(yes|yeah|yep|yup|ya|ok|okay|sure|confirm|correct|go ahead|do it|haan|haa|ha|aama|aamaa|sari|yes please|yes do it|yes go ahead|please do|ஆமா|ஆம்|சரி|हाँ|हां|ठीक है)$/
 const NO = /^(no|nope|cancel|stop|dont|do not|never ?mind|leave it|not now|vendam|venda|nahi|nahin|mat karo|வேண்டாம்|இல்லை|नहीं|रहने दो)$/
-/** "Hey Mango, …" / "OK Mango …": the words after the name. */
-const unwake = (q: string) => q.replace(/^\s*(?:hey|hi|hello|ok|okay)?[\s,]*mango\b[\s,.!:-]*/i, '').trim() || q.trim()
 /** Words that end voice mode. */
 const ENOUGH = /^(stop listening|stop talking|goodbye|good bye|bye|bye bye|that s all|thats all|thank you mango|thanks mango|exit voice|end voice|voice off)$/
 const plainText = (s: string) => s.replace(/\*\*(.+?)\*\*/g, '$1')
@@ -157,8 +167,15 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
   /** Voice mode: Mango speaks each answer and listens again, until stopped. */
   const [talk, setTalk] = useState(false)
   const talkOn = useRef(false)
+  // Follows voice mode once it shows (in development React mounts the panel twice, and the
+  // first unmount turns talkOn off).
+  useEffect(() => {
+    talkOn.current = talk
+  }, [talk])
   const spoken = useRef('')
   const misses = useRef(0)
+  /** This browser could not speak in this voice session: answers show on screen, and Mango listens. */
+  const mute = useRef(false)
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { pathname } = useLocation()
@@ -168,10 +185,14 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
   const log = useRef<HTMLDivElement>(null)
   const root = useRef<HTMLDivElement>(null)
   const titleId = useId()
-  const lang: GuideLang = prefs?.lang || 'en'
+  /** The language of what the person last said or typed (each sentence decides; see lang.ts), else the guide's. */
+  const spokenLang = useRef<GuideLang | null>(null)
+  const langNow = (): GuideLang => spokenLang.current || prefs?.lang || 'en'
   /** What Mango may do for this person, and their voice profile (the server checks again on every run). */
   const mangoInfo = useQuery({ queryKey: ['assist', 'mango'], queryFn: () => get<MangoInfo>('/assist/mango'), staleTime: 60_000 })
-  const mySkills = useMemo(() => new Set<string>(mangoInfo.data?.skills.map((x) => x.id) || []), [mangoInfo.data])
+  // Skills Mango may use, and actions it may do only with an approval (offered, never run, until asked).
+  const mySkills = useMemo(() => new Set<string>([...(mangoInfo.data?.skills || []), ...(mangoInfo.data?.ask || [])].map((x) => x.id)), [mangoInfo.data])
+  const askOnly = useMemo(() => new Set<string>((mangoInfo.data?.ask || []).map((x) => x.id)), [mangoInfo.data])
   /** Voice mode answers only this person's voice (their voice profile, with the lock on). */
   const voiceLock = !!(mangoInfo.data?.voice.allowed && mangoInfo.data.voice.enrolled && mangoInfo.data.voice.lock)
   const setMinimized = useMango((s) => s.setMinimized)
@@ -377,13 +398,16 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
   const freshStepUp = () => (stepUp.current && stepUp.current.until > Date.now() + 5000 ? stepUp.current.token : undefined)
   const setSkill = (id: string, change: Partial<SkillMsg>) => setMsgs((xs) => xs.map((m) => (m.id === id && m.from === 'bot' && m.kind === 'skill' ? { ...m, ...change } : m)))
 
+  /** What the person said or typed that led to the skill: the reason in Mango's action log. */
+  const saidFor = useRef('')
   /** Runs a skill; with `from` (the proposal said yes to) it is done. A page it opens opens after the answer is kept. */
   async function runSkill(skill: SkillId, args: Record<string, unknown>, from?: SkillMsg) {
     setBusyText(from ? 'Doing it…' : 'Looking it up…')
     setBusy(true)
+    const said = saidFor.current.slice(0, 600) || undefined
     try {
       const token = from ? freshStepUp() : undefined
-      const a = await post<SkillAnswer>('/assist/run', { skill, args, lang, ...(from ? { confirm: true, ...(token ? { stepUp: token } : {}) } : {}) })
+      const a = await post<SkillAnswer>('/assist/run', { skill, args, lang: langNow(), ...(said ? { said } : {}), ...(from ? { confirm: true, ...(token ? { stepUp: token } : {}) } : {}) })
       if (from) {
         setSkill(from.id, { stage: 'done', error: undefined })
         // Whatever it changed shows fresh on the pages.
@@ -395,7 +419,40 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       const err = e as ApiError
       if (from) setSkill(from.id, { stage: 'proposal', error: err.code === 'STEP_UP_REQUIRED' ? 'Type your password to confirm this.' : undefined })
       if (err.code === 'STEP_UP_REQUIRED') stepUp.current = null
+      // Above the company's level for Mango, but the person may do it on the page: offer an approval.
+      else if (err.code === 'MANGO_LEVEL' && err.details?.canAsk) push(bot({ from: 'bot', kind: 'text', text: `${err.message} I can ask someone who may approve it.`, approve: { skill, args, said } }))
       else push(bot({ from: 'bot', kind: 'text', text: err.message || 'Something went wrong. Try again.' }))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** "Ask for approval": Mango works the action out (which customer, which invoice) and files it. */
+  async function askApproval(a: ApproveAsk) {
+    setBusyText('Asking for approval…')
+    setBusy(true)
+    try {
+      const r = await post<{ filed: boolean; created?: boolean; answer?: SkillAnswer; request?: { title: string; say: string | null; stats: SkillAnswer['stats'] } }>('/assist/approvals', { skill: a.skill, args: a.args, lang: langNow(), ...(a.said ? { said: a.said } : {}) })
+      if (!r.filed && r.answer) {
+        // Mango needs to know which one first: picking files the request.
+        push(bot({ from: 'bot', kind: 'skill', answer: r.answer, args: a.args, stage: 'answer', viaApproval: true }))
+        return
+      }
+      const q = r.request!
+      void qc.invalidateQueries({ queryKey: ['mango'] })
+      push(bot({
+        from: 'bot',
+        kind: 'skill',
+        args: a.args,
+        stage: 'answer',
+        answer: {
+          skill: a.skill, agent: '', level: 0, title: `${q.title}: sent for approval`, stats: q.stats,
+          say: r.created ? 'I’ve asked for approval. Nothing changes until someone allowed to approve it says yes; you’ll get a notification.' : 'This is already waiting for approval. You’ll get a notification when it’s decided.',
+          more: { label: 'Open approvals', to: '/mango?tab=approvals' },
+        },
+      }))
+    } catch (e) {
+      push(bot({ from: 'bot', kind: 'text', text: (e as Error).message || 'Something went wrong. Try again.' }))
     } finally {
       setBusy(false)
     }
@@ -422,6 +479,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
   function cancelSkill(m: SkillMsg) {
     setSkill(m.id, { stage: 'cancelled', error: undefined })
     push(bot({ from: 'bot', kind: 'text', text: 'Okay, I didn’t do it. Nothing was changed.' }))
+    // The "no" is kept in Mango's action log; nothing else happens.
+    void post('/assist/decline', { skill: m.answer.skill, title: m.answer.title.slice(0, 200), ...(saidFor.current ? { said: saidFor.current.slice(0, 600) } : {}) }).catch(() => undefined)
   }
 
   async function summary(period: Period) {
@@ -525,7 +584,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       const a = answerFrom(intent, g, q)
       push(bot({ from: 'bot', kind: 'guide', intent, answer: a }))
       if (a.start && useTour.getState().start(a.start.flow, { to: a.start.to, step: a.start.step })) onNavigate()
-      if (intent === 'next' && g.prefs.voice && g.next && g.next.priority !== 'upcoming') {
+      // In voice mode the answer is said anyway (saying this too would cut it off).
+      if (!talkOn.current && intent === 'next' && g.prefs.voice && g.next && g.next.priority !== 'upcoming') {
         const lang = effectiveLang(g.prefs.lang)
         speak(sayItem(g.next, lang), lang)
       }
@@ -536,26 +596,96 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     }
   }
 
-  /** Questions MangoFlo's own rules and articles cannot answer go to the AI, when the server has one set up. */
+  /**
+   * Questions MangoFlo's own rules and articles cannot answer go to the company's AI (when one is set
+   * up), which answers with Mango's skills as its tools: the cards it read show first, its answer
+   * after them, and anything it proposes last, so "yes" (or the card's button) confirms it as usual.
+   */
+  const chatId = useRef<string | null>(null)
+  const chatAbort = useRef<AbortController | null>(null)
+  useEffect(() => () => chatAbort.current?.abort(), [])
   async function fromAi(q: string) {
     setBusyText('Thinking it over…')
     setBusy(true)
+    saidFor.current = q
+    const page = /^\/[A-Za-z0-9/_?=&%.-]*$/.test(pathname) ? pathname : undefined
+    const ctrl = new AbortController()
+    chatAbort.current = ctrl
+    let liveId: string | null = null
+    let live = ''
+    const later: Msg[] = []
+    const dropLive = () => {
+      const id = liveId
+      if (id) setMsgs((xs) => xs.filter((m) => m.id !== id))
+      liveId = null
+      live = ''
+    }
+    const setLive = (text: string, extra: { sources?: ChatSource[]; refused?: boolean } = {}) => {
+      const id = liveId
+      if (!id) {
+        const m = bot({ from: 'bot', kind: 'chat', text, ...extra })
+        liveId = m.id
+        return push(m)
+      }
+      setMsgs((xs) => xs.map((m) => (m.id === id && m.from === 'bot' && m.kind === 'chat' ? { ...m, text, ...extra } : m)))
+    }
     try {
-      const page = /^\/[A-Za-z0-9/_?=&%.-]*$/.test(pathname) ? pathname : undefined
-      const r = await askAi(q, page)
-      push(bot({ from: 'bot', kind: 'ai', answer: { text: r.text, items: r.items.map(asItem), ai: !r.refused } }))
+      const res = await stream('/assist/chat', { message: q.slice(0, 600), lang: langNow(), ...(chatId.current ? { conversationId: chatId.current } : {}), ...(page ? { page } : {}) }, ctrl.signal)
+      for await (const { event, data } of events(res)) {
+        if (event === 'start') chatId.current = (data as { conversationId: string }).conversationId
+        else if (event === 'status') {
+          const d = data as { text: string; clear?: boolean }
+          // A sentence before it looked something up gives way to the answer.
+          if (d.clear) dropLive()
+          setBusyText(`Checking: ${skillLabel(d.text)}…`)
+        } else if (event === 'text') {
+          live += (data as { delta: string }).delta
+          setLive(live)
+        } else if (event === 'card') {
+          const card = (data as { card: SkillAnswer }).card
+          // A page is not opened by itself from a chat: the card has a link to it.
+          const a: SkillAnswer = card.open && !card.more ? { ...card, open: undefined, more: { label: 'Open it', to: card.open } } : card
+          const m = bot({ from: 'bot', kind: 'skill', answer: a, args: {}, stage: a.proposal ? 'proposal' : 'answer' })
+          if (a.proposal || a.choices?.length) later.push(m)
+          else push(m)
+        } else if (event === 'done') {
+          const d = data as ChatDone
+          setLive(d.text, { sources: d.sources, refused: d.refused })
+          if (later.length) push(...later)
+        } else if (event === 'error') {
+          dropLive()
+          push(bot({ from: 'bot', kind: 'text', text: (data as { message: string }).message || 'The AI did not answer. Try again in a minute.' }))
+        }
+      }
     } catch (e) {
+      if ((e as Error).name === 'AbortError') return
+      dropLive()
       if (e instanceof ApiError && e.status === 503) {
         void qc.invalidateQueries({ queryKey: ['guide', 'ai'] })
         push(bot({ from: 'bot', kind: 'none' }))
-      } else push(bot({ from: 'bot', kind: 'text', text: (e as Error).message || 'The AI did not answer. Try again in a minute.' }))
+      } else {
+        if (e instanceof ApiError && e.status === 404) chatId.current = null
+        push(bot({ from: 'bot', kind: 'text', text: (e as Error).message || 'The AI did not answer. Try again in a minute.' }))
+      }
     } finally {
+      if (chatAbort.current === ctrl) chatAbort.current = null
       setBusy(false)
     }
   }
 
+  /** A question asked before Mango knew this person's skills (just after signing in): answered once it does. */
+  const heldSaid = useRef<string | null>(null)
   function answer(said: string) {
+    // Without the skill list a business question ("show all pending enquiries") would be taken for
+    // a plan or how-to question: wait for it (or for it to fail, then answer without skills).
+    if (!mangoInfo.data && !mangoInfo.isError) {
+      heldSaid.current = said
+      setBusyText('One moment…')
+      setBusy(true)
+      return
+    }
     const q = unwake(said)
+    spokenLang.current = sentenceLang(q, langNow())
     // A form being filled in takes the reply ("Sample Traders", "skip", "yes, save it").
     const last = msgs[msgs.length - 1]
     if (open(last)) return formReply(last, q)
@@ -567,6 +697,14 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     }
     // Business questions and actions ("who is absent today?", "assign this ticket to a technician").
     const ask = skillIntent(q, mySkills, pathname)
+    if (ask && !('missing' in ask)) saidFor.current = q
+    // An action Mango may not do by itself here: how to do it on the page, and an offer to ask for approval.
+    if (ask && !('missing' in ask) && askOnly.has(ask.skill)) {
+      const offer: ApproveAsk = { skill: ask.skill, args: ask.args, said: q }
+      const r = reply(q, mine)
+      if (r.kind === 'answer') return push(bot({ from: 'bot', kind: 'article', article: r.article.id, approve: offer }))
+      return push(bot({ from: 'bot', kind: 'text', text: 'Your company doesn’t let Mango do this by itself (Settings → Mango AI). I can ask someone who may approve it.', approve: offer }))
+    }
     if (ask) return 'missing' in ask ? push(bot({ from: 'bot', kind: 'text', text: missingText[ask.missing] })) : void runSkill(ask.skill, ask.args)
     const intent = guideIntent(q)
     if (intent) return void guide(intent, q)
@@ -620,6 +758,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       if (useTour.getState().start(c.flow)) onNavigate()
     } else if (c.figures) void inventoryFigures()
     else if (c.store) void storeSales(c.store)
+    else if (c.approve) void askApproval({ ...c.approve, said: c.approve.said ?? (saidFor.current || undefined) })
     else if (c.run) void runSkill(c.run.skill, c.run.args)
     else if (c.confirm && waiting(msgs[msgs.length - 1])) confirmSkill(msgs[msgs.length - 1] as SkillMsg)
     else if (c.stopSkill && waiting(msgs[msgs.length - 1])) cancelSkill(msgs[msgs.length - 1] as SkillMsg)
@@ -639,7 +778,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     if (hearing) return stopListening.current()
     setHeardError('')
     setHearing(true)
-    stopListening.current = listen(prefs?.lang || 'en', {
+    stopListening.current = listen(langNow(), {
       text: (t, final) => {
         setText(t)
         if (final && t.trim()) {
@@ -695,6 +834,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       case 'guide':
       case 'ai':
         return plainText(m.answer.text)
+      case 'chat':
+        return plainText(m.text)
     }
   }
   /** Tamil or Hindi words are said in that language when this device has the voice. */
@@ -743,7 +884,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     })
     const drop = () => void recP.then((r) => r?.cancel())
     setHearing(true)
-    stopListening.current = listen(prefs?.lang || 'en', {
+    stopListening.current = listen(langNow(), {
       text: (t, final) => {
         setText(t)
         if (final) heard = t
@@ -807,6 +948,7 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     setHeardError('')
     misses.current = 0
     refusals.current = 0
+    mute.current = false
     talkOn.current = true
     setTalk(true)
     if (first && !voiceLock) {
@@ -815,14 +957,15 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       return answer(first)
     }
     const last = msgs[msgs.length - 1]
-    // A form being filled in: its question again. Otherwise a greeting.
-    if (open(last)) {
+    // A form being filled in: its question again. Started again right after the greeting: that
+    // greeting again, not a second one. Otherwise a greeting.
+    if (open(last) || (last?.from === 'bot' && last.kind === 'text' && last.greet)) {
       spoken.current = ''
       return
     }
     spoken.current = last?.id || ''
     const h = Number(new Date().toLocaleString('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }))
-    push(bot({ from: 'bot', kind: 'text', text: `${h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'}, ${firstName}. How can I help you?` }))
+    push(bot({ from: 'bot', kind: 'text', greet: true, text: `${h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'}, ${firstName}. How can I help you?` }))
   }
 
   // Each new answer is said aloud, then Mango listens again.
@@ -831,14 +974,22 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     const m = msgs[msgs.length - 1]
     if (!m || m.from !== 'bot' || m.id === spoken.current) return
     spoken.current = m.id
+    // Only the turn still current listens (typing meanwhile starts a new one).
+    const still = () => talkOn.current && spoken.current === m.id
+    // This browser could not speak: the answer is on screen, so listen at once.
+    if (mute.current) return void Promise.resolve().then(() => still() && listenTurn())
     const words = spokenText(m)
-    // Some browsers never say a long text has ended: listen again after it should have.
-    const most = new Promise<void>((r) => setTimeout(r, 4000 + words.split(/\s+/).length * 500))
-    void Promise.race([speak(words, langOf(words), setSpeakingNow), most]).then(() => {
-      // Only the turn still current listens (typing meanwhile starts a new one).
-      if (!talkOn.current || spoken.current !== m.id) return
+    // speak() ends each sentence itself, even when the browser never says it has; this is only a safety net.
+    const most = new Promise<'done'>((r) => setTimeout(() => r('done'), 8000 + words.split(/\s+/).length * 900))
+    void Promise.race([speak(words, langOf(words), setSpeakingNow), most]).then((said) => {
+      if (!still()) return
       stopSpeaking()
       setSpeakingNow(false)
+      // Nothing came out (no speech voice, or the browser's speech is broken): say so once, then go on listening.
+      if (said === 'failed' && !mute.current) {
+        mute.current = true
+        return push(bot({ from: 'bot', kind: 'text', text: 'I can’t speak out loud in this browser right now, so my answers will show here. I’m still listening: go ahead and talk. (Check that the sound is on, or try Chrome or Edge.)' }))
+      }
       listenTurn()
     })
     // Runs again only when the conversation or what Mango is doing changes.
@@ -851,14 +1002,27 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     setTalking(false)
     setMinimized(false)
   }, [setTalking, setMinimized])
+  const wakeSeen = useRef(0)
   useEffect(() => {
-    if (!wake) return
+    // Each "Hey Mango" starts voice mode once (in development React runs this twice on opening).
+    if (!wake || wake.at === wakeSeen.current) return
+    wakeSeen.current = wake.at
     setWake(null)
     if (Date.now() - wake.at > 15_000 || talkOn.current) return
     startTalk(wake.text || undefined)
     // Only a new "Hey Mango" starts it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wake])
+
+  useEffect(() => {
+    if (!heldSaid.current || (!mangoInfo.data && !mangoInfo.isError)) return
+    const said = heldSaid.current
+    heldSaid.current = null
+    setBusy(false)
+    answer(said)
+    // Only the skill list arriving (or failing) answers the held question.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mangoInfo.data, mangoInfo.isError])
 
   // A question asked from outside the panel (the briefing's notification), answered once the panel is up.
   useEffect(() => {
@@ -890,6 +1054,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
   )
 
   const clear = () => {
+    chatAbort.current?.abort()
+    chatId.current = null
     setMsgs([{ id: newId(), from: 'bot', kind: 'hello' }])
     focusIn()
   }
@@ -946,7 +1112,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
     switch (m.kind) {
       case 'skill': {
         const a = m.answer
-        const choose: Chip[] = (a.choices || []).slice(0, 6).map((c) => ({ label: c.label, run: { skill: a.skill, args: c.args } }))
+        // While an approval request is worked out, picking one files it; otherwise it runs the skill.
+        const choose: Chip[] = (a.choices || []).slice(0, 6).map((c) => (m.viaApproval ? { label: c.label, approve: { skill: a.skill, args: c.args } } : { label: c.label, run: { skill: a.skill, args: c.args } }))
         if (m.stage === 'working') return []
         if (m.stage === 'proposal' && a.proposal) {
           const yes: Chip[] = a.proposal.needs === 'confirm' ? [{ label: `Yes, ${a.proposal.action.toLowerCase()}`, confirm: true }] : []
@@ -973,7 +1140,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       case 'article': {
         const rel = (byId.get(m.article)?.related || []).map(articleChip).filter((c): c is Chip => !!c).slice(0, 3)
         const inventory = m.article.startsWith('inventory-') && m.article !== 'inventory-connect'
-        return [...(inventory ? figuresChips : []), ...rel, { label: 'All topics', topics: true }]
+        const approve: Chip[] = m.approve ? [{ label: 'Ask Mango to do it (needs approval)', approve: m.approve }] : []
+        return [...approve, ...(inventory ? figuresChips : []), ...rel, { label: 'All topics', topics: true }]
       }
       case 'inventory':
         return [...chips('inventory-dispatches', 'inventory-reports', WARRANTY_ARTICLE), { label: 'All topics', topics: true }]
@@ -999,6 +1167,9 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       }
       case 'stores':
         return [...m.names.map((name) => ({ label: name, store: { name, focus: m.focus, period: m.period } })), { label: 'All topics', topics: true }]
+      case 'text':
+        if (m.approve) return [{ label: 'Ask for approval', approve: m.approve }, { label: 'All topics', topics: true }]
+        return startChips()
       case 'suggest':
         return [...m.articles.map(articleChip).filter((c): c is Chip => !!c), { label: 'All topics', topics: true }]
       case 'summary':
@@ -1050,6 +1221,8 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       case 'guide':
       case 'ai':
         return <AssistAnswer a={m.answer} onNavigate={onNavigate} />
+      case 'chat':
+        return <ChatAnswer text={m.text} sources={m.sources} refused={m.refused} done={!!m.sources || !!m.refused} onNavigate={onNavigate} />
       case 'article': {
         const a = byId.get(m.article)
         if (!a || !can(profile, a.access)) return <>This guide isn’t available with your current access.</>
@@ -1136,11 +1309,11 @@ export default function HelpPanel({ onClose, onNavigate }: { onClose: () => void
       {heardError && <p role="status" className="border-t border-line px-4 pt-2 text-[12px] font-semibold text-warn">{heardError}</p>}
       {talk && (
         <div role="group" className="flex items-center gap-3 border-t border-line px-4 py-2" aria-label="Voice mode">
-          <VoiceWave live={hearing} className="h-9 min-w-0 flex-1" />
+          <VoiceWave live={hearing} speaking={speakingNow} className="h-9 min-w-0 flex-1" />
           <span role="status" className="w-[78px] shrink-0 text-[12px] font-bold text-dim">
             {hearing ? 'Listening…' : speakingNow ? 'Speaking…' : 'Thinking…'}
           </span>
-          <button type="button" onClick={() => endTalk()} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-line px-3 text-[13px] font-bold text-dim hover:bg-hover hover:text-fg">
+          <button type="button" onClick={() => endTalk()} title="Stop voice mode: Mango stops talking and listening" className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-line px-3 text-[13px] font-bold text-dim hover:bg-hover hover:text-fg">
             <Square className="h-3.5 w-3.5" aria-hidden /> Stop
           </button>
         </div>

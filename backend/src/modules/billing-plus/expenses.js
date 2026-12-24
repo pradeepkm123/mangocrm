@@ -1,4 +1,5 @@
 import { ApiError } from '../../utils/errors.js';
+import { branchMatch } from '../../models/plugins.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { assertId } from '../../middleware/auth.js';
 import { findScoped, assertTenantRef } from '../../services/helpers.js';
@@ -20,7 +21,8 @@ export function expenseTax(amount, rate = 0, interState = false) {
 }
 
 export function expenseFilter(ctx, q) {
-  const f = { tenantId: ctx.tenantId };
+  // The branch being viewed (expenses are branch-tagged), for the list and its totals alike.
+  const f = { tenantId: ctx.tenantId, ...branchMatch() };
   if (q.category) f.category = q.category;
   if (q.accountId) f.accountId = assertId(q.accountId);
   if (q.from || q.to) { const b = ymdBounds(q, { defaultFrom: null }); f.date = { ...(b.from ? { $gte: b.from } : {}), $lt: b.to }; }

@@ -45,7 +45,7 @@ const leadName = (l) => [l.firstName, l.lastName].filter(Boolean).join(' ') + (l
 
 function item(o) {
   return {
-    params: {}, due: null, time: null, overdueDays: 0, record: null, guide: null, score: 0, ...o,
+    params: {}, due: null, time: null, overdueDays: 0, record: null, guide: null, score: 0, value: 0, ...o,
   };
 }
 
@@ -138,10 +138,10 @@ async function followupItems(ctx, c) {
       title: `Follow up with ${name}`,
       reason: overdueDays ? `You promised a follow-up on ${fmtDate(l.followUp)}; it is ${lateText(overdueDays)}.` : l.followUp === c.ymd ? 'Follow-up due today.' : `Follow-up due ${fmtDate(l.followUp)}.`,
       params: { name, stage: l.stage, followUp: l.followUp, value: l.value || 0, phone: l.phone || null },
-      due: l.followUp, overdueDays,
+      due: l.followUp, overdueDays, value: l.value || 0,
       record: { type: 'lead', id: sid(l._id), label: name },
       module: 'leads', action: { label: 'Open lead', to: `/leads/${sid(l._id)}` }, guide: 'log-followup',
-      score: score({ overdueDays, weight: l.priority === 'Hot' ? 4 : 0 }),
+      score: score({ overdueDays, weight: l.priority === 'Hot' ? 4 : 0, value: l.value }),
     }));
   }
   for (const l of fresh) {
@@ -234,18 +234,19 @@ async function billingItems(ctx, c) {
   for (const q of quotes) {
     const who = q.customerSnapshot?.company || q.customerSnapshot?.name || 'the customer';
     const total = rupees(q.totals?.grandTotal);
-    const base = { record: { type: 'billing', id: sid(q._id), label: q.number }, module: 'billing', params: { number: q.number, customer: who, total } };
+    const value = q.totals?.grandTotal || 0;
+    const base = { record: { type: 'billing', id: sid(q._id), label: q.number }, module: 'billing', params: { number: q.number, customer: who, total }, value };
     if (q.status === 'Approved' && can(ctx, 'billing.create')) {
       out.push(item({
         ...base, key: `quote-convert:${sid(q._id)}`, kind: 'quote-convert', priority: 'high',
         title: `Make the invoice for quotation ${q.number}`, reason: `${who} approved this quotation (${total}). The next step is the invoice.`,
-        action: { label: 'Open quotation', to: `/billing/${sid(q._id)}` }, guide: 'convert-quotation', score: score({ weight: 6 }),
+        action: { label: 'Open quotation', to: `/billing/${sid(q._id)}` }, guide: 'convert-quotation', score: score({ weight: 6, value }),
       }));
     } else if (q.status === 'Draft' && same(q.createdBy, ctx.userId)) {
       out.push(item({
         ...base, key: `quote-draft:${sid(q._id)}`, kind: 'quote-draft', priority: 'normal',
         title: `Finish and send quotation ${q.number}`, reason: `Saved as a draft for ${who}; the customer has not seen it yet.`,
-        action: { label: 'Open draft', to: `/billing/${sid(q._id)}` }, score: score({ overdueDays: Math.max(0, daysBetween(ymdOf(q.date), c.ymd)) }),
+        action: { label: 'Open draft', to: `/billing/${sid(q._id)}` }, score: score({ overdueDays: Math.max(0, daysBetween(ymdOf(q.date), c.ymd)), value }),
       }));
     } else if (q.status === 'Sent' && same(q.createdBy, ctx.userId)) {
       const age = daysBetween(ymdOf(q.date), c.ymd);
@@ -253,7 +254,7 @@ async function billingItems(ctx, c) {
         out.push(item({
           ...base, key: `quote-followup:${sid(q._id)}`, kind: 'quote-followup', priority: 'normal',
           title: `Ask ${who} about quotation ${q.number}`, reason: `Sent ${plural(age, 'day')} ago (${total}) and no answer is recorded yet.`,
-          params: { ...base.params, age }, action: { label: 'Open quotation', to: `/billing/${sid(q._id)}` }, score: score({ overdueDays: age - 3 }),
+          params: { ...base.params, age }, action: { label: 'Open quotation', to: `/billing/${sid(q._id)}` }, score: score({ overdueDays: age - 3, value }),
         }));
       }
     }
@@ -266,10 +267,10 @@ async function billingItems(ctx, c) {
     out.push(item({
       key: `invoice-overdue:${sid(d._id)}`, kind: 'invoice-overdue', priority: overdueDays >= 30 ? 'critical' : 'high',
       title: `Collect ${rupees(balance)} from ${who}`, reason: `Invoice ${d.number} was due ${fmtDate(ymdOf(d.dueDate))}; it is ${lateText(overdueDays)}.`,
-      params: { number: d.number, customer: who, balance: rupees(balance), overdueDays }, due: ymdOf(d.dueDate), overdueDays,
+      params: { number: d.number, customer: who, balance: rupees(balance), overdueDays }, due: ymdOf(d.dueDate), overdueDays, value: balance,
       record: { type: 'billing', id: sid(d._id), label: d.number }, module: 'billing',
       action: { label: can(ctx, 'payments.create') ? 'Record payment' : 'Open invoice', to: `/billing/${sid(d._id)}` }, guide: can(ctx, 'payments.create') ? 'record-payment' : null,
-      score: score({ overdueDays }),
+      score: score({ overdueDays, value: balance }),
     }));
   }
   return out;
@@ -351,7 +352,7 @@ async function serviceItems(ctx, c) {
       } else if (j.status === 'Work Pending') {
         out.push(item({ ...base, key: `job-pending:${j.id}`, kind: 'job-pending', priority: 'normal', title: `Resume ticket #${j.ticketNo}`, reason: `On hold${j.pendingReason ? `: ${j.pendingReason}` : ''}.`, params: { ...base.params, reason: j.pendingReason || null }, action: { label: 'Open job', to: `/services/${j.id}` } }));
       } else if (j.status === 'Awaiting Payment' && j.due > 0) {
-        out.push(item({ ...base, key: `job-collect:${j.id}`, kind: 'job-collect', priority: 'high', title: `Collect ${rupees(j.due)} for ticket #${j.ticketNo}`, reason: `The work for ${who} is done; the payment is still to be collected.`, params: { ...base.params, amount: rupees(j.due) }, action: { label: 'Open job', to: `/services/${j.id}` }, score: score({ weight: 4 }) }));
+        out.push(item({ ...base, key: `job-collect:${j.id}`, kind: 'job-collect', priority: 'high', title: `Collect ${rupees(j.due)} for ticket #${j.ticketNo}`, reason: `The work for ${who} is done; the payment is still to be collected.`, params: { ...base.params, amount: rupees(j.due) }, value: j.due, action: { label: 'Open job', to: `/services/${j.id}` }, score: score({ weight: 4, value: j.due }) }));
       }
     }
   }));

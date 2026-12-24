@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import * as Pop from '@radix-ui/react-popover'
 import { motion, LayoutGroup } from 'motion/react'
 import { toast } from 'sonner'
-import { AlertTriangle, CalendarCheck, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Mic, MoreHorizontal, Pencil, Phone, Plus, Repeat, SquarePen, Target, Trash2, Users } from 'lucide-react'
+import { AlertTriangle, CalendarCheck, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Construction, GraduationCap, ListPlus, Mic, MoreHorizontal, Pencil, Phone, Plus, Repeat, SquarePen, Target, Trash2, UserCheck, Users } from 'lucide-react'
 import { del, get, patch, qs } from '@/lib/api'
 import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
 import { addDays, cn, fmtYmd, greet, greetName, ymd } from '@/lib/utils'
@@ -27,8 +27,9 @@ import { ChampionsChip, ChampionsDialog, useChampionsOnceADay } from './Champion
 import { EmptyRow, TodoSection } from './todo-ui'
 import { MonthCalendar, NextUp, ProgressCard, TodoCheck } from './todo-glass'
 import { springTab } from '@/lib/motion'
+import { BlockerDialog, CheckDialog, MySkillsDialog, ProofDialog, TeamSkillsDialog, WorkChips, mayCheck, type Work } from './work'
 
-type Day = { date: string; today: string; items: Task[]; leads: Lead[] }
+type Day = { date: string; today: string; items: Task[]; leads: Lead[]; work?: Work }
 
 const PRIORITY_TONE: Record<Lead['priority'], Tone> = { Hot: 'bad', Warm: 'warn', Cold: 'info' }
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
@@ -41,19 +42,23 @@ const longDate = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString('e
 const refName = (v: Task['assigneeId'] | Task['createdBy']) => (typeof v === 'object' && v ? v : null)
 
 /** One to-do: tick box, title (opens the editor), date / time and details, voice player, and a "…" menu. */
-function TaskRow({ t, today, showDate, meId, onToggle, onEdit, onMoveToday, onDelete }: {
+function TaskRow({ t, today, showDate, meId, work, onToggle, onEdit, onMoveToday, onDelete, onSubtask, onBlocker, onCheck }: {
   t: Task
   today: string
   showDate?: boolean
   meId?: string
+  work?: Work
   onToggle?: () => void
   onEdit?: () => void
   onMoveToday?: () => void
   onDelete?: () => void
+  onSubtask?: () => void
+  onBlocker?: () => void
+  onCheck?: () => void
 }) {
   const assignee = refName(t.assigneeId)
   const from = refName(t.createdBy)
-  const menu = onEdit || onDelete || (onMoveToday && t.date !== today)
+  const menu = onEdit || onDelete || (onMoveToday && t.date !== today) || onSubtask || onBlocker || onCheck
   return (
     <motion.li
       layout="position"
@@ -75,7 +80,9 @@ function TaskRow({ t, today, showDate, meId, onToggle, onEdit, onMoveToday, onDe
           {t.related && <Link className="text-accent hover:underline" to={`/${t.related.kind === 'service' ? 'services' : t.related.kind + 's'}/${t.related.id}`}>{t.related.label}</Link>}
           {assignee && assignee.id !== meId && <span className="inline-flex items-center gap-0.5"><Users className="h-3 w-3" aria-hidden />{assignee.name}</span>}
           {t.voiceUrl && from && from.id !== meId && <span>from {from.name}</span>}
+          <WorkChips t={t} work={work} />
         </span>
+        {onCheck && <Button size="sm" variant="soft" className="mt-2" onClick={onCheck}><UserCheck className="h-4 w-4" /> Check the proof</Button>}
         {t.voiceUrl && <audio controls preload="none" src={t.voiceUrl} className="mt-2 h-9 w-full max-w-md" aria-label={`Voice message: ${t.title}`} />}
       </div>
       {menu && (
@@ -88,6 +95,9 @@ function TaskRow({ t, today, showDate, meId, onToggle, onEdit, onMoveToday, onDe
           <MenuContent>
             {onEdit && <MenuItem onSelect={onEdit}><Pencil className="h-4 w-4" /> Edit</MenuItem>}
             {onMoveToday && t.date !== today && <MenuItem onSelect={onMoveToday}><CalendarCheck className="h-4 w-4" /> Move to today</MenuItem>}
+            {onSubtask && <MenuItem onSelect={onSubtask}><ListPlus className="h-4 w-4" /> Add a sub-task</MenuItem>}
+            {onBlocker && <MenuItem onSelect={onBlocker}><Construction className="h-4 w-4" /> {t.blocker ? 'Blocked…' : 'Report a blocker'}</MenuItem>}
+            {onCheck && <MenuItem onSelect={onCheck}><UserCheck className="h-4 w-4" /> Check the proof</MenuItem>}
             {onDelete && (
               <>
                 {(onEdit || onMoveToday) && <MenuSep />}
@@ -196,7 +206,14 @@ export default function TodoPage() {
   const listPeople = branch ? (people || []).filter((p) => p.branchId === branch.id) : people || []
   const owner = userId === 'me' ? me : userId ? listPeople.find((p) => p.id === userId) || people?.find((p) => p.id === userId) : undefined
   const greetAs = owner ? owner.name : branch && userId === '' ? branch.name : me?.name
-  const [form, setForm] = useState<{ open: boolean; task?: Task }>({ open: false })
+  const [form, setForm] = useState<{ open: boolean; task?: Task; parent?: { id: string; title: string } }>({ open: false })
+  const [proofFor, setProofFor] = useState<Task | null>(null)
+  const [checkFor, setCheckFor] = useState<Task | null>(null)
+  const [blockFor, setBlockFor] = useState<Task | null>(null)
+  // "?tab=me" / "?tab=people" (from a notification): the person's own skills, or HR's team view.
+  const tab = sp.get('tab')
+  const seeTeamSkills = can('attendance.manage') || can('users.manage')
+  const setTab = (t: string | null) => setSp((p) => { const n = new URLSearchParams(p); if (t) n.set('tab', t); else n.delete('tab'); return n }, { replace: true })
   const [speak, setSpeak] = useState(false)
   const [voice, setVoice] = useState(false)
   const [champions, setChampions] = useState(false)
@@ -225,7 +242,7 @@ export default function TodoPage() {
   const day = useQuery({ queryKey: ['tasks', 'day', date, userId], queryFn: () => get<Day>(`/tasks${qs({ date, userId })}`) })
   const strip = useQuery({ queryKey: ['tasks', 'days', from, to, userId], queryFn: () => get<Record<string, { n: number; open: number }>>(`/tasks/days${qs({ from, to, userId })}`) })
   const toggle = useMutation({
-    mutationFn: (t: Task) => patch(`/tasks/${t.id}`, { done: !t.done }),
+    mutationFn: (t: Task) => patch<Task>(`/tasks/${t.id}`, { done: !t.done }),
     onMutate: async (t) => {
       const key = ['tasks', 'day', date, userId]
       const prev = qc.getQueryData<Day>(key)
@@ -233,7 +250,7 @@ export default function TodoPage() {
       return { prev, key }
     },
     onError: (e, _t, c) => { if (c?.prev) qc.setQueryData(c.key, c.prev); errMsg(e) },
-    onSuccess: (_r, t) => { if (!t.done && t.recurrence !== 'none') toast.success('Done — next occurrence scheduled') },
+    onSuccess: (r, t) => { if (!t.done && r.done && t.recurrence !== 'none') toast.success('Done — next occurrence scheduled') },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['tasks'] })
       qc.invalidateQueries({ queryKey: ['guide'] }) // the next recommended activity follows the tick
@@ -295,10 +312,15 @@ export default function TodoPage() {
       today={today}
       showDate={showDate}
       meId={me?.id}
-      onToggle={can('tasks.edit') ? () => toggle.mutate(t) : undefined}
+      work={day.data?.work}
+      // A to-do that needs proof is finished through the proof dialog.
+      onToggle={can('tasks.edit') ? () => (!t.done && t.proof?.need ? setProofFor(t) : toggle.mutate(t)) : undefined}
       onEdit={can('tasks.edit') ? () => setForm({ open: true, task: t }) : undefined}
       onMoveToday={can('tasks.edit') ? () => moveToday.mutate(t) : undefined}
       onDelete={can('tasks.delete') ? () => askDelete(t) : undefined}
+      onSubtask={can('tasks.create') && !t.done && !t.parentId ? () => setForm({ open: true, parent: { id: t.id, title: t.title } }) : undefined}
+      onBlocker={can('tasks.edit') && !t.done ? () => setBlockFor(t) : undefined}
+      onCheck={mayCheck(t, me?.id, can('tasks.assign')) ? () => setCheckFor(t) : undefined}
     />
   )
 
@@ -348,6 +370,7 @@ export default function TodoPage() {
               </Select>
             )}
             {can('tasks.create') && <Button variant="soft" onClick={() => setSpeak(true)}><Mic className="h-4 w-4" /> Say a reminder</Button>}
+            <Button variant="secondary" onClick={() => setTab(seeTeamSkills ? 'people' : 'me')}><GraduationCap className="h-4 w-4" /> {seeTeamSkills ? 'Team skills' : 'My skills'}</Button>
           </div>
         </div>
       </div>
@@ -571,7 +594,12 @@ export default function TodoPage() {
       </div>
       <SpeakReminder open={speak} onOpenChange={setSpeak} />
       <VoiceMessage open={voice} onOpenChange={setVoice} date={date} assignee={owner && owner.id !== me?.id ? owner.id : undefined} />
-      <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} date={date} assignee={owner && owner.id !== me?.id ? owner.id : undefined} />
+      <TaskForm open={form.open} onOpenChange={(o) => setForm({ open: o })} task={form.task} parent={form.parent} openTasks={items} date={date} assignee={owner && owner.id !== me?.id ? owner.id : undefined} />
+      <ProofDialog task={proofFor} onClose={() => setProofFor(null)} />
+      <CheckDialog task={checkFor} onClose={() => setCheckFor(null)} />
+      <BlockerDialog task={blockFor} onClose={() => setBlockFor(null)} />
+      <MySkillsDialog open={tab === 'me'} onOpenChange={(o) => setTab(o ? 'me' : null)} />
+      {seeTeamSkills && <TeamSkillsDialog open={tab === 'people'} onOpenChange={(o) => setTab(o ? 'people' : null)} />}
       {seeChampions && <ChampionsDialog open={champions} onOpenChange={setChampions} />}
     </div>
   )

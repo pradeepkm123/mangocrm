@@ -4,9 +4,10 @@ import type { Page } from '@playwright/test'
  * Stands in for the browser's speech recognition and speech synthesis (a test browser has no
  * microphone or speakers): what Mango says is kept, and "heard" is the next phrase the test gives.
  * The microphone itself is a separate matter: see voices.ts for a fake one with a real voice in it.
+ * `silent`: a browser whose speech never starts (no voice, or broken).
  */
-export async function fakeSpeech(page: Page) {
-  await page.addInitScript(() => {
+export async function fakeSpeech(page: Page, { silent = false } = {}) {
+  await page.addInitScript((silent) => {
     type Rec = { onresult: ((e: unknown) => void) | null; onerror: ((e: unknown) => void) | null; onend: (() => void) | null }
     const w = window as unknown as { __spoken: string[]; __heard: string[]; SpeechRecognition: unknown }
     w.__spoken = []
@@ -42,19 +43,26 @@ export async function fakeSpeech(page: Page) {
       }
     }
     w.SpeechRecognition = FakeRecognition
-    // Says nothing aloud: keeps what was said, and ends at once.
+    // Says nothing aloud: keeps what was said, starts and ends at once, as a browser reports it.
     const synth = {
-      speak: (u: { text: string; onend: (() => void) | null }) => {
+      paused: false,
+      speaking: false,
+      pending: false,
+      speak: (u: { text: string; onstart: (() => void) | null; onend: (() => void) | null }) => {
         w.__spoken.push(u.text)
+        if (silent) return
+        setTimeout(() => u.onstart?.(), 10)
         setTimeout(() => u.onend?.(), 30)
       },
       cancel() {},
+      pause() {},
+      resume() {},
       getVoices: () => [],
       addEventListener() {},
       removeEventListener() {},
     }
     Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true })
-  })
+  }, silent)
   return {
     /** Everything Mango has said aloud so far. */
     saidAloud: () => page.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken.join('\n')),

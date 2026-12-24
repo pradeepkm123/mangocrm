@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { BarChart3, Gauge, Landmark, Plus, Settings2, TrendingUp } from 'lucide-react'
+import { BarChart3, Gauge, Landmark, Plus, Settings2, ShoppingCart, TrendingUp } from 'lucide-react'
 import { get } from '@/lib/api'
 import { DOC_TYPES, type DocType } from '@/lib/types'
 import { inrShort } from '@/lib/utils'
@@ -25,6 +25,7 @@ const DocsTab = lazy(() => import('./tabs/DocsTab'))
 const OverviewTab = lazy(() => import('./tabs/OverviewTab'))
 const InsightsTab = lazy(() => import('./tabs/InsightsTab'))
 const PurchasesTab = lazy(() => import('./tabs/PurchasesTab'))
+const BuyingTab = lazy(() => import('./tabs/BuyingTab'))
 const ExpensesTab = lazy(() => import('./tabs/ExpensesTab'))
 const ProductsTab = lazy(() => import('./tabs/ProductsTab'))
 const InventoryTab = lazy(() => import('./tabs/InventoryTab'))
@@ -33,7 +34,7 @@ const VendorsTab = lazy(() => import('./tabs/VendorsTab'))
 const ReportsTab = lazy(() => import('./tabs/ReportsTab'))
 const SettingsTab = lazy(() => import('./tabs/SettingsTab'))
 
-type TabKey = 'overview' | 'insights' | DocType | 'purchases' | 'expenses' | 'products' | 'inventory' | 'customers' | 'vendors' | 'reports' | 'settings'
+type TabKey = 'overview' | 'insights' | DocType | 'purchases' | 'buying' | 'expenses' | 'products' | 'inventory' | 'customers' | 'vendors' | 'reports' | 'settings'
 type TabDef = { key: TabKey; label: string; perm: string[]; color: string; count?: string; icon?: typeof Gauge }
 
 /** Tabs in the reference product's order; each one is shown only with its permission. */
@@ -46,6 +47,7 @@ const TABS: TabDef[] = [
   { key: 'challan', label: 'Challans', perm: ['billing.view'], color: '#b07d0e', count: 'challan' },
   { key: 'credit_note', label: 'Credit notes', perm: ['billing.view'], color: '#d9363e', count: 'credit_note' },
   { key: 'purchases', label: 'Purchases', perm: ['purchases.view'], color: '#e07b2e', count: 'purchases' },
+  { key: 'buying', label: 'Buying', perm: ['purchases.view'], color: '#b45309', icon: ShoppingCart },
   { key: 'expenses', label: 'Expenses', perm: ['expenses.view'], color: '#c2410c', count: 'expenses' },
   { key: 'products', label: 'Products', perm: ['products.view'], color: '#4a6fd1', count: 'products' },
   { key: 'inventory', label: 'Inventory', perm: ['inventory.view'], color: '#0f8a6a', count: 'inventoryAlerts' },
@@ -111,6 +113,8 @@ export default function BillingPage() {
           <InsightsTab />
         ) : tab === 'purchases' ? (
           <PurchasesTab />
+        ) : tab === 'buying' ? (
+          <BuyingTab />
         ) : tab === 'expenses' ? (
           <ExpensesTab />
         ) : tab === 'products' ? (

@@ -25,7 +25,7 @@ describe('Mango business skills', () => {
   it('lists what each person may do, within the company’s level', async () => {
     const me = async (who) => (await api.get(`${V}/assist/mango`).set(who.auth)).body.data;
     const admin = await me(org);
-    expect(admin.settings).toEqual({ maxLevel: 3, briefing: { on: false, time: '09:00' }, handsFree: true, employeeVoices: false });
+    expect(admin.settings).toEqual({ maxLevel: 3, agents: {}, skills: [], paused: false, briefing: { on: false, time: '09:00' }, handsFree: true, employeeVoices: false });
     const ids = admin.skills.map((s) => s.id);
     expect(ids).toEqual(expect.arrayContaining(['leads.pending', 'sales.compare', 'finance.outstanding', 'hr.absent', 'service.assign', 'tasks.delegate', 'exec.summary', 'memory.save']));
     // Level 4 (money) is above the default level 3.

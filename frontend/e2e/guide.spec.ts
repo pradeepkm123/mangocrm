@@ -214,7 +214,7 @@ test('a question Mango cannot answer goes to the AI only when the server has one
   }
   const lastAnswer = () => panel.locator('[data-msg="bot"]').last()
   const asked: unknown[] = []
-  page.on('request', (r) => { if (r.url().includes('/api/v1/guide/ask')) asked.push(r.url()) })
+  page.on('request', (r) => { if (r.url().includes('/api/v1/assist/chat') || r.url().includes('/api/v1/guide/ask')) asked.push(r.url()) })
 
   // As this server is set up (no AI_PROVIDER): the honest "don't know", and no AI request at all.
   test.skip(status.enabled, 'this server has an AI provider set up')
@@ -224,24 +224,35 @@ test('a question Mango cannot answer goes to the AI only when the server has one
   expect(asked).toEqual([])
 
   // With a provider set up. No real provider is configured here, so the browser's two API answers are
-  // stubbed: this checks the panel's wiring; the provider adapters are tested in the backend suite.
+  // stubbed: this checks the panel's wiring (the streamed chat); the chat, its tools and the provider
+  // adapters are tested in the backend suite, and end to end with a local test provider in mango-chat.
   const g = await api.get<Today>('/guide/today')
-  let sent: { question?: string; page?: string } = {}
+  let sent: { message?: string; page?: string } = {}
   await page.route('**/api/v1/guide/ai', (r) => r.fulfill({ json: { data: { enabled: true, provider: 'stub', model: 'stub' } } }))
-  await page.route('**/api/v1/guide/ask', (r) => {
+  await page.route('**/api/v1/assist/chat', (r) => {
     sent = r.request().postDataJSON()
-    return r.fulfill({ json: { data: { text: 'Start with **this one**.', items: g.items.slice(0, 1), provider: 'stub', model: 'stub' } } })
+    const card = { skill: 'guide.today', agent: 'exec', level: 1, title: 'Your plan for today', say: 'Your plan.', rows: g.items.slice(0, 1).map((i) => ({ title: i.title, sub: i.reason, to: i.action.to })) }
+    const sse = [
+      ['start', { conversationId: '0123456789abcdef01234567', tools: 1 }],
+      ['status', { text: 'guide.today', clear: true }],
+      ['card', { n: 1, card }],
+      ['text', { delta: 'Start with **this one** [1].' }],
+      ['done', { conversationId: '0123456789abcdef01234567', text: 'Start with **this one**.', sources: [{ n: 1, title: 'Your plan for today' }], refused: false }],
+    ].map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join('')
+    return r.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: sse })
   })
   await page.reload()
   await page.getByRole('button', { name: /help$/ }).click()
   await ask('zqx flibber wobble')
   await expect(lastAnswer()).toContainText('Start with this one.')
-  await expect(lastAnswer()).toContainText('AI answer from your plan. It can be wrong')
-  expect(sent).toEqual({ question: 'zqx flibber wobble', page: '/dashboard' })
+  await expect(lastAnswer()).toContainText('From: Your plan for today')
+  await expect(lastAnswer()).toContainText('AI answer from your records. It can be wrong')
+  expect(sent).toMatchObject({ message: 'zqx flibber wobble', page: '/dashboard' })
   if (g.items[0]) {
-    await expect(lastAnswer().getByText(g.items[0].title, { exact: true })).toBeVisible()
+    const card = panel.locator('[data-msg="bot"]').filter({ hasText: 'Your plan for today' }).first()
+    await expect(card.getByText(g.items[0].title, { exact: true })).toBeVisible()
     await shot(page, 'assistant-ai')
-    await lastAnswer().getByText(g.items[0].title, { exact: true }).click()
+    await card.getByText(g.items[0].title, { exact: true }).click()
     await expect(page).toHaveURL(new RegExp(`${g.items[0].action.to.split('?')[0]}`))
   }
   expect(problems).toEqual([])

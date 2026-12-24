@@ -47,7 +47,7 @@ const clean = (s: string) =>
 /** Words people put around an answer: "please", "hey mango", "ok". */
 const bare = (s: string) =>
   clean(s)
-    .replace(/^(hey|hi|ok|okay|hello)? ?mango\b ?/, '')
+    .replace(/^(hey|hi|ok|okay|hello|vanakkam|namaste|namaskar)? ?mango\b ?/, '')
     .replace(/\b(please|pls|plz|kindly)\b/g, '')
     .replace(/\s+/g, ' ')
     .trim()

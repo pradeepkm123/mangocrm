@@ -52,6 +52,12 @@ const hrProfileSchema = new Schema({
   },
   updatedBy: { type: ObjectId, ref: 'User' },
 }, { timestamps: true });
+// Department and skills (modules/work): used to suggest who could take a to-do. The person sees their
+// own and can ask HR to correct them.
+hrProfileSchema.add({
+  department: { type: String, trim: true, maxlength: 60 },
+  skills: { type: [{ type: String, trim: true, maxlength: 40 }], default: undefined },
+});
 applyCommon(hrProfileSchema, { soft: false });
 hrProfileSchema.index({ tenantId: 1, userId: 1 }, { unique: true });
 /**

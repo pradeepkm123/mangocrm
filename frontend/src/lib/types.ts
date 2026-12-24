@@ -255,7 +255,18 @@ export type Task = {
   /** Voice message: signed, time-limited URL of the recording. */
   voiceUrl?: string | null
   voiceSeconds?: number
+  /** A sub-task's parent (populated in the day view: its title). */
+  parentId?: Id | { id: Id; title: string; done: boolean; date: string } | null
+  /** The to-dos this one waits for. */
+  blockedBy?: Id[]
+  proof?: { need: ProofNeed; docId?: Id; paymentId?: Id; fileIds?: Id[]; note?: string; at?: string }
+  /** Signed links to the proof files. */
+  proofUrls?: string[]
+  verify?: { state: 'waiting_proof' | 'waiting_check' | 'verified' | 'disputed'; byName?: string; at?: string; note?: string }
+  blocker?: { reason: string; at: string; byName?: string }
+  history?: { at: string; byName?: string; what: string }[]
 }
+export type ProofNeed = 'invoice' | 'payment' | 'dispatch' | 'photo' | 'document' | 'customer_reply'
 
 export type Member = {
   id: Id

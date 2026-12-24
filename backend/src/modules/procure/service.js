@@ -1,0 +1,380 @@
+import { z } from 'zod';
+import { Product, User } from '../../models/index.js';
+import { Vendor, Purchase } from '../billing-plus/model.js';
+import { PurchaseRequest, PurchaseOrder, GoodsReceipt } from './models.js';
+import { nextSeq } from '../../models/core.js';
+import { ApiError } from '../../utils/errors.js';
+import { can, contextForUser, assertId } from '../../middleware/auth.js';
+import { withTxn, fyLabel } from '../../services/billing.service.js';
+import { syncRefStock } from '../billing-plus/stock-sync.js';
+import { createPurchase } from '../billing-plus/purchases.js';
+import { audit } from '../../services/audit.service.js';
+import { notify } from '../../services/notification.service.js';
+import { emitToTenant } from '../../realtime/socket.js';
+import { withLease } from '../../jobs/lease.js';
+
+const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
+const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const qty = z.coerce.number().positive().max(1e6);
+const rupees = z.coerce.number().min(0).max(1e9).transform((v) => Math.round(v * 100));
+const same = (a, b) => a != null && b != null && String(a) === String(b);
+const r2 = (n) => Math.round(n * 1000) / 1000;
+
+export const S = {
+  request: z.object({
+    items: z.array(z.object({ productId: id.optional(), name: z.string().trim().min(1).max(200).optional(), qty, note: z.string().trim().max(300).optional() })
+      .refine((v) => v.productId || v.name, { message: 'Pick a product or type what is needed', path: ['name'] })).min(1).max(50),
+    reason: z.string().trim().max(500).optional(),
+    neededBy: ymd.optional(),
+    vendorId: id.optional(),
+  }),
+  decide: z.object({ approve: z.boolean(), note: z.string().trim().max(500).optional() }),
+  order: z.object({
+    vendorId: id,
+    requestIds: z.array(id).max(20).optional(),
+    expectedAt: ymd.optional(),
+    notes: z.string().trim().max(2000).optional(),
+    items: z.array(z.object({ productId: id.optional(), name: z.string().trim().min(1).max(200).optional(), qty, unitPrice: rupees, gstRate: z.coerce.number().min(0).max(28).optional() })).min(1).max(100),
+  }),
+  receive: z.object({
+    items: z.array(z.object({ lineId: id, qty })).min(1).max(100),
+    challanNo: z.string().trim().max(60).optional(),
+    note: z.string().trim().max(500).optional(),
+    receivedAt: z.coerce.date().optional(),
+  }),
+  bill: z.object({ billNo: z.string().trim().max(60).optional(), date: z.coerce.date().optional(), dueDate: z.coerce.date().optional() }),
+  list: z.object({ status: z.string().max(30).optional(), mine: z.enum(['1', 'true']).optional() }),
+  idParam: z.object({ id }),
+};
+
+const changed = (tenantId) => emitToTenant(tenantId, 'changed', { entity: 'billing' });
+async function number(tenantId, prefix, date = new Date()) {
+  const fy = fyLabel(date);
+  const seq = await nextSeq(tenantId, `${prefix.toLowerCase()}:${fy}`);
+  return { seq, number: `${prefix}/${fy}/${String(seq).padStart(4, '0')}` };
+}
+
+async function productsOf(ctx, ids) {
+  const list = ids.length ? await Product.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('name unit hsn gstRate purchasePrice trackStock stock lowStockAt reorderQty vendorId').lean() : [];
+  const m = new Map(list.map((p) => [String(p._id), p]));
+  if (m.size !== new Set(ids.map(String)).size) throw ApiError.badRequest('One or more products were not found');
+  return m;
+}
+
+async function vendorOf(ctx, vendorId) {
+  const v = await Vendor.findOne({ tenantId: ctx.tenantId, _id: assertId(vendorId), active: { $ne: false } }).lean();
+  if (!v) throw ApiError.badRequest('Vendor not found');
+  return v;
+}
+
+/** People who approve purchase requests (purchases.edit), told when one comes in. */
+async function approvers(ctx, except) {
+  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $ne: except } }).limit(300);
+  const out = [];
+  for (const u of users) {
+    try {
+      if (can(await contextForUser(u), 'purchases.edit')) out.push(u._id);
+    } catch {
+      // cannot sign in
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Purchase requests
+
+/** Creates a purchase request; `source` 'rule' when the Low stock rule asked for it (after approval). */
+export async function createRequest(ctx, input, { source = 'person' } = {}) {
+  const prods = await productsOf(ctx, input.items.map((i) => i.productId).filter(Boolean));
+  if (input.vendorId) await vendorOf(ctx, input.vendorId);
+  const items = input.items.map((i) => {
+    const p = i.productId ? prods.get(String(i.productId)) : null;
+    return { productId: p?._id, name: p?.name || i.name, unit: p?.unit, qty: r2(i.qty), note: i.note };
+  });
+  const { seq, number: num } = await number(ctx.tenantId, 'PR');
+  const pr = await PurchaseRequest.create({
+    tenantId: ctx.tenantId, number: num, seq, items, reason: input.reason, neededBy: input.neededBy, vendorId: input.vendorId,
+    source, requestedBy: ctx.userId, requestedByName: ctx.userName,
+  });
+  await audit(ctx, 'purchase.request', { entity: 'PurchaseRequest', entityId: pr._id, summary: `Asked to buy ${items.map((i) => `${i.qty} × ${i.name}`).join(', ').slice(0, 200)} (${num})` });
+  for (const u of await approvers(ctx, ctx.userId)) {
+    await notify(ctx.tenantId, u, { type: 'purchase.request', title: `Purchase request ${num}`, body: `${ctx.userName}: ${items.map((i) => `${i.qty} × ${i.name}`).join(', ').slice(0, 160)}`, link: `/billing?tab=buying&pr=${pr._id}` });
+  }
+  changed(ctx.tenantId);
+  return pr;
+}
+
+/**
+ * Approving is for someone with purchases.edit other than the person who asked, unless they run
+ * the company (settings.manage).
+ */
+export async function decideRequest(ctx, prId, { approve, note }) {
+  const pr = await PurchaseRequest.findOne({ tenantId: ctx.tenantId, _id: assertId(prId) });
+  if (!pr) throw ApiError.notFound('Purchase request not found');
+  if (pr.status !== 'pending') throw ApiError.conflict(`This request is already ${pr.status}`);
+  if (same(pr.requestedBy, ctx.userId) && !can(ctx, 'settings.manage')) throw ApiError.forbidden('Someone else approves your own purchase request');
+  if (!approve && !note) throw ApiError.badRequest('Say why it is not approved');
+  // Decided once: two people deciding at the same moment cannot both win.
+  const decided = await PurchaseRequest.findOneAndUpdate(
+    { tenantId: ctx.tenantId, _id: pr._id, status: 'pending' },
+    { $set: { status: approve ? 'approved' : 'rejected', decidedBy: ctx.userId, decidedByName: ctx.userName, decidedAt: new Date(), decisionNote: note } },
+    { returnDocument: 'after' },
+  );
+  if (!decided) throw ApiError.conflict('This request was decided a moment ago');
+  Object.assign(pr, decided.toObject());
+  await audit(ctx, approve ? 'purchase.request.approve' : 'purchase.request.reject', { entity: 'PurchaseRequest', entityId: pr._id, summary: `${approve ? 'Approved' : 'Did not approve'} purchase request ${pr.number}` });
+  if (pr.requestedBy && !same(pr.requestedBy, ctx.userId)) {
+    await notify(ctx.tenantId, pr.requestedBy, { type: 'purchase.request', title: `${pr.number} ${approve ? 'approved' : 'not approved'}`, body: note || (approve ? 'It can be ordered now.' : ''), link: `/billing?tab=buying&pr=${pr._id}` });
+  }
+  changed(ctx.tenantId);
+  return pr;
+}
+
+export async function cancelRequest(ctx, prId) {
+  const pr = await PurchaseRequest.findOne({ tenantId: ctx.tenantId, _id: assertId(prId) });
+  if (!pr) throw ApiError.notFound('Purchase request not found');
+  if (!same(pr.requestedBy, ctx.userId) && !can(ctx, 'purchases.edit')) throw ApiError.forbidden();
+  if (!['pending', 'approved'].includes(pr.status)) throw ApiError.conflict(`This request is already ${pr.status}`);
+  pr.status = 'cancelled';
+  await pr.save();
+  changed(ctx.tenantId);
+  return pr;
+}
+
+/** Requests: everyone who buys sees all; someone who only asks for goods sees their own. */
+export async function listRequests(ctx, q = {}) {
+  const own = !can(ctx, 'purchases.view') || q.mine;
+  const f = { tenantId: ctx.tenantId, ...(own ? { requestedBy: ctx.userId } : {}), ...(q.status ? { status: q.status } : {}) };
+  return PurchaseRequest.find(f).sort({ createdAt: -1 }).limit(100).lean({ virtuals: false }).then((l) => l.map(view));
+}
+
+const view = (d) => ({ ...d, id: String(d._id), _id: undefined, __v: undefined });
+
+// ------------------------------------------------------------------------------------------------
+// Purchase orders
+
+const lineTotals = (items) => {
+  let taxable = 0;
+  let tax = 0;
+  for (const i of items) {
+    const t = Math.round(i.qty * i.unitPrice);
+    taxable += t;
+    tax += Math.round((t * (i.gstRate ?? 18)) / 100);
+  }
+  return { taxable, tax, grandTotal: taxable + tax };
+};
+
+/** A purchase order to a vendor, from approved requests or directly. The requests become "ordered". */
+export async function createOrder(ctx, input) {
+  const v = await vendorOf(ctx, input.vendorId);
+  const prods = await productsOf(ctx, input.items.map((i) => i.productId).filter(Boolean));
+  const reqs = input.requestIds?.length ? await PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: input.requestIds } }) : [];
+  if (reqs.length !== (input.requestIds?.length || 0)) throw ApiError.badRequest('One or more purchase requests were not found');
+  const notReady = reqs.find((r) => r.status !== 'approved');
+  if (notReady) throw ApiError.conflict(`${notReady.number} is ${notReady.status}; only approved requests are ordered`);
+  const items = input.items.map((i) => {
+    const p = i.productId ? prods.get(String(i.productId)) : null;
+    return { productId: p?._id, name: p?.name || i.name, hsn: p?.hsn, unit: p?.unit, qty: r2(i.qty), unitPrice: i.unitPrice, gstRate: i.gstRate ?? p?.gstRate ?? 18 };
+  });
+  if (items.some((i) => !i.name)) throw ApiError.badRequest('Each line needs a product or a name');
+  const { seq, number: num } = await number(ctx.tenantId, 'PO');
+  const po = await withTxn(async (session) => {
+    const [doc] = await PurchaseOrder.create([{
+      tenantId: ctx.tenantId, number: num, seq, vendorId: v._id, vendorSnapshot: { name: v.name, company: v.company, gstin: v.gstin, phone: v.phone },
+      requestIds: reqs.map((r) => r._id), items, totals: lineTotals(items), expectedAt: input.expectedAt, notes: input.notes, createdBy: ctx.userId,
+    }], { session });
+    if (reqs.length) {
+      const moved = await PurchaseRequest.updateMany({ tenantId: ctx.tenantId, _id: { $in: reqs.map((r) => r._id) }, status: 'approved' }, { $set: { status: 'ordered', orderId: doc._id } }, { session });
+      // Another order took one of them a moment ago: this order is not made.
+      if (moved.modifiedCount !== reqs.length) throw ApiError.conflict('One of these requests was ordered a moment ago');
+    }
+    return doc;
+  });
+  await audit(ctx, 'purchase.order', { entity: 'PurchaseOrder', entityId: po._id, summary: `Ordered from ${v.name} (${num}, ₹${(po.totals.grandTotal / 100).toLocaleString('en-IN')})` });
+  changed(ctx.tenantId);
+  return orderView(ctx, po);
+}
+
+/** What has been billed of each order line, from the order's bills that are not cancelled. */
+async function billedOf(ctx, po) {
+  const bills = await Purchase.find({ tenantId: ctx.tenantId, orderId: po._id, status: { $ne: 'Cancelled' } }).select('number status totals amountPaid orderLines').lean();
+  const billed = new Map();
+  for (const b of bills) for (const l of b.orderLines || []) billed.set(String(l.lineId), r2((billed.get(String(l.lineId)) || 0) + l.qty));
+  return { bills, billed };
+}
+
+function statusOf(po, billed) {
+  if (po.status === 'cancelled') return 'cancelled';
+  const all = po.items.every((i) => i.received >= i.qty);
+  const any = po.items.some((i) => i.received > 0);
+  const billedAll = all && po.items.every((i) => (billed.get(String(i._id)) || 0) >= i.received);
+  return billedAll ? 'billed' : all ? 'received' : any ? 'partly_received' : 'open';
+}
+
+/** An order with the documents before and after it: its requests, its receipts and its bills. */
+export async function orderView(ctx, po) {
+  const doc = po.toObject ? po.toObject() : po;
+  const [{ bills, billed }, reqs, receipts] = await Promise.all([
+    billedOf(ctx, doc),
+    doc.requestIds?.length ? PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: doc.requestIds } }).select('number status requestedByName').lean() : [],
+    doc.receiptIds?.length ? GoodsReceipt.find({ tenantId: ctx.tenantId, _id: { $in: doc.receiptIds } }).sort({ receivedAt: 1 }).select('number receivedAt receivedByName challanNo items').lean() : [],
+  ]);
+  return {
+    ...view(doc),
+    items: doc.items.map((i) => ({ ...i, id: String(i._id), _id: undefined, billed: billed.get(String(i._id)) || 0 })),
+    requests: reqs.map((r) => ({ id: String(r._id), number: r.number, status: r.status, requestedByName: r.requestedByName })),
+    receipts: receipts.map((r) => ({ id: String(r._id), number: r.number, receivedAt: r.receivedAt, receivedByName: r.receivedByName, challanNo: r.challanNo, items: r.items })),
+    bills: bills.map((b) => ({ id: String(b._id), number: b.number, status: b.status, grandTotal: b.totals?.grandTotal || 0, balance: Math.max(0, (b.totals?.grandTotal || 0) - (b.amountPaid || 0)) })),
+  };
+}
+
+export async function getOrder(ctx, poId) {
+  const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) });
+  if (!po) throw ApiError.notFound('Purchase order not found');
+  return orderView(ctx, po);
+}
+
+export async function listOrders(ctx, q = {}) {
+  const list = await PurchaseOrder.find({ tenantId: ctx.tenantId, ...(q.status ? { status: q.status } : {}) }).sort({ date: -1 }).limit(100).lean();
+  return list.map((o) => ({ ...view(o), items: o.items.map((i) => ({ ...i, id: String(i._id), _id: undefined })) }));
+}
+
+export async function cancelOrder(ctx, poId) {
+  const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) });
+  if (!po) throw ApiError.notFound('Purchase order not found');
+  if (po.items.some((i) => i.received > 0)) throw ApiError.conflict('Goods have arrived on this order; it cannot be cancelled');
+  if (po.status === 'cancelled') return orderView(ctx, po);
+  po.status = 'cancelled';
+  await po.save();
+  // Its requests can be ordered again.
+  await PurchaseRequest.updateMany({ tenantId: ctx.tenantId, orderId: po._id, status: 'ordered' }, { $set: { status: 'approved', orderId: null } });
+  await audit(ctx, 'purchase.order.cancel', { entity: 'PurchaseOrder', entityId: po._id, summary: `Cancelled purchase order ${po.number}` });
+  changed(ctx.tenantId);
+  return orderView(ctx, po);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Goods receipts and the vendor's bill
+
+/**
+ * Goods that arrived on an order. Each line can bring in at most what is still to come; stock-kept
+ * products go into stock at the order's price (one stock move per product, linked to the receipt).
+ */
+export async function receive(ctx, poId, input) {
+  const out = await withTxn(async (session) => {
+    const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) }).session(session);
+    if (!po) throw ApiError.notFound('Purchase order not found');
+    if (po.status === 'cancelled') throw ApiError.conflict('This order was cancelled');
+    const byLine = new Map(po.items.map((i) => [String(i._id), i]));
+    const items = [];
+    for (const r of input.items) {
+      const line = byLine.get(String(r.lineId));
+      if (!line) throw ApiError.badRequest('That line is not on this order');
+      const left = r2(line.qty - line.received);
+      if (r.qty > left + 1e-9) throw ApiError.badRequest(`Only ${left} ${line.unit || ''} of ${line.name} are still to come`.replace(/\s+of/, ' of'));
+      line.received = r2(line.received + r.qty);
+      items.push({ lineId: line._id, productId: line.productId, name: line.name, qty: r2(r.qty) });
+    }
+    const { seq, number: num } = await number(ctx.tenantId, 'GRN', input.receivedAt || new Date());
+    const [grn] = await GoodsReceipt.create([{
+      tenantId: ctx.tenantId, number: num, seq, orderId: po._id, vendorId: po.vendorId, items, receivedAt: input.receivedAt || new Date(),
+      receivedBy: ctx.userId, receivedByName: ctx.userName, challanNo: input.challanNo, note: input.note, branchId: po.branchId,
+    }], { session });
+    const want = new Map();
+    const costs = new Map();
+    for (const i of items) {
+      if (!i.productId) continue;
+      const k = String(i.productId);
+      want.set(k, (want.get(k) || 0) + i.qty);
+      costs.set(k, byLine.get(String(i.lineId)).unitPrice);
+    }
+    await syncRefStock(ctx, { ref: { kind: 'GoodsReceipt', id: grn._id, label: `${num} (${po.number})` }, kind: 'purchase', want, unitCosts: costs, note: `Goods received on ${po.number}`, session });
+    po.receiptIds.push(grn._id);
+    const { billed } = await billedOf(ctx, po);
+    po.status = statusOf(po, billed);
+    await po.save({ session });
+    return { po, grn };
+  });
+  await audit(ctx, 'purchase.receive', { entity: 'PurchaseOrder', entityId: out.po._id, summary: `Received goods on ${out.po.number} (${out.grn.number})` });
+  changed(ctx.tenantId);
+  return orderView(ctx, out.po);
+}
+
+/**
+ * The vendor's bill for what arrived and is not billed yet: a purchase (Billing → Purchases) with
+ * the order's prices, linked to the order. It moves no stock (the receipts did) and becomes the
+ * amount owed to the vendor.
+ */
+export async function billOrder(ctx, poId, input) {
+  // One bill at a time per order: two clicks cannot bill the same goods twice.
+  const r = await withLease(`procure.bill:${ctx.tenantId}:${assertId(poId)}`, 120_000, () => billOrderNow(ctx, poId, input));
+  if (!r.ran) throw ApiError.conflict('A bill for this order is being recorded right now');
+  return r.result;
+}
+
+async function billOrderNow(ctx, poId, input) {
+  const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) });
+  if (!po) throw ApiError.notFound('Purchase order not found');
+  const { billed } = await billedOf(ctx, po);
+  const lines = po.items.map((i) => ({ i, qty: r2(i.received - (billed.get(String(i._id)) || 0)) })).filter((x) => x.qty > 0);
+  if (!lines.length) throw ApiError.conflict('Nothing has arrived that is not billed yet');
+  const bill = await createPurchase(ctx, {
+    vendorId: po.vendorId, billNo: input.billNo, date: input.date, dueDate: input.dueDate, updateCost: true,
+    items: lines.map(({ i, qty: q }) => ({ productId: i.productId, name: i.name, hsn: i.hsn, unit: i.unit, qty: q, unitPrice: i.unitPrice, gstRate: i.gstRate })),
+    notes: `Bill for purchase order ${po.number}`,
+    orderId: po._id, orderLines: lines.map(({ i, qty: q }) => ({ lineId: i._id, qty: q })), branchId: po.branchId,
+  });
+  po.billIds.push(bill._id);
+  const after = await billedOf(ctx, po);
+  po.status = statusOf(po, after.billed);
+  await po.save();
+  changed(ctx.tenantId);
+  return { order: await orderView(ctx, po), bill: { id: String(bill._id), number: bill.number, grandTotal: bill.totals.grandTotal } };
+}
+
+// ------------------------------------------------------------------------------------------------
+// Reordering
+
+/** What is already asked for or on its way, per product: open requests and undelivered orders. */
+export async function onOrder(ctx, productIds) {
+  const ids = productIds.map((x) => assertId(String(x)));
+  const [reqs, orders] = await Promise.all([
+    PurchaseRequest.find({ tenantId: ctx.tenantId, status: { $in: ['pending', 'approved'] }, 'items.productId': { $in: ids } }).select('number items').lean(),
+    PurchaseOrder.find({ tenantId: ctx.tenantId, status: { $in: ['open', 'partly_received'] }, 'items.productId': { $in: ids } }).select('number items').lean(),
+  ]);
+  const m = new Map();
+  const add = (pid, n, doc) => {
+    const k = String(pid);
+    const cur = m.get(k) || { qty: 0, docs: [] };
+    cur.qty = r2(cur.qty + n);
+    if (!cur.docs.includes(doc)) cur.docs.push(doc);
+    m.set(k, cur);
+  };
+  for (const r of reqs) for (const i of r.items) if (i.productId && ids.some((x) => same(x, i.productId))) add(i.productId, i.qty, r.number);
+  for (const o of orders) for (const i of o.items) if (i.productId && ids.some((x) => same(x, i.productId)) && i.qty > i.received) add(i.productId, i.qty - i.received, o.number);
+  return m;
+}
+
+/** How much to ask for: the product's reorder quantity, else enough to reach twice its low-stock level. */
+export function reorderQtyOf(p, pending = 0) {
+  const want = p.reorderQty > 0 ? p.reorderQty : Math.max(1, 2 * (p.lowStockAt || 0) - (p.stock || 0));
+  return Math.max(0, r2(want - pending));
+}
+
+/** Products at or below their low-stock level, with what is on order and the quantity to ask for. */
+export async function reorderList(ctx) {
+  const low = await Product.find({ tenantId: ctx.tenantId, trackStock: true, active: true, $expr: { $lte: ['$stock', { $ifNull: ['$lowStockAt', 0] }] } })
+    .sort({ stock: 1 }).limit(200).select('name unit stock lowStockAt reorderQty vendorId purchasePrice').lean();
+  const pending = await onOrder(ctx, low.map((p) => p._id));
+  const vendors = await Vendor.find({ tenantId: ctx.tenantId, _id: { $in: low.map((p) => p.vendorId).filter(Boolean) } }).select('name').lean();
+  const vname = new Map(vendors.map((v) => [String(v._id), v.name]));
+  return low.map((p) => {
+    const o = pending.get(String(p._id));
+    return {
+      productId: String(p._id), name: p.name, unit: p.unit, stock: p.stock, lowStockAt: p.lowStockAt || 0,
+      onOrder: o?.qty || 0, onOrderIn: o?.docs || [], suggest: reorderQtyOf(p, o?.qty || 0),
+      vendorId: p.vendorId ? String(p.vendorId) : null, vendorName: p.vendorId ? vname.get(String(p.vendorId)) || null : null, cost: p.purchasePrice || 0,
+    };
+  });
+}

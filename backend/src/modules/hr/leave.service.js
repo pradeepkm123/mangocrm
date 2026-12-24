@@ -5,6 +5,7 @@ import { assertTenantUser, peopleInView } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
+import { emitEvent } from '../../jobs/events.js';
 import { effectivePermissions, OVERRIDE_FIELDS, permissionFilter } from '../../services/access.service.js';
 import { Attendance, LeaveRequest, CompanyLeave } from './models.js';
 import {
@@ -99,6 +100,35 @@ export async function workingDaysPreview(ctx, { from, to, userId }) {
   return { from, to: end, days: w.days, weekOffs: w.weekOffs, holidays: w.holidays, companyLeave: w.companyLeave, weeklyOff: w.rules.weeklyOff };
 }
 
+/** Leave days of one type in a calendar year: approved (taken) and pending. */
+async function usedDays(ctx, userId, leaveType, year) {
+  const rows = await LeaveRequest.aggregate([
+    { $match: { tenantId: ctx.tenantId, userId: assertId(String(userId)), kind: 'leave', leaveType, status: { $in: ['approved', 'pending'] }, from: { $gte: `${year}-01-01`, $lte: `${year}-12-31` } } },
+    { $group: { _id: '$status', days: { $sum: '$days' } } },
+  ]);
+  const of = (s) => rows.find((r) => r._id === s)?.days || 0;
+  return { taken: of('approved'), pending: of('pending') };
+}
+
+/**
+ * Leave balances for a year: each leave type with days per year, what is taken (approved) and
+ * waiting for approval, and what is left. The person's own, or someone in the viewer's team.
+ */
+export async function balances(ctx, { userId, year }) {
+  const self = !userId || same(userId, ctx.userId);
+  if (!self && !((can(ctx, 'leave.approve') || can(ctx, 'attendance.view_team') || can(ctx, 'attendance.manage')) && inScope(ctx, userId))) throw ApiError.notFound('Person not found');
+  const who = self ? ctx.userId : (await assertTenantUser(ctx, userId, 'Person'))._id;
+  const y = /^\d{4}$/.test(String(year || '')) ? String(year) : todayYmd().slice(0, 4);
+  const settings = await attSettings(ctx);
+  const out = [];
+  for (const t of settings.leaveTypes || []) {
+    const used = await usedDays(ctx, who, t.name, y);
+    const limit = t.perYear > 0 ? t.perYear : null;
+    out.push({ type: t.name, paid: t.paid !== false, perYear: limit, taken: used.taken, pending: used.pending, left: limit == null ? null : Math.max(0, limit - used.taken - used.pending) });
+  }
+  return { year: y, userId: String(who), types: out };
+}
+
 export async function apply(ctx, { userId, ...input }) {
   const who = await applicant(ctx, userId);
   const settings = await attSettings(ctx);
@@ -118,7 +148,16 @@ export async function apply(ctx, { userId, ...input }) {
     if (clash && !(input.half && clash.half && clash.from === from && clash.half !== input.half)) {
       throw ApiError.conflict(`${yours} already ${who.self ? 'have' : 'has'} ${clash.status === 'pending' ? 'a pending' : 'an approved'} ${what(clash).toLowerCase()} for ${when(clash)}`, { clash: { id: String(clash._id), status: clash.status, from: clash.from, to: clash.to } });
     }
-    data = { kind: 'leave', leaveType: type.name, paid: type.paid !== false, from, to, half: input.half, days: input.half ? 0.5 : working, reason: input.reason };
+    const days = input.half ? 0.5 : working;
+    // A yearly allowance: someone applying for themselves cannot go past it; HR recording leave on
+    // someone's behalf can (they see the balance on the form).
+    if (type.perYear > 0 && who.self) {
+      const year = from.slice(0, 4);
+      const used = await usedDays(ctx, who._id, type.name, year);
+      const left = Math.max(0, type.perYear - used.taken - used.pending);
+      if (days > left) throw ApiError.conflict(`Only ${left} day${left === 1 ? '' : 's'} of ${type.name} left in ${year} (${type.perYear} a year; ${used.taken} taken${used.pending ? `, ${used.pending} waiting for approval` : ''})`);
+    }
+    data = { kind: 'leave', leaveType: type.name, paid: type.paid !== false, from, to, half: input.half, days, reason: input.reason };
   } else if (input.kind === 'permission') {
     if (toMin(input.toTime) <= toMin(input.fromTime)) throw ApiError.badRequest('The end time must be after the start time');
     if (toMin(input.toTime) - toMin(input.fromTime) > 240) throw ApiError.badRequest('A permission can be at most 4 hours. Apply for a half-day leave instead.');
@@ -284,6 +323,8 @@ export async function decide(ctx, id, { status, note }) {
     type: `leave.${status}`, title: `${what(req)} ${status === 'approved' ? 'approved' : 'rejected'}`,
     body: `${when(req)} · by ${ctx.userName}${note ? ` — ${note}` : ''}`, link: '/attendance',
   });
+  // Mango's leave rule hands the person's to-dos from others back while they are away (rules module).
+  if (status === 'approved' && req.kind === 'leave') emitEvent('leave.approved', ctx, { leaveId: String(req._id), personId: String(req.userId), key: `leave.approved:${req._id}` });
   changed(ctx);
   return dto(ctx, req);
 }

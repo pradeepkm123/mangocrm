@@ -1,16 +1,15 @@
 import { ApiError } from '../../utils/errors.js';
 import { AiLog } from './model.js';
 import { today } from './service.js';
+import { mangoSettings, needLevel } from '../assist/mango.js';
+import { logAction } from '../assist/governance.js';
+import { CLAUDE_EFFORT, CLAUDE_FALLBACKS, PROVIDERS, aiConfig, checkBudget, costCents, guardCompany, resolveAi } from '../assist/gateway.js';
+
+export { PROVIDERS, aiConfig };
 
 /**
- * Optional AI answers for Mango, from one outside provider chosen by the server's environment:
- *
- *   AI_PROVIDER    openai | anthropic | gemini | ollama   (empty: AI answers are off)
- *   AI_MODEL       the provider's model id (Anthropic defaults to claude-opus-5-5; the others must be set)
- *   AI_API_KEY     the provider's key (OpenAI and Gemini need one; Anthropic falls back to the SDK's own
- *                  ANTHROPIC_API_KEY / sign-in lookup; Ollama needs none unless it sits behind a proxy)
- *   AI_BASE_URL    another endpoint: Ollama's URL (default http://localhost:11434), an OpenAI-compatible server…
- *   AI_TIMEOUT_MS  how long to wait for an answer (default 30000)
+ * Optional AI answers for Mango, from the company's AI provider (Settings → AI provider, Super Admin)
+ * or else the server's AI_* environment settings (see aiConfig in assist/gateway.js).
  *
  * Nothing is faked: with no provider the ask endpoint answers 503 and the app says AI is not set up.
  *
@@ -22,41 +21,24 @@ import { today } from './service.js';
  * written to AiLog (who, when, provider, model, size, outcome; not the CRM data sent).
  */
 
-export const PROVIDERS = ['openai', 'anthropic', 'gemini', 'ollama'];
-const DEFAULT_MODEL = { anthropic: 'claude-opus-5-5' };
-const DEFAULT_URL = { openai: 'https://api.openai.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta', ollama: 'http://localhost:11434' };
-// Claude models that accept server-side refusal fallbacks (fallbacks: "default") and the effort setting.
-const CLAUDE_FALLBACKS = new Set(['claude-fable-5-2', 'claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5']);
-const CLAUDE_EFFORT = new Set([...CLAUDE_FALLBACKS, 'claude-fable-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6', 'claude-sonnet-4-6']);
 const LANG_NAME = { en: 'English', ta: 'Tamil', hi: 'Hindi' };
 const MAX_ITEMS = 25;
 const MAX_ANSWER = 2000;
 
-/** The provider settings from the environment; read on every call so a restart is the only step after a change. */
-export function aiConfig(e = process.env) {
-  const provider = String(e.AI_PROVIDER || '').trim().toLowerCase();
-  if (!provider) return { enabled: false, reason: 'AI_PROVIDER is not set' };
-  if (!PROVIDERS.includes(provider)) return { enabled: false, provider, reason: `AI_PROVIDER "${provider}" is not one of ${PROVIDERS.join(', ')}` };
-  const model = String(e.AI_MODEL || DEFAULT_MODEL[provider] || '').trim();
-  if (!model) return { enabled: false, provider, reason: 'AI_MODEL is not set' };
-  const key = String(e.AI_API_KEY || '').trim();
-  if (['openai', 'gemini'].includes(provider) && !key) return { enabled: false, provider, model, reason: 'AI_API_KEY is not set' };
-  const baseUrl = String(e.AI_BASE_URL || DEFAULT_URL[provider] || '').trim().replace(/\/+$/, '');
-  const timeoutMs = Math.min(120_000, Math.max(2_000, Number(e.AI_TIMEOUT_MS) || 30_000));
-  return { enabled: true, provider, model, key, baseUrl, timeoutMs };
-}
-
 /** What the app may know: whether AI answers are on. Why they are off is shown to Super Admins only. */
-export function aiStatus(ctx) {
-  const c = aiConfig();
-  if (c.enabled) return { enabled: true, provider: c.provider, model: c.model };
-  return ctx.roleKey === 'tenant_admin' ? { enabled: false, reason: c.reason } : { enabled: false };
+export async function aiStatus(ctx) {
+  const c = (await resolveAi(ctx)).primary;
+  if (c?.enabled) return { enabled: true, provider: c.provider, model: c.model };
+  return ctx.roleKey === 'tenant_admin' ? { enabled: false, reason: c?.reason || 'AI is not set up' } : { enabled: false };
 }
 
 /** One line of CRM text for the data block: no control characters, no angle brackets, bounded. */
 export const clean = (s, n = 160) => String(s ?? '')
   // eslint-disable-next-line no-control-regex -- removing control characters is the point
   .replace(/[\u0000-\u001f\u007f]/g, ' ')
+  // Invisible marks and direction overrides that can hide words from a person reading the text
+  // (the zero-width joiners U+200C/U+200D stay: Tamil and Hindi spelling needs them).
+  .replace(/[\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, '')
   .replace(/</g, '‹').replace(/>/g, '›')
   .replace(/\s+/g, ' ')
   .trim()
@@ -131,7 +113,7 @@ class ProviderError extends Error {
 async function postJson(url, headers, body, timeoutMs) {
   let res;
   try {
-    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
   } catch (e) {
     throw new ProviderError(e?.name === 'TimeoutError' ? 'timed out' : 'could not be reached');
   }
@@ -139,14 +121,14 @@ async function postJson(url, headers, body, timeoutMs) {
   try { return await res.json(); } catch { throw new ProviderError('sent a reply that is not JSON'); }
 }
 
-/** Calls the provider and returns { text, refused }. */
+/** Calls the provider and returns { text, refused, usage: { in, out } }. */
 async function callProvider(c, system, user) {
   if (c.provider === 'openai') {
     const d = await postJson(`${c.baseUrl}/chat/completions`, { Authorization: `Bearer ${c.key}` }, {
       model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
     }, c.timeoutMs);
     const m = d?.choices?.[0]?.message;
-    return { text: typeof m?.content === 'string' ? m.content : '', refused: Boolean(m?.refusal) };
+    return { text: typeof m?.content === 'string' ? m.content : '', refused: Boolean(m?.refusal), usage: { in: d?.usage?.prompt_tokens || 0, out: d?.usage?.completion_tokens || 0 } };
   }
   if (c.provider === 'gemini') {
     const model = c.model.replace(/^models\//, '');
@@ -155,18 +137,20 @@ async function callProvider(c, system, user) {
     }, c.timeoutMs);
     const cand = d?.candidates?.[0];
     const text = (cand?.content?.parts || []).map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
-    return { text, refused: !text && (d?.promptFeedback?.blockReason || cand?.finishReason === 'SAFETY') ? true : false };
+    const usage = { in: d?.usageMetadata?.promptTokenCount || 0, out: d?.usageMetadata?.candidatesTokenCount || 0 };
+    return { text, refused: !text && (d?.promptFeedback?.blockReason || cand?.finishReason === 'SAFETY') ? true : false, usage };
   }
   if (c.provider === 'ollama') {
     const d = await postJson(`${c.baseUrl}/api/chat`, c.key ? { Authorization: `Bearer ${c.key}` } : {}, {
       model: c.model, stream: false, messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
     }, c.timeoutMs);
-    return { text: typeof d?.message?.content === 'string' ? d.message.content : '', refused: false };
+    return { text: typeof d?.message?.content === 'string' ? d.message.content : '', refused: false, usage: { in: d?.prompt_eval_count || 0, out: d?.eval_count || 0 } };
   }
   // anthropic: the official SDK, loaded only when this provider is chosen.
   const { default: Anthropic } = await import('@anthropic-ai/sdk');
+  if (c.source === 'company' && !c.key) throw new ProviderError('has no key saved');
   const client = new Anthropic({
-    ...(c.key ? { apiKey: c.key } : {}), ...(c.baseUrl ? { baseURL: c.baseUrl } : {}), timeout: c.timeoutMs, maxRetries: 1,
+    ...(c.key ? { apiKey: c.key } : {}), ...(c.baseUrl ? { baseURL: c.baseUrl } : {}), timeout: c.timeoutMs, maxRetries: 1, fetchOptions: { redirect: 'error' },
   });
   const params = {
     model: c.model, max_tokens: 8000, system, messages: [{ role: 'user', content: user }],
@@ -185,8 +169,9 @@ async function callProvider(c, system, user) {
     if (e instanceof Anthropic.APIError) throw new ProviderError(`answered HTTP ${e.status ?? 'error'}`, e.status);
     throw new ProviderError('could not be reached');
   }
-  if (msg.stop_reason === 'refusal') return { text: '', refused: true };
-  return { text: (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''), refused: false };
+  const usage = { in: msg.usage?.input_tokens || 0, out: msg.usage?.output_tokens || 0 };
+  if (msg.stop_reason === 'refusal') return { text: '', refused: true, usage };
+  return { text: (msg.content || []).filter((b) => b.type === 'text').map((b) => b.text).join(''), refused: false, usage };
 }
 
 /**
@@ -214,15 +199,28 @@ const REFUSED = {
 
 /** Answers one question about the person's own plan through the configured provider. */
 export async function ask(ctx, { question, page }) {
-  const c = aiConfig();
-  if (!c.enabled) throw new ApiError(503, 'AI_DISABLED', 'AI answers are not set up in MangoFlo. Mango still answers from your plan and the Help articles.');
+  // The question goes out with the person's plan: business data, so level 1 at least (and not paused).
+  needLevel(await mangoSettings(ctx), 1);
+  const ai = await resolveAi(ctx);
+  const c = ai.primary;
+  if (!c?.enabled) throw new ApiError(503, 'AI_DISABLED', 'AI answers are not set up in MangoFlo. Mango still answers from your plan and the Help articles.');
+  await checkBudget(ctx, ai);
+  await guardCompany(c);
   const g = await today(ctx);
   const { system, user, items } = buildPrompt(g, question, page);
   const started = Date.now();
-  const log = (fields) => AiLog.create({
-    tenantId: ctx.tenantId, userId: ctx.userId, provider: c.provider, model: c.model,
-    page: page ? clean(page, 200) : undefined, question: clean(question, 500), ms: Date.now() - started, ...fields,
-  }).catch(() => {});
+  let usage = null;
+  const log = ({ answerChars, ...fields }) => Promise.all([
+    AiLog.create({
+      tenantId: ctx.tenantId, userId: ctx.userId, provider: c.provider, model: c.model,
+      page: page ? clean(page, 200) : undefined, question: clean(question, 500), ms: Date.now() - started, answerChars, ...fields,
+    }).catch(() => {}),
+    logAction(ctx, {
+      kind: fields.ok ? 'ask' : fields.error === 'refused' ? 'refused' : 'failed', agent: 'exec', skill: 'guide.ask', level: 1, title: 'Question about my plan',
+      reason: clean(question, 300), provider: c.provider, model: c.model, ms: Date.now() - started, error: fields.ok ? undefined : fields.error,
+      ...(usage ? { tokensIn: usage.in, tokensOut: usage.out, costCents: costCents(c.model, usage, ai.prices) ?? undefined } : {}),
+    }),
+  ]);
 
   let out;
   try {
@@ -232,6 +230,7 @@ export async function ask(ctx, { question, page }) {
     await log({ ok: false, error: `${c.provider} ${why}`.slice(0, 300) });
     throw new ApiError(502, 'AI_FAILED', `The AI service ${why}. Try again in a minute, or ask your administrator to check the AI settings.`);
   }
+  usage = out.usage || null;
   if (out.refused) {
     await log({ ok: false, error: 'refused', answerChars: 0 });
     return { text: REFUSED[g.prefs?.lang] || REFUSED.en, items: [], refused: true, provider: c.provider, model: c.model };

@@ -15,6 +15,7 @@ import { useRegister } from './register'
 import { SLOT, WEEKDAYS, currentMonth, dayLabel, distText, fromMin, t12, toMin, useServerErrors } from './ui'
 
 export type ApplyKind = 'leave' | 'permission' | 'weekoff'
+type LeaveBalances = { year: string; userId: string; types: { type: string; paid: boolean; perYear: number | null; taken: number; pending: number; left: number | null }[] }
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 864e5).toISOString().slice(0, 10)
 const dow = (d: string) => new Date(`${d}T00:00:00Z`).getUTCDay()
 /** The usual week-offs (by the rules) in the Monday–Sunday week of a date. */
@@ -67,6 +68,13 @@ export function ApplyDialog({ onClose, person, initial = 'leave', date }: { onCl
   const { errors, onError } = useServerErrors()
   const types = settings.data?.leaveTypes || []
   const leaveType = f.leaveType || types[0]?.name || ''
+  const year = (f.day || start).slice(0, 4)
+  const balances = useQuery({
+    queryKey: ['attendance', 'leave-balances', person?.id || 'me', year],
+    queryFn: () => get<LeaveBalances>(`/leave/balances${qs({ userId: person?.id, year })}`),
+    enabled: kind === 'leave',
+  })
+  const balance = balances.data?.types.find((t) => t.type === leaveType)
   const slotTimes = (slot: 'morning' | 'evening') => {
     if (!rules) return { fromTime: '', toTime: '' }
     return slot === 'morning'
@@ -122,6 +130,13 @@ export function ApplyDialog({ onClose, person, initial = 'leave', date }: { onCl
                   </button>
                 ))}
               </div>
+              {balance && (
+                <p className="mt-1.5 text-[12.5px] text-dim" aria-live="polite">
+                  {balance.left != null
+                    ? `${balance.left} day${balance.left === 1 ? '' : 's'} of ${balance.type} left in ${year} (${balance.perYear} a year; ${balance.taken} taken${balance.pending ? `, ${balance.pending} waiting for approval` : ''})`
+                    : `${balance.taken} day${balance.taken === 1 ? '' : 's'} of ${balance.type} taken in ${year}${balance.pending ? `, ${balance.pending} waiting for approval` : ''}`}
+                </p>
+              )}
             </Field>
             <Field label="How long?" error={errors.half}>
               <Segmented className="w-full [&>button]:flex-1" value={f.half || 'full'} onChange={(v) => setF({ ...f, half: v === 'full' ? '' : v })} options={[{ value: 'full', label: 'Full day' }, { value: 'first', label: 'First half' }, { value: 'second', label: 'Second half' }]} />

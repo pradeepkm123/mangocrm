@@ -56,8 +56,13 @@ const purchaseSchema = new Schema({
   notes: { type: String, maxlength: 2000 },
   attachmentIds: [{ type: ObjectId, ref: 'FileObject' }], // purpose purchase.bill
   createdBy: { type: ObjectId, ref: 'User' },
+  // The vendor's bill for a purchase order (modules/procure): the goods came in with the order's
+  // goods receipts, so this bill moves no stock; orderLines says which order lines it bills.
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },
+  orderLines: { type: [new Schema({ lineId: ObjectId, qty: Number }, { _id: false })], default: undefined },
 }, { timestamps: true });
 applyCommon(purchaseSchema);
+purchaseSchema.plugin(branchPlugin);
 purchaseSchema.index({ tenantId: 1, number: 1 }, { unique: true });
 purchaseSchema.index({ tenantId: 1, date: -1 });
 purchaseSchema.index({ tenantId: 1, vendorId: 1 });
@@ -77,6 +82,7 @@ const vendorPaymentSchema = new Schema({
   paidBy: { type: ObjectId, ref: 'User' },
 }, { timestamps: true });
 applyCommon(vendorPaymentSchema);
+vendorPaymentSchema.plugin(branchPlugin);
 vendorPaymentSchema.index({ tenantId: 1, vendorId: 1, paidAt: -1 });
 vendorPaymentSchema.index({ tenantId: 1, purchaseId: 1 });
 vendorPaymentSchema.index({ tenantId: 1, accountId: 1, paidAt: 1 });
@@ -108,6 +114,7 @@ const expenseSchema = new Schema({
   createdBy: { type: ObjectId, ref: 'User' },
 }, { timestamps: true });
 applyCommon(expenseSchema);
+expenseSchema.plugin(branchPlugin);
 expenseSchema.index({ tenantId: 1, date: -1 });
 expenseSchema.index({ tenantId: 1, category: 1, date: -1 });
 expenseSchema.index({ tenantId: 1, accountId: 1, date: 1 });

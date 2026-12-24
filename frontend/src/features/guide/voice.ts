@@ -23,36 +23,166 @@ export function hasVoice(lang: GuideLang) {
 /** The language Mango can really speak here: Tamil or Hindi only when this device has that voice. */
 export const effectiveLang = (lang: GuideLang): GuideLang => (hasVoice(lang) ? lang : 'en')
 
-let speaking: SpeechSynthesisUtterance | null = null
+/** `done`: all said; `stopped`: stopped, or a newer line took over; `failed`: the browser said nothing. */
+export type SpeakResult = 'done' | 'stopped' | 'failed'
 
-/** Says the text; resolves when it ends (or at once when speech is unavailable). */
-export function speak(text: string, lang: GuideLang = 'en', onState?: (on: boolean) => void): Promise<void> {
-  if (!canSpeak() || !text.trim()) return Promise.resolve()
-  const synth = window.speechSynthesis
-  synth.cancel()
-  return new Promise((resolve) => {
-    const u = new SpeechSynthesisUtterance(text)
-    u.lang = LANG_TAG[lang]
-    const tag = LANG_TAG[lang].toLowerCase()
-    const voice = synth.getVoices().find((v) => v.lang.toLowerCase().replace('_', '-') === tag) || synth.getVoices().find((v) => v.lang.toLowerCase().startsWith(tag.slice(0, 2)))
-    if (voice) u.voice = voice
-    u.rate = lang === 'en' ? 1 : 0.95
-    const end = () => {
-      if (speaking === u) speaking = null
-      onState?.(false)
+/**
+ * The line being said. stop() ends it; `next` is the onState of the line taking over, left on for that
+ * line to turn off (stop() says whether it was on).
+ */
+let active: { stop: (next?: (on: boolean) => void) => boolean } | null = null
+/** Lines being said are kept here: Chrome can lose a line's end when nothing else refers to it. */
+const keep = new Set<SpeechSynthesisUtterance>()
+/** How long a line may take to start before it counts as not said (online voices start in about a second). */
+const START_MS = 3500
+
+/** Chrome lists its voices a moment after the page opens: waits for them once, briefly. */
+let voicesReady: Promise<void> | null = null
+function voicesLoaded(synth: SpeechSynthesis): Promise<void> {
+  if (synth.getVoices().length) return Promise.resolve()
+  voicesReady ??= new Promise((resolve) => {
+    const done = () => {
+      synth.removeEventListener?.('voiceschanged', done)
       resolve()
     }
-    u.onend = end
-    u.onerror = end
-    speaking = u
-    onState?.(true)
-    synth.speak(u)
+    synth.addEventListener?.('voiceschanged', done)
+    setTimeout(done, 800)
+  })
+  return voicesReady
+}
+
+const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length
+
+/**
+ * The text in sentences, short ones joined up to about 160 characters: Chrome's online voices stop a
+ * long line after about 15 seconds without saying so. Only a stop followed by a space ends a sentence,
+ * so "₹1.5L" stays whole.
+ */
+export function sentences(text: string): string[] {
+  const parts = text.replace(/\s+/g, ' ').trim().replace(/([.!?।]["”’)]*) /g, '$1\n').split('\n')
+  const out: string[] = []
+  for (let p of parts) {
+    p = p.trim()
+    // A very long sentence: cut at a comma, else at a space.
+    while (p.length > 220) {
+      const comma = Math.max(p.lastIndexOf(', ', 200), p.lastIndexOf('; ', 200))
+      const space = p.lastIndexOf(' ', 200)
+      const at = comma > 60 ? comma + 1 : space > 60 ? space : 200
+      out.push(p.slice(0, at).trim())
+      p = p.slice(at).trim()
+    }
+    if (!p) continue
+    const last = out[out.length - 1]
+    if (last && last.length + p.length < 160) out[out.length - 1] = `${last} ${p}`
+    else out.push(p)
+  }
+  return out
+}
+
+/**
+ * Says the text, a sentence at a time; resolves when it is all said, stopped, or the browser could
+ * not say it. `onState(true)` comes only once the browser really starts speaking, `onState(false)`
+ * when it is over (not when a newer line with the same `onState` takes over).
+ */
+export function speak(text: string, lang: GuideLang = 'en', onState?: (on: boolean) => void): Promise<SpeakResult> {
+  if (!text.trim()) return Promise.resolve('done')
+  if (!canSpeak()) return Promise.resolve('failed')
+  const synth = window.speechSynthesis
+  const takenOver = active?.stop(onState) ?? false
+  synth.cancel()
+  return new Promise<SpeakResult>((resolve) => {
+    const parts = sentences(text)
+    let over = false
+    // Already on from the line this one replaced (same onState): this line turns it off.
+    let on = takenOver
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (r: SpeakResult, next?: (on: boolean) => void) => {
+      if (over) return
+      over = true
+      clearTimeout(timer)
+      if (active === me) active = null
+      if (on && onState !== next) onState?.(false)
+      resolve(r)
+    }
+    const me = {
+      stop: (next?: (on: boolean) => void) => {
+        const leftOn = on && !!next && next === onState
+        finish('stopped', next)
+        return leftOn
+      },
+    }
+    active = me
+
+    void voicesLoaded(synth).then(() => {
+      if (over) return
+      const tag = LANG_TAG[lang].toLowerCase()
+      const all = synth.getVoices()
+      const voice = all.find((v) => v.lang.toLowerCase().replace('_', '-') === tag) || all.find((v) => v.lang.toLowerCase().startsWith(tag.slice(0, 2)))
+      let i = 0
+      let retried = false
+      const sayNext = () => {
+        if (over) return
+        if (i >= parts.length) return finish('done')
+        const part = parts[i]
+        const u = new SpeechSynthesisUtterance(part)
+        u.lang = LANG_TAG[lang]
+        if (voice) u.voice = voice
+        u.rate = lang === 'en' ? 1 : 0.95
+        let settled = false
+        const settle = (how: 'said' | 'stopped' | 'silent') => {
+          if (settled) return
+          settled = true
+          keep.delete(u)
+          clearTimeout(timer)
+          if (over) return
+          if (how === 'stopped') return finish('stopped')
+          if (how === 'said') {
+            i += 1
+            retried = false
+            return sayNext()
+          }
+          // Not started, or the browser's speech failed: clear it and try once more.
+          if (!retried) {
+            retried = true
+            synth.cancel()
+            synth.resume?.()
+            timer = setTimeout(sayNext, 150)
+            return
+          }
+          finish(on ? 'done' : 'failed')
+        }
+        u.onstart = () => {
+          if (settled || over) return
+          if (!on) {
+            on = true
+            onState?.(true)
+          }
+          // Some voices never say they ended: go on once the words should have been said.
+          clearTimeout(timer)
+          timer = setTimeout(() => {
+            // Its "interrupted" must not count as a stop: it is cut off here, then the next sentence follows.
+            u.onend = null
+            u.onerror = null
+            synth.cancel()
+            settle('said')
+          }, 3000 + wordCount(part) * 800)
+        }
+        u.onend = () => settle('said')
+        u.onerror = (e) => settle(e.error === 'interrupted' || e.error === 'canceled' ? 'stopped' : 'silent')
+        keep.add(u)
+        // Chrome can hold new speech while paused (after the tab was in the background).
+        if (synth.paused) synth.resume()
+        synth.speak(u)
+        timer = setTimeout(() => settle('silent'), START_MS)
+      }
+      sayNext()
+    })
   })
 }
 
 export function stopSpeaking() {
+  active?.stop()
   if (canSpeak()) window.speechSynthesis.cancel()
-  speaking = null
 }
 
 // ---------- What to say ----------

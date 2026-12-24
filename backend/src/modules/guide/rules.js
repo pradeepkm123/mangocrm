@@ -62,17 +62,27 @@ export function dateClass({ due, today, strict = false, important = false }) {
 }
 
 /** Score inside a class: lateness first, then a manager's assignment, then a near set time. */
-export function score({ overdueDays = 0, assignedByOther = false, minutesAway = null, weight = 0 }) {
-  let s = weight + Math.min(overdueDays, 60) * 10;
+export function score({ overdueDays = 0, assignedByOther = false, minutesAway = null, weight = 0, value = 0 }) {
+  let s = weight + Math.min(overdueDays, 60) * 10 + valuePoints(value);
   if (assignedByOther) s += 5;
   if (minutesAway != null) s += minutesAway <= 0 ? 8 : minutesAway <= 60 ? 6 : minutesAway <= 180 ? 3 : 0;
   return s;
 }
 
-/** Sort: class, then score (high first), then due date (earliest first), then key for a stable order. */
+/**
+ * Money at stake (paise) as points: ₹1,000 = 6, ₹10,000 = 8, ₹1 lakh = 10, at most 12, so a day late
+ * (10 points) still counts as much as a large amount. The daily plan is ordered by value and deadline.
+ */
+export function valuePoints(value) {
+  const rupees = Number(value) / 100;
+  return rupees >= 100 ? Math.min(12, Math.round(Math.log10(rupees) * 2)) : 0;
+}
+
+/** Sort: class, then score (high first), then money at stake, then due date (earliest first), then key for a stable order. */
 export function sortItems(items) {
   return items.sort((a, b) => RANK[a.priority] - RANK[b.priority]
     || b.score - a.score
+    || (b.value || 0) - (a.value || 0)
     || String(a.due || '9999').localeCompare(String(b.due || '9999'))
     || String(a.time || '99').localeCompare(String(b.time || '99'))
     || a.key.localeCompare(b.key));

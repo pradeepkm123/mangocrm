@@ -95,6 +95,57 @@ export function onSaved(fn: (s: Saved) => void) {
   return () => window.removeEventListener(SAVED_EVENT, h)
 }
 
+/**
+ * A POST whose answer is streamed (Server-Sent Events): the open Response, or the server's error as
+ * an ApiError (a refused request answers JSON, as usual).
+ */
+export async function stream(path: string, body: unknown, signal?: AbortSignal, retry = true): Promise<Response> {
+  const token = useAuth.getState().token
+  const headers: Record<string, string> = { 'X-Requested-With': 'crm', 'Content-Type': 'application/json', Accept: 'text/event-stream' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  const branch = useBranch.getState().branchId
+  if (branch) headers['X-Branch'] = branch
+  let res: Response
+  try {
+    res = await fetch(BASE + path, { method: 'POST', headers, credentials: 'include', body: JSON.stringify(body), signal })
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e
+    throw new ApiError(0, 'NETWORK', 'Cannot reach the server. Check your connection and try again.')
+  }
+  if (res.status === 401 && retry) {
+    const t = await refreshSession()
+    if (t) return stream(path, body, signal, false)
+    useAuth.getState().clear()
+  }
+  if (!res.ok) {
+    const b = await res.json().catch(() => ({}))
+    const e = b.error || {}
+    throw new ApiError(res.status, e.code || 'ERROR', e.message || `Request failed (${res.status})`, e.details)
+  }
+  return res
+}
+
+/** The events of a streamed answer, one at a time: { event, data }. */
+export async function* events(res: Response): AsyncGenerator<{ event: string; data: unknown }> {
+  const reader = res.body?.getReader()
+  if (!reader) return
+  const dec = new TextDecoder()
+  let buf = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (value) buf += dec.decode(value, { stream: true })
+    let cut: number
+    while ((cut = buf.indexOf('\n\n')) >= 0) {
+      const block = buf.slice(0, cut)
+      buf = buf.slice(cut + 2)
+      const event = /^event: (.+)$/m.exec(block)?.[1]
+      const data = /^data: (.+)$/m.exec(block)?.[1]
+      if (event) yield { event, data: data ? JSON.parse(data) : null }
+    }
+    if (done) return
+  }
+}
+
 /** Unwraps `{ data }`. */
 export const get = async <T,>(path: string, signal?: AbortSignal) => (await api<{ data: T }>(path, { signal })).data
 export const post = async <T,>(path: string, body?: unknown) => (await api<{ data: T }>(path, { method: 'POST', body: body ?? {} })).data

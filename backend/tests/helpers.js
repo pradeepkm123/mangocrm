@@ -7,6 +7,8 @@ import { LEGACY_ROLES } from './legacy-roles.js';
 let rs;
 export let app;
 export let api;
+/** The in-memory database's address, for tests that start other server processes on it. */
+export const dbUri = () => rs.getUri('crm_test');
 
 /** Spins up an in-memory replica set (transactions need one) and the Express app. */
 export function useTestApp() {

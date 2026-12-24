@@ -31,13 +31,29 @@ export function connectSocket(token: string, qc: QueryClient) {
     // Profile → Notification sound (on unless the person turned it off).
     if (useAuth.getState().profile?.user.prefs?.notifySound !== false) playChime()
   })
+  // Mango's action log and approval queue (sent to the person concerned and to settings managers).
+  socket.on('ai.activity', () => qc.invalidateQueries({ queryKey: ['mango', 'actions'] }))
+  socket.on('mango.approvals', () => qc.invalidateQueries({ queryKey: ['mango', 'approvals'] }))
   socket.on('changed', ({ entity }: { entity: string }) => {
-    // Known core entities map to their query keys; any other entity invalidates queries whose key starts with its name.
-    for (const key of ENTITY_KEYS[entity] || [[entity]]) qc.invalidateQueries({ queryKey: key })
-    // Almost any change can add to or clear someone's plan for today (MangoFlo Guide): refresh it once things settle.
-    if (entity !== 'guide') refreshGuideSoon(qc)
+    changedSoon.add(entity)
+    // A burst of changes (a to-do given to a whole team, an import) refreshes each list once, not once per record.
+    changedTimer ??= setTimeout(() => flushChanged(qc), 250)
   })
   return socket
+}
+
+const changedSoon = new Set<string>()
+let changedTimer: ReturnType<typeof setTimeout> | undefined
+function flushChanged(qc: QueryClient) {
+  const entities = [...changedSoon]
+  changedSoon.clear()
+  changedTimer = undefined
+  // Known core entities map to their query keys; any other entity invalidates queries whose key starts with its name.
+  const keys = new Map<string, string[]>()
+  for (const e of entities) for (const key of ENTITY_KEYS[e] || [[e]]) keys.set(key.join('\u0000'), key)
+  for (const key of keys.values()) qc.invalidateQueries({ queryKey: key })
+  // Almost any change can add to or clear someone's plan for today (MangoFlo Guide): refresh it once things settle.
+  if (entities.some((e) => e !== 'guide')) refreshGuideSoon(qc)
 }
 
 let guideTimer: ReturnType<typeof setTimeout> | undefined
@@ -48,6 +64,9 @@ export function refreshGuideSoon(qc: QueryClient, ms = 1200) {
 }
 
 export function disconnectSocket() {
+  clearTimeout(changedTimer)
+  changedTimer = undefined
+  changedSoon.clear()
   socket?.disconnect()
   socket = null
 }

@@ -129,7 +129,8 @@ export type AttSettings = {
   graceMinutes: number
   halfDayHours: number
   weeklyOff: number[]
-  leaveTypes: { name: string; paid: boolean }[]
+  /** perYear: days allowed in a calendar year (blank or 0 = no limit). */
+  leaveTypes: { name: string; paid: boolean; perYear?: number | null }[]
 }
 
 /** A person's effective shift (their own rules over the organization's). */

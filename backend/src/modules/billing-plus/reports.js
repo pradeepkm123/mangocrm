@@ -204,11 +204,11 @@ const builders = {
   async gst_purchases(ctx, b) {
     const [pg, eg] = await Promise.all([
       Purchase.aggregate([
-        { $match: { tenantId: ctx.tenantId, deletedAt: null, status: { $ne: 'Cancelled' }, date: { $gte: b.from, $lt: b.to } } }, { $unwind: '$items' },
+        { $match: { tenantId: ctx.tenantId, deletedAt: null, ...branchMatch(), status: { $ne: 'Cancelled' }, date: { $gte: b.from, $lt: b.to } } }, { $unwind: '$items' },
         { $group: { _id: '$items.gstRate', taxable: { $sum: '$items.taxable' }, cgst: { $sum: '$items.cgst' }, sgst: { $sum: '$items.sgst' }, igst: { $sum: '$items.igst' } } }, { $sort: { _id: 1 } },
       ]),
       Expense.aggregate([
-        { $match: { tenantId: ctx.tenantId, deletedAt: null, gstRate: { $gt: 0 }, date: { $gte: b.from, $lt: b.to } } },
+        { $match: { tenantId: ctx.tenantId, deletedAt: null, ...branchMatch(), gstRate: { $gt: 0 }, date: { $gte: b.from, $lt: b.to } } },
         { $group: { _id: '$gstRate', taxable: { $sum: '$amount' }, cgst: { $sum: '$cgst' }, sgst: { $sum: '$sgst' }, igst: { $sum: '$igst' } } }, { $sort: { _id: 1 } },
       ]),
     ]);
@@ -219,7 +219,7 @@ const builders = {
 
   async expenses(ctx, b) {
     const g = await Expense.aggregate([
-      { $match: { tenantId: ctx.tenantId, deletedAt: null, date: { $gte: b.from, $lt: b.to } } },
+      { $match: { tenantId: ctx.tenantId, deletedAt: null, ...branchMatch(), date: { $gte: b.from, $lt: b.to } } },
       { $group: { _id: '$category', n: { $sum: 1 }, amount: { $sum: '$amount' }, gst: { $sum: { $add: ['$cgst', '$sgst', '$igst'] } }, total: { $sum: '$total' } } },
       { $sort: { total: -1 } },
     ]);
@@ -232,8 +232,8 @@ const builders = {
     const [docs, costs, purch, exps] = await Promise.all([
       BillingDoc.aggregate([{ $match: SALES(ctx, b) }, { $group: { _id: '$type', taxable: { $sum: '$totals.taxable' }, extra: { $sum: { $ifNull: ['$extraDiscount', 0] } }, tax: { $sum: { $add: ['$totals.cgst', '$totals.sgst', '$totals.igst'] } } } }]),
       lineCosts(ctx, b),
-      Purchase.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, status: { $ne: 'Cancelled' }, date: { $gte: b.from, $lt: b.to } } }, { $group: { _id: null, taxable: { $sum: '$totals.taxable' }, tax: { $sum: { $add: ['$totals.cgst', '$totals.sgst', '$totals.igst'] } } } }]),
-      Expense.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, date: { $gte: b.from, $lt: b.to } } }, { $group: { _id: '$category', amount: { $sum: '$amount' }, tax: { $sum: { $add: ['$cgst', '$sgst', '$igst'] } } } }, { $sort: { amount: -1 } }]),
+      Purchase.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...branchMatch(), status: { $ne: 'Cancelled' }, date: { $gte: b.from, $lt: b.to } } }, { $group: { _id: null, taxable: { $sum: '$totals.taxable' }, tax: { $sum: { $add: ['$totals.cgst', '$totals.sgst', '$totals.igst'] } } } }]),
+      Expense.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, ...branchMatch(), date: { $gte: b.from, $lt: b.to } } }, { $group: { _id: '$category', amount: { $sum: '$amount' }, tax: { $sum: { $add: ['$cgst', '$sgst', '$igst'] } } } }, { $sort: { amount: -1 } }]),
     ]);
     const inv = docs.find((d) => d._id === 'invoice') || { taxable: 0, extra: 0, tax: 0 };
     const cn = docs.find((d) => d._id === 'credit_note') || { taxable: 0, extra: 0, tax: 0 };

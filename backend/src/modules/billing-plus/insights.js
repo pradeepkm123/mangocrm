@@ -216,7 +216,7 @@ export async function insights(ctx, q = {}) {
     aging(BillingDoc, { ...t, ...branchMatch(), type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } }, { $max: [0, { $subtract: [{ $subtract: ['$totals.grandTotal', '$amountPaid'] }, { $ifNull: ['$amountCredited', 0] }] }] }, 'customerId'),
     see.purchases ? aging(Purchase, { ...t, status: { $in: ['Unpaid', 'Partially Paid'] } }, { $max: [0, { $subtract: ['$totals.grandTotal', '$amountPaid'] }] }, 'vendorId') : null,
     BillingDoc.aggregate([salesMatch, { $group: { _id: '$customerId', name: { $first: '$customerSnapshot.name' }, amount: { $sum: { $multiply: ['$totals.grandTotal', SIGN] } }, invoices: { $sum: { $cond: [IS_INVOICE, 1, 0] } } } }, { $sort: { amount: -1, name: 1 } }]),
-    see.purchases ? Purchase.aggregate([{ $match: { ...t, status: { $ne: 'Cancelled' }, ...cur('date') } }, { $group: { _id: '$vendorId', name: { $first: '$vendorSnapshot.name' }, amount: { $sum: '$totals.grandTotal' }, bills: { $sum: 1 } } }, { $sort: { amount: -1, name: 1 } }]) : [],
+    see.purchases ? Purchase.aggregate([{ $match: { ...t, ...branchMatch(), status: { $ne: 'Cancelled' }, ...cur('date') } }, { $group: { _id: '$vendorId', name: { $first: '$vendorSnapshot.name' }, amount: { $sum: '$totals.grandTotal' }, bills: { $sum: 1 } } }, { $sort: { amount: -1, name: 1 } }]) : [],
     BillingDoc.aggregate([
       salesMatch,
       { $unwind: '$items' },
@@ -237,7 +237,7 @@ export async function insights(ctx, q = {}) {
         { $group: { _id: null, tracked: { $sum: 1 }, out: { $sum: { $cond: [{ $lte: ['$stock', 0] }, 1, 0] } }, low: { $sum: { $cond: [{ $and: [{ $gt: ['$stock', 0] }, { $lte: ['$stock', { $ifNull: ['$lowStockAt', 0] }] }] }, 1, 0] } }, value: { $sum: { $multiply: [{ $max: ['$stock', 0] }, { $ifNull: ['$purchasePrice', 0] }] } } } },
       ]).then(([s]) => ({ tracked: s?.tracked || 0, out: s?.out || 0, low: s?.low || 0, healthy: (s?.tracked || 0) - (s?.out || 0) - (s?.low || 0), value: s?.value || 0 }))
       : null,
-    see.expenses ? Expense.aggregate([{ $match: { ...t, ...both('date') } }, { $group: { _id: { category: '$category', prev: { $lt: ['$date', p.from] } }, v: { $sum: '$total' }, n: { $sum: 1 } } }]) : [],
+    see.expenses ? Expense.aggregate([{ $match: { ...t, ...branchMatch(), ...both('date') } }, { $group: { _id: { category: '$category', prev: { $lt: ['$date', p.from] } }, v: { $sum: '$total' }, n: { $sum: 1 } } }]) : [],
     see.products ? Product.distinct('category', { tenantId: ctx.tenantId, deletedAt: null, active: true }) : [],
   ]);
 

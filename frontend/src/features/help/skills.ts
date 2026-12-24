@@ -25,6 +25,10 @@ export type SkillId =
   | 'memory.save'
   | 'memory.find'
   | 'memory.forget'
+  | 'objectives.progress'
+  | 'knowledge.answer'
+  | 'forecast.stock'
+  | 'forecast.payments'
 
 export type Tone = 'ok' | 'warn' | 'bad'
 /** One answer card (see the server's agents/common.js). */
@@ -44,8 +48,20 @@ export type SkillAnswer = {
   empty?: boolean
 }
 export type MangoInfo = {
-  settings: { maxLevel: number; briefing: { on: boolean; time: string }; handsFree: boolean; employeeVoices: boolean }
+  settings: {
+    maxLevel: number
+    /** A lower level for one agent, or for one action, under maxLevel. */
+    agents: Partial<Record<string, number>>
+    skills: { id: string; level: number }[]
+    /** The pause switch: everything at level 0, background work stopped. */
+    paused: boolean
+    briefing: { on: boolean; time: string }
+    handsFree: boolean
+    employeeVoices: boolean
+  }
   skills: { id: SkillId; agent: string; level: number }[]
+  /** Actions the person may do on their page that Mango does only with an approval. */
+  ask: { id: SkillId; agent: string; level: number }[]
   voice: { allowed: boolean; enrolled: boolean; lock: boolean; samples: number; consentAt: string | null; updatedAt: string | null }
 }
 export type Ask = { skill: SkillId; args: Record<string, unknown> } | { skill: SkillId; missing: string }
@@ -83,9 +99,9 @@ function dayIn(s: string): string | undefined {
   return undefined
 }
 
-/** What follows "for …" / "from …" / "to …" up to the next detail. */
+/** What follows "for …" / "from …" / "to …" up to the next detail. The dot of "Mr." / "Dr." does not end the name. */
 const after = (s: string, words: string) => {
-  const m = s.match(new RegExp(`\\b(?:${words})\\s+(.+?)(?=\\s+(?:by|via|through|in|of|for|from|with|on|amount|rs|rupees|₹)\\b|[,.]|$)`))
+  const m = s.replace(/\b(mr|mrs|ms|dr|smt|shri)\.\s*/g, '$1 ').match(new RegExp(`\\b(?:${words})\\s+(.+?)(?=\\s+(?:by|via|through|in|of|for|from|with|on|amount|rs|rupees|₹)\\b|[,.]|$)`))
   return m ? tidy(m[1].replace(/^(the|a|an|mr|mrs|ms|m s)\s+/, '')) : ''
 }
 
@@ -121,12 +137,31 @@ export function skillIntent(said: string, mine: Set<string>, pathname = '/'): As
     if (/\b(what (have|did) i (asked|ask|told|tell) you to remember|what do you remember|my notes|show (my )?notes|your notes)\b/.test(s)) return { skill: 'memory.find', args: {} }
   }
 
+  // ---- Forecasts: "when will the cameras run out?", "who may pay late?" (before the summary: "predict" is asked here too)
+  const soonWords = /\b(will|going to|when|how (long|soon)|soon|next (week|month)|forecast|predict\w*)\b/.test(s)
+  const runOut = /\b(run(s|ning)? out|go(es)? out of stock)\b/.test(s) || (/\bstock\b/.test(s) && /\b(last|finish(es)?|forecast|predict\w*)\b/.test(s))
+  if (has('forecast.stock') && ((soonWords && runOut && !/\b(pay|payment|invoice|target)\b/.test(s)) || /எப்போது தீரும்|कब ख़त्म|कब खत्म|kab khatam/.test(s))) {
+    return { skill: 'forecast.stock', args: {} }
+  }
+  if (has('forecast.payments') && /\b(who|which customers?|customers?)\b.*\b(pay|paying) late\b|\b(late payers?|payment risk|risk of (late )?payment|likely to pay late|may not pay|might not pay)\b|தாமதமாக.*(பணம்|செலுத்த)|देर से (भुगतान|पेमेंट)|late payment kaun/.test(s)) {
+    return { skill: 'forecast.payments', args: {} }
+  }
+
   // ---- Executive: the business summary, what needs attention
   if (has('exec.summary') && /\b(business summary|complete (business )?summary|full (business )?summary|morning briefing|daily briefing|briefing|how is (my|the|our) business|business (today|status|update)|summary of (the |my )?business|executive summary)\b|வணிக(ச்)? சுருக்கம்|कारोबार का (हाल|सारांश)|बिज़नेस समरी|business ka haal/.test(s)) {
     return { skill: 'exec.summary', args: {} }
   }
   if (has('exec.insights') && /\b(what needs (my )?attention|needs attention|any (problems?|issues?|risks?|alerts?|warnings?)|what should i (worry|focus|look) (about|on|at)|predict\w*|insights?|red flags?|what is going wrong)\b|கவனிக்க வேண்டியது|ध्यान देने/.test(s)) {
     return { skill: 'exec.insights', args: {} }
+  }
+
+  // ---- Targets: "how are we doing on our targets?", "are we on track this month?"
+  if (has('objectives.progress') && (/\b(targets?|objectives?|goals?)\b/.test(s) && /\b(how|status|progress|doing|on track|at risk|behind|show|our|my|this month|reached)\b/.test(s) || /\bare we on track\b|இலக்கு|लक्ष्य|target kitna/.test(s))) {
+    return { skill: 'objectives.progress', args: {} }
+  }
+  // ---- Company documents: "what is our refund policy?", "company policy on leave"
+  if (has('knowledge.answer') && /\b(polic(y|ies)|procedure|our (rules?|process|terms)|company (rules?|documents?|policy)|according to (our|the company s?) (documents?|policy))\b|கொள்கை|नीति/.test(s)) {
+    return { skill: 'knowledge.answer', args: { question: tidy(said).slice(0, 300) } }
   }
 
   // ---- Service: "assign this installation to an available technician"

@@ -20,8 +20,8 @@ async function monthly(ctx, keys, { sales = true, received = true, purchases = f
   const [s, r, p, e] = await Promise.all([
     sales ? BillingDoc.aggregate([{ $match: { ...t, ...branchMatch(), type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: { $multiply: ['$totals.grandTotal', { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] }] } } } }]) : [],
     received ? Payment.aggregate([{ $match: { ...t, ...pf, receivedAt: { $gte: from } } }, { $group: { _id: byMonth('$receivedAt'), v: { $sum: '$amount' } } }]) : [],
-    purchases ? Purchase.aggregate([{ $match: { ...t, status: { $ne: 'Cancelled' }, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: '$totals.grandTotal' } } }]) : [],
-    expenses ? Expense.aggregate([{ $match: { ...t, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: '$total' } } }]) : [],
+    purchases ? Purchase.aggregate([{ $match: { ...t, ...branchMatch(), status: { $ne: 'Cancelled' }, date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: '$totals.grandTotal' } } }]) : [],
+    expenses ? Expense.aggregate([{ $match: { ...t, ...branchMatch(), date: { $gte: from } } }, { $group: { _id: byMonth('$date'), v: { $sum: '$total' } } }]) : [],
   ]);
   const v = (rows, k) => rows.find((x) => x._id === k)?.v || 0;
   return keys.map((k) => ({ month: k, ...(sales ? { sales: v(s, k) } : {}), ...(received ? { received: v(r, k) } : {}), ...(purchases ? { purchases: v(p, k) } : {}), ...(expenses ? { expenses: v(e, k) } : {}) }));
@@ -75,14 +75,14 @@ export async function overview(ctx) {
   if (can(ctx, 'purchases.view')) {
     jobs.push(Promise.all([
       vendorBalances(ctx),
-      Purchase.aggregate([{ $match: { ...t, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: new Date() } } }, { $group: { _id: null, v: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 } } }]),
-      Purchase.aggregate([{ $match: { ...t, status: { $ne: 'Cancelled' }, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
+      Purchase.aggregate([{ $match: { ...t, ...branchMatch(), status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: new Date() } } }, { $group: { _id: null, v: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 } } }]),
+      Purchase.aggregate([{ $match: { ...t, ...branchMatch(), status: { $ne: 'Cancelled' }, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
     ]).then(([vb, overdue, mon]) => {
       out.payables = { total: [...vb.values()].reduce((a, r) => a + Math.max(0, r.balance), 0), overdue: overdue[0]?.v || 0, overdueBills: overdue[0]?.n || 0, purchasedThisMonth: mon[0]?.v || 0, bills: mon[0]?.n || 0 };
     }));
   }
   if (can(ctx, 'expenses.view')) {
-    jobs.push(Expense.aggregate([{ $match: { ...t, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$total' }, n: { $sum: 1 } } }]).then((e) => { out.expenses = { month: e[0]?.v || 0, n: e[0]?.n || 0 }; }));
+    jobs.push(Expense.aggregate([{ $match: { ...t, ...branchMatch(), date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$total' }, n: { $sum: 1 } } }]).then((e) => { out.expenses = { month: e[0]?.v || 0, n: e[0]?.n || 0 }; }));
   }
   if (can(ctx, 'accounts.view')) jobs.push(listAccounts(ctx).then((a) => { out.accounts = { total: a.total, cash: a.cash, bank: a.bank, list: a.accounts.filter((x) => x.active).map((x) => ({ id: x.id, name: x.name, kind: x.kind, balance: x.balance })) }; }));
   if (can(ctx, 'inventory.view')) {

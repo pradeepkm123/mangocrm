@@ -22,6 +22,7 @@ import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
 import { BankAccountsPanel, ServiceReportPanel, ServiceTypesPanel } from '../services/SettingsPanels'
 import { OfficeLocationPanel } from '../hr/office-location'
 import { MangoCompanyPanel } from './MangoPanels'
+import { AiProviderPanel } from './AiProviderPanel'
 
 const EMPTY: string[] = []
 
@@ -59,6 +60,8 @@ export default function SettingsPage() {
   const canMail = useCanMail()
   const whatsapp = useAuth((s) => !!s.profile && (s.profile.platformRole === 'superadmin' || s.profile.features.includes('whatsapp'))) && can('whatsapp.manage')
   const plans = useAuth((s) => s.profile?.plans !== false)
+  // The AI provider and its keys are the Super Admin's to set.
+  const superAdmin = useAuth((s) => s.profile?.role.key === 'tenant_admin')
   const { hash } = useLocation()
   const { data, error, refetch } = useQuery({ queryKey: ['org'], queryFn: () => get<Org>('/settings/organization') })
   const [v, setV] = useState<OrgSettings & { name: string }>({ name: '' })
@@ -130,6 +133,7 @@ export default function SettingsPage() {
           </Field>
         </Panel>
         <MangoCompanyPanel />
+        {superAdmin && <AiProviderPanel />}
         <ServiceTypesPanel initial={data.settings.issueTypes || EMPTY} />
         <ServiceReportPanel />
         <BankAccountsPanel />

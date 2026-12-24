@@ -4,7 +4,7 @@ import { localDate } from '../../services/helpers.js';
 import { notify } from '../../services/notification.service.js';
 import { tenantStore } from '../../utils/tenantContext.js';
 import { logger } from '../../utils/logger.js';
-import { mangoSettings } from './mango.js';
+import { levelFor, mangoSettings } from './mango.js';
 import { followUpJob } from './agents/tasks.js';
 import { summary } from './agents/exec.js';
 
@@ -26,7 +26,7 @@ export const briefingJob = {
   everyMs: 5 * 60_000,
   async run({ tenantId, now }) {
     const s = await mangoSettings({ tenantId });
-    if (!s.briefing.on || s.maxLevel < 1) return;
+    if (s.paused || !s.briefing.on || levelFor(s, { agent: 'exec' }) < 1) return;
     const hhmm = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
     if (hhmm < s.briefing.time) return;
     const today = localDate('Asia/Kolkata', now);
@@ -51,13 +51,13 @@ export const briefingJob = {
   },
 };
 
-/** Level 5: delegated to-dos are followed up only while the company still allows level 5. */
+/** Level 5: delegated to-dos are followed up only while the company (and its tasks agent) still allows level 5, and Mango is not paused. */
 export const delegationJob = {
   name: followUpJob.name,
   everyMs: followUpJob.everyMs,
   async run(args) {
     const s = await mangoSettings({ tenantId: args.tenantId });
-    if (s.maxLevel < 5) return;
+    if (levelFor(s, { agent: 'tasks', id: 'tasks.delegate' }) < 5) return;
     await followUpJob.run(args);
   },
 };

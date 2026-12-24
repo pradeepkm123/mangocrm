@@ -71,6 +71,11 @@ test.describe('Mango voice lock', () => {
       await hear('show all pending enquiries')
       await expect(lastBot(panel)).toContainText('Pending enquiries')
       await expect(bar.getByRole('status')).toHaveText('Listening…')
+      // A later turn too, with the waveform's microphone open the whole time: still answered.
+      await page.waitForTimeout(3500)
+      await hear('compare this month’s sales with last month')
+      await expect(lastBot(panel)).toContainText('Sales:')
+      await expect(bar.getByRole('status')).toHaveText('Listening…')
       await hear('stop')
       await expect(bar).toBeHidden()
 

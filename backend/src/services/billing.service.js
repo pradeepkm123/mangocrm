@@ -11,7 +11,7 @@ import { moveStock } from './stock.service.js';
 import { assertFiles, linkFiles, loadFiles, signedUrl } from './files.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
-import { BillingAccount } from '../modules/billing-plus/model.js';
+import { BillingAccount, Vendor } from '../modules/billing-plus/model.js';
 import { docStockPlan, syncRefStock, assertStockAvailable, loggedEffect } from '../modules/billing-plus/stock-sync.js';
 import { getBillingSettings, termsFor } from '../modules/billing-plus/settings.js';
 import { creditDaysFor, enforceCredit, markApprovalUsed } from '../modules/billing-plus/credit.js';
@@ -107,6 +107,7 @@ export function productInput(data, cur = null) {
 export async function createProduct(ctx, input, { openingNote = 'Opening stock' } = {}) {
   const { openingStock, photoId, ...rest } = productInput(input);
   await checkPhoto(ctx, photoId);
+  await assertTenantRef(Vendor, ctx, rest.vendorId, 'Vendor');
   const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId });
   if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
   if (p.trackStock && Number(openingStock) > 0) {
@@ -123,6 +124,7 @@ export async function updateProduct(ctx, id, data) {
     throw ApiError.conflict(`${p.name} has ${p.stock} ${p.unit || ''} in stock. Bring the stock to zero before making it a service.`.replace(/\s+\./, '.'));
   }
   const { photoId, ...rest } = productInput(data, p);
+  await assertTenantRef(Vendor, ctx, rest.vendorId, 'Vendor');
   if (photoId !== undefined && String(photoId || '') !== String(p.photoId || '')) {
     await checkPhoto(ctx, photoId);
     if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
@@ -735,6 +737,7 @@ export async function recordPayment(ctx, input) {
     await session.endSession();
   }
   await audit(ctx, 'payment.create', { entity: 'Payment', entityId: payment._id, summary: `Received ₹${(payment.amount / 100).toLocaleString('en-IN')} (${payment.mode})` });
+  emitEvent('payment.recorded', ctx, { paymentId: String(payment._id), docId: payment.docId ? String(payment.docId) : null, customerId: String(payment.customerId), amount: payment.amount });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return payment;
 }

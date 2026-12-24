@@ -7,14 +7,15 @@ import { useUi } from '@/store/ui'
 import { get } from '@/lib/api'
 import { APP_NAME, cn } from '@/lib/utils'
 import { listenAlways } from '../guide/listen'
+import { useGuidePrefs } from '../guide/data'
 import { handsFreeOn, useMango } from './mangoStore'
 import type { MangoInfo } from './skills'
+import { WAKE } from './lang'
 
 const HelpPanel = lazy(() => import('./HelpPanel'))
 
 /** Phones: the panel is a full-width sheet, so following a link closes it to show the page. */
 const isPhone = () => typeof window !== 'undefined' && !window.matchMedia('(min-width: 768px)').matches
-const WAKE = /\b(?:hey|hi|hello|ok|okay)[\s,]+mango\b[\s,.!:-]*(.*)$/i
 
 /**
  * The MangoFlo Intelligence orb (bottom right, above the phone tab bar): opens the built-in Help guide,
@@ -75,11 +76,13 @@ export function HelpButton() {
     document.addEventListener('visibilitychange', on)
     return () => document.removeEventListener('visibilitychange', on)
   }, [])
+  // Listens in the person's guide language, so "ஹே மேங்கோ" or "नमस्ते मैंगो" is heard in its own script.
+  const wakeLang = useGuidePrefs().lang
   const wakeOn = mine && !!info.data?.settings.handsFree && visible && !talking && (!open || minimized) && !pathname.startsWith('/payroll/print')
   useEffect(() => {
     if (!wakeOn) return
     return listenAlways(
-      'en',
+      wakeLang,
       (text) => {
         const m = text.match(WAKE)
         if (!m) return
@@ -89,7 +92,7 @@ export function HelpButton() {
       },
       () => undefined,
     )
-  }, [wakeOn, setWake, setOpen, setMinimized])
+  }, [wakeOn, wakeLang, setWake, setOpen, setMinimized])
 
   if (!profile || pathname.startsWith('/payroll/print')) return null
   const shown = open && !minimized

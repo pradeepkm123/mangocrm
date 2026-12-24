@@ -10,6 +10,10 @@ export type BProduct = Product & {
   trackStock?: boolean
   stock: number
   lowStockAt?: number
+  /** How much to ask for when it runs low (0 = enough to reach twice the low-stock level). */
+  reorderQty?: number
+  /** The vendor it is usually bought from. */
+  vendorId?: Id | null
   photoId?: Id | null
   photo?: { id: Id; url: string } | null
   stockState?: StockState | null

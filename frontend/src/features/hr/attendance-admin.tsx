@@ -306,13 +306,16 @@ export function SettingsForm() {
           {s.leaveTypes.map((t, i) => (
             <div key={i} className="flex items-end gap-2">
               <Field label={i === 0 ? 'Name' : undefined} className="min-w-0 flex-1"><Input value={t.name} onChange={(e) => setType(i, { name: e.target.value })} maxLength={60} aria-label="Leave type name" /></Field>
+              <Field label={i === 0 ? 'Days a year' : undefined} className="w-28">
+                <Input type="number" min={0} max={366} value={t.perYear ?? ''} onChange={(e) => setType(i, { perYear: e.target.value === '' ? null : Math.max(0, Math.min(366, Number(e.target.value))) })} placeholder="No limit" aria-label={`Days a year of ${t.name || 'leave type'}`} />
+              </Field>
               <Field className="pb-2"><Checkbox checked={t.paid} onChange={(paid) => setType(i, { paid })} label="Paid" /></Field>
               <Button size="icon" variant="ghost" aria-label={`Remove ${t.name || 'leave type'}`} disabled={s.leaveTypes.length <= 1} onClick={() => setS({ ...s, leaveTypes: s.leaveTypes.filter((_, j) => j !== i) })}><Trash2 className="h-4 w-4" /></Button>
             </div>
           ))}
         </div>
         {fieldErr('leaveTypes') && <p className="mt-2 text-xs font-semibold text-bad" role="alert">{fieldErr('leaveTypes')}</p>}
-        <p className="mt-3 text-xs text-faint">Unpaid leave counts as loss of pay in payroll. Renaming a type does not change requests already made.</p>
+        <p className="mt-3 text-xs text-faint">Unpaid leave counts as loss of pay in payroll. Days a year limits what people can ask for themselves in a calendar year (blank = no limit). Renaming a type does not change requests already made.</p>
       </Panel>
       <div className="xl:col-span-2 flex flex-wrap gap-2">
         <Button type="submit" loading={save.isPending}>Save settings</Button>

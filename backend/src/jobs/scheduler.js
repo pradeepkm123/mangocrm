@@ -5,11 +5,17 @@ import { localDate } from '../services/helpers.js';
 import { logger } from '../utils/logger.js';
 import { runWithTenant } from '../utils/tenantContext.js';
 import { modules } from '../modules/index.js';
+import { withLease, leaseFor } from './lease.js';
+import { emitEvent, dispatchJob } from './events.js';
+
+/** Jobs of the platform itself (not of a module). */
+const CORE_JOBS = [dispatchJob];
 
 /**
- * Periodic reminder jobs. Runs in-process on an interval. For multi-instance deployments,
- * set REDIS_URL and move these to a BullMQ repeatable job so only one worker runs them
- * (see docs/DEVELOPMENT_ROADMAP.md, Phase 7).
+ * Periodic jobs, run in-process on an interval. Each run of a job for one company holds a lease
+ * (`jobs/lease.js`), so with several servers, or a run slower than its interval, a job never runs
+ * twice at once for the same company. Redis + BullMQ can take over when MangoFlo runs on several
+ * servers (docs/MANGOFLO_INTELLIGENCE_PLAN.md, phase 9).
  *
  * Each pass iterates per tenant so every query stays tenant-scoped.
  */
@@ -19,7 +25,8 @@ export async function runReminders(now = new Date()) {
   const tenants = await User.distinct('tenantId', { status: 'active' }).setOptions({ crossTenant: true });
   let sent = 0;
   for (const tenantId of tenants) {
-    sent += await runWithTenant(tenantId, () => remindTenant(tenantId, now, today, hhmm));
+    const r = await withLease(`core.reminders:${tenantId}`, leaseFor(60_000), () => runWithTenant(tenantId, () => remindTenant(tenantId, now, today, hhmm)));
+    sent += r.ran ? r.result : 0;
   }
   return sent;
 }
@@ -34,6 +41,9 @@ async function remindTenant(tenantId, now, today, hhmm) {
     $or: [{ date: { $lt: today } }, { date: today, time: { $lte: hhmm } }, { date: today, time: null }],
   }).limit(500).populate({ path: 'createdBy', select: 'name' });
   for (const t of tasks) {
+    // Claimed before the reminder goes out: a to-do is reminded once, even if two runs overlap.
+    const claimed = await Task.updateOne({ tenantId, _id: t._id, remindedAt: null }, { $set: { remindedAt: now } });
+    if (!claimed.modifiedCount) continue;
     // A voice message (Record & schedule) is delivered now; it plays from the to-do list.
     const voice = t.voiceFileId && String(t.createdBy?._id || t.createdBy) !== String(t.assigneeId) ? `Voice message from ${t.createdBy?.name || 'a colleague'}` : t.voiceFileId ? 'Your voice reminder' : null;
     await notify(tenantId, t.assigneeId, {
@@ -42,8 +52,7 @@ async function remindTenant(tenantId, now, today, hhmm) {
       body: t.title,
       link: `/todo?date=${t.date}`,
     });
-    t.remindedAt = now;
-    await t.save();
+    emitEvent(t.date < today ? 'task.overdue' : 'task.due', { tenantId }, { taskId: String(t._id), assigneeId: String(t.assigneeId), key: `task.reminded:${t._id}:${t.date}` });
     sent++;
   }
   // Lead follow-ups due today: one digest per assignee per day.
@@ -62,12 +71,23 @@ async function remindTenant(tenantId, now, today, hhmm) {
   return sent;
 }
 
-/** Run one module job for every tenant with active users, each inside that tenant's context. */
+/**
+ * Run one module job for every tenant with active users, each inside that tenant's context and
+ * under that job's lease for the tenant. A job with `global: true` runs once, not per tenant.
+ */
 export async function runModuleJob(job, now = new Date()) {
+  if (job.global) {
+    try {
+      await withLease(`${job.name}:global`, leaseFor(job.everyMs), () => job.run({ now }));
+    } catch (err) {
+      logger.error({ err, job: job.name }, 'global job failed');
+    }
+    return;
+  }
   const tenants = await User.distinct('tenantId', { status: 'active' }).setOptions({ crossTenant: true });
   for (const tenantId of tenants) {
     try {
-      await runWithTenant(tenantId, () => job.run({ tenantId, now }));
+      await withLease(`${job.name}:${tenantId}`, leaseFor(job.everyMs), () => runWithTenant(tenantId, () => job.run({ tenantId, now })));
     } catch (err) {
       logger.error({ err, job: job.name, tenantId: String(tenantId) }, 'module job failed');
     }
@@ -78,8 +98,8 @@ let timers = [];
 export function startScheduler(intervalMs = 60_000) {
   if (timers.length) return;
   timers.push(setInterval(() => runReminders().catch((err) => logger.error({ err }, 'reminder run failed')), intervalMs));
-  for (const m of modules) {
-    for (const job of m.jobs || []) timers.push(setInterval(() => runModuleJob(job), job.everyMs || intervalMs));
+  for (const job of [...CORE_JOBS, ...modules.flatMap((m) => m.jobs || [])]) {
+    timers.push(setInterval(() => runModuleJob(job), job.everyMs || intervalMs));
   }
   timers.forEach((t) => t.unref());
 }

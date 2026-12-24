@@ -35,6 +35,7 @@ export const leave = {
   cancelDecide: async (req, res) => ok(res, await L.cancelDecide(req.ctx, req.params.id, req.body)),
   remove: async (req, res) => { await L.remove(req.ctx, req.params.id); res.status(204).end(); },
   workingDays: async (req, res) => ok(res, await L.workingDaysPreview(req.ctx, q(req))),
+  balances: async (req, res) => ok(res, await L.balances(req.ctx, q(req))),
   companyList: async (req, res) => ok(res, await L.listCompanyLeave(req.ctx, q(req))),
   companyGrant: async (req, res) => ok(res, await L.grantCompanyLeave(req.ctx, req.body), undefined, 201),
   companyCancel: async (req, res) => ok(res, await L.cancelCompanyLeave(req.ctx, req.params.id, req.body)),

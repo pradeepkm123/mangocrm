@@ -170,4 +170,49 @@ test.describe('Mango voice mode', () => {
     await hear('stop')
     await expect(bar).toBeHidden()
   })
+
+  test('started again straight after the greeting, Mango says it again instead of adding a second', async ({ page, problems }) => {
+    void problems
+    const { saidAloud } = await fakeSpeech(page)
+    await signIn(page, 'admin@demo.local')
+    const panel = await openMango(page)
+    const greeting = panel.locator('[data-msg="bot"]').getByText(/^Good (morning|afternoon|evening), .+\. How can I help you\?$/)
+    const voice = panel.getByRole('button', { name: 'Talk with Mango (voice mode)' })
+    const bar = panel.getByRole('group', { name: 'Voice mode' })
+
+    await voice.click()
+    await expect(bar.getByRole('status')).toHaveText('Listening…')
+    await bar.getByRole('button', { name: 'Stop' }).click()
+    await expect(bar).toBeHidden()
+    await voice.click()
+    await expect(bar.getByRole('status')).toHaveText('Listening…')
+    await expect(greeting).toHaveCount(1)
+    await expect.poll(async () => (await saidAloud()).match(/How can I help you\?/g)?.length).toBe(2)
+    await bar.getByRole('button', { name: 'Stop' }).click()
+    await expect(bar).toBeHidden()
+  })
+
+  test('when the browser cannot speak, Mango says so once on screen and goes on listening', async ({ page, problems }) => {
+    void problems
+    test.setTimeout(60_000)
+    const { hear } = await fakeSpeech(page, { silent: true })
+    await signIn(page, 'admin@demo.local')
+    const panel = await openMango(page)
+    await panel.getByRole('button', { name: 'Talk with Mango (voice mode)' }).click()
+    const bar = panel.getByRole('group', { name: 'Voice mode' })
+    const note = panel.getByText(/^I can’t speak out loud in this browser right now/)
+
+    // Never "Speaking…": nothing came out.
+    await expect(bar.getByRole('status')).toHaveText('Thinking…')
+    await expect(note).toBeVisible({ timeout: 15_000 })
+    await expect(bar.getByRole('status')).toHaveText('Listening…')
+
+    await hear('show all pending enquiries')
+    await expect(lastBot(panel)).toContainText('Pending enquiries')
+    // No waiting for speech now: Mango listens again at once, and the note is not repeated.
+    await expect(bar.getByRole('status')).toHaveText('Listening…', { timeout: 2_000 })
+    await expect(note).toHaveCount(1)
+    await hear('stop')
+    await expect(bar).toBeHidden()
+  })
 })

@@ -25,8 +25,17 @@ import { getSetting, setSetting } from '../../services/settings.service.js';
 export const KEY = 'mango.settings';
 export const LEVELS = [0, 1, 2, 3, 4, 5];
 
+/** Mango's agents, one per department (skills.js checks every skill names one of these). */
+export const AGENTS = ['crm', 'sales', 'finance', 'purchase', 'hr', 'inventory', 'service', 'tasks', 'exec', 'memory'];
+
 export const DEFAULTS = {
   maxLevel: 3,
+  // A lower level for one agent ({ crm: 1 }), or for one action ([{ id: 'finance.payment', level: 0 }]),
+  // under `maxLevel`. Never higher.
+  agents: {},
+  skills: [],
+  // The pause switch: everything back to level 0 at once, and Mango's background work stops.
+  paused: false,
   // Each morning at `time`, people who manage settings get their business summary as a notification.
   briefing: { on: false, time: '09:00' },
   // People may turn on "Hey Mango" (listening while MangoFlo is open).
@@ -35,30 +44,89 @@ export const DEFAULTS = {
   employeeVoices: false,
 };
 
+const level = z.number().int().min(0).max(5);
 export const settingsBody = z.object({
-  maxLevel: z.number().int().min(0).max(5).optional(),
+  maxLevel: level.optional(),
+  agents: z.partialRecord(z.enum(AGENTS), level.nullable()).optional(),
+  // A list, not an object: skill ids have a dot, and request keys with dots are removed (sanitize).
+  // Each entry replaces that action's level; level null takes it away.
+  skills: z.array(z.object({ id: z.string().regex(/^[a-z]+\.[a-z]+$/).max(40), level: level.nullable() }).strict()).max(100).optional(),
+  paused: z.boolean().optional(),
   briefing: z.object({ on: z.boolean(), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use a time like 09:00') }).strict().optional(),
   handsFree: z.boolean().optional(),
   employeeVoices: z.boolean().optional(),
 }).strict();
 
+/** Only real levels, for known agents (an old or hand-edited setting cannot widen anything). */
+const levels = (o, keep) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => keep(k) && LEVELS.includes(v)));
+
+// Skill ids have a dot, so the per-action levels are a list of { id, level }, stored and sent.
+const SKILL_ID = /^[a-z]+\.[a-z]+$/;
+const skillLevels = (list) => (Array.isArray(list) ? list : [])
+  .filter((x) => x && typeof x.id === 'string' && SKILL_ID.test(x.id) && LEVELS.includes(x.level))
+  .map((x) => ({ id: x.id, level: x.level }));
+
 export async function mangoSettings(ctx) {
   const s = await getSetting(ctx, KEY, {});
   return {
     maxLevel: LEVELS.includes(s.maxLevel) ? s.maxLevel : DEFAULTS.maxLevel,
+    agents: levels(s.agents, (k) => AGENTS.includes(k)),
+    skills: skillLevels(s.skills),
+    paused: s.paused === true,
     briefing: { ...DEFAULTS.briefing, ...(s.briefing || {}) },
     handsFree: s.handsFree ?? DEFAULTS.handsFree,
     employeeVoices: s.employeeVoices ?? DEFAULTS.employeeVoices,
   };
 }
 
+/**
+ * The level Mango may use for one skill ({ id, agent }), or for an agent's area when `skill` has no
+ * id: the company's level, lowered by that agent's and that action's own level. Paused: 0.
+ */
+const actionLevel = (s, id) => (id ? s.skills.find((x) => x.id === id)?.level : undefined);
+
+export function levelFor(s, skill = {}) {
+  if (s.paused) return 0;
+  return Math.min(s.maxLevel, s.agents[skill.agent] ?? 5, actionLevel(s, skill.id) ?? 5);
+}
+
+/** Refuses with the reason when `need` is above what the company allows here. */
+export function needLevel(s, need, skill = {}) {
+  const have = levelFor(s, skill);
+  if (need <= have) return;
+  if (s.paused) throw new ApiError(403, 'MANGO_PAUSED', 'Mango is paused for this company (Settings → Mango AI).');
+  if (have === 0 && s.maxLevel === 0) throw new ApiError(403, 'MANGO_LEVEL', 'Mango’s business actions are switched off for this company (Settings → Mango AI).');
+  const own = actionLevel(s, skill.id);
+  const where = own != null && own < Math.min(s.maxLevel, s.agents[skill.agent] ?? 5)
+    ? 'for this action'
+    : s.agents[skill.agent] != null && s.agents[skill.agent] < s.maxLevel ? `for its ${skill.agent} agent` : '';
+  throw new ApiError(403, 'MANGO_LEVEL', `Your company lets Mango go up to level ${have}${where ? ` ${where}` : ''}, and this needs level ${need} (Settings → Mango AI).`);
+}
+
 export async function saveSettings(ctx, body) {
   if (!can(ctx, 'settings.manage')) throw ApiError.forbidden();
   const before = await mangoSettings(ctx);
-  const next = { ...before, ...body, briefing: { ...before.briefing, ...(body.briefing || {}) } };
+  // A level of null takes that agent's or action's own level away (back to the company's).
+  const merged = (old, add) => Object.fromEntries(Object.entries({ ...old, ...(add || {}) }).filter(([, v]) => v != null));
+  const skills = new Map(before.skills.map((x) => [x.id, x.level]));
+  for (const x of body.skills || []) {
+    if (x.level == null) skills.delete(x.id);
+    else skills.set(x.id, x.level);
+  }
+  const next = {
+    ...before, ...body,
+    agents: merged(before.agents, body.agents),
+    skills: [...skills].map(([id, lv]) => ({ id, level: lv })),
+    briefing: { ...before.briefing, ...(body.briefing || {}) },
+  };
   await setSetting(ctx, KEY, next, { merge: false });
   const changes = Object.keys(body).filter((k) => JSON.stringify(before[k]) !== JSON.stringify(next[k]));
-  if (changes.length) await audit(ctx, 'mango.settings', { entity: 'Setting', summary: `Changed Mango AI settings: ${changes.join(', ')}` });
+  if (changes.length) {
+    const summary = body.paused === true && !before.paused ? 'Paused Mango AI'
+      : body.paused === false && before.paused ? 'Resumed Mango AI'
+        : `Changed Mango AI settings: ${changes.join(', ')}`;
+    await audit(ctx, 'mango.settings', { entity: 'Setting', summary, changes: Object.fromEntries(changes.map((k) => [k, { from: before[k], to: next[k] }])) });
+  }
   return next;
 }
 

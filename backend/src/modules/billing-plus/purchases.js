@@ -1,4 +1,5 @@
 import { Product, Tenant, nextSeq } from '../../models/index.js';
+import { branchMatch } from '../../models/plugins.js';
 import { ApiError } from '../../utils/errors.js';
 import { computeTotals } from '../../utils/money.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
@@ -15,7 +16,8 @@ import { ymdBounds } from './util.js';
 
 const status = (p) => (p.status === 'Cancelled' ? 'Cancelled' : p.amountPaid <= 0 ? 'Unpaid' : p.amountPaid >= p.totals.grandTotal ? 'Paid' : 'Partially Paid');
 const ref = (p) => ({ kind: 'Purchase', id: p._id, label: p.billNo ? `${p.number} (bill ${p.billNo})` : p.number });
-const wantOf = (p) => (p.deletedAt || p.status === 'Cancelled' ? new Map() : linesEffect(p.items, 1));
+// A bill for a purchase order brings in no stock: the order's goods receipts did.
+const wantOf = (p) => (p.deletedAt || p.status === 'Cancelled' || p.orderId ? new Map() : linesEffect(p.items, 1));
 /** Landed unit cost per product: taxable value / qty (excl. GST, after discount). */
 const unitCosts = (items) => new Map(items.filter((i) => i.productId && i.qty > 0).map((i) => [String(i.productId), Math.round(i.taxable / i.qty)]));
 
@@ -50,7 +52,8 @@ export const PURCHASE_TABS = { unpaid: ['Unpaid'], partial: ['Partially Paid'], 
 const PURCHASE_SORT = { amount: 'totals.grandTotal', status: 'status', number: 'number', vendor: 'vendorSnapshot.name', date: 'date' };
 
 export function purchaseFilter(ctx, q, { withTab = true } = {}) {
-  const f = { tenantId: ctx.tenantId };
+  // The branch being viewed (purchases are branch-tagged), for the list and its totals alike.
+  const f = { tenantId: ctx.tenantId, ...branchMatch() };
   const and = [];
   if (q.status) and.push({ status: String(q.status) });
   if (q.vendorId) f.vendorId = assertId(q.vendorId);
@@ -221,7 +224,8 @@ export async function payVendor(ctx, input) {
     const vendor = await Vendor.findOne({ tenantId: ctx.tenantId, _id: vendorId }).session(session);
     if (!vendor) throw ApiError.badRequest('Vendor not found');
     const account = await resolveAccount(ctx, { accountId: input.accountId, mode: input.mode || 'Bank transfer' }, session);
-    [pay] = await VendorPayment.create([{ ...input, vendorId: vendor._id, purchaseId: purchase?._id, tenantId: ctx.tenantId, paidBy: ctx.userId, accountId: account?._id || null }], { session });
+    // A payment against a bill belongs to the bill's branch.
+    [pay] = await VendorPayment.create([{ ...input, vendorId: vendor._id, purchaseId: purchase?._id, tenantId: ctx.tenantId, paidBy: ctx.userId, accountId: account?._id || null, ...(purchase?.branchId ? { branchId: purchase.branchId } : {}) }], { session });
     if (purchase) { purchase.amountPaid += input.amount; purchase.status = status(purchase); await purchase.save({ session }); }
   });
   await audit(ctx, 'purchase.pay', { entity: 'VendorPayment', entityId: pay._id, summary: `Paid vendor ₹${(pay.amount / 100).toLocaleString('en-IN')} (${pay.mode})` });

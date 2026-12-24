@@ -31,7 +31,8 @@ export const settings = z.object({
   graceMinutes: z.coerce.number().int().min(0).max(240).optional(),
   halfDayHours: z.coerce.number().min(0).max(12).optional(),
   weeklyOff: z.array(z.number().int().min(0).max(6)).max(6).optional(),
-  leaveTypes: z.array(z.object({ name: str(60).min(2), paid: bool })).min(1, 'Keep at least one leave type').max(20).optional(),
+  // perYear: days a person may take of this type in a calendar year (unset or 0: no limit).
+  leaveTypes: z.array(z.object({ name: str(60).min(2), paid: bool, perYear: z.coerce.number().min(0).max(366).optional().nullable() })).min(1, 'Keep at least one leave type').max(20).optional(),
 });
 
 export const correction = z.object({
@@ -118,6 +119,7 @@ export const apply = z.discriminatedUnion('kind', [
   }),
 ]);
 export const workingDaysQuery = z.object({ from: ymd, to: ymd.optional(), userId: id.optional() });
+export const balancesQuery = z.object({ userId: id.optional(), year: z.string().regex(/^\d{4}$/).optional() });
 export const decide = z.object({ status: z.enum(['approved', 'rejected']), note: optStr(300) });
 export const cancel = z.object({ reason: optStr(300) });
 export const cancelDecide = z.object({ approve: bool, note: optStr(300) });

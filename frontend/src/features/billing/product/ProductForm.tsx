@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Plus, X } from 'lucide-react'
-import { ApiError, get, patch, post } from '@/lib/api'
-import type { FileRef } from '@/lib/types'
+import { ApiError, api, get, patch, post, qs } from '@/lib/api'
+import type { FileRef, Page } from '@/lib/types'
+import { useCan } from '@/store/auth'
 import { inr, toRupees } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Switch, Textarea } from '@/components/ui/form'
@@ -11,7 +12,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { PhotoPicker } from '@/components/media'
 import { errMsg } from '../../shared'
 import { GST_RATES, refreshBilling, rupeeInput } from '../kit'
-import type { BProduct } from '../types'
+import type { BProduct, Vendor } from '../types'
 import { isService, withGst, type ProductFacets, type ProductX } from './lib'
 
 const blank = {
@@ -31,6 +32,8 @@ const blank = {
   trackStock: false,
   openingStock: '',
   lowStockAt: '',
+  reorderQty: '',
+  vendorId: '',
   active: true,
 }
 
@@ -53,6 +56,8 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
   const [newCat, setNewCat] = useState<string | null>(null)
   const [added, setAdded] = useState<string[]>([])
   const facets = useQuery({ queryKey: ['billing', 'product-facets', 'names'], queryFn: () => get<ProductFacets>('/billing/products/facets'), enabled: open, staleTime: 30_000 })
+  const seesVendors = useCan()('vendors.view')
+  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`), enabled: open && seesVendors, staleTime: 60_000 })
   useEffect(() => {
     if (!open) return
     setErrors({})
@@ -78,6 +83,8 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
             trackStock: !!p.trackStock,
             openingStock: '',
             lowStockAt: p.lowStockAt ? String(p.lowStockAt) : '',
+            reorderQty: p.reorderQty ? String(p.reorderQty) : '',
+            vendorId: p.vendorId ? String(p.vendorId) : '',
             active: p.active,
           }
         : { ...blank, name: initialName || '' },
@@ -105,6 +112,8 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         description: v.description || undefined,
         trackStock: tracked,
         lowStockAt: tracked ? Number(v.lowStockAt || 0) : 0,
+        ...(tracked ? { reorderQty: Number(v.reorderQty || 0) } : {}),
+        ...(!service && (v.vendorId || product?.vendorId) ? { vendorId: v.vendorId || null } : {}),
         active: v.active,
         photoId: photo[0]?.id || null,
         ...(!product && tracked && v.openingStock ? { openingStock: Number(v.openingStock) } : {}),
@@ -277,6 +286,19 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         {tracked && (
           <Field label="Low-stock alert at" error={errors.lowStockAt} hint="Shown as low when stock is at or below this">
             <Input inputMode="numeric" value={v.lowStockAt} onChange={(e) => setV({ ...v, lowStockAt: e.target.value.replace(/[^0-9]/g, '') })} />
+          </Field>
+        )}
+        {tracked && (
+          <Field label="Reorder quantity" hint="Asked for when it runs low; blank = enough to reach twice the alert level">
+            <Input inputMode="numeric" value={v.reorderQty} onChange={(e) => setV({ ...v, reorderQty: e.target.value.replace(/[^0-9]/g, '') })} />
+          </Field>
+        )}
+        {!service && seesVendors && (
+          <Field label="Usually bought from">
+            <Select value={v.vendorId} onChange={(e) => setV({ ...v, vendorId: e.target.value })}>
+              <option value="">No usual vendor</option>
+              {(vendors.data?.data || []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </Select>
           </Field>
         )}
         <Field label="Photo" className="sm:col-span-2">

@@ -275,6 +275,10 @@ const productSchema = new Schema({
   trackStock: { type: Boolean, default: false },
   stock: { type: Number, default: 0 },
   lowStockAt: { type: Number, default: 0 },
+  // Reordering (modules/procure): the quantity to ask for when it is low (0: enough to reach twice the
+  // low-stock level), and the usual vendor.
+  reorderQty: { type: Number, default: 0, min: 0 },
+  vendorId: { type: ObjectId, ref: 'Vendor', default: null },
   purchasePrice: { type: Number, default: 0, min: 0 }, // paise, excl. GST
   brand: { type: String, trim: true, maxlength: 80 },
   photoId: { type: ObjectId, ref: 'FileObject', default: null }, // purpose product.photo
@@ -421,9 +425,46 @@ const taskSchema = new Schema({
   // Voice message (Record & schedule): the recording plays in the to-do list; the reminder at date + time delivers it.
   voiceFileId: { type: ObjectId, ref: 'FileObject', default: null },
   voiceSeconds: { type: Number, min: 0, max: 600 },
+  // Work structure (modules/work): a sub-task's parent (one level deep), and the to-dos this one waits
+  // for. Neither can be completed while what it depends on is still open.
+  parentId: { type: ObjectId, ref: 'Task', default: null },
+  blockedBy: { type: [ObjectId], ref: 'Task', default: undefined },
+  // Proof the giver asked for. Record proofs (invoice, payment, dispatch) are checked against the
+  // record; a photo, document or customer reply is checked by the giver (verify).
+  proof: {
+    type: new Schema({
+      need: { type: String, enum: ['invoice', 'payment', 'dispatch', 'photo', 'document', 'customer_reply'], required: true },
+      docId: { type: ObjectId, ref: 'BillingDoc' },
+      paymentId: { type: ObjectId, ref: 'Payment' },
+      fileIds: { type: [ObjectId], ref: 'FileObject', default: undefined },
+      note: { type: String, maxlength: 1000 },
+      at: Date,
+    }, { _id: false }),
+    default: undefined,
+  },
+  // waiting_proof: marked done without the proof (stays open); waiting_check: proof given, the giver
+  // checks it; verified; disputed: the giver sent it back (open again).
+  verify: {
+    type: new Schema({
+      state: { type: String, enum: ['waiting_proof', 'waiting_check', 'verified', 'disputed'] },
+      by: { type: ObjectId, ref: 'User' }, byName: String, at: Date, note: { type: String, maxlength: 500 },
+    }, { _id: false }),
+    default: undefined,
+  },
+  blocker: {
+    type: new Schema({ reason: { type: String, maxlength: 500 }, at: Date, by: { type: ObjectId, ref: 'User' }, byName: String }, { _id: false }),
+    default: undefined,
+  },
+  history: {
+    type: [new Schema({ at: Date, by: { type: ObjectId, ref: 'User' }, byName: String, what: { type: String, maxlength: 300 } }, { _id: false })],
+    default: undefined,
+  },
 }, { timestamps: true });
 applyCommon(taskSchema);
+taskSchema.index({ tenantId: 1, parentId: 1 }, { partialFilterExpression: { parentId: { $type: 'objectId' } } });
 taskSchema.virtual('voiceUrl').get(function voiceUrl() { return this.voiceFileId ? signedUrl(this.voiceFileId) : null; });
+// The proof files, as signed, time-limited links for whoever may see the to-do.
+taskSchema.virtual('proofUrls').get(function proofUrls() { return (this.proof?.fileIds || []).map((id) => signedUrl(id)); });
 taskSchema.index({ tenantId: 1, assigneeId: 1, date: 1 });
 taskSchema.index({ tenantId: 1, done: 1, date: 1 });
 export const Task = model('Task', taskSchema);

@@ -13,6 +13,7 @@ export const REQUEST_TYPES: Record<string, string> = {
   'materials.request': 'Open ticket',
   'billing.credit_request': 'Open approvals',
   'calls.ignore_request': 'Open calls',
+  'mango.approval_request': 'Open approvals',
 }
 export const isRequest = (n: Pick<Notification, 'type'>) => Object.hasOwn(REQUEST_TYPES, n.type)
 

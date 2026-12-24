@@ -46,7 +46,7 @@ export default {
     r.post('/guide/restore', limiter, validate({ body: z.object({ key: KEY }) }), async (req, res) => ok(res, await G.restore(req.ctx, req.body)));
     r.get('/guide/prefs', async (req, res) => ok(res, await G.getPrefs(req.ctx)));
     r.patch('/guide/prefs', validate({ body: z.object({ mode: z.enum(MODES).optional(), voice: z.boolean().optional(), lang: z.enum(LANGS).optional() }).strict() }), async (req, res) => ok(res, await G.setPrefs(req.ctx, req.body)));
-    r.get('/guide/ai', (req, res) => ok(res, aiStatus(req.ctx)));
+    r.get('/guide/ai', async (req, res) => ok(res, await aiStatus(req.ctx)));
     r.post('/guide/ask', aiMinute, aiDay, validate({ body: z.object({ question: z.string().trim().min(2).max(300), page: PAGE.optional() }).strict() }), async (req, res) => ok(res, await ask(req.ctx, req.body)));
     r.get('/guide/walkthroughs', async (req, res) => ok(res, await G.walkthroughs(req.ctx)));
     r.put('/guide/walkthroughs/:id', limiter, validate({

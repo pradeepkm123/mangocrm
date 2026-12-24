@@ -118,11 +118,15 @@ export async function remindNotes({ tenantId, now = new Date() }) {
   const today = localDate('Asia/Kolkata', now);
   const at = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
   const due = await Note.find({ tenantId, remindedAt: null, time: { $ne: null }, $or: [{ day: { $lt: today } }, { day: today, time: { $lte: at } }] }).limit(500);
+  let sent = 0;
   for (const n of due) {
+    // Claimed first: a note is reminded once, even if two runs overlap.
+    const claimed = await Note.updateOne({ tenantId, _id: n._id, remindedAt: null }, { $set: { remindedAt: now } });
+    if (!claimed.modifiedCount) continue;
     await notify(tenantId, n.userId, { type: 'note.reminder', title: n.title || 'Note reminder', body: (n.body || '').split('\n')[0].slice(0, 120), link: `/todo?date=${n.day}` });
-    await Note.updateOne({ tenantId, _id: n._id }, { $set: { remindedAt: now } });
+    sent++;
   }
-  return due.length;
+  return sent;
 }
 
 export default {

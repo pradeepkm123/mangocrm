@@ -139,6 +139,8 @@ const productBase = {
   gstRate: z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate').optional(), active: z.boolean().optional(),
   brand: optStr(80), description: optStr(1000), purchasePrice: rupees.optional(), trackStock: z.boolean().optional(),
   lowStockAt: z.coerce.number().min(0).max(1e7).optional(), photoId: optId,
+  // Reordering (modules/procure): how much to ask for when it runs low, and from whom.
+  reorderQty: z.coerce.number().min(0).max(1e7).optional(), vendorId: optId.nullable(),
   // kind 'service' never tracks stock. priceInclGst / purchaseInclGst: the price above was typed with GST
   // (the server keeps it as typed and stores the price without GST).
   kind: z.enum(['product', 'service']).optional(), priceInclGst: z.boolean().optional(), purchaseInclGst: z.boolean().optional(),
@@ -202,9 +204,16 @@ export const task = {
     related: z.object({ kind: z.enum(['lead', 'customer', 'service']), id }).optional().nullable(),
     // Voice message (Record & schedule): an uploaded recording, purpose task.voice.
     voiceFileId: optId, voiceSeconds: z.coerce.number().int().min(0).max(600).optional(),
+    // Work structure (modules/work): a sub-task's parent, the to-dos this one waits for, the proof asked for.
+    parentId: optId, blockedBy: z.array(id).max(10).optional(),
+    proofNeed: z.enum(['invoice', 'payment', 'dispatch', 'photo', 'document', 'customer_reply']).optional().nullable(),
   }),
 };
-task.update = task.create.partial().extend({ done: z.boolean().optional() });
+task.update = task.create.omit({ parentId: true }).partial().extend({
+  done: z.boolean().optional(),
+  // Proof given when marking it done (see modules/work proof rules).
+  proof: z.object({ docId: optId, fileIds: z.array(id).max(5).optional(), note: optStr(1000) }).optional(),
+});
 
 export const settings = {
   org: z.object({

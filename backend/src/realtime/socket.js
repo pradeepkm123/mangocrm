@@ -5,7 +5,10 @@ import { logger } from '../utils/logger.js';
 
 let io = null;
 
-/** Rooms: `t:<tenantId>` for tenant-wide events, `u:<userId>` for personal events. */
+/**
+ * Rooms: `t:<tenantId>` for tenant-wide events, `u:<userId>` for personal events, `a:<tenantId>` for
+ * the people who manage the company's settings (Mango's activity and approvals).
+ */
 export function initSocket(httpServer) {
   io = new Server(httpServer, { cors: { origin: env.corsOrigins, credentials: true }, path: '/socket.io' });
   io.use(async (socket, next) => {
@@ -21,6 +24,7 @@ export function initSocket(httpServer) {
     const { tenantId, userId } = socket.data.ctx;
     socket.join(`t:${tenantId}`);
     socket.join(`u:${userId}`);
+    if (socket.data.ctx.permissions?.has('settings.manage')) socket.join(`a:${tenantId}`);
     logger.debug({ userId: String(userId) }, 'socket connected');
   });
   return io;
@@ -33,4 +37,9 @@ export function emitToUser(userId, event, payload) {
 /** Tenant-wide change event (clients refetch the affected lists). Payload must not include other tenants' data. */
 export function emitToTenant(tenantId, event, payload) {
   io?.to(`t:${tenantId}`).emit(event, payload);
+}
+
+/** To the people who manage this company's settings only. */
+export function emitToAdmins(tenantId, event, payload) {
+  io?.to(`a:${tenantId}`).emit(event, payload);
 }
