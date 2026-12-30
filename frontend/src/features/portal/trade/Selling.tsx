@@ -201,7 +201,7 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
           </Select>
         </Field>
         {link && <CreditNote c={link.credit} />}
-        <LinesEditor rows={rows} onChange={(r) => { setRows(r); setBlocked(null) }} search={portalCatalog} stock />
+        <LinesEditor rows={rows} onChange={(r) => { setRows(r); setBlocked(null) }} search={portalCatalog} stock quote={buyer ? { path: '/portal/pricing/quote', buyerId: buyer } : null} />
         {rows.length > 0 && <CouponBox c={coupon} hint="A company coupon you agreed to in Rewards › Coupons: its discount comes off the bill before GST." />}
         <Field label="Note (optional)">
           <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />

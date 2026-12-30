@@ -35,6 +35,8 @@ export const MODULES = {
   outreach: ['view', 'send', 'followup', 'manage'],
   // Partner Rewards (phase F): see points, gifts, coupons and targets; set them up; approve redemptions and points by hand.
   rewards: ['view', 'manage', 'approve'],
+  // Partner prices (phase H1): the company's price lists for distributors, dealers and single partners, with slabs and campaigns.
+  pricing: ['view', 'manage'],
   projects: ['view', 'create', 'edit', 'delete'],
   warranty: ['view', 'create', 'edit', 'delete'],
   materials: ['use', 'approve'],
@@ -69,7 +71,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 15;
+export const PERM_VERSION = 16;
 /**
  * The hidden role every partner portal login has (modules/partners): no permission, never listed in
  * Roles & features, never given to staff. A portal login's access comes from the partner guard, not
@@ -139,6 +141,9 @@ export const ROLE_ADDITIONS = {
   // Partner Rewards (phase F): the Super Admin only (the upgrade gives it every permission) until
   // given in Roles & features.
   15: {},
+  // Partner prices (phase H1): the Super Admin only (the upgrade gives it every permission) until given
+  // in Roles & features. Sales to partners take the listed price whoever makes them.
+  16: {},
 };
 
 /**
@@ -388,6 +393,8 @@ export const PERMISSION_META = {
   'rewards.view': { group: 'Features', label: 'Partner Rewards — see distributors’ and dealers’ points, tiers, campaigns, gifts, coupons and targets', feature: 'billing' },
   'rewards.manage': { group: 'Features', label: 'Partner Rewards — set up point rules, campaigns, tiers, gifts, coupons and targets', feature: 'billing' },
   'rewards.approve': { group: 'Features', label: 'Partner Rewards — approve gift redemptions and direct gifts, add or take points by hand', feature: 'billing' },
+  'pricing.view': { group: 'Features', label: 'Partner prices — see the price lists for distributors, dealers and single partners, and the distributors’ own dealer prices', feature: 'billing' },
+  'pricing.manage': { group: 'Features', label: 'Partner prices — add and change the company’s price lists, slabs and campaigns', feature: 'billing' },
   'field.use': { group: 'Features', label: 'Field visits — check in / out at customer sites with GPS, photos & km travelled', feature: 'field' },
   'calls.view': { group: 'Features', label: 'Call leads — phone calls from the Android app come in as leads', feature: 'leads' },
   'calls.view_team': { group: 'Features', label: 'Call leads — see the team’s calls', feature: 'leads' },

@@ -12,6 +12,7 @@ import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
 import { couponFor, discountLines, giveBackCoupon, pctOf, useCoupon } from '../rewards/coupons.js';
+import { fillRates } from '../pricing/engine.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
   bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable, totalsOf,
@@ -68,7 +69,7 @@ export async function transferViews(ctx, list, { lines = false } = {}) {
       buyerRef: t.buyerRef || '', note: t.note || '',
       creditOverride: t.creditOverride?.at ? { at: t.creditOverride.at, reason: t.creditOverride.reason || '' } : null,
       coupon: t.coupon?.code ? { code: t.coupon.code, name: t.coupon.name || '', discount: t.coupon.discount || 0 } : null,
-      ...(lines ? { lines: t.lines.map((l) => ({ productId: String(l.productId), name: l.name, hsn: l.hsn || '', unit: l.unit || '', qty: l.qty, rate: l.rate, gstRate: l.gstRate, discount: l.discount || 0, taxable: l.taxable, tax: l.tax, total: l.total, serials: l.serials || [], batch: l.batch || '' })) } : {}),
+      ...(lines ? { lines: t.lines.map((l) => ({ productId: String(l.productId), name: l.name, hsn: l.hsn || '', unit: l.unit || '', qty: l.qty, rate: l.rate, gstRate: l.gstRate, discount: l.discount || 0, taxable: l.taxable, tax: l.tax, total: l.total, serials: l.serials || [], batch: l.batch || '', priceList: l.priceList?.name || null })) } : {}),
     };
   });
 }
@@ -110,7 +111,9 @@ export async function sendFromCompany(ctx, input) {
   const buyer = await TradePartner.findOne({ tenantId: ctx.tenantId, _id: assertId(input.buyerId), kind: { $in: ['distributor', 'dealer'] } });
   if (!buyer) throw ApiError.notFound('Partner not found');
   if (buyer.status !== 'active') throw ApiError.conflict(`${buyer.name} is switched off`);
-  const { lines } = await buildLines(ctx, input.lines, { defaultRate: true });
+  // A line without a rate takes the company's price list for this buyer (phase H1), else the list price.
+  const priced = await fillRates(ctx.tenantId, { sellerId: null, buyer: { id: buyer._id, kind: buyer.kind }, lines: input.lines });
+  const { lines } = await buildLines(ctx, priced, { defaultRate: true });
   await assertCompanyUnits(ctx, lines);
   let order = null;
   if (input.orderId) {
@@ -187,7 +190,9 @@ export async function sellToDealer(ctx, input) {
   if (!link) throw ApiError.badRequest('This dealer is not one of yours');
   const dealer = await partnerBrief(ctx.tenantId, link.dealerId);
   if (!dealer || dealer.status !== 'active') throw ApiError.conflict('This dealer is switched off');
-  let { lines, totals } = await buildLines(ctx, input.lines);
+  // A line without a rate takes the distributor's own price for this dealer (phase H1), else it must be typed.
+  const priced = await fillRates(ctx.tenantId, { sellerId: p.id, buyer: { id: link.dealerId, kind: 'dealer' }, lines: input.lines, date: input.date });
+  let { lines, totals } = await buildLines(ctx, priced);
   await assertAvailable(ctx, p.id, lines);
   await assertOwnUnits(ctx, p.id, lines);
   let order = null;

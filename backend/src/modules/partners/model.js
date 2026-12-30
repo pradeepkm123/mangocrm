@@ -125,6 +125,8 @@ const tradeLineSchema = new Schema({
   taxable: Number, tax: Number, total: Number,
   serials: { type: [String], default: undefined },
   batch: { type: String, maxlength: 60 }, // cables and other goods without serials
+  // The price list the rate came from (phase H1), when none was typed.
+  priceList: { type: { _id: false, listId: { type: ObjectId, ref: 'PriceList' }, name: String }, default: undefined },
 }, { _id: false });
 
 const shipmentSchema = new Schema({

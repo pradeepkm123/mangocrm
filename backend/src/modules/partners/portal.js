@@ -11,6 +11,7 @@ import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, Retur
 import { listTransfers, transferViews, tradeBalances, tradeStatement, linkCredit, paymentView } from './trade.js';
 import { me, page, partnerNames, sameId, DAY } from './common.js';
 import { noteCreditChange } from '../finance/history.js';
+import { priceBook } from '../pricing/engine.js';
 
 /**
  * What a distributor's or dealer's login sees (phase 4). Every query below also passes the partner
@@ -149,7 +150,11 @@ export async function setLowAt(ctx, productId, { lowAt }) {
   return { productId: String(r.productId), lowAt: r.lowAt };
 }
 
-/** The company's catalogue (names, HSN, the company's list price and GST; never costs), with this partner's stock. */
+/**
+ * The company's catalogue (names, HSN, the company's list price and GST; never costs), with this
+ * partner's stock and its own prices (phase H1): the company's to it, and for a dealer its
+ * distributor's to it. Only the prices worked out for this partner, never a list or another's price.
+ */
 export async function catalog(ctx, q) {
   const p = me(ctx, 'distributor', 'dealer');
   const f = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
@@ -161,8 +166,27 @@ export async function catalog(ctx, q) {
   const [rows, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(skip).limit(limit).select('name sku hsn unit price gstRate brand category').lean(), Product.countDocuments(f)]);
   const mine = await StockBalance.find({ tenantId: ctx.tenantId, partnerId: p.id, productId: { $in: rows.map((x) => x._id) } }).select('productId onHand reserved').lean();
   const st = new Map(mine.map((m) => [String(m.productId), m.onHand - m.reserved]));
+  const buyer = { id: p.id, kind: p.kind };
+  const fromCompany = await priceBook(ctx.tenantId, { sellerId: null, buyer, products: rows });
+  let dist = null;
+  let fromDist = new Map();
+  if (p.kind === 'dealer') {
+    const link = await asCompany(() => TradeLink.findOne({ tenantId: ctx.tenantId, dealerId: p.id, active: true }).select('distributorId').lean());
+    if (link) {
+      dist = (await partnerNames(ctx.tenantId, [String(link.distributorId)])).get(String(link.distributorId)) || { name: 'Your distributor' };
+      fromDist = await priceBook(ctx.tenantId, { sellerId: link.distributorId, buyer, products: rows });
+    }
+  }
+  const offer = (from, supplier, b, fallback) => ({ from, supplier, price: b?.price ?? fallback, list: b?.list?.name || null, until: b?.list?.to || null, tiers: (b?.tiers || []).map((t) => ({ minQty: t.minQty, price: t.price })) });
   return {
-    items: rows.map((x) => ({ id: String(x._id), name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', available: st.get(String(x._id)) || 0 })),
+    items: rows.map((x) => {
+      const id = String(x._id);
+      const d = fromDist.get(id);
+      return {
+        id, name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', available: st.get(id) || 0,
+        prices: [offer('company', ctx.tenantName, fromCompany.get(id), x.price || 0), ...(dist && d ? [offer('distributor', dist.name, d, null)] : [])],
+      };
+    }),
     total, page: q.page || 1, limit,
   };
 }

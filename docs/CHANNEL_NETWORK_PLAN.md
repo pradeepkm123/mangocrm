@@ -24,7 +24,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
-| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
+| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | in progress: H1 (price lists) built and committed |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
 
 ## What exists, against the corrected brief
@@ -502,9 +502,66 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - A dealer a distributor registered has no approval state (phase A lets the distributor add it at once), so it waits here until someone marks it reviewed.
   - Overdue invoices are those unpaid after their due date, one item per invoice. Each kind lists its oldest 200; the count is always the whole number, and the page says when a kind has more.
 
-### Phases H–I
+### Phase H: prices, downstream sales, warehouses and reports (brief sections 6.3, 9.1, 9.5, 5.1 and 5.5–5.7, 18 and 15.14; VENDOR_SCM_PLAN phase 8's reports)
 
-These follow the brief's sections 6.3, 9.5, 18, 5 and 17–20, and VENDOR_SCM_PLAN phase 8. Each phase is planned in detail here when it starts.
+**What exists and stays as it is:** the product's list price (`Product.price`) and purchase price; the Price List page (the company's price list file, for reading); sales to partners and a distributor's sales to its dealers, with the price typed on each line or the list price; the company's stock as one figure per product, changed only through stock moves (`services/stock.service.js`) by bills, purchase bills, job materials and adjustments; partners' stock (`StockBalance`); the serial register; goods receipts with inspection and quarantine (phase E1); Billing › Reports; vendor sales-through (phase E3). Phase H adds to them.
+
+**H1: price lists** (6.3, 9.1 "apply the appropriate price list", 7.2, 16.1) **(built).** Code: `backend/src/modules/pricing/` (`engine.js` which price a sale gets; `service.js` the lists), applied in `partners/trade.js` (sendFromCompany, sellToDealer) and the portal catalogue (`partners/portal.js`); screens: Partner prices (`frontend/src/features/pricing/`: the lists, Check a price), the portal's Dealer prices for distributors (`portal/trade/DealerPrices.tsx`), "Your price" in the portal catalogue, the list a price came from on both sale forms; tests: `backend/tests/pricing.test.js` (2).
+- **The company's price lists:** for distributors, for dealers buying from the company, or for one partner. A list is standard, or a campaign with a start and an end date.
+  - Each line gives a price for one product, or a discount off the list price for a brand, a category, or a brand and model.
+  - Each line can have quantity slabs (from N units, this price or this discount).
+- **A distributor's own dealer prices:** the distributor keeps its own lists for all its dealers or for one of them, in its portal, the same way. The company sees them; other partners never do.
+- **Which price a sale gets:** every list of the seller that applies to the buyer, the product, the quantity and the date is looked at, and the lowest price wins. The sale line says which list it came from. With no list, the company's sale takes the list price as today, and a distributor types its price as today. A price typed on the line is kept: the list only fills it in.
+- **Portal:** the catalogue shows the partner its own price from each of its suppliers (the company, and its distributor for a dealer), with its slabs. A dealer never sees another distributor's prices, nor another partner's own list.
+- **Access:** a new permission `pricing.view` / `pricing.manage` (Super Admin by default).
+- **Decisions made while building it:**
+  - The lowest price wins when several lists apply. In one list, a product's own line comes before its brand's, and a brand's before its category's. The slab is the one with the largest minimum the quantity reaches.
+  - A discount is off the product's list price (`Product.price`), for the company's lists and a distributor's alike.
+  - "Dealers" on a company list means dealers buying from the company directly. A distributor's dealers get its own prices from it.
+  - The sale form fills each price from the lists for the buyer and the quantity, and says which list. A price changed by hand is kept and marked typed. The server works the price out again and notes the list on the sale line when the price is the list's.
+  - A list can be switched off without deleting it. Deleting a list leaves the sales made with it as they are.
+  - The partner is given the price worked out for itself, never a list: the lists are read on the server. A distributor reads and changes only its own; staff see a distributor's and do not change them.
+  - Invoices made in Billing for a partner keep the product's price as today. The lists apply to the sales in the partner network (Partners › Send stock, and the distributor's bills to its dealers).
+
+**H2: downstream sales monitoring** (9.5, 9.6).
+- **For a period, a product or brand, and one distributor or all:** what the company sold to each distributor; what each distributor sold to each of its dealers; what each dealer sold to end customers; and what each still holds. The totals: at distributors, at dealers, sold to end customers.
+- **Drill-down from each step:** the distributor's bills to each dealer, the dealer's bills to end customers, the serial numbers in each sale, prices, discounts and payments, and the stock left with each partner.
+- Only what is recorded in MangoFlo is shown, and the page says so. Access: `billing.view`.
+
+**H3: warehouses, transfers and stock audits** (5.1, 5.5–5.7).
+- **Warehouses:**
+  - Each has a name and code, location, branch, manager, capacity, status, and its racks, shelves and bins.
+  - The list shows each warehouse's stock quantity and value (at purchase price).
+- **How the stock is split:** the company's stock stays one figure per product, as today. One warehouse is the main one. The other warehouses hold what was moved into them by transfers and audits, and the main warehouse holds the rest.
+  - Every flow that changes stock today (bills, purchase bills, job materials, adjustments, sales to partners) keeps changing the main warehouse, so nothing that works today changes.
+  - A serial number in the company's stock records the warehouse and bin it is in.
+- **Inventory overview:** stock by brand, product, model and warehouse, and by status:
+  - available, reserved (packed for a partner), in transit (on a transfer);
+  - under inspection, quarantined, damaged, returned;
+  - missing (found short on a transfer or an audit), and sold (out with partners and customers).
+- **Stock transfers** between the company's warehouses:
+  - Pick the source and destination, and scan or list the products.
+  - A transfer document is numbered. A supervisor approves the dispatch, and the destination confirms what arrived.
+  - A shortage stays open until it is found (received later) or written off (a stock adjustment, approved).
+  - A transfer makes no sale, gives no points and starts no warranty.
+- **Stock audits** of a warehouse (all of it, a brand or a category):
+  - The expected figures are taken when counting starts. The physical count and serial scans are entered, and the excess, the shortage and the missing or extra serial numbers are worked out.
+  - The counter submits. A supervisor, never the counter, approves the adjustments; each is a stock move. The audit report can be printed and exported.
+- **Access:** `inventory.view` sees warehouses, stock, transfers and audits; `inventory.adjust` makes transfers and counts; a new `inventory.approve` approves dispatches, write-offs and audit adjustments and sets up warehouses.
+
+**H4: the reports centre** (18, 15.14; VENDOR_SCM_PLAN phase 8's reports).
+- **One page of the brief's 20 network reports:**
+  - vendor purchases; sales to distributors; direct dealer sales; distributor-to-dealer sales; end-customer sales;
+  - serial number movement; channel inventory; stock aging;
+  - credit utilisation; payables; receivables; profitability;
+  - missing products; damaged products; warranty; service;
+  - loyalty; gifts; coupons; sales targets.
+- **Every report** has date, partner and product (brand, category) filters, CSV and Excel export, and a printable view. Each is held to the permission of the page its data comes from, and export also needs `reports.export`.
+- **The distributor's own reports in its portal:** purchases, dealer sales, product stock, credit utilisation, outstanding collections, product movement, returns, rewards. Its own records only.
+
+### Phase I
+
+This follows the brief's sections 17, 19 and 20 and the warranty rule in 12.2. It is planned in detail here when it starts.
 
 ## Rules every phase keeps
 

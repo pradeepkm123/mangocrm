@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Award, Boxes, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, TrendingUp, UserCog, Wallet } from 'lucide-react'
+import { Award, Boxes, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -32,6 +32,7 @@ const TradeMoney = lazy(() => import('./trade/Money').then((m) => ({ default: m.
 const TradeWarranty = lazy(() => import('./trade/Warranty').then((m) => ({ default: m.TradeWarranty })))
 const TradeRewards = lazy(() => import('./trade/Rewards').then((m) => ({ default: m.TradeRewards })))
 const TradeCredit = lazy(() => import('./trade/Credit').then((m) => ({ default: m.TradeCredit })))
+const TradeDealerPrices = lazy(() => import('./trade/DealerPrices').then((m) => ({ default: m.TradeDealerPrices })))
 
 /**
  * The partner portal (docs/PARTNER_NETWORK_PLAN.md): what a vendor's, distributor's or dealer's
@@ -60,9 +61,11 @@ const TRADE_NAV: NavItem[] = [
   { to: '/portal/warranty', label: 'Warranty', icon: ShieldCheck },
   { to: '/portal/rewards', label: 'Rewards', icon: Award },
 ]
+// A distributor also keeps its own prices for its dealers (phase H1).
+const DIST_NAV: NavItem[] = [...TRADE_NAV.slice(0, 4), { to: '/portal/prices', label: 'Dealer prices', icon: Tags }, ...TRADE_NAV.slice(4)]
 const useNav = () => {
   const kind = useAuth((s) => s.profile?.partner?.kind)
-  return kind === 'vendor' ? VENDOR_NAV : kind === 'distributor' || kind === 'dealer' ? TRADE_NAV : []
+  return kind === 'vendor' ? VENDOR_NAV : kind === 'distributor' ? DIST_NAV : kind === 'dealer' ? TRADE_NAV : []
 }
 
 function Pill({ id }: { id: string }) {
@@ -255,6 +258,7 @@ export default function PortalApp() {
                       <Route path="selling" element={<TradeSelling />} />
                       {kind === 'dealer' && <Route path="selling/retail/:id" element={<TradeRetailPage />} />}
                       {kind === 'distributor' && <Route path="selling/:id" element={<TradeTransferPage side="sell" />} />}
+                      {kind === 'distributor' && <Route path="prices" element={<TradeDealerPrices />} />}
                       <Route path="money" element={<TradeMoney />} />
                       <Route path="credit" element={<TradeCredit />} />
                       <Route path="warranty" element={<TradeWarranty />} />

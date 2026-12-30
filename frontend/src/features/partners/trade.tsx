@@ -63,7 +63,10 @@ export const KIND_LABEL: Record<string, string> = { distributor: 'Distributor', 
 
 /** A product to pick: the company's catalogue (price is the company's list price, before GST). */
 export type Pick = { id: string; name: string; sku?: string; unit?: string; price: number; gstRate: number; available?: number }
-export type Draft = { key: number; productId: string; name: string; unit: string; qty: string; rate: string; gstRate: number; serials: string; available?: number }
+/** base: the catalogue price (rupees); fromList: the price list the rate came from (phase H1); edited: typed by hand. */
+export type Draft = { key: number; productId: string; name: string; unit: string; qty: string; rate: string; gstRate: number; serials: string; available?: number; base?: string; fromList?: string | null; edited?: boolean }
+/** A line's price from the seller's price lists for the buyer (POST /pricing/quote, /portal/pricing/quote). */
+export type Quoted = { productId: string; qty: number; listPrice: number | null; price: number | null; list: { id: string; name: string; kind: string; to?: string } | null }
 let k = 0
 
 /** Products for the portal (with the partner's own stock) or for staff (the product list). */
@@ -72,7 +75,7 @@ export const portalCatalog = async (q: string): Promise<Pick[]> =>
 export const staffProducts = async (q: string): Promise<Pick[]> =>
   (await api<Page<Product>>(`/products${qs({ q: q || undefined, active: 'true', limit: 20 })}`)).data.map((p) => ({ id: p.id, name: p.name, sku: p.sku, unit: p.unit, price: p.price, gstRate: p.gstRate }))
 
-export const draftOf = (p: Pick, qty = 1): Draft => ({ key: ++k, productId: p.id, name: p.name, unit: p.unit || 'Nos', qty: String(qty), rate: toRupees(p.price), gstRate: p.gstRate, serials: '', available: p.available })
+export const draftOf = (p: Pick, qty = 1): Draft => ({ key: ++k, productId: p.id, name: p.name, unit: p.unit || 'Nos', qty: String(qty), rate: toRupees(p.price), base: toRupees(p.price), gstRate: p.gstRate, serials: '', available: p.available })
 
 /** The lines as the API takes them (rupees; serial numbers only when given). */
 export const linesOut = (rows: Draft[], { rates = true, serials = true } = {}) =>
@@ -103,7 +106,7 @@ export function linesProblem(rows: Draft[], { rates = true, serials = true, stoc
   return ''
 }
 
-function ProductSearch({ search, onPick, stock }: { search: (q: string) => Promise<Pick[]>; onPick: (p: Pick) => void; stock?: boolean }) {
+export function ProductSearch({ search, onPick, stock }: { search: (q: string) => Promise<Pick[]>; onPick: (p: Pick) => void; stock?: boolean }) {
   const [q, setQ] = useState('')
   const [deb, setDeb] = useState('')
   const [open, setOpen] = useState(false)
@@ -152,11 +155,44 @@ function ProductSearch({ search, onPick, stock }: { search: (q: string) => Promi
 
 /**
  * Product lines: pick a product, set the quantity, the price before GST (when the sale has one) and,
- * for serialised goods, scan or type one serial number per unit.
+ * for serialised goods, scan or type one serial number per unit. With `quote` (a sale to a chosen
+ * buyer), each price not typed by hand is the seller's price list for that buyer and quantity, and the
+ * line says which list; the server takes the same price and notes the list on the sale.
  */
-export function LinesEditor({ rows, onChange, search, rates = true, serials = true, stock = false }: { rows: Draft[]; onChange: (r: Draft[]) => void; search: (q: string) => Promise<Pick[]>; rates?: boolean; serials?: boolean; stock?: boolean }) {
+export function LinesEditor({ rows, onChange, search, rates = true, serials = true, stock = false, quote }: { rows: Draft[]; onChange: (r: Draft[]) => void; search: (q: string) => Promise<Pick[]>; rates?: boolean; serials?: boolean; stock?: boolean; quote?: { path: string; buyerId: string } | null }) {
   const set = (key: number, p: Partial<Draft>) => onChange(rows.map((r) => (r.key === key ? { ...r, ...p } : r)))
   const total = useMemo(() => draftTotal(rows), [rows])
+  const qkey = rows.map((r) => `${r.productId}:${Math.max(1, Number(r.qty) || 1)}`).join(',')
+  const [deb, setDeb] = useState(qkey)
+  useEffect(() => {
+    const t = setTimeout(() => setDeb(qkey), 300)
+    return () => clearTimeout(t)
+  }, [qkey])
+  const priced = useQuery({
+    queryKey: ['price-quote', quote?.path, quote?.buyerId, deb],
+    queryFn: () => post<{ lines: Quoted[] }>(quote!.path, { buyerId: quote!.buyerId, lines: deb.split(',').map((x) => ({ productId: x.split(':')[0], qty: Number(x.split(':')[1]) })) }),
+    enabled: Boolean(rates && quote?.buyerId && deb && deb === qkey),
+    staleTime: 30_000,
+    retry: false,
+  })
+  useEffect(() => {
+    const got = priced.data?.lines
+    if (!got) return
+    const by = new Map(got.map((l) => [l.productId, l]))
+    let changed = false
+    const next = rows.map((r) => {
+      const q = by.get(r.productId)
+      if (!q || r.edited) return r
+      const rate = q.price != null ? toRupees(q.price) : r.base ?? r.rate
+      const fromList = q.list?.name || null
+      if (rate === r.rate && fromList === (r.fromList ?? null)) return r
+      changed = true
+      return { ...r, rate, fromList }
+    })
+    if (changed) onChange(next)
+    // Only when a new quote arrives: the rows it is for are the ones on screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [priced.data])
   return (
     <div className="space-y-2">
       {rows.map((r) => {
@@ -175,7 +211,8 @@ export function LinesEditor({ rows, onChange, search, rates = true, serials = tr
               {rates && (
                 <label className="w-28 text-xs font-bold text-dim">
                   Price (₹)
-                  <Input inputMode="decimal" value={r.rate} onChange={(e) => set(r.key, { rate: e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1') })} aria-label={`Price of ${r.name} before GST`} />
+                  <Input inputMode="decimal" value={r.rate} onChange={(e) => set(r.key, { rate: e.target.value.replace(/[^0-9.]/g, '').replace(/(\..*)\./g, '$1'), edited: true })} aria-label={`Price of ${r.name} before GST`} />
+                  {quote?.buyerId && <span className="mt-0.5 block truncate text-[11px] font-semibold text-faint" title={r.fromList || undefined}>{r.edited ? 'Typed' : r.fromList || 'List price'}</span>}
                 </label>
               )}
               {rates && <p className="w-24 pb-2 text-right text-[13px] font-bold tabular-nums">{money(Math.round((Number(r.qty) || 0) * Math.round(Number(r.rate || 0) * 100) * (1 + r.gstRate / 100)))}</p>}

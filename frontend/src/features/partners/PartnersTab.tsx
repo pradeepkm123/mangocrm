@@ -957,7 +957,7 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
             <Input type="date" value={due} min={ymd()} onChange={(e) => setDue(e.target.value)} />
           </Field>
         </div>
-        <LinesEditor rows={rows} onChange={setRows} search={staffProducts} />
+        <LinesEditor rows={rows} onChange={setRows} search={staffProducts} quote={buyer ? { path: '/pricing/quote', buyerId: buyer } : null} />
         {rows.length > 0 && <CouponBox c={coupon} hint="A Partner Rewards coupon: its discount comes off the invoice lines before GST." />}
         <Field label="Note (on the invoice)">
           <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />

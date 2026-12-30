@@ -3,7 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { toast } from 'sonner'
 import { Search } from 'lucide-react'
 import { get, patch, qs } from '@/lib/api'
-import { cn, fmtDate } from '@/lib/utils'
+import { cn, fmtDate, fmtYmd } from '@/lib/utils'
 import { Input, Segmented } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows } from '@/components/ui/misc'
 import { Table, WarrantyBadge, money, th, usePage, useTab, type List, type Warranty } from '../ui'
@@ -11,7 +11,9 @@ import { Table, WarrantyBadge, money, th, usePage, useTab, type List, type Warra
 const TABS = ['stock', 'units', 'catalog'] as const
 type StockRow = { productId: string; name: string; onHand: number; reserved: number; available: number; incoming: number; lowAt: number; low: boolean; serials: number }
 type Unit = { serial: string; name: string; status: string; receivedAt: string | null; soldAt: string | null; warranty: Warranty; customer: string }
-type CatalogItem = { id: string; name: string; sku: string; hsn: string; unit: string; price: number; gstRate: number; brand: string; category: string; available: number }
+/** One supplier's price to this partner (phase H1): the company's, and a dealer's distributor's; tiers: lower prices from larger quantities. */
+type Offer = { from: 'company' | 'distributor'; supplier: string; price: number; list: string | null; until: string | null; tiers: { minQty: number; price: number }[] }
+type CatalogItem = { id: string; name: string; sku: string; hsn: string; unit: string; price: number; gstRate: number; brand: string; category: string; available: number; prices?: Offer[] }
 
 const UNIT: Record<string, [string, 'ok' | 'warn' | 'info' | 'neutral' | 'bad']> = {
   in_stock: ['In stock', 'ok'],
@@ -176,6 +178,24 @@ function Units() {
   )
 }
 
+/** The partner's own price from each supplier, with the list it comes from and its quantity slabs. */
+function Offers({ offers }: { offers: Offer[] }) {
+  if (!offers.length) return <span className="text-faint">—</span>
+  const many = offers.length > 1
+  return (
+    <ul className="grid gap-1">
+      {offers.map((o) => (
+        <li key={o.from} className="text-[13px]">
+          {many && <span className="text-xs text-dim">{o.from === 'company' ? 'From the company' : `From ${o.supplier}`}: </span>}
+          <b className="tabular-nums">{money(o.price)}</b>
+          {o.list && <span className="text-xs text-faint"> · {o.list}{o.until ? ` until ${fmtYmd(o.until)}` : ''}</span>}
+          {o.tiers.length > 0 && <span className="block text-xs text-dim">{o.tiers.map((t) => `${t.minQty}+ at ${money(t.price)}`).join(' · ')}</span>}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 function Catalog() {
   const { page, setPage } = usePage()
   const [q, setQ] = useState('')
@@ -189,12 +209,13 @@ function Catalog() {
       {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No product found" /> : (
         <>
           <Table
-            min={680}
+            min={820}
             head={
               <tr>
                 <th className={th}>Product</th>
                 <th className={th}>Brand / category</th>
                 <th className={`${th} text-right`}>List price</th>
+                <th className={th}>Your price</th>
                 <th className={`${th} text-right`}>GST</th>
                 <th className={`${th} text-right`}>With you</th>
               </tr>
@@ -208,6 +229,7 @@ function Catalog() {
                 </td>
                 <td className={`${th} text-dim`}>{[p.brand, p.category].filter(Boolean).join(' · ') || '—'}</td>
                 <td className={`${th} text-right tabular-nums`}>{money(p.price)}</td>
+                <td className={th}><Offers offers={p.prices || []} /></td>
                 <td className={`${th} text-right tabular-nums`}>{p.gstRate}%</td>
                 <td className={`${th} text-right tabular-nums ${p.available > 0 ? 'font-bold text-ok' : 'text-faint'}`}>{p.available}</td>
               </tr>

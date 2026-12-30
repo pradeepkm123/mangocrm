@@ -75,6 +75,7 @@ export async function buildLines(ctx, raw, { defaultRate = false } = {}) {
     return {
       productId: p._id, name: p.name, hsn: p.hsn || '', unit: p.unit || 'Nos', qty: l.qty, rate, gstRate, taxable, tax, total: taxable + tax,
       serials: serials.length ? serials : undefined, batch: l.batch || undefined,
+      ...(l.priceList && l.rate === rate ? { priceList: l.priceList } : {}),
     };
   });
   return { lines, totals: totalsOf(lines), products: byId };
