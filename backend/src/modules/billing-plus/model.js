@@ -81,12 +81,16 @@ const vendorPaymentSchema = new Schema({
   // advance and goes onto the order's bill when that is recorded.
   orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },
   amount: { type: Number, required: true, min: 1 },
-  mode: { type: String, enum: ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'], default: 'Bank transfer' },
+  mode: { type: String, enum: ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other', 'Debit note', 'Credit note'], default: 'Bank transfer' },
   reference: { type: String, maxlength: 120 },
   paidAt: { type: Date, default: Date.now },
   accountId: { type: ObjectId, ref: 'BillingAccount', default: null },
   note: { type: String, maxlength: 500 },
   paidBy: { type: ObjectId, ref: 'User' },
+  // 'note': not money paid but an approved debit or credit note (modules/procure/credit.js) settling
+  // the bill by that much. It counts in the bill's and the vendor's balance, never in cash or bank.
+  kind: { type: String, enum: ['payment', 'note'], default: 'payment' },
+  noteId: { type: ObjectId, ref: 'VendorNote', default: null },
 }, { timestamps: true });
 applyCommon(vendorPaymentSchema);
 vendorPaymentSchema.plugin(branchPlugin);

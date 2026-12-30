@@ -72,7 +72,7 @@ async function collect(ctx, q) {
 
   const [pays, vpays, exps, ents] = await Promise.all([
     find(want.payment, Payment, { ...t, receivedAt: range, ...all(pf.$or ? pf : null, onAcc, s && or([{ reference: s.rx }, { note: s.rx }, { mode: s.rx }, { customerId: { $in: s.customers } }, { docId: { $in: s.docs } }, { serviceId: { $in: s.services } }, amt('amount')])) }, 'receivedAt'),
-    find(want.vendor_payment, VendorPayment, { ...t, paidAt: range, ...all(onAcc, s && or([{ reference: s.rx }, { note: s.rx }, { mode: s.rx }, { vendorId: { $in: s.vendors } }, { purchaseId: { $in: s.purchases } }, amt('amount')])) }, 'paidAt'),
+    find(want.vendor_payment, VendorPayment, { ...t, paidAt: range, kind: { $ne: 'note' }, ...all(onAcc, s && or([{ reference: s.rx }, { note: s.rx }, { mode: s.rx }, { vendorId: { $in: s.vendors } }, { purchaseId: { $in: s.purchases } }, amt('amount')])) }, 'paidAt'),
     find(want.expense, Expense, { ...t, date: range, ...all(onAcc, s && or([{ payee: s.rx }, { description: s.rx }, { category: s.rx }, { reference: s.rx }, { vendorId: { $in: s.vendors } }, amt('total')])) }, 'date'),
     find(want.entry, AccountEntry, { ...t, date: range, kind: { $in: entryKinds }, ...all(acc ? { $or: [{ accountId: acc }, { toAccountId: acc }] } : null, s && or([{ party: s.rx }, { note: s.rx }, amt('amount')])) }, 'date'),
   ]);

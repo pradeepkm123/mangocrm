@@ -8,6 +8,7 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { BillingProfile, Purchase, Vendor, VendorPayment } from './model.js';
 import { customerBalances, vendorBalances, LEDGER_PAYMENT } from './balances.js';
 import { ymdBounds } from './util.js';
+import { TradePartner } from '../partners/model.js';
 
 // ---------------- Vendors ----------------
 export async function listVendors(ctx, q) {
@@ -42,6 +43,11 @@ export async function createVendor(ctx, data) {
 
 export async function updateVendor(ctx, id, data) {
   const v = await findScoped(Vendor, ctx, id);
+  // A vendor with portal access decides the credit it gives: its limit changes only through a
+  // request it approves (docs/VENDOR_SCM_PLAN.md, decision 3).
+  if (data.creditLimit !== undefined && data.creditLimit !== (v.creditLimit || 0) && await TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' })) {
+    throw ApiError.conflict(`${v.name} has portal access: ask for a new credit limit (Request credit limit increase) and ${v.name} approves it`, { fieldErrors: { creditLimit: 'Changed only when the vendor approves' } });
+  }
   const before = v.toObject();
   Object.assign(v, data);
   await v.save();
@@ -138,12 +144,15 @@ export async function vendorLedger(ctx, vendorId, q = {}) {
   const dr = { ...(from ? { $gte: from } : {}), $lt: to };
   const [bills, pays] = await Promise.all([
     Purchase.find({ ...t, status: { $ne: 'Cancelled' }, date: dr }).select('number billNo date totals.grandTotal'),
-    VendorPayment.find({ ...t, paidAt: dr }).populate({ path: 'purchaseId', select: 'number billNo' }).select('amount mode reference paidAt purchaseId'),
+    VendorPayment.find({ ...t, paidAt: dr }).populate({ path: 'purchaseId', select: 'number billNo' }).select('amount mode reference paidAt purchaseId kind'),
   ]);
-  // For a vendor statement the balance runs as payable: bills add, payments subtract.
+  // For a vendor statement the balance runs as payable: bills add, payments (and approved debit or credit notes) subtract.
+  const payRef = (p) => (p.kind === 'note'
+    ? `${p.mode} ${p.reference || ''}${p.purchaseId ? ` · ${p.purchaseId.number}` : ' on account'}`
+    : p.purchaseId ? `Payment · ${p.purchaseId.number}` : 'Payment on account');
   const rows = [
     ...bills.map((b) => ({ date: b.date, order: 0, kind: 'purchase', ref: b.billNo ? `${b.number} · bill ${b.billNo}` : b.number, refId: String(b._id), note: '', debit: b.totals.grandTotal, credit: 0 })),
-    ...pays.map((p) => ({ date: p.paidAt, order: 1, kind: 'payment', ref: p.purchaseId ? `Payment · ${p.purchaseId.number}` : 'Payment on account', refId: p.purchaseId ? String(p.purchaseId._id) : null, note: [p.mode, p.reference].filter(Boolean).join(' · '), debit: 0, credit: p.amount })),
+    ...pays.map((p) => ({ date: p.paidAt, order: 1, kind: p.kind === 'note' ? 'note' : 'payment', ref: payRef(p), refId: p.purchaseId ? String(p.purchaseId._id) : null, note: p.kind === 'note' ? '' : [p.mode, p.reference].filter(Boolean).join(' · '), debit: 0, credit: p.amount })),
   ];
   const closing = running(opening, rows);
   return {

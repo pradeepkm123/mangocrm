@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Product, User } from '../../models/index.js';
 import { Vendor, Purchase } from '../billing-plus/model.js';
-import { PurchaseRequest, PurchaseOrder, GoodsReceipt } from './models.js';
+import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, DispatchSerial } from './models.js';
 import { nextSeq } from '../../models/core.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, contextForUser, assertId } from '../../middleware/auth.js';
@@ -15,6 +15,7 @@ import { withLease } from '../../jobs/lease.js';
 import { tellVendorOfOrder } from '../partners/service.js';
 import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
 import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder } from './payments.js';
+import { billNoTaken, linkBillToInvoice, matchOf, shipmentDocs } from './dispatch.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -30,6 +31,8 @@ export const S = {
     reason: z.string().trim().max(500).optional(),
     neededBy: ymd.optional(),
     vendorId: id.optional(),
+    // The Super Admin's own request with a vendor chosen: approved at once and sent to that vendor for a quote.
+    askVendor: z.boolean().optional(),
   }),
   decide: z.object({ approve: z.boolean(), note: z.string().trim().max(500).optional() }),
   order: z.object({
@@ -62,21 +65,21 @@ export const S = {
   idParam: z.object({ id }),
 };
 
-const changed = (tenantId) => emitToTenant(tenantId, 'changed', { entity: 'billing' });
-async function number(tenantId, prefix, date = new Date()) {
+export const changed = (tenantId) => emitToTenant(tenantId, 'changed', { entity: 'billing' });
+export async function number(tenantId, prefix, date = new Date()) {
   const fy = fyLabel(date);
   const seq = await nextSeq(tenantId, `${prefix.toLowerCase()}:${fy}`);
   return { seq, number: `${prefix}/${fy}/${String(seq).padStart(4, '0')}` };
 }
 
-async function productsOf(ctx, ids) {
+export async function productsOf(ctx, ids) {
   const list = ids.length ? await Product.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('name unit hsn gstRate purchasePrice trackStock stock lowStockAt reorderQty vendorId').lean() : [];
   const m = new Map(list.map((p) => [String(p._id), p]));
   if (m.size !== new Set(ids.map(String)).size) throw ApiError.badRequest('One or more products were not found');
   return m;
 }
 
-async function vendorOf(ctx, vendorId) {
+export async function vendorOf(ctx, vendorId) {
   const v = await Vendor.findOne({ tenantId: ctx.tenantId, _id: assertId(vendorId), active: { $ne: false } }).lean();
   if (!v) throw ApiError.badRequest('Vendor not found');
   return v;
@@ -169,7 +172,7 @@ const view = (d) => ({ ...d, id: String(d._id), _id: undefined, __v: undefined }
 // ------------------------------------------------------------------------------------------------
 // Purchase orders
 
-const lineTotals = (items) => {
+export const lineTotals = (items) => {
   let taxable = 0;
   let tax = 0;
   for (const i of items) {
@@ -201,6 +204,7 @@ export async function createOrder(ctx, input) {
       tenantId: ctx.tenantId, number: num, seq, vendorId: v._id, vendorSnapshot: { name: v.name, company: v.company, gstin: v.gstin, phone: v.phone },
       requestIds: reqs.map((r) => r._id), items, totals: lineTotals(items), expectedAt: input.expectedAt, notes: input.notes, createdBy: ctx.userId,
       terms, creditDays, vendorState: 'sent',
+      quoteId: input.quoteId || null, // set only by accepting a quote (procure/quotes.js), never from a request body
     }], { session });
     if (reqs.length) {
       const moved = await PurchaseRequest.updateMany({ tenantId: ctx.tenantId, _id: { $in: reqs.map((r) => r._id) }, status: 'approved' }, { $set: { status: 'ordered', orderId: doc._id } }, { session });
@@ -212,12 +216,14 @@ export async function createOrder(ctx, input) {
   await audit(ctx, 'purchase.order', { entity: 'PurchaseOrder', entityId: po._id, summary: `Ordered from ${v.name} (${num}, ₹${(po.totals.grandTotal / 100).toLocaleString('en-IN')}, ${TERM_LABEL[terms]}${terms === 'credit' && creditDays ? ` ${creditDays} days` : ''})` });
   changed(ctx.tenantId);
   await tellVendorOfOrder(ctx, po); // the vendor's partner portal logins, if it has any
-  return orderView(ctx, po);
+  // On credit and over the vendor's limit: an alert, never a block (procure/credit.js).
+  const creditAlert = terms === 'credit' ? await (await import('./credit.js')).creditAlert(ctx, v._id, po.totals.grandTotal) : null;
+  return { ...(await orderView(ctx, po)), ...(creditAlert ? { creditAlert } : {}) };
 }
 
 /** What has been billed of each order line, from the order's bills that are not cancelled. */
 async function billedOf(ctx, po) {
-  const bills = await Purchase.find({ tenantId: ctx.tenantId, orderId: po._id, status: { $ne: 'Cancelled' } }).select('number status totals amountPaid orderLines').lean();
+  const bills = await Purchase.find({ tenantId: ctx.tenantId, orderId: po._id, status: { $ne: 'Cancelled' } }).select('number billNo status totals amountPaid orderLines').lean();
   const billed = new Map();
   for (const b of bills) for (const l of b.orderLines || []) billed.set(String(l.lineId), r2((billed.get(String(l.lineId)) || 0) + l.qty));
   return { bills, billed };
@@ -243,15 +249,22 @@ const vendorSide = (doc) => ({
 /** An order with the documents before and after it: its requests, its receipts and its bills. */
 export async function orderView(ctx, po) {
   const doc = po.toObject ? po.toObject() : po;
-  const [{ bills, billed }, reqs, receipts, money] = await Promise.all([
+  const [{ bills, billed }, reqs, receipts, money, docs, invoices] = await Promise.all([
     billedOf(ctx, doc),
     doc.requestIds?.length ? PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: doc.requestIds } }).select('number status requestedByName').lean() : [],
     doc.receiptIds?.length ? GoodsReceipt.find({ tenantId: ctx.tenantId, _id: { $in: doc.receiptIds } }).sort({ receivedAt: 1 }).select('number receivedAt receivedByName challanNo items').lean() : [],
     moneyOf(ctx.tenantId, doc),
+    shipmentDocs(ctx, [doc]),
+    VendorInvoice.find({ tenantId: ctx.tenantId, orderId: doc._id }).lean(),
   ]);
+  const side = vendorSide(doc);
   return {
     ...view(doc),
-    ...vendorSide(doc),
+    ...side,
+    // Each dispatch with what is in it and the vendor's invoice (procure/dispatch.js).
+    shipments: side.shipments.map((s) => ({ ...s, lines: docs.get(s.id)?.lines || [], invoice: docs.get(s.id)?.invoice || null })),
+    match: matchOf(doc, { billed, invoices, bills }),
+    openInvoices: invoices.filter((i) => !i.purchaseId).map((i) => ({ id: String(i._id), number: i.number, date: i.date || null, amount: i.amount ?? null })),
     money,
     items: doc.items.map((i) => ({ ...i, id: String(i._id), _id: undefined, billed: billed.get(String(i._id)) || 0 })),
     requests: reqs.map((r) => ({ id: String(r._id), number: r.number, status: r.status, requestedByName: r.requestedByName })),
@@ -279,8 +292,9 @@ export async function cancelOrder(ctx, poId) {
   if (po.status === 'cancelled') return orderView(ctx, po);
   po.status = 'cancelled';
   await po.save();
-  // Its requests can be ordered again.
+  // Its requests can be ordered again, and the serials the vendor listed on it are free again.
   await PurchaseRequest.updateMany({ tenantId: ctx.tenantId, orderId: po._id, status: 'ordered' }, { $set: { status: 'approved', orderId: null } });
+  await DispatchSerial.updateMany({ tenantId: ctx.tenantId, orderId: po._id, status: 'expected' }, { $set: { status: 'withdrawn', live: false } });
   await audit(ctx, 'purchase.order.cancel', { entity: 'PurchaseOrder', entityId: po._id, summary: `Cancelled purchase order ${po.number}` });
   changed(ctx.tenantId);
   await tellPartner(ctx.tenantId, { vendorId: po.vendorId }, { type: 'portal.order', title: `Purchase order ${po.number} cancelled`, body: `${ctx.tenantName} cancelled this order. Please do not send it.`, link: `/portal/orders/${po._id}` });
@@ -379,6 +393,9 @@ async function billOrderNow(ctx, poId, input) {
   const { billed } = await billedOf(ctx, po);
   const lines = po.items.map((i) => ({ i, qty: r2(i.received - (billed.get(String(i._id)) || 0)) })).filter((x) => x.qty > 0);
   if (!lines.length) throw ApiError.conflict('Nothing has arrived that is not billed yet');
+  // The vendor's bill number is recorded once (docs/VENDOR_SCM_PLAN.md, phase 3).
+  const taken = await billNoTaken(ctx, po.vendorId, input.billNo);
+  if (taken) throw ApiError.conflict(`Bill number ${input.billNo} is already on ${taken.number}`, { fieldErrors: { billNo: 'Already recorded' } });
   // Due by the order's terms: its credit days after the bill (none set: the vendor's own), or at once.
   const date = input.date || new Date();
   const dueDate = input.dueDate
@@ -390,6 +407,7 @@ async function billOrderNow(ctx, poId, input) {
     orderId: po._id, orderLines: lines.map(({ i, qty: q }) => ({ lineId: i._id, qty: q })), branchId: po.branchId,
   });
   po.billIds.push(bill._id);
+  await linkBillToInvoice(ctx, po, bill); // the vendor's invoice with this number is billed by it
   const after = await billedOf(ctx, po);
   po.status = statusOf(po, after.billed);
   await po.save();

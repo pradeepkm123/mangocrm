@@ -1087,7 +1087,7 @@ describe('whatsapp: photo at the top of a template', () => {
     expect(none.status).toBe(400);
     expect(none.body.error.message).toMatch(/Pick a photo/);
     vi.restoreAllMocks();
-    sends = graph((url, method) => (method === 'POST' && url.pathname.endsWith(`/${PHONE_ID}/media`) ? { json: { id: 'MEDIA-3' } } : okSend(url, method)));
+    graph((url, method) => (method === 'POST' && url.pathname.endsWith(`/${PHONE_ID}/media`) ? { json: { id: 'MEDIA-3' } } : okSend(url, method)));
     const picked = await api.post(`/api/v1/whatsapp/threads/${t.id}/messages`).set(org.auth).send({ template: { templateId: metaTpl.id, params: [], headerFileId: photoId } });
     expect(picked.status).toBe(201);
     // Only JPG or PNG photos.

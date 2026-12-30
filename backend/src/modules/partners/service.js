@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { User, Role, Session } from '../../models/index.js';
 import { Vendor, Purchase, VendorPayment } from '../billing-plus/model.js';
-import { PurchaseOrder, PurchaseRequest, GoodsReceipt } from '../procure/models.js';
+import { PurchaseOrder, PurchaseRequest, GoodsReceipt, VendorQuote } from '../procure/models.js';
 import { orderMoney, moneyOf } from '../procure/payments.js';
+import { checkDispatch, dispatchDocs, dispatchedOf, linkInvoiceFiles, newShipmentId, saveDispatch, shipmentDocs } from '../procure/dispatch.js';
+import { withTxn } from '../../services/billing.service.js';
+import { rs } from './notices.js';
 import { tellStaff } from './common.js';
 import { localDate } from '../../services/helpers.js';
 import { emitToTenant } from '../../realtime/socket.js';
@@ -42,6 +45,8 @@ export const S = {
     dispatchedOn: ymd.optional(),
     expectedOn: ymd.optional(),
     note: z.string().trim().max(300).optional(),
+    // What is in it and the vendor's invoice (procure/dispatch.js).
+    ...dispatchDocs,
   }).refine((v) => !v.expectedOn || !v.dispatchedOn || v.expectedOn >= v.dispatchedOn, { message: 'Delivery cannot be before dispatch', path: ['expectedOn'] }),
   pdf: z.object({ download: z.enum(['0', '1']).optional() }),
   me: z.object({ name: z.string().trim().min(2, 'Enter your name').max(100).optional(), phone: z.union([fields.phone, z.literal('')]).optional() }),
@@ -89,16 +94,19 @@ export async function vendorAccess(ctx, vendorId) {
 
 // The same four steps for any partner (vendor, distributor, dealer); `about` names it in the audit log.
 
-/** Gives someone at the partner a portal login: they get an invitation to set their password. */
-export async function giveLogin(ctx, tp, input, about) {
-  superAdminOnly(ctx);
+/**
+ * Gives a partner a portal login and an invitation. The Super Admin, or (delegated: true) a distributor
+ * for a dealer of its own, which the caller has checked (partners/dealers.js). Written as the company.
+ */
+export async function giveLogin(ctx, tp, input, about, { delegated = false } = {}) {
+  if (!delegated) superAdminOnly(ctx);
   if (tp.status !== 'active') throw ApiError.conflict(`Portal access for this ${tp.kind} is switched off. Switch it on first.`);
-  if (await User.exists({ email: input.email }).setOptions(X)) throw ApiError.conflict('This email is already registered', { fieldErrors: { email: 'This email is already registered' } });
-  const user = await User.create({
+  if (await asCompany(async () => User.exists({ email: input.email }).setOptions(X))) throw ApiError.conflict('This email is already registered', { fieldErrors: { email: 'This email is already registered' } });
+  const user = await asCompany(async () => User.create({
     tenantId: ctx.tenantId, name: input.name, email: input.email, phone: input.phone || undefined,
     roleId: await partnerRoleId(ctx.tenantId), status: 'invited', tradePartnerId: tp._id,
-  });
-  const invite = await createInvite(user, { portalOf: ctx.tenantName });
+  }));
+  const invite = await asCompany(() => createInvite(user, { portalOf: ctx.tenantName }));
   await audit(ctx, 'partner.login.add', { ...about, summary: `Gave ${user.name} (${user.email}) a partner portal login for ${tp.kind} ${tp.name}` });
   return { login: loginView(user), ...invite };
 }
@@ -109,11 +117,11 @@ async function loginOf(ctx, tp, userId) {
   return user;
 }
 
-export async function resendLogin(ctx, tp, userId, about) {
-  superAdminOnly(ctx);
-  const user = await loginOf(ctx, tp, userId);
+export async function resendLogin(ctx, tp, userId, about, { delegated = false } = {}) {
+  if (!delegated) superAdminOnly(ctx);
+  const user = await asCompany(() => loginOf(ctx, tp, userId));
   if (user.status !== 'invited') throw ApiError.conflict('This person has already set their password');
-  const invite = await createInvite(user, { portalOf: ctx.tenantName });
+  const invite = await asCompany(() => createInvite(user, { portalOf: ctx.tenantName }));
   await audit(ctx, 'partner.login.invite', { ...about, summary: `Sent ${user.name} a new portal invitation` });
   return invite;
 }
@@ -275,7 +283,7 @@ const overdue = (b, now) => b.status !== 'Cancelled' && b.status !== 'Paid' && b
 export async function vendorSummary(ctx) {
   const vid = vendorId(ctx);
   const now = new Date();
-  const [terms, bal, open, openOrders, recentBills, recentOrders, waiting] = await Promise.all([
+  const [terms, bal, open, openOrders, recentBills, recentOrders, waiting, quotesWaiting] = await Promise.all([
     Vendor.findOne({ tenantId: ctx.tenantId, _id: vid }).select('creditDays creditLimit').lean(),
     vendorBalances(ctx, [vid]),
     Purchase.find({ tenantId: ctx.tenantId, vendorId: vid, status: { $in: ['Unpaid', 'Partially Paid'] } }).select('number billNo date dueDate status totals amountPaid orderId').lean(),
@@ -284,15 +292,19 @@ export async function vendorSummary(ctx) {
     PurchaseOrder.find({ tenantId: ctx.tenantId, vendorId: vid }).sort({ date: -1 }).limit(5).lean(),
     // New orders it has not answered yet (orders made before answers existed have no vendorState).
     PurchaseOrder.countDocuments({ tenantId: ctx.tenantId, vendorId: vid, status: 'open', vendorState: { $in: ['sent', null] } }),
+    // Requests for quotation it has not answered yet.
+    VendorQuote.countDocuments({ tenantId: ctx.tenantId, vendorId: vid, status: 'sent' }),
   ]);
   const b = bal.get(String(vid)) || { purchased: 0, paid: 0, balance: 0, bills: 0 };
   const late = open.filter((x) => overdue(x, now));
+  // Available as on its Credit page: the limit less what is owed and ordered on credit (procure/credit.js).
+  const c = await (await import('../procure/credit.js')).creditOf(ctx, vid);
   return {
     purchased: b.purchased, paid: b.paid, outstanding: b.balance, bills: b.bills,
     overdue: { count: late.length, amount: late.reduce((a, x) => a + billView(x).balance, 0) },
-    openOrders, waiting,
+    openOrders, waiting, quotesWaiting,
     // The credit this vendor gives the company (set on the vendor's page).
-    credit: { days: terms?.creditDays || 0, limit: terms?.creditLimit || 0, available: terms?.creditLimit ? terms.creditLimit - b.balance : null },
+    credit: { days: terms?.creditDays || 0, limit: terms?.creditLimit || 0, available: c.available, committed: c.committed, requestWaiting: Boolean(c.pendingRequest) },
     recentBills: recentBills.map(billView),
     recentOrders: recentOrders.map((o) => orderRow(o)),
   };
@@ -371,41 +383,65 @@ export async function declineVendorOrder(ctx, orderId, { reason }) {
   return vendorOrder(ctx, orderId);
 }
 
-/** One dispatch: transport, tracking number and dates. An order can come in several. */
+/**
+ * One dispatch: transport, tracking number and dates; and, when the vendor gives them, what is in it
+ * (quantity and serial numbers per line) and its invoice (procure/dispatch.js). An order can come in several.
+ */
 export async function dispatchVendorOrder(ctx, orderId, input) {
   const o = await ownOrder(ctx, orderId);
   const today = localDate('Asia/Kolkata');
   const dispatchedOn = input.dispatchedOn || today;
   if (dispatchedOn > today) throw ApiError.badRequest('The dispatch date cannot be in the future', { fieldErrors: { dispatchedOn: 'Not in the future' } });
   if (input.expectedOn && input.expectedOn < dispatchedOn) throw ApiError.badRequest('Delivery cannot be before dispatch', { fieldErrors: { expectedOn: 'On or after the dispatch date' } });
-  const shipment = { carrier: input.carrier, trackingNo: input.trackingNo || undefined, dispatchedOn, expectedOn: input.expectedOn || undefined, note: input.note || undefined, at: new Date(), byName: ctx.userName };
-  const r = await PurchaseOrder.updateOne(
-    { tenantId: ctx.tenantId, _id: o._id, vendorId: vendorId(ctx), status: { $in: OPEN }, vendorState: { $in: ['accepted', 'dispatched'] }, 'shipments.49': { $exists: false } },
-    { $push: { shipments: shipment }, $set: { vendorState: 'dispatched' } },
-  );
-  if (!r.modifiedCount) {
+  if (!OPEN.includes(o.status) || !['accepted', 'dispatched'].includes(o.vendorState)) throw refused(o, 'dispatch');
+  const docs = await checkDispatch(ctx, o, input);
+  const shipmentId = newShipmentId();
+  const shipment = { _id: shipmentId, carrier: input.carrier, trackingNo: input.trackingNo || undefined, dispatchedOn, expectedOn: input.expectedOn || undefined, note: input.note || undefined, at: new Date(), byName: ctx.userName };
+  const NOT_NOW = Symbol('not now');
+  try {
+    await withTxn(async (session) => {
+      Object.assign(shipment, await saveDispatch(ctx, o, shipmentId, docs, session));
+      const r = await PurchaseOrder.updateOne(
+        // Unchanged since it was checked (its dispatches too, so two dispatches cannot both take the last units).
+        { tenantId: ctx.tenantId, _id: o._id, vendorId: vendorId(ctx), status: { $in: OPEN }, vendorState: { $in: ['accepted', 'dispatched'] }, 'shipments.49': { $exists: false }, updatedAt: o.updatedAt },
+        { $push: { shipments: shipment }, $set: { vendorState: 'dispatched' } },
+        { session },
+      );
+      if (!r.modifiedCount) throw NOT_NOW;
+    });
+  } catch (e) {
+    if (e !== NOT_NOW) throw e;
     const now = await ownOrder(ctx, orderId);
     if ((now.shipments || []).length >= 50) throw ApiError.conflict('This order already has 50 dispatches');
+    if (OPEN.includes(now.status) && ['accepted', 'dispatched'].includes(now.vendorState)) throw ApiError.conflict('This order changed a moment ago: open it again');
     throw refused(now, 'dispatch');
   }
-  await audit(ctx, 'portal.order.dispatch', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} dispatched ${o.number} by ${input.carrier}${input.trackingNo ? ` (${input.trackingNo})` : ''}` });
-  await tellBuyers(ctx, o, `${o.number} dispatched by ${ctx.partner.name}`, `By ${input.carrier}${input.trackingNo ? `, tracking ${input.trackingNo}` : ''}${input.expectedOn ? `, expected ${input.expectedOn}` : ''}.`);
+  await linkInvoiceFiles(ctx, o, docs);
+  const units = (docs.lines || []).reduce((a, l) => a + l.serials.length, 0);
+  const what = [docs.lines?.length ? `${docs.lines.length} line${docs.lines.length === 1 ? '' : 's'}${units ? `, ${units} serial number${units === 1 ? '' : 's'}` : ''}` : '', docs.invoice ? `invoice ${docs.invoice.number}${docs.invoice.amount != null ? ` (${rs(docs.invoice.amount)})` : ''}` : ''].filter(Boolean).join('; ');
+  await audit(ctx, 'portal.order.dispatch', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} dispatched ${o.number} by ${input.carrier}${input.trackingNo ? ` (${input.trackingNo})` : ''}${what ? `: ${what}` : ''}` });
+  await tellBuyers(ctx, o, `${o.number} dispatched by ${ctx.partner.name}`, `By ${input.carrier}${input.trackingNo ? `, tracking ${input.trackingNo}` : ''}${input.expectedOn ? `, expected ${input.expectedOn}` : ''}${what ? `. ${what[0].toUpperCase()}${what.slice(1)}` : ''}.`);
   return vendorOrder(ctx, orderId);
 }
 
 export async function vendorOrder(ctx, orderId) {
   const o = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(orderId), vendorId: vendorId(ctx) }).lean();
   if (!o) throw ApiError.notFound('Purchase order not found');
-  const [receipts, bills, money] = await Promise.all([
+  const [receipts, bills, money, docs] = await Promise.all([
     GoodsReceipt.find({ tenantId: ctx.tenantId, orderId: o._id }).sort({ receivedAt: 1 }).select('number receivedAt challanNo items').lean(),
     Purchase.find({ tenantId: ctx.tenantId, orderId: o._id }).sort({ date: 1 }).select('number billNo date dueDate status totals amountPaid orderId').lean(),
     moneyOf(ctx.tenantId, o),
+    shipmentDocs(ctx, [o]), // its own order (checked above): its dispatches' serials and invoices
   ]);
+  const sent = dispatchedOf(o);
   return {
     ...orderRow(o, money),
     vendorNote: o.vendorNote || '', acceptedAt: o.acceptedAt || null, declinedAt: o.declinedAt || null,
-    shipments: (o.shipments || []).map((s) => ({ id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '' })),
-    items: o.items.map((i) => ({ id: String(i._id), name: i.name, hsn: i.hsn || '', unit: i.unit || '', qty: i.qty, unitPrice: i.unitPrice, gstRate: i.gstRate, received: i.received || 0 })),
+    shipments: (o.shipments || []).map((s) => ({
+      id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '',
+      lines: docs.get(String(s._id))?.lines || [], invoice: docs.get(String(s._id))?.invoice || null,
+    })),
+    items: o.items.map((i) => ({ id: String(i._id), name: i.name, hsn: i.hsn || '', unit: i.unit || '', qty: i.qty, unitPrice: i.unitPrice, gstRate: i.gstRate, received: i.received || 0, dispatched: sent.get(String(i._id)) || 0 })),
     totals: { taxable: o.totals?.taxable || 0, tax: o.totals?.tax || 0, grandTotal: o.totals?.grandTotal || 0 },
     receipts: receipts.map((r) => ({ id: String(r._id), number: r.number, receivedAt: r.receivedAt, challanNo: r.challanNo || '', items: r.items.map((i) => ({ name: i.name, qty: i.qty })) })),
     bills: bills.map(billView),
@@ -452,7 +488,8 @@ export async function vendorBillPdf(ctx, billId) {
 const paymentView = (p) => ({ id: String(p._id), amount: p.amount, mode: p.mode, reference: p.reference || '', paidAt: p.paidAt, bill: p.purchaseId?.number ? { id: String(p.purchaseId._id), number: p.purchaseId.number, billNo: p.purchaseId.billNo || '' } : null });
 
 export async function vendorPayments(ctx, q) {
-  const f = { tenantId: ctx.tenantId, vendorId: vendorId(ctx) };
+  // Money paid to it only: debit and credit notes show on their bill, the statement and the Credit page.
+  const f = { tenantId: ctx.tenantId, vendorId: vendorId(ctx), kind: { $ne: 'note' } };
   const { skip, limit } = page(q);
   const [rows, total] = await Promise.all([
     VendorPayment.find(f).sort({ paidAt: -1 }).skip(skip).limit(limit).populate({ path: 'purchaseId', select: 'number billNo' }).select('amount mode reference paidAt purchaseId').lean(),

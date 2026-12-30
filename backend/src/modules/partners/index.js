@@ -10,8 +10,19 @@ import * as O from './orders.js';
 import * as R from './retail.js';
 import * as W from './warranty.js';
 import * as PT from './portal.js';
+import * as DL from './dealers.js';
 import { V } from './validators.js';
 import { seed } from './seed.js';
+import * as Q from '../procure/quotes.js';
+import * as C from '../procure/credit.js';
+import * as D from '../procure/dispatch.js';
+import multer from 'multer';
+import rateLimit from 'express-rate-limit';
+import env from '../../config/env.js';
+import { MAX_FILE_BYTES } from '../../services/files.service.js';
+
+const invoiceUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_BYTES, files: 1 } });
+const portalUploads = rateLimit({ windowMs: 60_000, limit: env.isTest ? 10000 : 30, standardHeaders: 'draft-7', legacyHeaders: false });
 
 const VS = S.S;
 const q = (req) => req.valid?.query || req.query;
@@ -66,6 +77,9 @@ export default {
     r.get('/partners/choices', P('customers.view'), async (req, res) => ok(res, await O.partnerChoices(req.ctx)));
     r.post('/partners/links', P('customers.view'), validate({ body: V.link }), async (req, res) => created(res, await N.addLink(req.ctx, req.body)));
     r.patch('/partners/links/:id', P('customers.view'), validate({ params: V.idParam, body: V.linkUpdate }), async (req, res) => ok(res, await N.updateLink(req.ctx, req.params.id, req.body)));
+    // Moving a dealer to another distributor (or to none): what is open first, then the move (Super Admin).
+    r.get('/partners/network/:id/reassign', P('customers.view'), validate({ params: V.idParam }), async (req, res) => ok(res, await N.reassignReview(req.ctx, req.params.id)));
+    r.post('/partners/network/:id/reassign', P('customers.view'), validate({ params: V.idParam, body: V.reassign }), async (req, res) => ok(res, await N.reassignDealer(req.ctx, req.params.id, req.body)));
 
     // ---------------------------------------------------------------- staff: stock sent, orders, returns
     r.get('/partners/transfers', P('billing.view'), validate({ query: V.transfers }), async (req, res) => {
@@ -106,7 +120,17 @@ export default {
     r.get('/portal/vendor/orders/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorOrder(req.ctx, req.params.id)));
     r.post('/portal/vendor/orders/:id/accept', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.acceptVendorOrder(req.ctx, req.params.id)));
     r.post('/portal/vendor/orders/:id/decline', VENDOR, validate({ params: VS.idParam, body: VS.decline }), async (req, res) => ok(res, await S.declineVendorOrder(req.ctx, req.params.id, req.body)));
+    // The vendor's invoice file for a dispatch (PDF or photo, kept in GridFS), sent with the dispatch by its id.
+    r.post('/portal/vendor/files', VENDOR, portalUploads, invoiceUpload.single('file'), async (req, res) => created(res, await D.uploadInvoiceFile(req.ctx, req.file)));
     r.post('/portal/vendor/orders/:id/dispatch', VENDOR, validate({ params: VS.idParam, body: VS.dispatch }), async (req, res) => ok(res, await S.dispatchVendorOrder(req.ctx, req.params.id, req.body)));
+    // Requests for quotation sent to this vendor: it quotes (and may revise) or declines.
+    r.get('/portal/vendor/quotes', VENDOR, validate({ query: Q.QS.page }), async (req, res) => ok(res, await Q.vendorQuotes(req.ctx, q(req))));
+    r.get('/portal/vendor/quotes/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await Q.vendorQuote(req.ctx, req.params.id)));
+    r.post('/portal/vendor/quotes/:id/answer', VENDOR, validate({ params: VS.idParam, body: Q.QS.answer }), async (req, res) => ok(res, await Q.answerQuote(req.ctx, req.params.id, req.body)));
+    r.post('/portal/vendor/quotes/:id/decline', VENDOR, validate({ params: VS.idParam, body: Q.QS.decline }), async (req, res) => ok(res, await Q.declineQuote(req.ctx, req.params.id, req.body)));
+    // The credit it gives the company: its account, the company's requests for more (it decides them) and the notes.
+    r.get('/portal/vendor/credit', VENDOR, async (req, res) => ok(res, await C.portalCredit(req.ctx)));
+    r.post('/portal/vendor/credit-requests/:id/decide', VENDOR, validate({ params: VS.idParam, body: C.CS.decide }), async (req, res) => ok(res, await C.decideCreditRequest(req.ctx, req.params.id, req.body)));
     r.get('/portal/vendor/bills', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorBills(req.ctx, q(req))));
     r.get('/portal/vendor/bills/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorBill(req.ctx, req.params.id)));
     r.get('/portal/vendor/bills/:id/pdf', VENDOR, validate({ params: VS.idParam, query: VS.pdf }), async (req, res) => {
@@ -151,7 +175,17 @@ export default {
     r.get('/portal/trade/units', TRADE, validate({ query: V.units }), async (req, res) => ok(res, await W.portalUnits(req.ctx, q(req))));
     // Selling: a distributor to its dealers
     r.get('/portal/trade/dealers', DIST, async (req, res) => ok(res, await PT.dealers(req.ctx)));
+    // A distributor adds its own dealers: check the details, then register a new one or ask an unassigned one.
+    r.get('/portal/trade/dealers/check', DIST, validate({ query: V.dealerCheck }), async (req, res) => ok(res, await DL.checkDealer(req.ctx, q(req))));
+    r.post('/portal/trade/dealers', DIST, validate({ body: V.dealerRegister }), async (req, res) => created(res, await DL.registerDealer(req.ctx, req.body)));
+    r.get('/portal/trade/dealers/:id/logins', DIST, validate({ params: V.idParam }), async (req, res) => ok(res, await DL.dealerLogins(req.ctx, req.params.id)));
+    r.post('/portal/trade/dealers/:id/logins', DIST, validate({ params: V.idParam, body: V.login }), async (req, res) => created(res, await DL.addDealerLogin(req.ctx, req.params.id, req.body)));
+    r.post('/portal/trade/dealers/:id/logins/:userId/invite', DIST, validate({ params: V.loginParam }), async (req, res) => ok(res, await DL.resendDealerInvite(req.ctx, req.params.id, req.params.userId)));
     r.patch('/portal/trade/dealers/:id', DIST, validate({ params: V.idParam, body: V.terms }), async (req, res) => ok(res, await PT.setDealerTerms(req.ctx, req.params.id, req.body)));
+    r.get('/portal/trade/dealer-invites', TRADE, async (req, res) => ok(res, await DL.listInvites(req.ctx)));
+    r.post('/portal/trade/dealer-invites', DIST, validate({ body: V.dealerInvite }), async (req, res) => created(res, await DL.inviteDealer(req.ctx, req.body)));
+    r.post('/portal/trade/dealer-invites/:id/withdraw', DIST, validate({ params: V.idParam }), async (req, res) => ok(res, await DL.withdrawInvite(req.ctx, req.params.id)));
+    r.post('/portal/trade/dealer-invites/:id/decide', DEALER, validate({ params: V.idParam, body: V.inviteDecide }), async (req, res) => ok(res, await DL.decideInvite(req.ctx, req.params.id, req.body)));
     r.get('/portal/trade/sales', DIST, validate({ query: V.transfers }), async (req, res) => ok(res, await PT.sales(req.ctx, q(req))));
     r.post('/portal/trade/sales', DIST, validate({ body: V.dealerSale }), async (req, res) => created(res, await T.sellToDealer(req.ctx, req.body)));
     r.post('/portal/trade/sales/:id/dispatch', DIST, validate({ params: V.idParam, body: V.dispatch }), async (req, res) => ok(res, await T.dispatchTransfer(req.ctx, req.params.id, req.body)));
@@ -183,7 +217,7 @@ export default {
   // The network goes with the billing data when the Super Admin deletes it.
   wipe: [{
     key: 'billing',
-    models: ['TradePartner', 'TradeLink', 'StockBalance', 'TradeTransfer', 'TradeOrder', 'TradePayment', 'ReturnNote', 'RetailSale', 'SerialUnit', 'SerialEvent', 'WarrantyPolicy', 'WarrantyClaim'],
+    models: ['TradePartner', 'TradeLink', 'DealerInvite', 'StockBalance', 'TradeTransfer', 'TradeOrder', 'TradePayment', 'ReturnNote', 'RetailSale', 'SerialUnit', 'SerialEvent', 'WarrantyPolicy', 'WarrantyClaim'],
   }],
   seed,
 };

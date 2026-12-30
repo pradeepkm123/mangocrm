@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { applyCommon } from '../../models/plugins.js';
+import { logger } from '../../utils/logger.js';
 
 const { Schema, model } = mongoose;
 const { ObjectId } = Schema.Types;
@@ -24,16 +25,23 @@ const tradePartnerSchema = new Schema({
   customerId: { type: ObjectId, ref: 'Customer', default: null },
   // disabled: every login of the partner is signed out and cannot sign in.
   status: { type: String, enum: ['active', 'disabled'], default: 'active' },
+  // The partner's code in the network (DST-001, DLR-001, VND-001), given when it is added.
+  code: { type: String, trim: true, maxlength: 20 },
+  // A dealer a distributor registered itself (CHANNEL_NETWORK_PLAN phase A); null: added by the company.
+  registeredBy: { type: ObjectId, ref: 'TradePartner', default: null },
   createdBy: { type: ObjectId, ref: 'User' },
 }, { timestamps: true });
 applyCommon(tradePartnerSchema, { soft: false });
+tradePartnerSchema.index({ tenantId: 1, code: 1 }, { unique: true, partialFilterExpression: { code: { $type: 'string' } } });
 tradePartnerSchema.index({ tenantId: 1, vendorId: 1 }, { unique: true, partialFilterExpression: { vendorId: { $type: 'objectId' } } });
 tradePartnerSchema.index({ tenantId: 1, customerId: 1 }, { unique: true, partialFilterExpression: { customerId: { $type: 'objectId' } } });
 export const TradePartner = model('TradePartner', tradePartnerSchema);
 
 /**
- * A dealer may buy from this distributor, on the credit terms the distributor gives it. A dealer with
- * no link buys from the company only. The company's own credit to a distributor or dealer stays on
+ * A dealer may buy from this distributor, on the credit terms the distributor gives it. A dealer has
+ * at most one active link (its assigned distributor, enforced by the index below), and can always buy
+ * from the company as well. A dealer with no link buys from the company only. An ended link stays,
+ * with who ended it and why: its sales, payments and returns stay the old distributor's. The company's own credit to a distributor or dealer stays on
  * its customer record (BillingProfile), as for every customer.
  */
 const tradeLinkSchema = new Schema({
@@ -43,6 +51,9 @@ const tradeLinkSchema = new Schema({
   creditLimit: { type: Number, default: 0, min: 0 }, // most the dealer may owe at once; 0: no limit
   blockOverdue: { type: Boolean, default: true }, // an overdue sale stops new sales on credit
   active: { type: Boolean, default: true },
+  endedAt: Date,
+  endedBy: { type: ObjectId, ref: 'User' },
+  endReason: { type: String, trim: true, maxlength: 300 },
   // Set by each sale first thing in its transaction: two sales to one dealer at once then run one
   // after the other, so the second one's credit check counts the first.
   lastSaleAt: Date,
@@ -51,7 +62,36 @@ const tradeLinkSchema = new Schema({
 applyCommon(tradeLinkSchema, { soft: false });
 tradeLinkSchema.index({ tenantId: 1, distributorId: 1, dealerId: 1 }, { unique: true });
 tradeLinkSchema.index({ tenantId: 1, dealerId: 1 });
+// One assigned distributor per dealer at a time.
+tradeLinkSchema.index({ tenantId: 1, dealerId: 1, active: 1 }, { unique: true, partialFilterExpression: { active: true }, name: 'one_active_distributor' });
 export const TradeLink = model('TradeLink', tradeLinkSchema);
+// Data from before the one-distributor rule may hold a dealer with two active links: the index is
+// then not built. Say so, rather than run without the rule unseen; the services refuse a second link either way.
+TradeLink.on('index', (err) => {
+  if (err) logger.error({ err: err.message }, 'TradeLink: a dealer has more than one active distributor, so the one_active_distributor index was not built. End the extra links (Partners › the dealer › Terms), then restart.');
+});
+
+/**
+ * A distributor asks a dealer that has no distributor to join it; the dealer accepts (which makes the
+ * link) or declines in its portal. Only one waiting request per distributor and dealer.
+ */
+const dealerInviteSchema = new Schema({
+  distributorId: { type: ObjectId, ref: 'TradePartner', required: true },
+  dealerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  state: { type: String, enum: ['pending', 'accepted', 'declined', 'withdrawn'], default: 'pending' },
+  creditDays: { type: Number, default: 30, min: 0, max: 365 },
+  creditLimit: { type: Number, default: 0, min: 0 },
+  blockOverdue: { type: Boolean, default: true },
+  note: { type: String, trim: true, maxlength: 300 },
+  decidedAt: Date,
+  decidedBy: { type: ObjectId, ref: 'User' },
+  reason: { type: String, trim: true, maxlength: 300 },
+  createdBy: { type: ObjectId, ref: 'User' },
+}, { timestamps: true });
+applyCommon(dealerInviteSchema, { soft: false });
+dealerInviteSchema.index({ tenantId: 1, distributorId: 1, dealerId: 1 }, { unique: true, partialFilterExpression: { state: 'pending' } });
+dealerInviteSchema.index({ tenantId: 1, dealerId: 1, state: 1 });
+export const DealerInvite = model('DealerInvite', dealerInviteSchema);
 
 /**
  * What a distributor or dealer holds of one product. available = onHand − reserved. A sale reserves
@@ -226,7 +266,21 @@ const serialUnitSchema = new Schema({
   ownerId: { type: ObjectId, ref: 'TradePartner', default: null }, // who holds (or sold) it; null: the company
   toId: { type: ObjectId, ref: 'TradePartner', default: null }, // in transit to
   trail: [{ type: ObjectId, ref: 'TradePartner' }],
-  status: { type: String, enum: ['in_transit', 'in_stock', 'sold', 'with_service', 'replaced', 'returned'], default: 'in_transit' },
+  // inspection and quarantined: with the company after a goods receipt (procure/inspect.js), not
+  // passed yet or damaged; neither can be sent or sold. in_stock with no owner: in the company's stock.
+  status: { type: String, enum: ['in_transit', 'in_stock', 'sold', 'with_service', 'replaced', 'returned', 'inspection', 'quarantined'], default: 'in_transit' },
+  // Where the company bought it, for units received on a purchase order (phase 4).
+  vendorId: { type: ObjectId, ref: 'Vendor', default: null },
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },
+  receiptId: { type: ObjectId, ref: 'GoodsReceipt', default: null },
+  batch: { type: String, trim: true, maxlength: 60 },
+  quality: {
+    state: { type: String, enum: ['pending', 'passed', 'damaged'] },
+    reason: { type: String, trim: true, maxlength: 300 },
+    fileIds: [{ type: ObjectId, ref: 'FileObject' }],
+    at: Date,
+    byName: String,
+  },
   transferId: { type: ObjectId, ref: 'TradeTransfer', default: null }, // the last sale it moved on
   heldBy: { type: ObjectId, ref: 'TradeTransfer', default: null }, // a packed sale it is held for, until dispatched or cancelled
   lastClaimAt: Date, // set first by a claim raised on it, so two claims at once run one after the other
@@ -253,6 +307,7 @@ serialUnitSchema.index({ tenantId: 1, serial: 1 }, { unique: true });
 serialUnitSchema.index({ tenantId: 1, ownerId: 1, status: 1 });
 serialUnitSchema.index({ tenantId: 1, trail: 1 });
 serialUnitSchema.index({ tenantId: 1, status: 1, 'warranty.graceEndsAt': 1 });
+serialUnitSchema.index({ tenantId: 1, receiptId: 1 });
 export const SerialUnit = model('SerialUnit', serialUnitSchema);
 
 /**

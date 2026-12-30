@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Receipt, Search, Settings2 } from 'lucide-react'
+import { KeyRound, Plus, Receipt, Search, Settings2, UserPlus } from 'lucide-react'
 import { ApiError, get, patch, post, qs } from '@/lib/api'
 import { fmtDate, toRupees } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
@@ -15,9 +15,13 @@ import { LinesEditor, draftOf, draftTotal, linesOut, linesProblem, portalCatalog
 import { Back, Row, Table, WarrantyBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
 import { MyReturns, OrderRows } from './Buying'
+import { AddDealerDialog, DealerLoginsDialog, SentRequests } from './DealerAdd'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
-type Dealer = { id: string; dealer: { id: string; name: string }; active: boolean; creditDays: number; creditLimit: number; blockOverdue: boolean; credit: Credit }
+type Dealer = {
+  id: string; dealer: { id: string; name: string; code: string; status: string | null }; registeredByMe: boolean; active: boolean; endedAt: string | null
+  creditDays: number; creditLimit: number; blockOverdue: boolean; credit: Credit
+}
 type RetailCustomer = { key: string; name: string; phone: string; email: string; address: string; bills: number; total: number; last: string }
 
 /** A distributor sells to its dealers; a dealer bills its own customers. */
@@ -212,11 +216,37 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
 function Dealers() {
   const q = useQuery({ queryKey: ['portal', 'trade', 'dealers'], queryFn: () => get<{ items: Dealer[] }>('/portal/trade/dealers') })
   const [edit, setEdit] = useState<Dealer | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [logins, setLogins] = useState<{ id: string; name: string } | null>(null)
+  const bar = (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <p className="flex-1 text-[13px] text-dim">Each dealer has one distributor. Register new dealers yourself, or ask one with no distributor to join you.</p>
+      <Button variant="secondary" onClick={() => setAdding(true)}>
+        <UserPlus className="h-4 w-4" /> Add a dealer
+      </Button>
+    </div>
+  )
+  const dialogs = (
+    <>
+      <AddDealerDialog open={adding} onOpenChange={setAdding} />
+      <DealerLoginsDialog dealer={logins} onOpenChange={(o) => !o && setLogins(null)} />
+      <TermsDialog d={edit} onOpenChange={(o) => !o && setEdit(null)} />
+    </>
+  )
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows />
-  if (!q.data.items.length) return <Empty title="No dealers yet">The company links dealers to you.</Empty>
+  if (!q.data.items.length)
+    return (
+      <>
+        {bar}
+        <Empty title="No dealers yet">Add a dealer, or the company links one to you.</Empty>
+        <SentRequests />
+        {dialogs}
+      </>
+    )
   return (
     <>
+      {bar}
       <Table
         min={760}
         head={
@@ -233,15 +263,21 @@ function Dealers() {
         {q.data.items.map((d) => (
           <tr key={d.id} className="border-t border-line">
             <td className={th}>
-              <b>{d.dealer.name}</b>
-              {!d.active && <span className="block text-xs text-faint">No longer linked</span>}
-              {d.blockOverdue && <span className="block text-xs text-dim">Overdue stops new credit</span>}
+              <b>{d.dealer.name}</b> {d.dealer.code && <span className="text-xs font-semibold text-faint">{d.dealer.code}</span>}
+              {!d.active && <span className="block text-xs text-faint">No longer your dealer{d.endedAt ? ` since ${fmtDate(d.endedAt)}` : ''}: you can still collect what it owes</span>}
+              {d.active && d.registeredByMe && <span className="block text-xs text-dim">Registered by you</span>}
+              {d.active && d.blockOverdue && <span className="block text-xs text-dim">Overdue stops new credit</span>}
             </td>
             <td className={`${th} text-right font-bold tabular-nums`}>{money(d.credit.outstanding)}</td>
             <td className={`${th} text-right tabular-nums ${d.credit.overdue.n ? 'font-bold text-bad' : 'text-faint'}`}>{d.credit.overdue.n ? money(d.credit.overdue.amount) : '—'}</td>
             <td className={`${th} text-right tabular-nums`}>{d.creditLimit ? money(d.creditLimit) : '—'}</td>
             <td className={`${th} text-right tabular-nums`}>{d.creditDays || '—'}</td>
-            <td className={`${th} text-right`}>
+            <td className={`${th} whitespace-nowrap text-right`}>
+              {d.active && d.registeredByMe && (
+                <Button size="sm" variant="ghost" onClick={() => setLogins(d.dealer)}>
+                  <KeyRound className="h-4 w-4" /> Logins
+                </Button>
+              )}
               {d.active && (
                 <Button size="sm" variant="ghost" onClick={() => setEdit(d)}>
                   <Settings2 className="h-4 w-4" /> Terms
@@ -251,7 +287,8 @@ function Dealers() {
           </tr>
         ))}
       </Table>
-      <TermsDialog d={edit} onOpenChange={(o) => !o && setEdit(null)} />
+      <SentRequests />
+      {dialogs}
     </>
   )
 }

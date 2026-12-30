@@ -13,7 +13,7 @@ import { Checkbox, Field, Input, Select, Textarea } from '@/components/ui/form'
 import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { AttachButton, FileList } from '@/components/media'
 import { errMsg } from '../shared'
-import { GST_RATES, isoOf, refreshBilling, rupeeInput, ymdOf } from './kit'
+import { GST_RATES, isoOf, money, refreshBilling, rupeeInput, ymdOf } from './kit'
 import { VendorForm } from './VendorForm'
 import type { BProduct, Purchase, Vendor } from './types'
 
@@ -98,9 +98,11 @@ export default function PurchaseEditor() {
       }
       return editing ? patch<Purchase>(`/billing/purchases/${id}`, body) : post<Purchase>('/billing/purchases', body)
     },
-    onSuccess: (p) => {
+    onSuccess: (p: Purchase & { creditAlert?: { limit: number; after: number; over: number } }) => {
       refreshBilling(qc)
       toast.success(`Purchase ${p.number} saved`)
+      // Over the vendor's credit limit now: an alert, not a block (backend procure/credit.js).
+      if (p.creditAlert) toast.warning(`Over ${p.vendorSnapshot?.name || 'the vendor'}'s credit limit by ${money(p.creditAlert.over)}`, { description: `${money(p.creditAlert.after)} owed and ordered on credit against ${money(p.creditAlert.limit)}.`, duration: 12000 })
       navigate(`/billing/purchases/${p.id}`, { replace: true })
     },
     onError: errMsg,

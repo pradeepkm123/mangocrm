@@ -71,19 +71,20 @@ export async function vendorBalances(ctx, vendorIds = null, { before } = {}) {
     ]),
     VendorPayment.aggregate([
       { $match: { ...t, ...ids, ...(before ? { paidAt: { $lt: before } } : {}) } },
-      { $group: { _id: '$vendorId', total: { $sum: '$amount' } } },
+      // Money paid, and debit or credit notes (they settle bills but are not money), apart.
+      { $group: { _id: { v: '$vendorId', note: { $eq: ['$kind', 'note'] } }, total: { $sum: '$amount' } } },
     ]),
     Vendor.find({ tenantId: ctx.tenantId, ...(vendorIds ? { _id: { $in: vendorIds } } : {}) }).select('openingBalance'),
   ]);
   const out = new Map();
   const row = (id) => {
     const k = String(id);
-    if (!out.has(k)) out.set(k, { opening: 0, purchased: 0, bills: 0, paid: 0, balance: 0 });
+    if (!out.has(k)) out.set(k, { opening: 0, purchased: 0, bills: 0, paid: 0, notes: 0, balance: 0 });
     return out.get(k);
   };
   for (const v of vendors) row(v._id).opening = v.openingBalance || 0;
   for (const b of bills) Object.assign(row(b._id), { purchased: b.total, bills: b.n });
-  for (const p of pays) row(p._id).paid = p.total;
-  for (const r of out.values()) r.balance = r.opening + r.purchased - r.paid;
+  for (const p of pays) row(p._id.v)[p._id.note ? 'notes' : 'paid'] += p.total;
+  for (const r of out.values()) r.balance = r.opening + r.purchased - r.paid - r.notes;
   return out;
 }

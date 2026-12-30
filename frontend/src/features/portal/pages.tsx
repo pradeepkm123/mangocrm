@@ -2,15 +2,16 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, FileDown, Truck, X } from 'lucide-react'
+import { Check, FileDown, X } from 'lucide-react'
 import { get, patch, post, qs } from '@/lib/api'
-import { cn, fmtDate, ymd } from '@/lib/utils'
+import { cn, fmtDate } from '@/lib/utils'
 import { useSession } from '@/features/auth/session'
 import { openPdf } from '@/features/billing/kit'
 import { Button } from '@/components/ui/button'
 import { Field, Input, PasswordInput, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { Back, Row, Table, Tile, money, th, usePage, type List } from './ui'
+import { OrderDispatches as Dispatches, type Shipment } from './dispatch'
 
 /** The vendor portal's pages. Money from the server is integer paise. */
 
@@ -133,8 +134,10 @@ type Summary = {
   purchased: number; paid: number; outstanding: number; bills: number; overdue: { count: number; amount: number }; openOrders: number; recentBills: Bill[]; recentOrders: OrderRow[]
   /** Open orders it has not yet accepted or declined. */
   waiting?: number
+  /** Requests for quotation it has not answered yet. */
+  quotesWaiting?: number
   /** The credit this vendor gives the company, as the company recorded it on the vendor. */
-  credit?: { days: number; limit: number; available: number | null }
+  credit?: { days: number; limit: number; available: number | null; committed?: number; requestWaiting?: boolean }
 }
 
 export function PortalHome() {
@@ -148,14 +151,25 @@ export function PortalHome() {
       <div className={cn('grid grid-cols-2 gap-3', s.credit && (s.credit.days || s.credit.limit) ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
         <Tile label="Due to you" value={money(Math.max(0, s.outstanding))} tone={s.outstanding > 0 ? 'warn' : undefined} sub={s.outstanding < 0 ? `Advance with you ${money(-s.outstanding)}` : undefined} />
         <Tile label="Overdue" value={money(s.overdue.amount)} tone={s.overdue.count ? 'bad' : undefined} sub={s.overdue.count ? `${s.overdue.count} bill${s.overdue.count === 1 ? '' : 's'} past the pay-by date` : 'Nothing overdue'} />
-        <Tile label="Open orders" value={s.openOrders} to="/portal/orders" tone={s.waiting ? 'warn' : undefined} sub={s.waiting ? `${s.waiting} waiting for your answer` : undefined} />
+        <Tile
+          label="Open orders"
+          value={s.openOrders}
+          to={s.quotesWaiting && !s.waiting ? '/portal/requests' : '/portal/orders'}
+          tone={s.waiting || s.quotesWaiting ? 'warn' : undefined}
+          sub={[s.waiting ? `${s.waiting} waiting for your answer` : '', s.quotesWaiting ? `${s.quotesWaiting} request${s.quotesWaiting === 1 ? '' : 's'} to quote` : ''].filter(Boolean).join(' · ') || undefined}
+        />
         <Tile label="Paid to you" value={money(s.paid)} sub={`Billed ${money(s.purchased)} on ${s.bills} bill${s.bills === 1 ? '' : 's'}`} />
-        {s.credit && (s.credit.days || s.credit.limit) ? (
+        {s.credit && (s.credit.days || s.credit.limit || s.credit.requestWaiting) ? (
           <Tile
             label="Credit you give us"
-            value={s.credit.limit ? money(s.credit.limit) : `${s.credit.days} days`}
-            tone={s.credit.available !== null && s.credit.available < 0 ? 'bad' : undefined}
-            sub={[s.credit.limit && s.credit.days ? `${s.credit.days} days to pay` : '', s.credit.available !== null ? (s.credit.available < 0 ? `${money(-s.credit.available)} over the limit` : `${money(s.credit.available)} still open`) : ''].filter(Boolean).join(' · ') || undefined}
+            to="/portal/credit"
+            value={s.credit.limit ? money(s.credit.limit) : s.credit.days ? `${s.credit.days} days` : 'Not set'}
+            tone={s.credit.requestWaiting ? 'warn' : s.credit.available !== null && s.credit.available < 0 ? 'bad' : undefined}
+            sub={
+              s.credit.requestWaiting
+                ? 'We ask for more: answer it'
+                : [s.credit.limit && s.credit.days ? `${s.credit.days} days to pay` : '', s.credit.available !== null ? (s.credit.available < 0 ? `${money(-s.credit.available)} over the limit` : `${money(s.credit.available)} still open`) : ''].filter(Boolean).join(' · ') || undefined
+            }
           />
         ) : null}
       </div>
@@ -188,15 +202,13 @@ export function PortalOrders() {
 }
 
 type OrderView = OrderRow & {
-  items: { id: string; name: string; hsn: string; unit: string; qty: number; unitPrice: number; gstRate: number; received: number }[]
+  items: { id: string; name: string; hsn: string; unit: string; qty: number; unitPrice: number; gstRate: number; received: number; dispatched?: number }[]
   totals: { taxable: number; tax: number; grandTotal: number }
   receipts: { id: string; number: string; receivedAt: string; challanNo: string; items: { name: string; qty: number }[] }[]
   bills: Bill[]
   vendorNote: string; acceptedAt: string | null; declinedAt: string | null
-  shipments: { id: string; carrier: string; trackingNo: string; dispatchedOn: string | null; expectedOn: string | null; note: string; at: string; byName: string }[]
+  shipments: Shipment[]
 }
-
-const STILL_OPEN = ['open', 'partly_received']
 
 /** After a step on the order: show what the server now has, and refresh the lists and the overview. */
 function useOrderStep(id: string) {
@@ -248,55 +260,10 @@ function OrderAnswer({ o, onFail }: { o: OrderView; onFail: (e: unknown) => void
   )
 }
 
-/** How the goods are coming: one row per dispatch, and marking the next one. */
+/** How the goods are coming: one row per dispatch, and the next one with its serials and invoice (./dispatch.tsx). */
 function OrderDispatches({ o, onFail }: { o: OrderView; onFail: (e: unknown) => void }) {
   const step = useOrderStep(o.id)
-  const blank = () => ({ carrier: '', trackingNo: '', dispatchedOn: ymd(), expectedOn: '', note: '' })
-  const [f, setF] = useState<ReturnType<typeof blank> | null>(null)
-  const canDispatch = STILL_OPEN.includes(o.status) && (o.vendorState === 'accepted' || o.vendorState === 'dispatched') && o.shipments.length < 50
-  const send = useMutation({
-    mutationFn: (v: ReturnType<typeof blank>) =>
-      post<OrderView>(`/portal/vendor/orders/${o.id}/dispatch`, { carrier: v.carrier.trim(), trackingNo: v.trackingNo.trim() || undefined, dispatchedOn: v.dispatchedOn || undefined, expectedOn: v.expectedOn || undefined, note: v.note.trim() || undefined }),
-    onSuccess: (r) => { setF(null); step(`${o.number} marked dispatched`)(r) },
-    onError: onFail,
-  })
-  return (
-    <Panel
-      title="Dispatches"
-      actions={canDispatch && !f ? <Button size="sm" variant="secondary" onClick={() => setF(blank())}><Truck className="h-4 w-4" /> {o.shipments.length ? 'Add a dispatch' : 'Mark dispatched'}</Button> : undefined}
-    >
-      {o.shipments.length ? (
-        <ul className="divide-y divide-line">
-          {o.shipments.map((s) => (
-            <li key={s.id} className="flex gap-2 py-2.5 text-[13.5px]">
-              <Truck className="mt-0.5 h-4 w-4 shrink-0 text-faint" aria-hidden />
-              <span>
-                <b>{s.carrier}</b>{s.trackingNo && <> · tracking <b className="tabular-nums">{s.trackingNo}</b></>}
-                <span className="block text-xs text-dim">
-                  {[s.dispatchedOn && `Dispatched ${fmtDate(s.dispatchedOn)}`, s.expectedOn && `expected ${fmtDate(s.expectedOn)}`, s.byName && `by ${s.byName}`].filter(Boolean).join(' · ')}{s.note ? ` · ${s.note}` : ''}
-                </span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="text-[13px] text-dim">{o.vendorState === 'sent' && o.status === 'open' ? 'Accept the order first, then mark it dispatched here.' : 'Nothing dispatched on this order yet.'}</p>
-      )}
-      {f && (
-        <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); send.mutate(f) }}>
-          <Field label="Transport or courier"><Input value={f.carrier} onChange={(e) => setF({ ...f, carrier: e.target.value })} minLength={2} maxLength={80} required autoFocus /></Field>
-          <Field label="Tracking or LR no. (optional)"><Input value={f.trackingNo} onChange={(e) => setF({ ...f, trackingNo: e.target.value })} maxLength={80} /></Field>
-          <Field label="Dispatched on"><Input type="date" value={f.dispatchedOn} max={ymd()} onChange={(e) => setF({ ...f, dispatchedOn: e.target.value })} /></Field>
-          <Field label="Expected delivery (optional)"><Input type="date" value={f.expectedOn} min={f.dispatchedOn || undefined} onChange={(e) => setF({ ...f, expectedOn: e.target.value })} /></Field>
-          <Field label="Note (optional)" className="sm:col-span-2"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={300} /></Field>
-          <div className="flex gap-2 sm:col-span-2">
-            <Button type="submit" size="sm" disabled={f.carrier.trim().length < 2} loading={send.isPending}>Save dispatch</Button>
-            <Button size="sm" variant="ghost" onClick={() => setF(null)}>Cancel</Button>
-          </div>
-        </form>
-      )}
-    </Panel>
-  )
+  return <Dispatches o={o} onFail={onFail} onDone={step} />
 }
 
 /** How we pay for the order: the terms, what is paid, what is still due and by when. */

@@ -11,7 +11,7 @@ import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { emitEvent } from '../../jobs/events.js';
 import { inr } from '../assist/agents/common.js';
-import { paymentFor, pushHistory, PROOF_LABEL } from './proof.js';
+import { paymentFor, pushHistory } from './proof.js';
 import { scheduleNext } from '../../services/task.service.js';
 
 const SCOPE = ['assigneeId', 'createdBy'];
@@ -224,6 +224,7 @@ export async function decideCorrection(ctx, cid, { apply, note }) {
 // Who could take it: ranked suggestions
 
 const REL = { lead: Lead, customer: Customer, service: Service };
+// eslint-disable-next-line no-misleading-character-class -- whole Tamil and Devanagari blocks, vowel signs included on purpose
 const words = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9\u0B80-\u0BFF\u0900-\u097F ]+/g, ' ').split(/\s+/).filter((w) => w.length >= 3);
 
 /** Does a skill ("CCTV install") match the to-do's words? The whole skill, or each of its words. */

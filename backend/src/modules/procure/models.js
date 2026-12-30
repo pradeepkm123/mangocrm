@@ -65,6 +65,10 @@ const shipmentSchema = new Schema({
   note: { type: String, trim: true, maxlength: 300 },
   at: { type: Date, default: Date.now },
   byName: String,
+  // What is in it (docs/VENDOR_SCM_PLAN.md, phase 3): the quantity per order line and how many
+  // serial numbers the vendor listed (the serials are DispatchSerial rows), and the vendor's invoice.
+  lines: { type: [new Schema({ lineId: ObjectId, qty: Number, serialCount: { type: Number, default: 0 } }, { _id: false })], default: undefined },
+  invoiceId: { type: ObjectId, ref: 'VendorInvoice', default: null },
 }, { _id: true });
 
 const purchaseOrderSchema = new Schema({
@@ -91,6 +95,7 @@ const purchaseOrderSchema = new Schema({
   acceptedAt: Date,
   declinedAt: Date,
   shipments: { type: [shipmentSchema], default: [] },
+  quoteId: { type: ObjectId, ref: 'VendorQuote', default: null }, // the vendor's quote it was made from
   receiptIds: [{ type: ObjectId, ref: 'GoodsReceipt' }],
   billIds: [{ type: ObjectId, ref: 'Purchase' }],
   createdBy: { type: ObjectId, ref: 'User' },
@@ -107,9 +112,21 @@ const receiptLine = new Schema({
   lineId: { type: ObjectId, required: true }, // the order line
   productId: { type: ObjectId, ref: 'Product' },
   name: { type: String, required: true, maxlength: 200 },
-  qty: { type: Number, required: true, min: 0.001 },
+  qty: { type: Number, required: true, min: 0.001 }, // what arrived
+  // Phase 4: the serials scanned (one per unit) and the batch or lot, and, on a receipt with
+  // inspection, how much of it passed (into stock) and was damaged (to quarantine) so far.
+  serials: { type: [String], default: undefined },
+  batch: { type: String, trim: true, maxlength: 60 },
+  passed: { type: Number, min: 0 },
+  damaged: { type: Number, min: 0 },
+  reason: { type: String, trim: true, maxlength: 300 }, // why quantities were damaged (no serials)
 }, { _id: false });
 
+/**
+ * Goods that arrived on an order. A plain receipt puts them in stock at once. A receipt with
+ * inspection (phase 4) keeps them out of stock while `inspecting`: each unit or quantity is passed
+ * (into stock) or damaged (quarantine), and the receipt is `done` once all of it is decided.
+ */
 const goodsReceiptSchema = new Schema({
   number: { type: String, required: true },
   seq: { type: Number, required: true },
@@ -121,9 +138,186 @@ const goodsReceiptSchema = new Schema({
   receivedByName: String,
   challanNo: { type: String, trim: true, maxlength: 60 }, // the vendor's delivery note
   note: { type: String, trim: true, maxlength: 500 },
+  inspection: { type: Boolean, default: false },
+  state: { type: String, enum: ['done', 'inspecting'], default: 'done' },
+  shipmentId: { type: ObjectId, default: null }, // the vendor's dispatch it is, when chosen
+  missing: { type: [String], default: undefined }, // serials the vendor listed that were not in the goods
+  unexpected: { type: [String], default: undefined }, // serials scanned that the vendor had not listed
+  inspectedAt: Date,
+  inspectedByName: String,
 }, { timestamps: true });
 applyCommon(goodsReceiptSchema);
 goodsReceiptSchema.plugin(branchPlugin);
 goodsReceiptSchema.index({ tenantId: 1, number: 1 }, { unique: true });
 goodsReceiptSchema.index({ tenantId: 1, orderId: 1 });
+goodsReceiptSchema.index({ tenantId: 1, state: 1, receivedAt: -1 });
 export const GoodsReceipt = model('GoodsReceipt', goodsReceiptSchema);
+
+/**
+ * A serial number the vendor listed on a dispatch (phase 3), before the goods arrive. One serial is
+ * live once in the company: listed (expected) or received. Missing (not in the goods) or withdrawn
+ * frees it. Received ones are matched at the goods receipt (phase 4).
+ */
+const dispatchSerialSchema = new Schema({
+  serial: { type: String, required: true, trim: true, uppercase: true, maxlength: 80 },
+  vendorId: { type: ObjectId, ref: 'Vendor', required: true },
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', required: true },
+  shipmentId: { type: ObjectId, required: true },
+  lineId: { type: ObjectId, required: true },
+  productId: { type: ObjectId, ref: 'Product', default: null },
+  name: { type: String, maxlength: 200 },
+  status: { type: String, enum: ['expected', 'received', 'missing', 'withdrawn'], default: 'expected' },
+  live: { type: Boolean, default: true }, // expected or received: the serial is taken
+  receiptId: { type: ObjectId, ref: 'GoodsReceipt', default: null },
+}, { timestamps: true });
+applyCommon(dispatchSerialSchema, { soft: false });
+dispatchSerialSchema.index({ tenantId: 1, serial: 1 }, { unique: true, partialFilterExpression: { live: true }, name: 'one_live_serial' });
+dispatchSerialSchema.index({ tenantId: 1, orderId: 1, shipmentId: 1 });
+export const DispatchSerial = model('DispatchSerial', dispatchSerialSchema);
+
+/**
+ * The vendor's invoice for a dispatch (phase 3): its number (once per vendor), date, amount and the
+ * file it uploaded. The bill recorded from it (Billing → Purchases) is linked when it is made.
+ */
+const vendorInvoiceSchema = new Schema({
+  vendorId: { type: ObjectId, ref: 'Vendor', required: true },
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', required: true },
+  shipmentId: { type: ObjectId, required: true },
+  number: { type: String, required: true, trim: true, maxlength: 60 }, // as the vendor wrote it
+  key: { type: String, required: true }, // the number upper-cased without spaces: matched once per vendor
+  date: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  amount: { type: Number, min: 0, default: null }, // with GST, paise
+  fileIds: [{ type: ObjectId, ref: 'FileObject' }],
+  purchaseId: { type: ObjectId, ref: 'Purchase', default: null },
+  byName: String,
+}, { timestamps: true });
+applyCommon(vendorInvoiceSchema, { soft: false });
+vendorInvoiceSchema.index({ tenantId: 1, vendorId: 1, key: 1 }, { unique: true, name: 'one_invoice_number' });
+vendorInvoiceSchema.index({ tenantId: 1, orderId: 1 });
+export const VendorInvoice = model('VendorInvoice', vendorInvoiceSchema);
+
+/** One line asked for, and the vendor's answer to it (its quantity, price and GST). */
+const quoteLine = new Schema({
+  productId: { type: ObjectId, ref: 'Product' },
+  name: { type: String, required: true, trim: true, maxlength: 200 },
+  unit: { type: String, maxlength: 12 },
+  qty: { type: Number, required: true, min: 0.001 }, // asked for
+  note: { type: String, trim: true, maxlength: 300 },
+  available: { type: Number, min: 0 }, // what the vendor can supply (not more than asked)
+  unitPrice: { type: Number, min: 0 }, // its price excl. GST, paise
+  gstRate: { type: Number, min: 0, max: 28 },
+  leadDays: { type: Number, min: 0, max: 365 },
+  warrantyMonths: { type: Number, min: 0, max: 120 }, // the vendor's warranty to the company
+  remark: { type: String, trim: true, maxlength: 200 },
+}, { _id: true });
+
+/**
+ * A request for quotation to one vendor and the vendor's quote, in one record. The company asks
+ * (from an approved purchase request, or directly); the vendor answers in its partner portal; the
+ * company accepts one quote (a purchase order is made from it) or closes it.
+ * sent (waiting for the vendor) → quoted (it answered; it may revise until the company decides) →
+ * accepted (an order was made) | not_chosen (another vendor's quote was accepted) | rejected (the
+ * company said no) | declined (the vendor cannot supply) | cancelled (the company withdrew it).
+ */
+const vendorQuoteSchema = new Schema({
+  number: { type: String, required: true },
+  seq: { type: Number, required: true },
+  vendorId: { type: ObjectId, ref: 'Vendor', required: true },
+  vendorSnapshot: { name: String },
+  requestId: { type: ObjectId, ref: 'PurchaseRequest', default: null },
+  batchId: { type: ObjectId }, // the quotes asked for together (compared side by side)
+  items: { type: [quoteLine], validate: [(v) => v.length > 0, 'At least one item is required'] },
+  neededBy: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  note: { type: String, trim: true, maxlength: 1000 }, // the company's note to the vendor
+  status: { type: String, enum: ['sent', 'quoted', 'accepted', 'not_chosen', 'rejected', 'declined', 'cancelled'], default: 'sent' },
+  // The vendor's quote.
+  terms: { type: String, enum: ['credit', 'advance', 'on_delivery'] },
+  creditDays: { type: Number, min: 0, max: 365 },
+  validUntil: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  deliveryDays: { type: Number, min: 0, max: 365 },
+  vendorNote: { type: String, trim: true, maxlength: 1000 },
+  totals: { taxable: Number, tax: Number, grandTotal: Number },
+  quotedAt: Date,
+  quotedByName: String,
+  revision: { type: Number, default: 0 },
+  declineReason: { type: String, maxlength: 500 },
+  // The company's decision.
+  decidedAt: Date,
+  decidedByName: String,
+  decisionNote: { type: String, maxlength: 500 },
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },
+  createdBy: { type: ObjectId, ref: 'User' },
+  createdByName: String,
+}, { timestamps: true });
+applyCommon(vendorQuoteSchema);
+vendorQuoteSchema.index({ tenantId: 1, number: 1 }, { unique: true });
+vendorQuoteSchema.index({ tenantId: 1, vendorId: 1, createdAt: -1 });
+vendorQuoteSchema.index({ tenantId: 1, requestId: 1 });
+vendorQuoteSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
+export const VendorQuote = model('VendorQuote', vendorQuoteSchema);
+
+/**
+ * The company asks a vendor for more credit; the vendor approves it, approves part of it, or
+ * rejects it in its portal. The vendor's credit limit changes only then (docs/VENDOR_SCM_PLAN.md,
+ * phase 2). Amounts are paise.
+ */
+const creditLimitRequestSchema = new Schema({
+  number: { type: String, required: true },
+  seq: { type: Number, required: true },
+  vendorId: { type: ObjectId, ref: 'Vendor', required: true },
+  vendorSnapshot: { name: String },
+  currentLimit: { type: Number, required: true, min: 0 }, // when asked
+  additional: { type: Number, required: true, min: 1 },
+  requestedLimit: { type: Number, required: true, min: 1 },
+  outstanding: { type: Number, default: 0 }, // owed to the vendor when asked
+  reason: { type: String, trim: true, maxlength: 500 },
+  status: { type: String, enum: ['pending', 'approved', 'partly_approved', 'rejected', 'withdrawn'], default: 'pending' },
+  approvedLimit: { type: Number, min: 0 },
+  vendorNote: { type: String, trim: true, maxlength: 500 },
+  decidedAt: Date,
+  decidedByName: String,
+  raisedBy: { type: ObjectId, ref: 'User' },
+  raisedByName: String,
+}, { timestamps: true });
+applyCommon(creditLimitRequestSchema);
+creditLimitRequestSchema.index({ tenantId: 1, number: 1 }, { unique: true });
+creditLimitRequestSchema.index({ tenantId: 1, vendorId: 1, createdAt: -1 });
+// One open request per vendor at a time.
+creditLimitRequestSchema.index({ tenantId: 1, vendorId: 1 }, { unique: true, partialFilterExpression: { status: 'pending' }, name: 'one_pending_per_vendor' });
+export const CreditLimitRequest = model('CreditLimitRequest', creditLimitRequestSchema);
+
+/**
+ * A debit note (the company's, for goods returned, short or damaged) or a vendor's credit note: it
+ * lowers what the company owes the vendor, against one bill or on account. It counts only once
+ * someone with settings.manage approves it; it is then settled by VendorPayment rows of kind 'note'
+ * (never money, never in cash or bank). Amounts are paise.
+ */
+const noteEvent = new Schema({ action: String, byName: String, at: { type: Date, default: Date.now }, note: String }, { _id: false });
+const vendorNoteSchema = new Schema({
+  number: { type: String, required: true },
+  seq: { type: Number, required: true },
+  kind: { type: String, enum: ['debit_note', 'credit_note'], required: true },
+  vendorId: { type: ObjectId, ref: 'Vendor', required: true },
+  vendorSnapshot: { name: String, gstin: String },
+  purchaseId: { type: ObjectId, ref: 'Purchase', default: null }, // the bill it is against
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },
+  claimId: { type: ObjectId, ref: 'VendorClaim', default: null }, // the shortage or damage claim it settles
+  date: { type: Date, default: Date.now },
+  reason: { type: String, required: true, trim: true, maxlength: 500 },
+  vendorRef: { type: String, trim: true, maxlength: 60 }, // the vendor's credit note number
+  taxable: { type: Number, required: true, min: 0 },
+  gstRate: { type: Number, default: 18, min: 0, max: 28 },
+  tax: { type: Number, default: 0, min: 0 },
+  amount: { type: Number, required: true, min: 1 },
+  status: { type: String, enum: ['pending', 'approved', 'cancelled'], default: 'pending' },
+  history: { type: [noteEvent], default: [] },
+  approvedAt: Date,
+  approvedByName: String,
+  createdBy: { type: ObjectId, ref: 'User' },
+  createdByName: String,
+}, { timestamps: true });
+applyCommon(vendorNoteSchema);
+vendorNoteSchema.index({ tenantId: 1, number: 1 }, { unique: true });
+vendorNoteSchema.index({ tenantId: 1, vendorId: 1, date: -1 });
+vendorNoteSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
+export const VendorNote = model('VendorNote', vendorNoteSchema);

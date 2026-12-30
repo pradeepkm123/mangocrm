@@ -10,6 +10,9 @@ import { TradePartner, TradeLink, TradeTransfer, StockBalance, RetailSale, Warra
 import { giveLogin, resendLogin, loginStatus, partnerStatus, loginsOf } from './service.js';
 import { linkCredit, tradeBalances } from './trade.js';
 import { idOf } from './common.js';
+import { assertCanLink, ensureCodes, nextCode } from './dealers.js';
+
+export { reassignReview, reassignDealer } from './dealers.js';
 
 /**
  * The Super Admin's side of the distributor and dealer network (phases 3, 4 and 8): who is a
@@ -62,18 +65,31 @@ async function figures(ctx, list) {
 }
 
 export async function listNetwork(ctx, q = {}) {
+  await ensureCodes(ctx.tenantId);
   const f = { tenantId: ctx.tenantId, kind: q.kind ? q.kind : { $in: ['distributor', 'dealer'] } };
-  if (q.q) f.name = new RegExp(escapeRegex(q.q), 'i');
+  if (q.q) f.$or = [{ name: new RegExp(escapeRegex(q.q), 'i') }, { code: new RegExp(`^${escapeRegex(q.q)}`, 'i') }];
   const list = await TradePartner.find(f).sort({ kind: 1, name: 1 }).limit(500).lean();
+  const regIds = [...new Set(list.map((x) => x.registeredBy).filter(Boolean).map(String))];
+  const regs = regIds.length ? new Map((await TradePartner.find({ tenantId: ctx.tenantId, _id: { $in: regIds } }).select('name').lean()).map((r) => [String(r._id), r.name])) : new Map();
   const [fig, links, logins] = await Promise.all([
     figures(ctx, list),
     TradeLink.find({ tenantId: ctx.tenantId, active: true }).select('distributorId dealerId').lean(),
     User.aggregate([{ $match: { tenantId: ctx.tenantId, tradePartnerId: { $in: list.map((x) => x._id) } } }, { $group: { _id: '$tradePartnerId', n: { $sum: 1 }, active: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } } } }]).option({ withPartners: true }),
   ]);
   const lg = new Map(logins.map((r) => [String(r._id), r]));
+  // A dealer's one assigned distributor, by name.
+  const dn = new Map(list.filter((x) => x.kind === 'distributor').map((x) => [String(x._id), x.name]));
+  const missing = links.filter((l) => !dn.has(String(l.distributorId))).map((l) => l.distributorId);
+  if (missing.length) for (const r of await TradePartner.find({ tenantId: ctx.tenantId, _id: { $in: missing } }).select('name').lean()) dn.set(String(r._id), r.name);
+  const distributorOf = (dealerId) => {
+    const l = links.find((k) => String(k.dealerId) === String(dealerId));
+    return l ? { id: String(l.distributorId), name: dn.get(String(l.distributorId)) || '—' } : null;
+  };
   return {
     items: list.map((x) => ({
-      id: String(x._id), kind: x.kind, name: x.name, status: x.status, customerId: idOf(x.customerId),
+      id: String(x._id), kind: x.kind, name: x.name, code: x.code || '', status: x.status, customerId: idOf(x.customerId),
+      registeredBy: x.registeredBy ? { id: String(x.registeredBy), name: regs.get(String(x.registeredBy)) || '—' } : null,
+      ...(x.kind === 'dealer' ? { distributor: distributorOf(x._id) } : {}),
       logins: lg.get(String(x._id))?.n || 0, activeLogins: lg.get(String(x._id))?.active || 0,
       links: links.filter((l) => String(l.distributorId) === String(x._id) || String(l.dealerId) === String(x._id)).length,
       ...fig(x),
@@ -88,13 +104,14 @@ export async function addPartner(ctx, { customerId, kind }) {
   const c = await Customer.findOne({ tenantId: ctx.tenantId, _id: assertId(customerId), deletedAt: null }).select('name');
   if (!c) throw ApiError.notFound('Customer not found');
   if (await TradePartner.exists({ tenantId: ctx.tenantId, customerId: c._id })) throw ApiError.conflict(`${c.name} is already in the partner network`);
-  const tp = await TradePartner.create({ tenantId: ctx.tenantId, kind, name: c.name, customerId: c._id, createdBy: ctx.userId });
+  const tp = await TradePartner.create({ tenantId: ctx.tenantId, kind, name: c.name, customerId: c._id, code: await nextCode(ctx.tenantId, kind), createdBy: ctx.userId });
   await audit(ctx, 'partner.add', { ...about(tp), summary: `Made ${c.name} a ${kind}` });
   changed(ctx);
   return getPartner(ctx, tp._id);
 }
 
 export async function getPartner(ctx, id) {
+  await ensureCodes(ctx.tenantId);
   const tp = await partnerOf(ctx, id);
   const [fig, logins, links, profile] = await Promise.all([
     figures(ctx, [tp.toObject()]),
@@ -102,20 +119,22 @@ export async function getPartner(ctx, id) {
     TradeLink.find({ tenantId: ctx.tenantId, [tp.kind === 'dealer' ? 'dealerId' : 'distributorId']: tp._id }).lean(),
     tp.customerId ? BillingProfile.findOne({ tenantId: ctx.tenantId, customerId: tp.customerId }).lean() : null,
   ]);
-  const others = await TradePartner.find({ tenantId: ctx.tenantId, _id: { $in: links.map((l) => (tp.kind === 'dealer' ? l.distributorId : l.dealerId)) } }).select('name status').lean();
+  const others = await TradePartner.find({ tenantId: ctx.tenantId, _id: { $in: [...links.map((l) => (tp.kind === 'dealer' ? l.distributorId : l.dealerId)), ...(tp.registeredBy ? [tp.registeredBy] : [])] } }).select('name status code').lean();
   const nm = new Map(others.map((o) => [String(o._id), o]));
   const linkRows = [];
   for (const l of links) {
     const other = tp.kind === 'dealer' ? l.distributorId : l.dealerId;
     linkRows.push({
       id: String(l._id), active: l.active, creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue,
-      partner: { id: String(other), name: nm.get(String(other))?.name || '—', status: nm.get(String(other))?.status || null },
+      since: l.createdAt, endedAt: l.endedAt || null, endReason: l.endReason || '',
+      partner: { id: String(other), name: nm.get(String(other))?.name || '—', code: nm.get(String(other))?.code || '', status: nm.get(String(other))?.status || null },
       credit: l.active ? await linkCredit(ctx, l) : null,
     });
   }
   const balances = tp.kind === 'distributor' ? await tradeBalances(ctx, 'seller', tp._id) : await tradeBalances(ctx, 'buyer', tp._id);
   return {
-    id: String(tp._id), kind: tp.kind, name: tp.name, status: tp.status, customerId: idOf(tp.customerId), createdAt: tp.createdAt,
+    id: String(tp._id), kind: tp.kind, name: tp.name, code: tp.code || '', status: tp.status, customerId: idOf(tp.customerId), createdAt: tp.createdAt,
+    registeredBy: tp.registeredBy ? { id: String(tp.registeredBy), name: nm.get(String(tp.registeredBy))?.name || '—' } : null,
     figures: fig(tp.toObject()), logins, links: linkRows, balances,
     companyCredit: { creditLimit: profile?.creditLimit || 0, creditDays: profile?.creditDays || 0, blockOverdue: profile?.blockOverdue ?? null },
     canManage: isSuperAdmin(ctx),
@@ -148,11 +167,13 @@ export async function addLink(ctx, input) {
   superAdminOnly(ctx);
   const [d, r] = await Promise.all([partnerOf(ctx, input.distributorId), partnerOf(ctx, input.dealerId)]);
   if (d.kind !== 'distributor' || r.kind !== 'dealer') throw ApiError.badRequest('Link a distributor to a dealer');
+  // A dealer has one assigned distributor: changing it is Move dealer (reassignDealer), which closes the old link.
+  await assertCanLink(ctx, r._id, d._id);
   const l = await TradeLink.findOneAndUpdate(
     { tenantId: ctx.tenantId, distributorId: d._id, dealerId: r._id },
-    { $set: { active: true, ...(input.creditDays !== undefined ? { creditDays: input.creditDays } : {}), ...(input.creditLimit !== undefined ? { creditLimit: input.creditLimit } : {}), ...(input.blockOverdue !== undefined ? { blockOverdue: input.blockOverdue } : {}) }, $setOnInsert: { createdBy: ctx.userId } },
+    { $unset: { endedAt: 1, endedBy: 1, endReason: 1 }, $set: { active: true, ...(input.creditDays !== undefined ? { creditDays: input.creditDays } : {}), ...(input.creditLimit !== undefined ? { creditLimit: input.creditLimit } : {}), ...(input.blockOverdue !== undefined ? { blockOverdue: input.blockOverdue } : {}) }, $setOnInsert: { createdBy: ctx.userId } },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
-  );
+  ).catch((err) => { throw err?.code === 11000 ? ApiError.conflict('This dealer was given a distributor a moment ago. Refresh and look again.') : err; });
   await audit(ctx, 'partner.link', { entity: 'TradeLink', entityId: l._id, summary: `${d.name} may supply ${r.name} (${l.creditDays} days, limit ₹${(l.creditLimit / 100).toLocaleString('en-IN')})` });
   changed(ctx);
   return { id: String(l._id), distributorId: String(d._id), dealerId: String(r._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, active: l.active };
@@ -162,8 +183,18 @@ export async function updateLink(ctx, id, input) {
   superAdminOnly(ctx);
   const l = await TradeLink.findOne({ tenantId: ctx.tenantId, _id: assertId(id) });
   if (!l) throw ApiError.notFound('Link not found');
+  const starting = input.active === true && !l.active;
+  const ending = input.active === false && l.active;
+  if (starting) await assertCanLink(ctx, l.dealerId, l.distributorId);
   for (const k of ['creditDays', 'creditLimit', 'blockOverdue', 'active']) if (input[k] !== undefined) l[k] = input[k];
-  await l.save();
+  if (ending) Object.assign(l, { endedAt: new Date(), endedBy: ctx.userId, endReason: 'Ended by the company' });
+  if (starting) Object.assign(l, { endedAt: undefined, endedBy: undefined, endReason: undefined });
+  try {
+    await l.save();
+  } catch (err) {
+    if (err?.code === 11000) throw ApiError.conflict('This dealer already has a distributor. Use Move dealer to change it.');
+    throw err;
+  }
   await audit(ctx, 'partner.link_update', { entity: 'TradeLink', entityId: l._id, summary: `${l.active ? 'Changed the terms of' : 'Ended'} a distributor–dealer link` });
   changed(ctx);
   return { id: String(l._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, active: l.active };

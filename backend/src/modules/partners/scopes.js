@@ -37,6 +37,18 @@ partnerScope('Counter', { read: (p) => ({ key: { $regex: `^p:${p.id}:` } }), wri
 partnerScope('Vendor', { read: (p) => (p.vendorId ? { _id: p.vendorId } : null) });
 // It accepts, declines and reports dispatches of its own orders (updates only, never its owner fields).
 partnerScope('PurchaseOrder', { read: vendorRows, write: vendorRows });
+// The requests for quotation sent to it: it answers or declines them (updates only).
+partnerScope('VendorQuote', { read: vendorRows, write: vendorRows });
+// The company's requests for more credit: it decides them (updates only; the limit itself is changed by the server).
+partnerScope('CreditLimitRequest', { read: vendorRows, write: vendorRows });
+// Debit and credit notes once approved (read only).
+partnerScope('VendorNote', { read: (p) => (p.vendorId ? { vendorId: p.vendorId, status: 'approved' } : null) });
+// What it lists on a dispatch: the serial numbers coming and its invoice (added with the dispatch only).
+partnerScope('DispatchSerial', { read: vendorRows, save: (p, doc) => doc.isNew && p.kind === 'vendor' && same(doc.vendorId, p.vendorId) });
+partnerScope('VendorInvoice', { read: vendorRows, save: (p, doc) => doc.isNew && p.kind === 'vendor' && same(doc.vendorId, p.vendorId) });
+// Files it uploads from the portal (its invoices): its own uploads only. Files of its own orders are
+// shown to it by the server (asCompany) after checking the order is its own.
+partnerScope('FileObject', { read: (p) => ({ ownerId: p.userId }), save: (p, doc) => doc.isNew && same(doc.ownerId, p.userId) && /^portal\./.test(doc.purpose || '') });
 partnerScope('GoodsReceipt', { read: vendorRows });
 partnerScope('Purchase', { read: vendorRows });
 partnerScope('VendorPayment', { read: vendorRows });
@@ -56,6 +68,13 @@ partnerScope('TradeLink', {
   // A distributor sets the credit terms it gives its dealer.
   write: trade((p) => ({ distributorId: p.id })),
   save: tradeSave((p, doc) => !doc.isNew && same(doc.distributorId, p.id) && sidesKept(doc, 'distributorId', 'dealerId')),
+});
+// A distributor's request to a dealer with no distributor: seen by its two sides; made by the
+// distributor, answered by the dealer (the link itself is written by the server as the company).
+partnerScope('DealerInvite', {
+  read: trade(eitherSide('distributorId', 'dealerId')),
+  write: trade(eitherSide('distributorId', 'dealerId')),
+  save: tradeSave((p, doc) => (doc.isNew ? p.kind === 'distributor' && same(doc.distributorId, p.id) : (same(doc.distributorId, p.id) || same(doc.dealerId, p.id)) && sidesKept(doc, 'distributorId', 'dealerId'))),
 });
 partnerScope('StockBalance', {
   read: trade((p) => ({ partnerId: p.id })),

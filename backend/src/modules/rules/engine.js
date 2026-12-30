@@ -148,7 +148,7 @@ export async function runRule(rule, wf, { tenantId, event = null, now = new Date
   }
   if (!claimed.length) return result;
 
-  let a = { mode: null };
+  let a;
   try {
     a = await act(rule, wf, st, owner, claimed);
   } catch (err) {

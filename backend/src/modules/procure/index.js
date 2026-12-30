@@ -2,6 +2,8 @@ import { validate } from '../../middleware/common.js';
 import { requirePerm as P } from '../../middleware/auth.js';
 import { ApiError, ok } from '../../utils/errors.js';
 import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, decideRequest, getOrder, listOrders, listRequests, payOrder, receive, reorderList } from './service.js';
+import { QS, acceptQuote, askQuotes, closeQuote, getQuote, listQuotes, sendRequestToVendor } from './quotes.js';
+import { CS, applyCreditToBills, approveNote, cancelNote, createNote, getNote, listNotes, raiseCreditRequest, vendorCredit, withdrawCreditRequest } from './credit.js';
 
 const anyOf = (...perms) => {
   const mw = (req, _res, next) => (perms.some((p) => req.ctx?.permissions.has(p)) ? next() : next(ApiError.forbidden(`Missing permission: one of ${perms.join(', ')}`)));
@@ -22,7 +24,13 @@ export default {
   paths: ['/procure'],
   routes(r) {
     r.get('/procure/requests', anyOf('purchases.view', 'purchases.create', 'materials.use', 'inventory.adjust'), validate({ query: S.list }), async (req, res) => ok(res, await listRequests(req.ctx, req.valid.query)));
-    r.post('/procure/requests', ASK, validate({ body: S.request }), async (req, res) => ok(res, await createRequest(req.ctx, req.body), undefined, 201));
+    r.post('/procure/requests', ASK, validate({ body: S.request }), async (req, res) => {
+      const send = req.body.askVendor && req.body.vendorId;
+      // Straight to the vendor is for whoever approves their own requests and orders (the Super Admin).
+      if (send && !['settings.manage', 'purchases.create'].every((p) => req.ctx.permissions.has(p))) throw ApiError.forbidden('Only the Super Admin sends a request straight to a vendor');
+      const pr = await createRequest(req.ctx, req.body);
+      ok(res, send ? await sendRequestToVendor(req.ctx, pr) : pr, undefined, 201);
+    });
     r.post('/procure/requests/:id/decide', P('purchases.edit'), validate({ params: S.idParam, body: S.decide }), async (req, res) => ok(res, await decideRequest(req.ctx, req.params.id, req.body)));
     r.post('/procure/requests/:id/cancel', ASK, validate({ params: S.idParam }), async (req, res) => ok(res, await cancelRequest(req.ctx, req.params.id)));
 
@@ -34,6 +42,25 @@ export default {
     r.post('/procure/orders/:id/bill', P('purchases.create'), validate({ params: S.idParam, body: S.bill }), async (req, res) => ok(res, await billOrder(req.ctx, req.params.id, req.body), undefined, 201));
     // Money against the order (advance, on delivery, or towards its bills), as Vendors › Pay needs purchases.edit.
     r.post('/procure/orders/:id/pay', P('purchases.edit'), validate({ params: S.idParam, body: S.pay }), async (req, res) => ok(res, await payOrder(req.ctx, req.params.id, req.body), undefined, 201));
+
+    // Requests for quotation: ask vendors, compare, accept one (it makes the order) or close it.
+    r.get('/procure/quotes', P('purchases.view'), validate({ query: QS.list }), async (req, res) => ok(res, await listQuotes(req.ctx, req.valid.query)));
+    r.post('/procure/quotes', P('purchases.create'), validate({ body: QS.ask }), async (req, res) => ok(res, await askQuotes(req.ctx, req.body), undefined, 201));
+    r.get('/procure/quotes/:id', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getQuote(req.ctx, req.params.id)));
+    r.post('/procure/quotes/:id/accept', P('purchases.create'), validate({ params: S.idParam, body: QS.accept }), async (req, res) => ok(res, await acceptQuote(req.ctx, req.params.id, req.body)));
+    r.post('/procure/quotes/:id/close', P('purchases.edit'), validate({ params: S.idParam, body: QS.close }), async (req, res) => ok(res, await closeQuote(req.ctx, req.params.id, req.body)));
+
+    // The credit each vendor gives: its account, requests for more credit (the vendor decides them),
+    // money on account put onto bills, and debit and credit notes (settings.manage approves them).
+    r.get('/procure/vendors/:id/credit', P('vendors.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await vendorCredit(req.ctx, req.params.id)));
+    r.post('/procure/vendors/:id/credit-requests', P('vendors.edit'), validate({ params: S.idParam, body: CS.request }), async (req, res) => ok(res, await raiseCreditRequest(req.ctx, req.params.id, req.body), undefined, 201));
+    r.post('/procure/credit-requests/:id/withdraw', P('vendors.edit'), validate({ params: S.idParam }), async (req, res) => ok(res, await withdrawCreditRequest(req.ctx, req.params.id)));
+    r.post('/procure/vendors/:id/apply-credit', P('purchases.edit'), validate({ params: S.idParam, body: CS.apply }), async (req, res) => ok(res, await applyCreditToBills(req.ctx, req.params.id, req.body)));
+    r.get('/procure/vendor-notes', P('purchases.view'), validate({ query: CS.notes }), async (req, res) => ok(res, await listNotes(req.ctx, req.valid.query)));
+    r.post('/procure/vendor-notes', P('purchases.edit'), validate({ body: CS.note }), async (req, res) => ok(res, await createNote(req.ctx, req.body), undefined, 201));
+    r.get('/procure/vendor-notes/:id', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getNote(req.ctx, req.params.id)));
+    r.post('/procure/vendor-notes/:id/approve', P('settings.manage'), validate({ params: S.idParam }), async (req, res) => ok(res, await approveNote(req.ctx, req.params.id)));
+    r.post('/procure/vendor-notes/:id/cancel', P('purchases.edit'), validate({ params: S.idParam, body: CS.cancel }), async (req, res) => ok(res, await cancelNote(req.ctx, req.params.id, req.body)));
 
     r.get('/procure/reorder', anyOf('purchases.view', 'inventory.view'), async (req, res) => ok(res, await reorderList(req.ctx)));
   },

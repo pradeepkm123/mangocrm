@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { KeyRound, Link2, Mail, Plus, Power, Search, ShieldCheck, Trash2, Truck, UserPlus, X } from 'lucide-react'
+import { ArrowRightLeft, KeyRound, Link2, Mail, Plus, Power, Search, ShieldCheck, Trash2, Truck, UserPlus, X } from 'lucide-react'
 import { del, get, patch, post, put, qs } from '@/lib/api'
 import { cn, fmtDate, fmtDateTime, toRupees, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
@@ -32,8 +32,13 @@ import { KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, s
 const fail = (e: unknown) => toast.error((e as Error).message)
 type View = 'network' | 'sales' | 'orders' | 'returns' | 'claims' | 'serials' | 'warranty'
 
+type Ref = { id: string; name: string }
 type Partner = {
-  id: string; kind: 'distributor' | 'dealer'; name: string; status: 'active' | 'disabled'; customerId: string | null; logins: number; activeLogins: number; links: number
+  id: string; kind: 'distributor' | 'dealer'; name: string; code: string; status: 'active' | 'disabled'; customerId: string | null; logins: number; activeLogins: number; links: number
+  /** Who registered it, when a distributor did (else the company added it). */
+  registeredBy: Ref | null
+  /** A dealer's one assigned distributor (null: it buys from the company only). */
+  distributor?: Ref | null
   purchased: number; owes: number; overdue: number; creditLimit: number; creditDays: number
   stock: { onHand: number; incoming: number; low: number }; sales: { total: number; n: number }; retail: { total: number; n: number }
   openClaims: number; openOrders: number; openReturns: number
@@ -45,10 +50,14 @@ type VendorPartner = {
 }
 type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string }
 type PartnerView = {
-  id: string; kind: 'distributor' | 'dealer'; name: string; status: 'active' | 'disabled'; customerId: string | null; createdAt: string
-  figures: Omit<Partner, 'id' | 'kind' | 'name' | 'status' | 'customerId' | 'logins' | 'activeLogins' | 'links'>
+  id: string; kind: 'distributor' | 'dealer'; name: string; code: string; status: 'active' | 'disabled'; customerId: string | null; createdAt: string
+  registeredBy: Ref | null
+  figures: Omit<Partner, 'id' | 'kind' | 'name' | 'code' | 'status' | 'customerId' | 'logins' | 'activeLogins' | 'links' | 'registeredBy' | 'distributor'>
   logins: Login[]
-  links: { id: string; active: boolean; creditDays: number; creditLimit: number; blockOverdue: boolean; partner: { id: string; name: string; status: string | null }; credit: Credit | null }[]
+  links: {
+    id: string; active: boolean; creditDays: number; creditLimit: number; blockOverdue: boolean; since: string; endedAt: string | null; endReason: string
+    partner: { id: string; name: string; code: string; status: string | null }; credit: Credit | null
+  }[]
   balances: Balance[]
   companyCredit: { creditLimit: number; creditDays: number; blockOverdue: boolean | null }
   canManage: boolean
@@ -122,7 +131,17 @@ function Network() {
   const [kind, setKind] = useState<'all' | 'distributor' | 'dealer' | 'vendor'>(trade ? 'all' : 'vendor')
   const [q, setQ] = useState('')
   const [dq, setDq] = useState('')
-  const [open, setOpen] = useState<string | null>(null)
+  const [sp, setSp] = useSearchParams()
+  // A notice links to one partner (?partner=<id>): it opens, and the link is dropped once closed.
+  const [open, setOpenState] = useState<string | null>(() => (/^[a-f0-9]{24}$/i.test(sp.get('partner') || '') ? sp.get('partner') : null))
+  const setOpen = (id: string | null) => {
+    setOpenState(id)
+    if (!id && sp.has('partner')) {
+      const next = new URLSearchParams(sp)
+      next.delete('partner')
+      setSp(next, { replace: true })
+    }
+  }
   const [vendor, setVendor] = useState<Vendor | null>(null)
   const [adding, setAdding] = useState(false)
   useEffect(() => {
@@ -173,7 +192,7 @@ function Network() {
           />
           <div className="relative min-w-56 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
-            <Input className="pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a partner" aria-label="Search a partner" />
+            <Input className="pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a partner by name or code" aria-label="Search a partner by name or code" />
           </div>
           {showTrade && r.data?.canManage && (
             <Button variant="secondary" onClick={() => setAdding(true)}>
@@ -198,10 +217,12 @@ function Network() {
             {items.map((x) => (
               <tr key={x.id} className="cursor-pointer border-t border-line hover:bg-hover" onClick={() => setOpen(x.id)}>
                 <td className={th}>
-                  <b>{x.name}</b> {x.status === 'disabled' && <Badge>Switched off</Badge>}
+                  <b>{x.name}</b> {x.code && <span className="text-xs font-semibold text-faint">{x.code}</span>} {x.status === 'disabled' && <Badge>Switched off</Badge>}
                   <span className="block text-xs text-dim">
-                    {KIND_LABEL[x.kind]} · {x.activeLogins}/{x.logins} login{x.logins === 1 ? '' : 's'} active · {x.links} link{x.links === 1 ? '' : 's'}
+                    {KIND_LABEL[x.kind]} · {x.activeLogins}/{x.logins} login{x.logins === 1 ? '' : 's'} active ·{' '}
+                    {x.kind === 'dealer' ? (x.distributor ? `via ${x.distributor.name}` : 'buys from us only') : `${x.links} dealer${x.links === 1 ? '' : 's'}`}
                   </span>
+                  {x.registeredBy && <span className="block text-xs text-faint">Registered by {x.registeredBy.name}</span>}
                 </td>
                 <td className={`${th} text-right tabular-nums`}>{money(x.purchased)}</td>
                 <td className={`${th} text-right tabular-nums`}>
@@ -383,6 +404,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
   const [linking, setLinking] = useState(false)
   const [terms, setTerms] = useState<PartnerView['links'][number] | null>(null)
   const [company, setCompany] = useState(false)
+  const [moving, setMoving] = useState(false)
   const done = () => refresh(qc)
   const setAll = useMutation({ mutationFn: (status: 'active' | 'disabled') => patch(`/partners/network/${id}`, { status }), onSuccess: done, onError: fail })
   const setOne = useMutation({ mutationFn: ({ l, status }: { l: Login; status: 'active' | 'disabled' }) => patch(`/partners/network/${id}/logins/${l.id}`, { status }), onSuccess: done, onError: fail })
@@ -390,7 +412,12 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
   const p = q.data
   const f = p?.figures
   return (
-    <Sheet open={!!id} onOpenChange={(o) => !o && onClose()} title={p ? p.name : 'Partner'} description={p ? `${KIND_LABEL[p.kind]} since ${fmtDate(p.createdAt)}` : undefined}>
+    <Sheet
+      open={!!id}
+      onOpenChange={(o) => !o && onClose()}
+      title={p ? p.name : 'Partner'}
+      description={p ? [p.code, `${KIND_LABEL[p.kind]} since ${fmtDate(p.createdAt)}`, p.registeredBy ? `registered by ${p.registeredBy.name}` : ''].filter(Boolean).join(' · ') : undefined}
+    >
       {q.error ? (
         <ErrorState error={q.error} onRetry={q.refetch} />
       ) : !p || !f ? (
@@ -464,26 +491,36 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
 
           <section>
             <div className="mb-2 flex items-center gap-2">
-              <h3 className="flex-1 text-sm font-extrabold">{p.kind === 'distributor' ? 'Dealers it supplies' : 'Distributors that supply it'}</h3>
-              {p.canManage && (
+              <h3 className="flex-1 text-sm font-extrabold">{p.kind === 'distributor' ? 'Dealers it supplies' : 'Its distributor'}</h3>
+              {p.canManage && p.kind === 'distributor' && (
                 <Button size="sm" variant="secondary" onClick={() => setLinking(true)}>
-                  <Link2 className="h-4 w-4" /> Link {p.kind === 'distributor' ? 'a dealer' : 'a distributor'}
+                  <Link2 className="h-4 w-4" /> Link a dealer
+                </Button>
+              )}
+              {p.canManage && p.kind === 'dealer' && (
+                <Button size="sm" variant="secondary" onClick={() => setMoving(true)}>
+                  <ArrowRightLeft className="h-4 w-4" /> {p.links.some((l) => l.active) ? 'Move dealer' : 'Assign a distributor'}
                 </Button>
               )}
             </div>
+            {p.kind === 'dealer' && <p className="mb-2 text-xs text-dim">A dealer has one distributor at a time and can always buy from you directly.</p>}
             {p.links.length ? (
               <ul className="divide-y divide-line rounded-xl border border-line">
-                {p.links.map((l) => (
+                {[...p.links].sort((a, b) => Number(b.active) - Number(a.active)).map((l) => (
                   <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-[13px]">
                     <span className="min-w-0 flex-1">
-                      <b>{l.partner.name}</b> {!l.active && <Badge>Ended</Badge>}
+                      <b>{l.partner.name}</b> {l.partner.code && <span className="text-xs text-faint">{l.partner.code}</span>} {!l.active && <Badge>Ended</Badge>}
                       <span className="block text-xs text-dim">
                         {l.creditDays} days · {l.creditLimit ? `limit ${money(l.creditLimit)}` : 'no limit'}
                         {l.blockOverdue ? ' · overdue stops credit' : ''}
                         {l.credit ? ` · owes ${money(l.credit.outstanding)}${l.credit.overdue.n ? `, ${money(l.credit.overdue.amount)} overdue` : ''}` : ''}
                       </span>
+                      <span className="block text-xs text-faint">
+                        Since {fmtDate(l.since)}
+                        {l.endedAt ? ` · ended ${fmtDate(l.endedAt)}${l.endReason ? `: ${l.endReason}` : ''}` : ''}
+                      </span>
                     </span>
-                    {p.canManage && (
+                    {p.canManage && l.active && (
                       <Button size="sm" variant="ghost" onClick={() => setTerms(l)}>
                         Terms
                       </Button>
@@ -517,6 +554,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
       )}
       {p && <GiveLoginDialog id={p.id} name={p.name} open={login} onOpenChange={setLogin} onDone={done} />}
       {p && <LinkDialog p={p} open={linking} onOpenChange={setLinking} onDone={done} />}
+      {p && p.kind === 'dealer' && <MoveDealerDialog id={p.id} open={moving} onOpenChange={setMoving} onDone={done} />}
       <LinkTermsDialog link={terms} onOpenChange={(o) => !o && setTerms(null)} onDone={done} />
       {p?.customerId && <TermsDialog customer={company ? { id: p.customerId, name: p.name } : null} onOpenChange={(o) => { if (!o) { setCompany(false); done() } }} />}
     </Sheet>
@@ -596,6 +634,124 @@ function GiveLoginDialog({ id, name, open, onOpenChange, onDone }: { id: string;
   )
 }
 
+type ReassignReview = {
+  dealer: { id: string; name: string; code: string }
+  choices: { id: string; name: string; code: string }[]
+  canManage: boolean
+  current: { linkId: string; distributor: { id: string; name: string; code: string }; creditDays: number; creditLimit: number; since: string; credit: Credit } | null
+  open: { unpaid: { count: number; amount: number }; packed: string[]; inTransit: number; orders: number; returns: number; claims: number } | null
+}
+
+/**
+ * The Super Admin moves a dealer to another distributor, or to none (it then buys from the company
+ * only). What is still open with the current distributor shows first: packed sales must be
+ * dispatched or cancelled before the move; bills, payments, returns and claims stay with it.
+ */
+function MoveDealerDialog({ id, open, onOpenChange, onDone }: { id: string; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
+  const r = useQuery({ queryKey: ['partners', 'reassign', id], queryFn: () => get<ReassignReview>(`/partners/network/${id}/reassign`), enabled: open })
+  const [to, setTo] = useState('')
+  const [reason, setReason] = useState('')
+  const [v, setV] = useState({ creditDays: '30', creditLimit: '', blockOverdue: true })
+  useEffect(() => {
+    if (open) {
+      setTo('')
+      setReason('')
+      setV({ creditDays: '30', creditLimit: '', blockOverdue: true })
+    }
+  }, [open])
+  const m = useMutation({
+    mutationFn: () => post<ReassignReview>(`/partners/network/${id}/reassign`, { distributorId: to === 'none' ? null : to, reason: reason.trim(), creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0), blockOverdue: v.blockOverdue }),
+    onSuccess: (x) => {
+      toast.success(x.current ? `${x.dealer.name} now buys from ${x.current.distributor.name}` : `${x.dealer.name} now buys from you only`)
+      onOpenChange(false)
+      onDone()
+    },
+    onError: fail,
+  })
+  const d = r.data
+  const o = d?.open
+  const blocked = !!o?.packed.length
+  const toNone = to === 'none'
+  const wording = d?.current ? 'Move dealer' : 'Assign a distributor'
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={d ? `${wording}: ${d.dealer.name}` : wording}
+      description="A dealer has one distributor at a time. The distributor, the dealer and you are told."
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={!d?.canManage || !to || reason.trim().length < 3 || blocked} loading={m.isPending} onClick={() => m.mutate()}>
+            <ArrowRightLeft className="h-4 w-4" /> {wording}
+          </Button>
+        </>
+      }
+    >
+      {r.error ? (
+        <ErrorState error={r.error} onRetry={r.refetch} />
+      ) : !d ? (
+        <SkeletonRows rows={4} />
+      ) : (
+        <div className="space-y-4">
+          {d.current && o ? (
+            <div className="rounded-xl border border-line px-3 py-2.5 text-[13px]">
+              <p>
+                Now with <b>{d.current.distributor.name}</b> since {fmtDate(d.current.since)}
+              </p>
+              <ul className="mt-1 space-y-0.5 text-xs text-dim">
+                <li>{o.unpaid.count ? `${o.unpaid.count} unpaid bill${o.unpaid.count === 1 ? '' : 's'}, ${money(o.unpaid.amount)}: stays owed to ${d.current.distributor.name}` : 'Nothing unpaid'}</li>
+                {o.inTransit > 0 && <li>{o.inTransit} shipment{o.inTransit === 1 ? '' : 's'} on the way: the dealer still receives them</li>}
+                {o.orders > 0 && <li>{o.orders} waiting order{o.orders === 1 ? '' : 's'} to it: cancelled by the move</li>}
+                {(o.returns > 0 || o.claims > 0) && <li>{[o.returns && `${o.returns} return${o.returns === 1 ? '' : 's'}`, o.claims && `${o.claims} claim${o.claims === 1 ? '' : 's'}`].filter(Boolean).join(' and ')} still open: {d.current.distributor.name} decides them</li>}
+              </ul>
+              {blocked && (
+                <p className="mt-2 text-xs font-semibold text-bad" role="alert">
+                  Packed and not dispatched: {o.packed.join(', ')}. Ask {d.current.distributor.name} to dispatch or cancel them before the move.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-[13px] text-dim">This dealer has no distributor: it buys from you only.</p>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="New distributor" className="sm:col-span-2">
+              <Select value={to} onChange={(e) => setTo(e.target.value)} autoFocus>
+                <option value="">Choose…</option>
+                {d.current && <option value="none">None: buys from the company only</option>}
+                {d.choices.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                    {c.code ? ` (${c.code})` : ''}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            {!toNone && (
+              <>
+                <Field label="Days to pay">
+                  <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+                </Field>
+                <Field label="Credit limit (₹)" hint="0 = no limit">
+                  <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
+                </Field>
+                <Field className="sm:col-span-2">
+                  <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
+                </Field>
+              </>
+            )}
+            <Field label="Reason" hint="Kept in the dealer's history and the audit log" className="sm:col-span-2">
+              <Textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} rows={2} />
+            </Field>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
 function LinkDialog({ p, open, onOpenChange, onDone }: { p: PartnerView; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
   const other = p.kind === 'distributor' ? 'dealer' : 'distributor'
   const list = useQuery({ queryKey: ['partners', 'network', other, ''], queryFn: () => get<{ items: Partner[] }>(`/partners/network${qs({ kind: other })}`), enabled: open })
@@ -642,8 +798,11 @@ function LinkDialog({ p, open, onOpenChange, onDone }: { p: PartnerView; open: b
           <Select value={pick} onChange={(e) => setPick(e.target.value)} autoFocus>
             <option value="">Choose…</option>
             {(list.data?.items || []).filter((x) => !linked.has(x.id) && x.status === 'active').map((x) => (
-              <option key={x.id} value={x.id}>
+              // A dealer with a distributor already is moved from its own page (Move dealer), not linked twice.
+              <option key={x.id} value={x.id} disabled={!!x.distributor}>
                 {x.name}
+                {x.code ? ` (${x.code})` : ''}
+                {x.distributor ? ` · with ${x.distributor.name}` : ''}
               </option>
             ))}
           </Select>

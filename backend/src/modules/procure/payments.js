@@ -40,7 +40,7 @@ export async function orderMoney(tenantId, orders, { session } = {}) {
     const base = o.status === 'cancelled' || o.status === 'billed' ? billed : Math.max(total, billed);
     const balance = base - paid;
     const terms = o.terms || 'credit';
-    let dueOn = null;
+    let dueOn;
     if (terms === 'advance') dueOn = ymdOf(o.date);
     else if (terms === 'on_delivery') dueOn = ymdOf(inBy.get(k));
     else dueOn = mine.filter(payable).map((b) => ymdOf(b.dueDate)).filter(Boolean).sort()[0] || null;
@@ -63,7 +63,7 @@ const billStatus = (p) => (p.amountPaid <= 0 ? 'Unpaid' : p.amountPaid >= p.tota
  * that fits a bill is linked to it; one bigger than what is left on a bill is split in two (the
  * total paid, and each account's total, stay the same). Returns how much was put on bills.
  */
-async function onBills(bills, take, session) {
+export async function onBills(bills, take, session) {
   let used = 0;
   for (const b of bills) {
     while (take.left() > 0 && b.totals.grandTotal - b.amountPaid > 0) {
@@ -100,7 +100,37 @@ export async function applyAdvance(ctx, po, billId, session) {
       // Part of this payment pays the bill; the rest stays the order's advance.
       r.amount -= room;
       await r.save({ session });
-      const { _id, createdAt, updatedAt, __v, ...rest } = r.toObject();
+      const { _id, createdAt: _c, updatedAt: _u, __v, ...rest } = r.toObject();
+      await VendorPayment.create([{ ...rest, amount: room, purchaseId: b._id, ...(b.branchId ? { branchId: b.branchId } : {}) }], { session });
+      return room;
+    },
+  }, session);
+}
+
+/**
+ * What the company has with the vendor on account (money paid ahead with no bill and no order, and
+ * the rest of a debit or credit note larger than its bill) goes onto open bills: the ones given, or
+ * every open bill oldest first. A row bigger than what is left on a bill is split. Returns the amount moved.
+ */
+export async function applyOnAccount(ctx, vendorId, billIds, session) {
+  const bills = await Purchase.find({ tenantId: ctx.tenantId, vendorId, status: { $in: ['Unpaid', 'Partially Paid'] }, ...(billIds?.length ? { _id: { $in: billIds } } : {}) }).sort({ dueDate: 1, date: 1, _id: 1 }).session(session);
+  const rows = await VendorPayment.find({ tenantId: ctx.tenantId, vendorId, purchaseId: null, orderId: null }).sort({ paidAt: 1, _id: 1 }).session(session);
+  let i = 0;
+  return onBills(bills, {
+    left: () => rows.slice(i).reduce((a, r) => a + r.amount, 0),
+    async next(b, room) {
+      const r = rows[i];
+      if (!r) return 0;
+      if (r.amount <= room) {
+        r.purchaseId = b._id;
+        if (b.branchId) r.branchId = b.branchId;
+        await r.save({ session });
+        i += 1;
+        return r.amount;
+      }
+      r.amount -= room;
+      await r.save({ session });
+      const { _id, createdAt: _c, updatedAt: _u, __v, ...rest } = r.toObject();
       await VendorPayment.create([{ ...rest, amount: room, purchaseId: b._id, ...(b.branchId ? { branchId: b.branchId } : {}) }], { session });
       return room;
     },

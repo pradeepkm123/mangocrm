@@ -7,7 +7,7 @@ import { audit } from '../../services/audit.service.js';
 import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
 import { customerLedger } from '../billing-plus/parties.js';
 import { renderPdf } from '../billing-plus/pdf.js';
-import { TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, RetailSale, StockBalance, SerialUnit, WarrantyClaim } from './model.js';
+import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, RetailSale, StockBalance, SerialUnit, WarrantyClaim } from './model.js';
 import { listTransfers, transferViews, tradeBalances, tradeStatement, linkCredit, paymentView } from './trade.js';
 import { me, page, partnerNames, sameId, DAY } from './common.js';
 
@@ -171,10 +171,19 @@ export async function catalog(ctx, q) {
 /** A distributor's dealers, with the credit terms it gives each and where each stands. */
 export async function dealers(ctx) {
   const p = me(ctx, 'distributor');
-  const links = await TradeLink.find({ tenantId: ctx.tenantId, distributorId: p.id }).lean();
-  const names = await partnerNames(ctx.tenantId, links.map((l) => l.dealerId));
+  const links = await TradeLink.find({ tenantId: ctx.tenantId, distributorId: p.id }).sort({ active: -1, createdAt: 1 }).lean();
+  // Its dealers' own records, read as the company: name, code and whether this distributor registered it.
+  const rows = links.length ? await asCompany(() => TradePartner.find({ tenantId: ctx.tenantId, _id: { $in: links.map((l) => l.dealerId) } }).select('name code registeredBy status').lean()) : [];
+  const dl = new Map(rows.map((r) => [String(r._id), r]));
   const out = [];
-  for (const l of links) out.push({ id: String(l._id), dealer: { id: String(l.dealerId), name: names.get(String(l.dealerId))?.name || '—' }, active: l.active, creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, credit: await linkCredit(ctx, l) });
+  for (const l of links) {
+    const d = dl.get(String(l.dealerId));
+    out.push({
+      id: String(l._id), dealer: { id: String(l.dealerId), name: d?.name || '—', code: d?.code || '', status: d?.status || null },
+      registeredByMe: sameId(d?.registeredBy, p.id), active: l.active, endedAt: l.active ? null : l.endedAt || null,
+      creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, credit: await linkCredit(ctx, l),
+    });
+  }
   return { items: out };
 }
 
@@ -182,6 +191,7 @@ export async function setDealerTerms(ctx, linkId, input) {
   const p = me(ctx, 'distributor');
   const l = await TradeLink.findOne({ tenantId: ctx.tenantId, _id: assertId(linkId), distributorId: p.id });
   if (!l) throw ApiError.notFound('Dealer not found');
+  if (!l.active) throw ApiError.conflict('This dealer is no longer yours');
   for (const k of ['creditDays', 'creditLimit', 'blockOverdue']) if (input[k] !== undefined) l[k] = input[k];
   await l.save();
   await audit(ctx, 'partner.terms', { entity: 'TradeLink', entityId: l._id, summary: `${p.name} set its dealer's credit: ${l.creditDays} days, limit ₹${(l.creditLimit / 100).toLocaleString('en-IN')}${l.blockOverdue ? ', overdue stops new credit' : ''}` });
@@ -193,14 +203,25 @@ export async function suppliers(ctx) {
   const p = me(ctx, 'distributor', 'dealer');
   const company = await withCompany(ctx, p);
   if (p.kind !== 'dealer') return { items: [{ id: 'company', name: ctx.tenantName, ...company }] };
-  const [links, bal] = await Promise.all([TradeLink.find({ tenantId: ctx.tenantId, dealerId: p.id, active: true }).lean(), tradeBalances(ctx, 'buyer', p.id)]);
-  const names = await partnerNames(ctx.tenantId, links.map((l) => l.distributorId));
+  // Its one assigned distributor, and any it bought from before and still owes (those it can only pay).
+  const [links, bal] = await Promise.all([TradeLink.find({ tenantId: ctx.tenantId, dealerId: p.id }).lean(), tradeBalances(ctx, 'buyer', p.id)]);
+  const current = links.find((l) => l.active);
+  const former = links.filter((l) => !l.active && (bal.find((x) => sameId(x.partnerId, l.distributorId))?.balance || 0) > 0);
+  const shown = [...(current ? [current] : []), ...former];
+  // The distributor's name and how to reach it, read as the company (a dealer reads only its own record).
+  const rows = shown.length ? await asCompany(() => TradePartner.find({ tenantId: ctx.tenantId, _id: { $in: shown.map((l) => l.distributorId) } }).select('name code customerId').populate({ path: 'customerId', select: 'phone email city' }).lean()) : [];
+  const ds = new Map(rows.map((r) => [String(r._id), r]));
   return {
     items: [
       { id: 'company', name: ctx.tenantName, ...company },
-      ...links.map((l) => {
+      ...shown.map((l) => {
         const b = bal.find((x) => sameId(x.partnerId, l.distributorId));
-        return { id: String(l.distributorId), name: names.get(String(l.distributorId))?.name || '—', owed: b?.balance || 0, billed: b?.billed || 0, overdue: { count: b?.overdueCount || 0, amount: b?.overdue || 0 }, creditLimit: l.creditLimit, creditDays: l.creditDays, available: l.creditLimit ? l.creditLimit - (b?.balance || 0) : null };
+        const d = ds.get(String(l.distributorId));
+        return {
+          id: String(l.distributorId), name: d?.name || '—', code: d?.code || '', assigned: l.active, phone: l.active ? d?.customerId?.phone || '' : '', email: l.active ? d?.customerId?.email || '' : '', city: d?.customerId?.city || '',
+          owed: b?.balance || 0, billed: b?.billed || 0, overdue: { count: b?.overdueCount || 0, amount: b?.overdue || 0 },
+          creditLimit: l.active ? l.creditLimit : 0, creditDays: l.creditDays, available: l.active && l.creditLimit ? l.creditLimit - (b?.balance || 0) : null,
+        };
       }),
     ],
   };

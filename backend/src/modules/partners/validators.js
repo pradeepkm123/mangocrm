@@ -27,6 +27,13 @@ const line = z.object({
 });
 const lines = z.array(line).min(1, 'Add at least one item').max(100);
 
+const gstin = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined));
+const pincode = z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('').transform(() => undefined));
+/** How a distributor finds a dealer: by its phone, email or GSTIN (never by browsing a list). */
+const contact = { phone: optPhone, email: optEmail, gstin };
+const anyContact = (x) => Boolean(x.phone || x.email || x.gstin);
+const termsShape = { creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional() };
+
 export const V = {
   idParam: z.object({ id }),
   loginParam: z.object({ id, userId: id }),
@@ -46,6 +53,22 @@ export const V = {
     creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), active: z.boolean().optional(),
   }),
   terms: z.object({ creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional() }),
+
+  // A distributor adds its own dealers (docs/CHANNEL_NETWORK_PLAN.md, phase A)
+  dealerCheck: z.object(contact).refine(anyContact, { message: 'Enter a phone number, email or GSTIN', path: ['phone'] }),
+  dealerRegister: z.object({
+    name: z.string().trim().min(2, 'Enter the dealer name').max(140), company: optStr(140), phone: fields.phone, email: optEmail, gstin,
+    address: optStr(500), city: optStr(80), state: optStr(80), pincode,
+    ...termsShape,
+    login: z.object({ name: z.string().trim().min(2, 'Enter a name').max(100), email: fields.email, phone: optPhone }).optional(),
+  }),
+  dealerInvite: z.object({ ...contact, ...termsShape, note: optStr(300) }).refine(anyContact, { message: 'Enter a phone number, email or GSTIN', path: ['phone'] }),
+  inviteDecide: z.object({ accept: z.boolean(), reason: optStr(300) }),
+  reassign: z.object({
+    distributorId: id.nullable(),
+    reason: z.string().trim().min(3, 'Say why the dealer is moved').max(300),
+    ...termsShape,
+  }),
 
   // Sales and their journey
   transfers: z.object({ ...page, state: z.enum(['packed', 'dispatched', 'received', 'cancelled']).optional(), buyer: id.optional(), seller: z.union([id, z.literal('company')]).optional() }),

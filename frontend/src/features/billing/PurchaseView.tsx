@@ -153,7 +153,7 @@ export default function PurchaseView() {
                   <span className="min-w-0 flex-1 text-dim">
                     {[x.mode, x.reference, refName(x.accountId), fmtDate(x.paidAt)].filter(Boolean).join(' · ')}
                   </span>
-                  {can('purchases.edit') && (
+                  {can('purchases.edit') && x.kind !== 'note' && (
                     <Button size="sm" variant="ghost" onClick={async () => (await confirm({ title: 'Delete this payment?', body: 'The bill balance is restored.', confirm: 'Delete', danger: true })).ok && removePay.mutate(x.id)}>
                       Remove
                     </Button>

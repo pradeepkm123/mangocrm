@@ -148,7 +148,8 @@ async function aging(Model, match, due, party) {
 async function cashFlow(ctx, p, t) {
   const win = (field) => ({ [field]: { $gte: p.prev.from, $lt: p.to } });
   const key = (field) => ({ mode: '$mode', account: '$accountId', prev: { $lt: [`$${field}`, p.from] } });
-  const flows = (Model, field, value, dir) => Model.aggregate([{ $match: { ...t, ...win(field) } }, { $group: { _id: key(field), v: { $sum: value } } }])
+  // Vendor debit and credit notes are not money moved: left out of every cash flow.
+  const flows = (Model, field, value, dir) => Model.aggregate([{ $match: { ...t, ...win(field), ...(Model === VendorPayment ? { kind: { $ne: 'note' } } : {}) } }, { $group: { _id: key(field), v: { $sum: value } } }])
     .then((rows) => rows.map((x) => ({ ...x._id, dir, v: x.v })));
   const sources = { vendorPayments: can(ctx, 'purchases.view'), expenses: can(ctx, 'expenses.view'), entries: can(ctx, 'accounts.view') };
   const [payments, ...rest] = await Promise.all([

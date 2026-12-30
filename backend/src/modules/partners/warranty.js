@@ -105,7 +105,7 @@ export async function serialSearch(ctx, code) {
   const serial = normSerial(code);
   if (serial.length < 3) throw ApiError.badRequest('Type at least 3 characters of the serial number');
   const u = await SerialUnit.findOne({ tenantId: ctx.tenantId, serial }).lean();
-  let inventory = null;
+  let inventory;
   try {
     inventory = await inventoryWarranty(ctx, serial);
   } catch (err) {

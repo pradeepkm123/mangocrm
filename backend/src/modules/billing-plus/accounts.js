@@ -41,7 +41,8 @@ export async function listAccounts(ctx) {
   // Money saved without an account is not in any balance: customer payments (in), vendor payments and expenses (out).
   const none = { $match: { tenantId: ctx.tenantId, deletedAt: null, accountId: null } };
   const g = (f) => ({ $group: { _id: null, t: { $sum: f }, n: { $sum: 1 } } });
-  const [unassigned, uv, ux] = await Promise.all([Payment.aggregate([none, g('$amount')]), VendorPayment.aggregate([none, g('$amount')]), Expense.aggregate([none, g('$total')])]);
+  // (Debit and credit notes settle vendor bills without money: never "unassigned money".)
+  const [unassigned, uv, ux] = await Promise.all([Payment.aggregate([none, g('$amount')]), VendorPayment.aggregate([none, { $match: { kind: { $ne: 'note' } } }, g('$amount')]), Expense.aggregate([none, g('$total')])]);
   return {
     accounts: data,
     total: data.filter((a) => a.active).reduce((s, a) => s + a.balance, 0),

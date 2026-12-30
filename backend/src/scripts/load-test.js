@@ -70,7 +70,7 @@ async function signIn() {
 const results = []; // { path, status, latency (from due time), service (from send) }
 async function one(token, path, due) {
   const sentAt = performance.now();
-  let status = 0;
+  let status;
   try {
     const r = await fetch(`${BASE}${path}`, { headers: { Authorization: `Bearer ${token}` } });
     status = r.status;

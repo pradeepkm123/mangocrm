@@ -128,6 +128,8 @@ export type VendorPayment = {
   paidAt: string
   accountId?: AccountRef | Id
   note?: string
+  /** 'note': an approved debit or credit note settling the bill (never money; cancelled through the note). */
+  kind?: 'payment' | 'note'
 }
 
 export type Expense = {

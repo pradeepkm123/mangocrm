@@ -241,6 +241,7 @@ export async function removeVendorPayment(ctx, id) {
   await withTxn(async (session) => {
     const pay = await VendorPayment.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).session(session);
     if (!pay) throw ApiError.notFound('Payment not found');
+    if (pay.kind === 'note') throw ApiError.conflict(`This is ${pay.mode === 'Credit note' ? 'a credit' : 'a debit'} note (${pay.reference}): cancel the note instead`);
     if (pay.purchaseId) {
       const p = await Purchase.findOne({ tenantId: ctx.tenantId, _id: pay.purchaseId }).session(session);
       if (p) { p.amountPaid = Math.max(0, p.amountPaid - pay.amount); p.status = status(p); await p.save({ session }); }
@@ -253,7 +254,7 @@ export async function removeVendorPayment(ctx, id) {
 }
 
 export async function listVendorPayments(ctx, q) {
-  const f = { tenantId: ctx.tenantId };
+  const f = { tenantId: ctx.tenantId, kind: { $ne: 'note' } }; // money paid only: notes are on the bill and the ledger
   if (q.vendorId) f.vendorId = assertId(q.vendorId);
   if (q.from || q.to) { const b = ymdBounds(q, { defaultFrom: null }); f.paidAt = { ...(b.from ? { $gte: b.from } : {}), $lt: b.to }; }
   const paging = parsePaging(q);

@@ -14,33 +14,100 @@ import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows } from '
 import { LinesEditor, linesOut, linesProblem, portalCatalog, type Draft, type OrderV, type ReturnV, type Transfer } from '@/features/partners/trade'
 import { ReturnBadge, Table, TradeOrderBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
+import { DealerRequests } from './DealerAdd'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
-const TABS = ['purchases', 'orders', 'returns', 'bills'] as const
+const TABS = ['purchases', 'orders', 'returns', 'bills', 'suppliers'] as const
 
-type Supplier = { id: string; name: string; owed: number; creditLimit: number; creditDays: number; available: number | null; overdue: { count: number; amount: number } }
+type Supplier = {
+  id: string; name: string; owed: number; creditLimit: number; creditDays: number; available: number | null; overdue: { count: number; amount: number }
+  /** A distributor: its code; whether it is the dealer's assigned one (else one it still owes); how to reach it. */
+  code?: string; assigned?: boolean; phone?: string; email?: string; city?: string
+}
 type CompanyBill = { id: string; type: 'invoice' | 'credit_note'; number: string; date: string; dueDate: string | null; status: string; total: number; paid: number; credited: number; balance: number; overdue: boolean; transferId: string | null }
 
-/** What the partner buys: shipments to it, its orders and returns, and the company's bills. */
+/** What the partner buys: shipments to it, its orders and returns, the company's bills, and (a dealer) its suppliers. */
 export function TradeBuying() {
+  const kind = useAuth((s) => s.profile?.partner?.kind)
   const [tab, setTab] = useTab(TABS, 'purchases')
+  const shown = tab === 'suppliers' && kind !== 'dealer' ? 'purchases' : tab
   return (
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Buying" subtitle="Stock billed to you, what you ordered, what you sent back and the company's bills." />
       <Segmented
         className="mb-4"
         label="Buying"
-        value={tab}
+        value={shown}
         onChange={setTab}
         options={[
           { value: 'purchases', label: 'Purchases' },
           { value: 'orders', label: 'My orders' },
           { value: 'returns', label: 'Returns' },
           { value: 'bills', label: 'Company bills' },
+          ...(kind === 'dealer' ? [{ value: 'suppliers' as const, label: 'Suppliers' }] : []),
         ]}
       />
-      {tab === 'purchases' ? <Purchases /> : tab === 'orders' ? <MyOrders /> : tab === 'returns' ? <MyReturns side="mine" /> : <CompanyBills />}
+      {shown === 'purchases' ? <Purchases /> : shown === 'orders' ? <MyOrders /> : shown === 'returns' ? <MyReturns side="mine" /> : shown === 'bills' ? <CompanyBills /> : <Suppliers />}
     </div>
+  )
+}
+
+/** A dealer's suppliers: the company, its one distributor (with how to reach it), and requests to join one. */
+function Suppliers() {
+  const q = useQuery({ queryKey: ['portal', 'trade', 'suppliers'], queryFn: () => get<{ items: Supplier[] }>('/portal/trade/suppliers') })
+  const assigned = q.data?.items.find((s) => s.assigned)
+  return (
+    <>
+      <DealerRequests />
+      {q.error ? (
+        <ErrorState error={q.error} onRetry={q.refetch} />
+      ) : !q.data ? (
+        <SkeletonRows />
+      ) : (
+        <>
+          {!assigned && <p className="mb-3 text-[13px] text-dim">You have no distributor: you buy from the company. A distributor can ask you to join it, and the company can assign one.</p>}
+          <Table
+            min={720}
+            head={
+              <tr>
+                <th className={th}>Supplier</th>
+                <th className={th}>Contact</th>
+                <th className={`${th} text-right`}>You owe</th>
+                <th className={`${th} text-right`}>Credit</th>
+              </tr>
+            }
+          >
+            {q.data.items.map((s) => (
+              <tr key={s.id} className="border-t border-line">
+                <td className={th}>
+                  <b>{s.name}</b> {s.code && <span className="text-xs text-faint">{s.code}</span>}
+                  <span className="block text-xs text-dim">{s.id === 'company' ? 'The company: you can always buy from it' : s.assigned ? 'Your distributor' : 'Your former distributor: pay what you owe it'}</span>
+                </td>
+                <td className={`${th} text-[12.5px]`}>
+                  {s.phone || s.email ? (
+                    <>
+                      {s.phone && <a className="block hover:underline" href={`tel:${s.phone}`}>{s.phone}</a>}
+                      {s.email && <a className="block text-dim hover:underline" href={`mailto:${s.email}`}>{s.email}</a>}
+                      {s.city && <span className="block text-faint">{s.city}</span>}
+                    </>
+                  ) : (
+                    <span className="text-faint">—</span>
+                  )}
+                </td>
+                <td className={`${th} text-right tabular-nums`}>
+                  <b className={s.overdue.amount ? 'text-bad' : ''}>{money(s.owed)}</b>
+                  {s.overdue.amount > 0 && <span className="block text-xs text-bad">{money(s.overdue.amount)} overdue</span>}
+                </td>
+                <td className={`${th} text-right text-[12.5px] tabular-nums`}>
+                  {s.creditLimit ? `${money(s.creditLimit)} · ${s.creditDays} days` : s.creditDays ? `${s.creditDays} days` : '—'}
+                  {s.available != null && <span className="block text-xs text-dim">{money(Math.max(0, s.available))} left</span>}
+                </td>
+              </tr>
+            ))}
+          </Table>
+        </>
+      )}
+    </>
   )
 }
 
@@ -162,6 +229,8 @@ function NewOrderDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
       setNote('')
     }
   }, [open])
+  // The company and the one assigned distributor (one it bought from before can only be paid).
+  const orderable = (sup.data?.items || []).filter((x) => x.id === 'company' || x.assigned !== false)
   const problem = linesProblem(rows, { rates: false, serials: false })
   const m = useMutation({
     mutationFn: () => post<OrderV>('/portal/trade/orders', { ...(seller !== 'company' ? { sellerId: seller } : {}), lines: linesOut(rows, { rates: false, serials: false }), note: note || undefined }),
@@ -191,10 +260,10 @@ function NewOrderDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
       }
     >
       <div className="space-y-4">
-        {kind === 'dealer' && (sup.data?.items.length || 0) > 1 && (
+        {kind === 'dealer' && orderable.length > 1 && (
           <Field label="Order from">
             <Select value={seller} onChange={(e) => setSeller(e.target.value)}>
-              {sup.data!.items.map((x) => (
+              {orderable.map((x) => (
                 <option key={x.id} value={x.id}>
                   {x.name}
                 </option>

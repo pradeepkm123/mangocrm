@@ -2,19 +2,21 @@ import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ClipboardList, IndianRupee, PackageCheck, PackageOpen, Plus, Receipt, Send, ShoppingCart, Trash2, Truck } from 'lucide-react'
+import { ClipboardList, FileQuestion, IndianRupee, PackageCheck, PackageOpen, Plus, Receipt, Send, ShoppingCart, Trash2, Truck } from 'lucide-react'
 import { api, get, post, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
 import { fmtDate } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
-import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
+import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { errMsg } from '../../shared'
 import { money, refreshBilling } from '../kit'
 import { ProductAdder } from '../editor/ProductAdder'
 import type { Vendor } from '../types'
+import { AskQuotesDialog, QuotesView } from './QuotesView'
+import { ShipmentDocs, type Shipment } from '@/features/portal/dispatch'
 
 /**
  * Buying: what to reorder, purchase requests (asked → approved → ordered), and purchase orders with
@@ -28,11 +30,26 @@ type Terms = 'credit' | 'advance' | 'on_delivery'
 type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
 /** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
 type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
-type Shipment = { id: string; carrier: string; trackingNo: string; dispatchedOn: string | null; expectedOn: string | null; note: string; at: string; byName: string }
+/** Order against the vendor's dispatches and invoices, the goods received and the bills (backend procure/dispatch.js matchOf). */
+type Match = {
+  lines: { lineId: string; name: string; unit: string; ordered: number; dispatched: number; received: number; billed: number; inTransit: number }[]
+  amounts: { ordered: number; dispatched: number; invoiced: number; billed: number }; issues: string[]; ok: boolean
+}
+type OpenInvoice = { id: string; number: string; date: string | null; amount: number | null }
 type Order = {
   id: string; number: string; date: string; expectedAt?: string; vendorId: string; vendorSnapshot?: { name?: string }; items: OLine[]; status: 'open' | 'partly_received' | 'received' | 'billed' | 'cancelled'
   totals: { taxable: number; tax: number; grandTotal: number }; requests?: { id: string; number: string; status: string }[]; receipts?: { id: string; number: string; receivedAt: string; receivedByName?: string; challanNo?: string }[]; bills?: { id: string; number: string; status: string; grandTotal: number; balance: number }[]
   terms: Terms; creditDays: number; vendorState: VendorState; vendorNote: string; acceptedAt: string | null; declinedAt: string | null; shipments: Shipment[]; money?: OrderMoney
+  /** Null until the vendor lists what it sends or gives an invoice. */
+  match?: Match | null
+  /** The vendor's invoices on this order with no bill yet: the bill starts from one. */
+  openInvoices?: OpenInvoice[]
+  /** Only on the order just made: over the vendor's credit limit now (an alert, not a block). */
+  creditAlert?: { limit: number; used: number; committed: number; after: number; over: number }
+}
+/** The order went over the vendor's credit limit: said once it is made. */
+const warnCredit = (o: Order) => {
+  if (o.creditAlert) toast.warning(`Over ${o.vendorSnapshot?.name || 'the vendor'}'s credit limit by ${money(o.creditAlert.over)}`, { description: `${money(o.creditAlert.after)} owed and ordered on credit against ${money(o.creditAlert.limit)}. Pay a bill, or ask them for more credit (Vendors › the vendor › Ask for more credit).`, duration: 12000 })
 }
 type Reorder = { productId: string; name: string; unit?: string; stock: number; lowStockAt: number; onOrder: number; onOrderIn: string[]; suggest: number; vendorId: string | null; vendorName: string | null; cost: number }
 
@@ -49,10 +66,18 @@ const termsText = (t: Terms, days: number) => (t === 'advance' ? 'Advance: paid 
 const showVendor = (o: Order) => o.vendorState === 'declined' || o.vendorState === 'dispatched' || o.status === 'open' || o.status === 'partly_received'
 const lineText = (items: Line[]) => items.map((i) => `${i.qty} ${i.unit || ''} ${i.name}`.replace(/\s+/g, ' ')).join(', ')
 
+type View = 'reorder' | 'requests' | 'quotes' | 'orders'
+/** The view a link asks for (?po=, ?pr=, ?rfq= or ?view=quotes from a notification), if any. */
+const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') ? 'orders' : sp.get('rfq') || sp.get('view') === 'quotes' ? 'quotes' : sp.get('pr') ? 'requests' : null)
+
 export default function BuyingTab() {
   const can = useCan()
   const [sp] = useSearchParams()
-  const [view, setView] = useState<'reorder' | 'requests' | 'orders'>(sp.get('po') ? 'orders' : sp.get('pr') ? 'requests' : 'reorder')
+  const [view, setView] = useState<View>(viewOf(sp) || 'reorder')
+  // A link followed while this tab is open (a notification, "Open the order") switches the view.
+  const asked = viewOf(sp)
+  const [seen, setSeen] = useState(sp.toString())
+  if (sp.toString() !== seen) { setSeen(sp.toString()); if (asked) setView(asked) }
   return (
     <div className="space-y-3">
       <Segmented
@@ -62,10 +87,11 @@ export default function BuyingTab() {
         options={[
           { value: 'reorder', label: 'Reorder' },
           { value: 'requests', label: 'Purchase requests' },
+          { value: 'quotes', label: 'Quotes', disabled: !can('purchases.view') },
           { value: 'orders', label: 'Purchase orders', disabled: !can('purchases.view') },
         ]}
       />
-      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : <OrdersView focus={sp.get('po')} />}
+      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : view === 'quotes' ? <QuotesView focus={sp.get('rfq')} /> : <OrdersView focus={sp.get('po')} />}
     </div>
   )
 }
@@ -112,13 +138,25 @@ function ReorderView() {
 /** Raise a purchase request (lines prefilled from the reorder list, or typed). */
 function RequestDialog({ lines, onClose }: { lines: Line[] | null; onClose: () => void }) {
   const qc = useQueryClient()
+  const can = useCan()
+  // The Super Admin approves their own requests: with a vendor chosen, it can go straight to that vendor for a quote.
+  const direct = can('settings.manage') && can('purchases.create')
+  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`), enabled: Boolean(lines) && can('vendors.view') })
   const [items, setItems] = useState<Line[]>([])
   const [reason, setReason] = useState('')
   const [neededBy, setNeededBy] = useState('')
-  useEffect(() => { if (lines) { setItems(lines.length ? lines : [{ name: '', qty: 1 }]); setReason(''); setNeededBy('') } }, [lines])
+  const [vendorId, setVendorId] = useState('')
+  const [send, setSend] = useState(true)
+  useEffect(() => { if (lines) { setItems(lines.length ? lines : [{ name: '', qty: 1 }]); setReason(''); setNeededBy(''); setVendorId(''); setSend(true) } }, [lines])
+  const toVendor = direct && Boolean(vendorId) && send
   const m = useMutation({
-    mutationFn: () => post<Req>('/procure/requests', { items: items.filter((i) => i.qty > 0 && (i.productId || i.name.trim())).map((i) => ({ productId: i.productId, name: i.productId ? undefined : i.name.trim(), qty: i.qty, note: i.note || undefined })), reason: reason.trim() || undefined, neededBy: neededBy || undefined }),
-    onSuccess: (r) => { toast.success(`${r.number} sent for approval`); qc.invalidateQueries({ queryKey: ['procure'] }); onClose() },
+    mutationFn: () => post<Req & { quote?: { number: string; vendorName: string; told?: number } }>('/procure/requests', { items: items.filter((i) => i.qty > 0 && (i.productId || i.name.trim())).map((i) => ({ productId: i.productId, name: i.productId ? undefined : i.name.trim(), qty: i.qty, note: i.note || undefined })), reason: reason.trim() || undefined, neededBy: neededBy || undefined, vendorId: vendorId || undefined, askVendor: toVendor || undefined }),
+    onSuccess: (r) => {
+      if (r.quote) toast.success(`${r.number} sent to ${r.quote.vendorName} for a quote (${r.quote.number})`, { description: r.quote.told ? 'They see it in their partner portal.' : `${r.quote.vendorName} has no portal login: send it by phone or email too.` })
+      else toast.success(`${r.number} sent for approval`)
+      qc.invalidateQueries({ queryKey: ['procure'] })
+      onClose()
+    },
     onError: errMsg,
   })
   return (
@@ -126,8 +164,8 @@ function RequestDialog({ lines, onClose }: { lines: Line[] | null; onClose: () =
       open={Boolean(lines)}
       onOpenChange={(o) => !o && onClose()}
       title="Purchase request"
-      description="A buyer approves it before anything is ordered."
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={m.isPending} onClick={() => m.mutate()}>Send for approval</Button></>}
+      description={toVendor ? 'It is approved and sent to the vendor, who answers with a quote in its partner portal.' : 'A buyer approves it before anything is ordered.'}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={m.isPending} onClick={() => m.mutate()}>{toVendor ? <><Send className="h-4 w-4" /> Send to vendor</> : 'Send for approval'}</Button></>}
     >
       <div className="grid gap-3">
         {items.map((it, i) => (
@@ -142,6 +180,15 @@ function RequestDialog({ lines, onClose }: { lines: Line[] | null; onClose: () =
           </div>
         ))}
         <Button size="sm" variant="secondary" className="w-fit" onClick={() => setItems([...items, { name: '', qty: 1 }])}>Add a line</Button>
+        {vendors.data && (
+          <Field label="Vendor (optional)">
+            <Select value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
+              <option value="">No vendor yet</option>
+              {vendors.data.data.map((v) => <option key={v.id} value={v.id}>{v.name}{v.state ? ` · ${v.state}` : ''}</option>)}
+            </Select>
+          </Field>
+        )}
+        {direct && vendorId && <Checkbox checked={send} onChange={setSend} label="Send it to this vendor for a quote now" />}
         <Field label="Needed by (optional)"><Input type="date" value={neededBy} onChange={(e) => setNeededBy(e.target.value)} /></Field>
         <Field label="Why (optional)"><Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} /></Field>
       </div>
@@ -156,6 +203,7 @@ function RequestsView({ focus }: { focus: string | null }) {
   const list = useQuery({ queryKey: ['procure', 'requests'], queryFn: () => get<Req[]>('/procure/requests') })
   const [asking, setAsking] = useState(false)
   const [ordering, setOrdering] = useState<Req | null>(null)
+  const [quoting, setQuoting] = useState<Req | null>(null)
   const [declining, setDeclining] = useState<Req | null>(null)
   const [note, setNote] = useState('')
   const decide = useMutation({
@@ -187,6 +235,7 @@ function RequestsView({ focus }: { focus: string | null }) {
                       <Button size="sm" variant="secondary" onClick={() => { setNote(''); setDeclining(r) }}>Don’t approve</Button>
                     </>
                   )}
+                  {r.status === 'approved' && can('purchases.create') && <Button size="sm" variant="secondary" onClick={() => setQuoting(r)}><FileQuestion className="h-4 w-4" /> Ask for quotes</Button>}
                   {r.status === 'approved' && can('purchases.create') && <Button size="sm" onClick={() => setOrdering(r)}><ShoppingCart className="h-4 w-4" /> Order</Button>}
                   {['pending', 'approved'].includes(r.status) && (mine || can('purchases.edit')) && <Button size="sm" variant="ghost" onClick={() => cancel.mutate(r)}>Cancel</Button>}
                 </span>
@@ -199,6 +248,7 @@ function RequestsView({ focus }: { focus: string | null }) {
       )}
       <RequestDialog lines={asking ? [] : null} onClose={() => setAsking(false)} />
       <OrderDialog from={ordering} onClose={() => setOrdering(null)} />
+      <AskQuotesDialog open={Boolean(quoting)} from={quoting ? { id: quoting.id, number: quoting.number, neededBy: quoting.neededBy } : null} onClose={() => setQuoting(null)} />
       <Dialog
         open={Boolean(declining)}
         onOpenChange={(o) => !o && setDeclining(null)}
@@ -226,7 +276,7 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
   const vendor = (vendors.data?.data || []).find((v) => v.id === vendorId)
   const m = useMutation({
     mutationFn: () => post<Order>('/procure/orders', { vendorId, requestIds: [from!.id], terms, creditDays: terms === 'credit' && days !== '' ? Number(days) : undefined, expectedAt: expectedAt || undefined, items: lines.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name, qty: l.qty, unitPrice: Number(l.price || 0), gstRate: l.gstRate })) }),
-    onSuccess: (o) => { toast.success(`${o.number} made`, { description: `${money(o.totals.grandTotal)} to ${o.vendorSnapshot?.name || 'the vendor'}` }); qc.invalidateQueries({ queryKey: ['procure'] }); onClose() },
+    onSuccess: (o) => { toast.success(`${o.number} made`, { description: `${money(o.totals.grandTotal)} to ${o.vendorSnapshot?.name || 'the vendor'}` }); warnCredit(o); qc.invalidateQueries({ queryKey: ['procure'] }); onClose() },
     onError: errMsg,
   })
   return (
@@ -343,7 +393,7 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
       vendorId, terms, creditDays: terms === 'credit' && days !== '' ? Number(days) : undefined, expectedAt: expectedAt || undefined, notes: notes.trim() || undefined,
       items: good.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name.trim(), qty: Number(l.qty), unitPrice: Number(l.price || 0), gstRate: l.gstRate })),
     }),
-    onSuccess: (o) => { toast.success(`${o.number} sent to ${o.vendorSnapshot?.name || 'the vendor'}`, { description: `${money(o.totals.grandTotal)} with GST` }); qc.invalidateQueries({ queryKey: ['procure'] }); onMade(o.id) },
+    onSuccess: (o) => { toast.success(`${o.number} sent to ${o.vendorSnapshot?.name || 'the vendor'}`, { description: `${money(o.totals.grandTotal)} with GST` }); warnCredit(o); qc.invalidateQueries({ queryKey: ['procure'] }); onMade(o.id) },
     onError: errMsg,
   })
   return (
@@ -426,6 +476,7 @@ function VendorTrack({ d }: { d: Order }) {
                 <span className="block text-xs text-dim">
                   {[s.dispatchedOn && `Dispatched ${fmtDate(s.dispatchedOn)}`, s.expectedOn && `expected ${fmtDate(s.expectedOn)}`, s.byName && `by ${s.byName}`].filter(Boolean).join(' · ')}{s.note ? ` · ${s.note}` : ''}
                 </span>
+                <ShipmentDocs s={s} />
               </span>
             </li>
           ))}
@@ -485,6 +536,31 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
   )
 }
 
+/** The order, what the vendor dispatched and invoiced, and what was billed: in money, with what does not agree. */
+function OrderMatch({ m }: { m: Match }) {
+  const coming = m.lines.filter((l) => l.inTransit > 0)
+  return (
+    <section aria-label="Order, invoice and bill" className="grid gap-2 rounded-[18px] border border-card-line p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="text-[13.5px]">Order, invoice and bill</b>
+        <Badge tone={m.ok ? 'ok' : 'warn'}>{m.ok ? 'They agree' : `${m.issues.length} to check`}</Badge>
+      </div>
+      <div className="grid grid-cols-2 gap-2 text-[13px] sm:grid-cols-4">
+        <span>Ordered <b className="block tabular-nums">{money(m.amounts.ordered)}</b></span>
+        <span>Dispatched <b className="block tabular-nums">{money(m.amounts.dispatched)}</b></span>
+        <span>Vendor invoiced <b className="block tabular-nums">{money(m.amounts.invoiced)}</b></span>
+        <span>Billed <b className="block tabular-nums">{money(m.amounts.billed)}</b></span>
+      </div>
+      {coming.length > 0 && <p className="text-[12.5px] text-dim">On the way: {coming.map((l) => `${l.inTransit} ${l.unit} ${l.name}`.replace(/\s+/g, ' ')).join(', ')}</p>}
+      {m.issues.length > 0 && (
+        <ul className="grid list-disc gap-1 pl-4 text-[12.5px] text-warn">
+          {m.issues.map((x) => <li key={x}>{x}</li>)}
+        </ul>
+      )}
+    </section>
+  )
+}
+
 /** One order: its lines (ordered, received, billed), the documents before and after it, receiving goods and making the bill. */
 function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void }) {
   const can = useCan()
@@ -492,21 +568,27 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
   const o = useQuery({ queryKey: ['procure', 'order', id], queryFn: () => get<Order>(`/procure/orders/${id}`), enabled: Boolean(id) })
   const [qty, setQty] = useState<Record<string, string>>({})
   const [challanNo, setChallanNo] = useState('')
-  const [billNo, setBillNo] = useState('')
-  useEffect(() => { setQty({}); setChallanNo(''); setBillNo('') }, [id])
+  /** Null until typed: the bill starts from the vendor's invoice on the order, if it gave one. */
+  const [billNo, setBillNo] = useState<string | null>(null)
+  useEffect(() => { setQty({}); setChallanNo(''); setBillNo(null) }, [id])
   const done = (msg: string) => { toast.success(msg); setQty({}); qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }
   const receive = useMutation({
     mutationFn: () => post<Order>(`/procure/orders/${id}/receive`, { items: Object.entries(qty).filter(([, v]) => Number(v) > 0).map(([lineId, v]) => ({ lineId, qty: Number(v) })), challanNo: challanNo.trim() || undefined }),
     onSuccess: (r) => done(`Goods received: ${r.receipts?.at(-1)?.number || ''}`),
     onError: errMsg,
   })
+  const d = o.data
+  const billNoNow = billNo ?? d?.openInvoices?.[0]?.number ?? ''
+  const key = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '')
+  /** The vendor's invoice this bill number is (the bill takes its date). */
+  const invoice = billNoNow.trim() ? d?.openInvoices?.find((i) => key(i.number) === key(billNoNow)) : undefined
   const bill = useMutation({
-    mutationFn: () => post<{ bill: { number: string; grandTotal: number } }>(`/procure/orders/${id}/bill`, { billNo: billNo.trim() || undefined }),
+    mutationFn: () => post<{ bill: { number: string; grandTotal: number } }>(`/procure/orders/${id}/bill`, { billNo: billNoNow.trim() || undefined, date: invoice?.date || undefined }),
     onSuccess: (r) => done(`Bill ${r.bill.number} recorded (${money(r.bill.grandTotal)})`),
     onError: errMsg,
   })
   const cancel = useMutation({ mutationFn: () => post<Order>(`/procure/orders/${id}/cancel`), onSuccess: () => done('Order cancelled'), onError: errMsg })
-  const d = o.data
+  const sent = new Map(d?.match?.lines.map((l) => [l.lineId, l.dispatched]) || [])
   const toCome = d?.items.filter((i) => i.received < i.qty) || []
   const toBill = d?.items.some((i) => i.received > (i.billed || 0))
   return (
@@ -514,12 +596,13 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
       {!d ? <SkeletonRows rows={3} /> : (
         <div className="grid gap-4">
           <table className="w-full text-[13px]">
-            <thead><tr className="text-left text-[11px] uppercase tracking-wider text-faint"><th className="py-1">Item</th><th className="py-1 text-right">Ordered</th><th className="py-1 text-right">Received</th><th className="py-1 text-right">Billed</th></tr></thead>
+            <thead><tr className="text-left text-[11px] uppercase tracking-wider text-faint"><th className="py-1">Item</th><th className="py-1 text-right">Ordered</th>{d.match && <th className="py-1 text-right">Dispatched</th>}<th className="py-1 text-right">Received</th><th className="py-1 text-right">Billed</th></tr></thead>
             <tbody>
               {d.items.map((i) => (
                 <tr key={i.id} className="border-t border-line">
                   <td className="py-1.5">{i.name} <span className="text-dim">@ {money(i.unitPrice)}</span></td>
                   <td className="py-1.5 text-right tabular-nums">{i.qty}</td>
+                  {d.match && <td className="py-1.5 text-right tabular-nums">{sent.get(i.id) || 0}</td>}
                   <td className="py-1.5 text-right tabular-nums">{i.received}</td>
                   <td className="py-1.5 text-right tabular-nums">{i.billed || 0}</td>
                 </tr>
@@ -533,6 +616,7 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
             <p className="text-[13px]">Bills: {d.bills.map((b, k) => <span key={b.id}>{k > 0 && ', '}<Link className="font-bold text-accent hover:underline" to={`/billing/purchases/${b.id}`}>{b.number}</Link> ({money(b.grandTotal)}{b.balance ? `, ${money(b.balance)} to pay` : ', paid'})</span>)}</p>
           ) : null}
           {showVendor(d) && <VendorTrack d={d} />}
+          {d.match && <OrderMatch m={d.match} />}
           <OrderPay d={d} onPaid={() => { qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }} />
           {d.status !== 'cancelled' && toCome.length > 0 && ['purchases.create', 'inventory.adjust'].some(can) && (
             <section aria-label="Receive goods" className="grid gap-2 rounded-[18px] border border-card-line p-3">
@@ -548,9 +632,20 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
             </section>
           )}
           {toBill && can('purchases.create') && (
-            <section aria-label="Vendor bill" className="flex flex-wrap items-end gap-2">
-              <Field label="Vendor’s bill no." className="min-w-0 flex-1"><Input value={billNo} onChange={(e) => setBillNo(e.target.value)} /></Field>
-              <Button loading={bill.isPending} onClick={() => bill.mutate()}><Receipt className="h-4 w-4" /> Record the bill</Button>
+            <section aria-label="Vendor bill" className="grid gap-1.5">
+              <div className="flex flex-wrap items-end gap-2">
+                <Field label="Vendor’s bill no." className="min-w-0 flex-1">
+                  {(d.openInvoices?.length || 0) > 1 ? (
+                    <Select value={invoice ? invoice.number : ''} onChange={(e) => setBillNo(e.target.value)}>
+                      {(d.openInvoices || []).map((x) => <option key={x.id} value={x.number}>{x.number}{x.amount != null ? ` · ${money(x.amount)}` : ''}</option>)}
+                      <option value="">Another number…</option>
+                    </Select>
+                  ) : null}
+                  {((d.openInvoices?.length || 0) <= 1 || !invoice) && <Input value={billNoNow} onChange={(e) => setBillNo(e.target.value)} aria-label="Vendor’s bill number" />}
+                </Field>
+                <Button loading={bill.isPending} onClick={() => bill.mutate()}><Receipt className="h-4 w-4" /> Record the bill</Button>
+              </div>
+              {invoice && <p className="text-xs text-dim">From the vendor’s invoice {invoice.number}{invoice.date ? `, dated ${fmtDate(invoice.date)}` : ''}{invoice.amount != null ? `, ${money(invoice.amount)}` : ''}. The bill is made from the goods received, at the order’s prices.</p>}
             </section>
           )}
           {d.status === 'open' && can('purchases.edit') && <Button variant="ghost" className="w-fit" loading={cancel.isPending} onClick={() => cancel.mutate()}>Cancel the order</Button>}

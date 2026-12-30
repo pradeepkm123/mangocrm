@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ApiError, patch, post } from '@/lib/api'
+import { ApiError, get, patch, post } from '@/lib/api'
 import { toRupees } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Textarea, Checkbox } from '@/components/ui/form'
@@ -17,6 +17,13 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
   const qc = useQueryClient()
   const [v, setV] = useState(blank)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  // A vendor with portal access decides its own credit limit (backend procure/credit.js).
+  const credit = useQuery({
+    queryKey: ['billing', 'vendor-credit', vendor?.id],
+    queryFn: () => get<{ portal: boolean }>(`/procure/vendors/${vendor!.id}/credit`),
+    enabled: open && !!vendor,
+  })
+  const locked = !!vendor && !!credit.data?.portal
   useEffect(() => {
     if (!open) return
     setErrors({})
@@ -112,8 +119,12 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
         <Field label="Credit days" error={errors.creditDays} hint="Days this vendor gives you to pay; fills a new bill's due date (0 = none)">
           <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
         </Field>
-        <Field label="Credit limit (₹)" error={errors.creditLimit} hint="How much this vendor lets you owe; shown in their portal (0 = not set)">
-          <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
+        <Field
+          label="Credit limit (₹)"
+          error={errors.creditLimit}
+          hint={locked ? `Set by ${vendor?.name}: ask for more on its page (Ask for more credit) and they approve it` : 'How much this vendor lets you owe; shown in their portal (0 = not set)'}
+        >
+          <Input inputMode="decimal" value={v.creditLimit} disabled={locked} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
         </Field>
         {vendor && (
           <Field className="sm:col-span-2">
