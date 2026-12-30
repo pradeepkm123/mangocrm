@@ -18,7 +18,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 |---|---|---|
 | 0 | Vendor requests for quotation, vendor credit account, dispatch documents with serials (VENDOR_SCM_PLAN phases 1–3) | built and committed |
 | A | Corrected hierarchy: one distributor per dealer, reassignment by the Super Admin only, a distributor adds its own dealers, the dealer sees only its two suppliers | built and committed |
-| B | Payment proof and transaction checks on every payment | not started |
+| B | Payment proof and transaction checks on every payment | built and committed |
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | not started |
 | D | Super Admin dashboard: network and customer figures | not started |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | not started |
@@ -49,7 +49,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 19 Notifications | Rules engine, portal notices | The brief's 14 events |
 | 20 Security | Roles, sessions, login history, audit log, encryption of secrets | Partner staff roles, two-factor sign-in |
 | Customer CRM | Customers, WhatsApp inbox and bulk campaigns, email, birthday wishes | Network-wide customer list, consent, SMS, multi-channel campaigns, RSVP, enquiries, follow-ups, analytics |
-| Payment proof | Payments record mode and reference | Proof files, reference checks, statement matching, verification queue |
+| Payment proof | Payments record mode and reference | Built in phase B |
 
 ## Decisions taken for this build
 
@@ -65,7 +65,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
    - **(c) Reused screenshots:** the same proof file reused on another payment is flagged.
    - **(d) Razorpay:** payment IDs are looked up live and must be captured, with the same amount.
    - **(e) Bank statement:** matching an uploaded statement marks payments found in it, and lists payments that are not there.
-   - **(f) Person in Finance:** a verify or reject step. Rejecting reverses the payment by an audited entry; it is never deleted.
+   - **(f) Person in Finance:** a verify or reject step. Rejecting reverses the payment in one audited transaction; the check and its money records stay on record.
 4. **Payments recorded by a partner** in its portal count only after the receiving side verifies them. Payments recorded by the receiving side's own staff count at once and carry their check status.
 5. **Customer messages go out only through a configured provider**, with the customer's consent for that purpose. Service and promotional consent are separate, and an opt-out is honoured everywhere. Delivered, read and opened are shown only when the provider reports them.
 6. **The warranty rule from the brief** becomes a start option on the warranty policy: "4 calendar months after the dealer's purchase, whatever the retail sale date". The company's current rule (Option A) is not changed without the Super Admin choosing it.
@@ -105,24 +105,41 @@ Code: `backend/src/modules/partners/dealers.js` (new), with changes in `network.
 - **Dealer portal.** Buying › Suppliers lists the company, its one distributor with its phone and email, and a former distributor only while it still owes it (with no contact details). New orders go to the company or its assigned distributor only; an order to any other distributor is refused.
 - **Tests** (`partners-dealers.test.js`, 11): codes and one active link (also in the database); registration with a login and the Super Admin's notice; another distributor's dealer refused without naming it (by phone and GSTIN, on check, register and request); a company customer refused with the same words and the Super Admin told; a taken login email leaving nothing behind; a request accepted, a request withdrawn and one declined; two requests accepted at once; a move blocked by a packed sale, two moves at once, history kept, the old distributor's limits after the move; a dealer moved to the company only; re-opening an ended link refused; portal logins refused on staff and distributor routes.
 
-### Phase B: payment proof and checks
-- **One record of each transaction reference** (`PaymentReference`): normalised reference, mode group, the payments it belongs to, and the file hashes.
-  - It has a unique index per company, so two payments cannot claim one reference, even at the same moment.
-  - One transfer spread over several bills is one reference.
-- **Proof:**
-  - Each payment carries proof files: a screenshot, a statement extract or a receipt photo.
-  - Proof is required for every non-cash payment and optional for cash; both are company settings.
-  - Covered payments: customer receipts, vendor payments, partner payments, order payments and portal payments.
-- **Checks on save:**
-  - format by mode;
-  - reference reuse, which is refused and names the payment that used it;
-  - the same file used before, which is flagged;
-  - a Razorpay `pay_…` ID, looked up when Razorpay keys are set.
-- **Bank statement matching:**
-  - Upload a CSV or Excel statement. The date, narration, reference and credit/debit columns are found automatically, and can be corrected.
-  - A payment is matched by reference in the narration or reference column, with the amount within ₹1 and the date within 3 days.
-  - Matched payments become "Found in statement"; unmatched statement lines and payments are listed.
-- **Verification page (Finance and Super Admin):** tabs Waiting, Flagged, Verified and Rejected; the proof viewer; verify; reject as not genuine, with a reason, which reverses the payment.
+### Phase B: payment proof and checks (built)
+Code: `backend/src/modules/payproof/` (new: `model.js`, `refs.js`, `checks.js`, `razorpay.js`, `service.js`, `statement.js`, `scopes.js`, `validators.js`, `index.js`). It is called from every place money is recorded: `services/billing.service.js` (receipts), `billing-plus/spread.js` and `purchases.js` (spread receipts, vendor payments), `procure/service.js` (order payments), `partners/trade.js` (dealer to distributor) and `serviceops/jobs.service.js` (collections on site). Screens: `frontend/src/features/payproof/ProofFields.tsx` and `ChecksTab.tsx` (Billing › Payment checks), `frontend/src/features/portal/trade/PaymentChecks.tsx` (portal Money › Proof & reports). Tests: `backend/tests/payproof.test.js`.
+
+- **One check per payment event** (`PaymentCheck`). A payment spread over several bills is one check, with all its money records (`paymentIds`). Kinds: `receipt` (money in), `vendor` (money out), `trade` (a dealer paying its distributor). States: waiting, flagged, verified, rejected.
+- **The reference register** (`PaymentReference`, unique per company on group and key).
+  - Bank (UPI, IMPS, NEFT, RTGS) and Razorpay references are registered once in the company, whatever kind of payment used them. A cheque number is registered per payer (`customerId:number`; the company itself for cheques it writes).
+  - A second use is refused (409 `REFERENCE_USED`). Staff are told which payment has it; a partner is not. The unique index also refuses two payments saved at the same moment.
+  - The reference is compared without spaces, dashes or a typed label: "UTR: 4123 5678 9012" and "412356789012" are the same.
+  - Card approval codes are not registered (they repeat); cash and Other are not either.
+  - A payment deleted as a mistake (Delete payment) frees its reference for the corrected entry.
+- **Format by mode**, flagged (never refused): UPI 12 digits; bank transfer 12 digits (IMPS) or a 16–22 character UTR; cheque 6 digits; card 4–30 letters and digits. A missing reference on a non-cash payment is flagged too.
+- **Proof files.**
+  - Every payment form has "Attach screenshot, receipt or statement" (up to 5 files: JPEG, PNG, WebP or PDF, 10 MB each). Staff upload with purpose `payment.proof`; partners to `POST /portal/trade/files` (`portal.payment`).
+  - Each stored file now keeps its SHA-256. The same file on a second payment is flagged with the payment that had it.
+  - The rule is the Super Admin's (Payment checks › Rules): proof for every payment except cash (default), every payment, or none, plus "Refuse a payment without its proof" (off by default: the payment is saved and flagged "Proof missing", so existing forms and API clients keep working).
+  - Proof can be added afterwards from the check (`POST /payment-checks/:id/proof`).
+- **Razorpay.** With the company's own Razorpay keys (Rules › Razorpay; the secret is stored encrypted and never returned), a `pay_…` reference is looked up: captured in INR for the same amount, the payment is verified at once ("Verified by Razorpay"); another amount, another status or an unknown id is flagged. Keys are tried when saved: keys Razorpay refuses are not saved. Without keys, or when Razorpay cannot be reached, the payment is marked "not looked up", never passed.
+- **Payments partners report** (`POST /portal/trade/payment-reports`).
+  - A distributor or dealer reports a payment it made to the company; a dealer also to a distributor it buys from. Proof is required, cash aside. It can name the bills it pays.
+  - The reference is taken at once. Nothing counts until the receiving side verifies it: Finance for the company (the receipts are made then, onto the named invoices still open), the distributor for its own sales.
+  - Finance is told (everyone with `payments.verify`); the distributor is told in its portal; the partner is told of the decision.
+- **Verify and reject** (`POST /payment-checks/:id/verify`, `…/reject`; in the portal `/portal/trade/payment-checks/:id/…` for the distributor that was paid).
+  - Reject needs a reason. A payment already counted is reversed in the same transaction: its receipts or vendor payments are deleted the way a mistaken entry is (kept in the database, marked deleted), so the invoices and bills owe again; a payment between partners is marked reversed (`TradePayment.reversedAt`) and comes off the sales it paid, the statement and the balances.
+  - The check stays, rejected, with who decided and why. Its reference stays used, unless the person rejecting ticks "the reference was mistyped".
+  - A verified payment can still be rejected later (a cheque that bounced).
+  - Payments between a dealer and its distributor are decided by the distributor only; the company sees them, read only.
+- **Bank statements** (Payment checks › Bank statements).
+  - Upload the statement as CSV or Excel (.xlsx). The header row is found in the first 30 rows, and the date, narration, reference and money in/out columns (or one amount column with Dr/Cr) are recognised for the usual Indian bank layouts. They can be chosen by hand. Old .xls files and PDFs are refused with what to do instead.
+  - Each line is matched to a recorded payment in the same direction: first by its reference in the line's reference or narration (amount within ₹1, else "reference, other amount"); then by amount within ₹1 and date within 3 days when only one payment fits.
+  - Finance ticks the matched lines and verifies them in one go; each check is then linked to the statement line ("In the bank statement").
+  - Payments recorded for the statement's days (not cash) that no line matches are listed: the money may never have come in.
+- **Permission** `payments.verify` (catalogue version 13): Finance and the Super Admin by default, all branches. Admin staff do not get it by default. The proof rule is readable by whoever records money (a technician collecting on site too); the live reference check, which names the other payment, by office roles only.
+- **The payment forms** show, as the reference is typed, whether it fits the mode and whether it is used already (`GET /payment-checks/reference`). Covered: invoice payment, receive across invoices, pay a vendor (bill, on account, across bills), purchase order payment, collection on a service job, the distributor's record of a dealer's payment, the partner's own report.
+- **Demo data** uses references that fit their modes, each used once.
+- **Tests** (`payproof.test.js`, 15): reference reading, statement dates and amounts, header detection and the .xlsx reader; a receipt flagged for format and missing proof, proof added later, verified; reuse refused in another spelling, on a vendor payment and five at the same moment (one saved), cheques per payer, a deleted receipt freeing its reference; a reused proof file flagged; the refuse-without-proof rule and who can change it; Razorpay with no keys, refused keys, captured, wrong amount and unknown id; reject reversing an invoice and a vendor bill, the reference kept or released; an order payment's check; a dealer's report to the company (proof required, another login's file refused, counted only when verified, the reference refused again without details); a report to a distributor decided only by it; a distributor's own record rejected and reversed off the sale and statement; the partner guard; a CSV statement matched by reference and by amount and date, verified in one go, a missing payment listed, columns chosen again, a PDF refused.
 
 ### Phase C: customer CRM
 - **Customers:** one list across the company's customers and dealers' end customers. Each shows dealer and distributor, products and serials, warranty, service history, messages and consent.

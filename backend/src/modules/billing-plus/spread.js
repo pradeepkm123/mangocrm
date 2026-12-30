@@ -8,6 +8,7 @@ import { emitEvent } from '../../jobs/events.js';
 import { resolveAccount, withTxn } from '../../services/billing.service.js';
 import { tellVendorOfPayments, tellCustomerOfPayment } from '../partners/notices.js';
 import { Purchase, Vendor, VendorPayment } from './model.js';
+import { prepareCheck, saveCheck } from '../payproof/checks.js';
 
 /**
  * One payment spread over several open invoices (from a customer) or bills (to a vendor), in one
@@ -47,8 +48,13 @@ function split(amount, docs, dueOf) {
 
 const spreadNote = (input, n) => [input.note, n > 1 ? `Part of one payment of ${rs(input.amount)} over ${n} bills` : null].filter(Boolean).join(' · ') || undefined;
 
-export async function receiveAcross(ctx, customerId, input) {
+/**
+ * `fromCheck` (modules/payproof, set by the server, never from a request body): a payment a partner
+ * reported and the company now verifies; its check gets these receipts, and its proof and reference stand.
+ */
+export async function receiveAcross(ctx, customerId, input, { fromCheck, decisionNote } = {}) {
   const c = await findScoped(Customer, ctx, customerId);
+  const prep = fromCheck ? null : await prepareCheck(ctx, { mode: input.mode || 'Cash', reference: input.reference, amount: input.amount, fileIds: input.proofFileIds, partyId: c._id });
   const out = await withTxn(async (session) => {
     const f = { tenantId: ctx.tenantId, customerId: c._id, type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } };
     if (input.docIds?.length) f._id = { $in: input.docIds.map(assertId) };
@@ -59,19 +65,21 @@ export async function receiveAcross(ctx, customerId, input) {
     const rows = [...parts.map((p) => ({ ...base, docId: p.doc._id, amount: p.take })), ...(left > 0 ? [{ ...base, amount: left }] : [])];
     const payments = await Payment.create(rows, { session, ordered: true });
     for (const p of parts) { p.doc.amountPaid += p.take; p.doc.status = invoiceStatus(p.doc); await p.doc.save({ session }); }
-    return { payments, parts, left };
+    const check = await saveCheck(ctx, prep, { kind: 'receipt', paymentIds: payments.map((x) => x._id), customerId: c._id, partyName: c.name, amount: input.amount, paidAt: base.receivedAt, note: input.note, docIds: parts.map((p) => p.doc._id), fromCheck, decisionNote }, session);
+    return { payments, parts, left, check };
   });
   await audit(ctx, 'payment.spread', { entity: 'Customer', entityId: c._id, summary: `Received ${rs(input.amount)} from ${c.name} over ${out.parts.length} invoice${out.parts.length === 1 ? '' : 's'}${out.left > 0 ? ` (${rs(out.left)} on account)` : ''}` });
   for (const p of out.payments) emitEvent('payment.recorded', ctx, { paymentId: String(p._id), docId: p.docId ? String(p.docId) : null, customerId: String(p.customerId), amount: p.amount });
   await tellCustomerOfPayment(ctx, c._id, input.amount, out.parts.map((p) => p.doc.number).join(', ') || null);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return {
-    amount: input.amount, onAccount: out.left,
+    amount: input.amount, onAccount: out.left, check: { id: String(out.check._id), state: out.check.state },
     invoices: out.parts.map((p) => ({ id: String(p.doc._id), number: p.doc.number, paid: p.take, balance: invoiceDue(p.doc), status: p.doc.status })),
   };
 }
 
 export async function payAcross(ctx, vendorId, input) {
+  const prep = await prepareCheck(ctx, { mode: input.mode || 'Bank transfer', reference: input.reference, amount: input.amount, fileIds: input.proofFileIds, partyId: ctx.tenantId });
   const out = await withTxn(async (session) => {
     const vendor = await Vendor.findOne({ tenantId: ctx.tenantId, _id: assertId(vendorId) }).session(session);
     if (!vendor) throw ApiError.notFound('Vendor not found');
@@ -85,13 +93,14 @@ export async function payAcross(ctx, vendorId, input) {
     const rows = [...parts.map((p) => ({ ...base, purchaseId: p.doc._id, amount: p.take, ...(p.doc.branchId ? { branchId: p.doc.branchId } : {}) })), ...(left > 0 ? [{ ...base, amount: left }] : [])];
     const payments = await VendorPayment.create(rows, { session, ordered: true });
     for (const p of parts) { p.doc.amountPaid += p.take; p.doc.status = billStatus(p.doc); await p.doc.save({ session }); }
-    return { vendor, payments, parts, left };
+    const check = await saveCheck(ctx, prep, { kind: 'vendor', paymentIds: payments.map((x) => x._id), vendorId: vendor._id, partyName: vendor.name, amount: input.amount, paidAt: base.paidAt, note: input.note }, session);
+    return { vendor, payments, parts, left, check };
   });
   await audit(ctx, 'purchase.pay_spread', { entity: 'Vendor', entityId: out.vendor._id, summary: `Paid ${out.vendor.name} ${rs(input.amount)} over ${out.parts.length} bill${out.parts.length === 1 ? '' : 's'}${out.left > 0 ? ` (${rs(out.left)} on account)` : ''}` });
   await tellVendorOfPayments(ctx, out.vendor._id, out.payments);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return {
-    amount: input.amount, onAccount: out.left,
+    amount: input.amount, onAccount: out.left, check: { id: String(out.check._id), state: out.check.state },
     bills: out.parts.map((p) => ({ id: String(p.doc._id), number: p.doc.number, billNo: p.doc.billNo || '', paid: p.take, balance: billDue(p.doc), status: p.doc.status })),
   };
 }

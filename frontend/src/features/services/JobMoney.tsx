@@ -12,6 +12,7 @@ import { useJobAction } from './JobWorkflow'
 import { JobFrame } from './JobBits'
 import { ReceivedInto } from './AccountPick'
 import { PAY_MODES, due as dueOf, type Job, type JobDetail } from './ops'
+import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../payproof/ProofFields'
 
 const clean = (v: string) => v.replace(/[^0-9.]/g, '')
 const valid = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0
@@ -259,20 +260,21 @@ function CollectDialog({ s, office, completes, onClose }: { s: Job; office: bool
   const max = dueOf(s)
   const [amount, setAmount] = useState(toRupees(max))
   const [mode, setMode] = useState<string>(office ? 'UPI' : 'Cash')
-  const [reference, setReference] = useState('')
+  const [proof, setProof] = useState<Proof>(emptyProof)
   const [accountId, setAccountId] = useState('')
-  const m = useJobAction(s.id, () => post<{ resolved: boolean; message?: string }>(`/services/${s.id}/settle`, { amount: Number(amount), mode, reference: reference.trim() || undefined, accountId: accountId || undefined }), (r) =>
+  const rule = useProofRule(mode)
+  const m = useJobAction(s.id, () => post<{ resolved: boolean; message?: string }>(`/services/${s.id}/settle`, { amount: Number(amount), mode, ...proofBody(proof), accountId: accountId || undefined }), (r) =>
     r.resolved ? 'Payment recorded — ticket resolved' : r.message || 'Payment recorded',
   )
   const over = paise(amount) > max
   const label = completes && valid(amount) && paise(amount) === max ? 'Payment received & complete work' : `Save ${valid(amount) && !over ? inr(paise(amount), { decimals: true }) : ''}`
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={office ? 'Record payment' : 'Collect payment'} description={`Balance due ${inr(max, { decimals: true })}${completes ? '. Receiving all of it resolves the ticket.' : ''}`} footer={<Footer onClose={onClose} label={label} ok={valid(amount) && !over} loading={m.isPending} onClick={() => m.mutate(undefined, { onSuccess: onClose })} />}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={office ? 'Record payment' : 'Collect payment'} description={`Balance due ${inr(max, { decimals: true })}${completes ? '. Receiving all of it resolves the ticket.' : ''}`} footer={<Footer onClose={onClose} label={label} ok={valid(amount) && !over && !(rule.required && !proof.files.length)} loading={m.isPending} onClick={() => m.mutate(undefined, { onSuccess: onClose })} />}>
       <div className="grid grid-cols-2 gap-4">
         <Field label="Amount (₹)" className="col-span-2" error={over ? 'More than the balance due' : undefined}><Input inputMode="decimal" value={amount} onChange={(e) => setAmount(clean(e.target.value))} autoFocus /></Field>
         <Field label="Mode"><Select value={mode} onChange={(e) => setMode(e.target.value)}>{PAY_MODES.map((x) => <option key={x}>{x}</option>)}</Select></Field>
-        <Field label="Reference" hint="UPI / cheque no."><Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} /></Field>
-        <ReceivedInto value={accountId} onChange={setAccountId} mode={mode} className="col-span-2" />
+        <ReceivedInto value={accountId} onChange={setAccountId} mode={mode} />
+        <ProofFields mode={mode} value={proof} onChange={setProof} partyId={typeof s.customerId === 'object' ? s.customerId?.id : undefined} className="col-span-2" />
       </div>
       {!office && <p className="mt-4 rounded-xl bg-s2 px-3 py-2 text-xs text-dim">This amount stays with you until accounts confirm the hand-over. It shows on your My Jobs page.</p>}
     </Dialog>

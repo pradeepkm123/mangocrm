@@ -31,3 +31,5 @@ export function safeEqual(a, b) {
 
 export const randomToken = (bytes = 24) => crypto.randomBytes(bytes).toString('base64url');
 export const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
+/** SHA-256 (hex) of raw bytes: an uploaded file's fingerprint (the same file twice has the same one). */
+export const sha256Buffer = (buf) => crypto.createHash('sha256').update(buf).digest('hex');

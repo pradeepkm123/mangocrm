@@ -193,6 +193,7 @@ export const payment = {
     customerId: optId, docId: optId, serviceId: optId, amount: rupees.refine((v) => v > 0, 'Amount must be greater than zero'),
     mode: z.enum(['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']).optional(), reference: optStr(120), receivedAt: z.coerce.date().optional(), note: optStr(500),
     accountId: optId, // cash / bank account the money went into (default: by mode)
+    proofFileIds: z.array(id).max(5).optional(), // proof of payment (modules/payproof)
   }).refine((v) => v.customerId || v.docId || v.serviceId, { message: 'Link the payment to a customer, document or service', path: ['customerId'] }),
 };
 

@@ -8,7 +8,8 @@ export const MODULES = {
   services: ['view', 'create', 'edit', 'delete', 'assign'],
   billing: ['view', 'create', 'edit', 'delete', 'approve', 'export'],
   products: ['view', 'create', 'edit', 'delete'],
-  payments: ['view', 'create', 'delete'],
+  // payments.verify: the Payment checks queue (proof, transaction references, bank statements, reports from partners).
+  payments: ['view', 'create', 'delete', 'verify'],
   tasks: ['view', 'create', 'edit', 'delete', 'assign'],
   team: ['view', 'create', 'edit', 'delete'],
   roles: ['manage'],
@@ -64,7 +65,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 12;
+export const PERM_VERSION = 13;
 /**
  * The hidden role every partner portal login has (modules/partners): no permission, never listed in
  * Roles & features, never given to staff. A portal login's access comes from the partner guard, not
@@ -120,6 +121,11 @@ export const ROLE_ADDITIONS = {
   12: {
     hr: ['vacancies.manage'],
   },
+  // Payment checks (docs/CHANNEL_NETWORK_PLAN.md phase B): Finance (and the Super Admin, who gets every
+  // permission) verifies payments; other roles get it only when given in Roles & features.
+  13: {
+    finance: ['payments.verify'],
+  },
 };
 
 /**
@@ -173,7 +179,7 @@ const BASE_ROLES = [
     // Runs one branch: its people, leads, customers, services, billing and reports.
     key: 'branch_admin', name: 'Admin staff', scope: 'branch',
     permissions: [
-      ...without(pick('dashboard', 'leads', 'customers', 'services', 'billing', 'payments', 'tasks', 'reports', 'projects', 'warranty'), 'billing.delete'),
+      ...without(pick('dashboard', 'leads', 'customers', 'services', 'billing', 'payments', 'tasks', 'reports', 'projects', 'warranty'), 'billing.delete', 'payments.verify'),
       'team.view', 'team.edit',
       ...SELF_SERVICE, ...BRANCH_DESK, 'whatsapp.templates',
       'products.view', 'materials.use', 'materials.approve', 'purchases.view', 'purchases.create', 'expenses.view', 'expenses.create', 'expenses.edit',
@@ -286,6 +292,7 @@ export const PERMISSION_META = {
   'services.delete': { group: 'Actions', label: 'Delete services & jobs', feature: 'service' },
   'payments.create': { group: 'Actions', label: 'Add payments & settle job bills' },
   'payments.delete': { group: 'Actions', label: 'Delete payments' },
+  'payments.verify': { group: 'Actions', label: 'Verify payments — check proofs and transaction references, match bank statements, accept or reject' },
   'customers.create': { group: 'Actions', label: 'Add customers' },
   'customers.edit': { group: 'Actions', label: 'Edit customer name, company & phone' },
   'customers.delete': { group: 'Actions', label: 'Delete customers' },

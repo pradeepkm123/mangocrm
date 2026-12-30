@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "MangoFlo API",
-    "description": "Every endpoint of the MangoFlo API (784 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
+    "description": "Every endpoint of the MangoFlo API (805 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -3590,7 +3590,7 @@
                 }
               }
             },
-            "description": "Requires permission: payments.create\n\nOptional fields: mode, reference, date, accountId, note, docIds"
+            "description": "Requires permission: payments.create\n\nOptional fields: mode, reference, date, accountId, note, docIds, proofFileIds"
           }
         },
         {
@@ -3905,7 +3905,7 @@
                 }
               }
             },
-            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, date, accountId, note, docIds"
+            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, date, accountId, note, docIds, proofFileIds"
           }
         },
         {
@@ -4264,7 +4264,7 @@
                 }
               }
             },
-            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, paidAt, accountId, note"
+            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, paidAt, accountId, note, proofFileIds"
           }
         },
         {
@@ -4374,7 +4374,7 @@
                 }
               }
             },
-            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, paidAt, accountId, note"
+            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, paidAt, accountId, note, proofFileIds"
           }
         },
         {
@@ -13771,6 +13771,537 @@
       ]
     },
     {
+      "name": "Payment Checks",
+      "item": [
+        {
+          "name": "GET /payment-checks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "tab",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "kind",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "mode",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "q",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "from",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "to",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires permission: payments.verify"
+          }
+        },
+        {
+          "name": "GET /payment-checks/settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "settings"
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "PUT /payment-checks/settings",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/settings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "settings"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: payments.verify\n\nOptional fields: proofFor, refuseWithoutProof, razorpayKeyId, razorpaySecret"
+          }
+        },
+        {
+          "name": "GET /payment-checks/reference",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/reference?mode=&reference=",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "reference"
+              ],
+              "query": [
+                {
+                  "key": "mode",
+                  "value": "",
+                  "disabled": false,
+                  "description": "Required"
+                },
+                {
+                  "key": "reference",
+                  "value": "",
+                  "disabled": false,
+                  "description": "Required"
+                },
+                {
+                  "key": "partyId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "GET /payment-checks/statements",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/statements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "statements"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires permission: payments.verify"
+          }
+        },
+        {
+          "name": "POST /payment-checks/statements",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/statements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "statements"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: payments.verify\n\nOptional fields: name, accountId"
+          }
+        },
+        {
+          "name": "GET /payment-checks/statements/:id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/statements/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "statements",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: payments.verify"
+          }
+        },
+        {
+          "name": "DELETE /payment-checks/statements/:id",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/statements/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "statements",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: payments.verify"
+          }
+        },
+        {
+          "name": "PUT /payment-checks/statements/:id/columns",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/statements/:id/columns",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "statements",
+                ":id",
+                "columns"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"columns\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: payments.verify\n\nOptional fields: headerRow"
+          }
+        },
+        {
+          "name": "POST /payment-checks/statements/:id/verify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/statements/:id/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                "statements",
+                ":id",
+                "verify"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: payments.verify"
+          }
+        },
+        {
+          "name": "GET /payment-checks/:id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: payments.verify"
+          }
+        },
+        {
+          "name": "POST /payment-checks/:id/verify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/:id/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                ":id",
+                "verify"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: payments.verify\n\nOptional fields: note"
+          }
+        },
+        {
+          "name": "POST /payment-checks/:id/reject",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/:id/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                ":id",
+                "reject"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: payments.verify\n\nOptional fields: release"
+          }
+        },
+        {
+          "name": "POST /payment-checks/:id/proof",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/payment-checks/:id/proof",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "payment-checks",
+                ":id",
+                "proof"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fileIds\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: payments.verify"
+          }
+        }
+      ]
+    },
+    {
       "name": "Payments",
       "item": [
         {
@@ -13822,7 +14353,7 @@
                 }
               }
             },
-            "description": "Requires permission: payments.create\n\nOptional fields: customerId, docId, serviceId, mode, reference, receivedAt, note, accountId"
+            "description": "Requires permission: payments.create\n\nOptional fields: customerId, docId, serviceId, mode, reference, receivedAt, note, accountId, proofFileIds"
           }
         },
         {
@@ -17129,7 +17660,7 @@
                 }
               }
             },
-            "description": "Requires authentication\n\nOptional fields: mode, reference, date, note, transferIds"
+            "description": "Requires authentication\n\nOptional fields: mode, reference, date, note, transferIds, proofFileIds"
           }
         },
         {
@@ -17370,6 +17901,270 @@
               }
             },
             "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "POST /portal/trade/files",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/files",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "files"
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "GET /portal/trade/payment-checks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/payment-checks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "payment-checks"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "limit",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "side",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "state",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "POST /portal/trade/payment-reports",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/payment-reports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "payment-reports"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"to\": \"company\",\n  \"amount\": 0,\n  \"mode\": \"Cash\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication\n\nOptional fields: reference, date, proofFileIds, docIds, transferIds, note"
+          }
+        },
+        {
+          "name": "GET /portal/trade/payment-checks/:id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/payment-checks/:id",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "payment-checks",
+                ":id"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "POST /portal/trade/payment-checks/:id/proof",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/payment-checks/:id/proof",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "payment-checks",
+                ":id",
+                "proof"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fileIds\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "POST /portal/trade/payment-checks/:id/verify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/payment-checks/:id/verify",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "payment-checks",
+                ":id",
+                "verify"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication\n\nOptional fields: note"
+          }
+        },
+        {
+          "name": "POST /portal/trade/payment-checks/:id/reject",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/payment-checks/:id/reject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "payment-checks",
+                ":id",
+                "reject"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires authentication\n\nOptional fields: release"
           }
         }
       ]
@@ -17864,7 +18659,7 @@
                 }
               }
             },
-            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, paidAt, accountId, note"
+            "description": "Requires permission: purchases.edit\n\nOptional fields: mode, reference, paidAt, accountId, note, proofFileIds"
           }
         },
         {
@@ -21586,7 +22381,7 @@
                 }
               }
             },
-            "description": "Requires permission: services.edit, payments.create\n\nOptional fields: reference, note, accountId"
+            "description": "Requires permission: services.edit, payments.create\n\nOptional fields: reference, note, accountId, proofFileIds"
           }
         },
         {

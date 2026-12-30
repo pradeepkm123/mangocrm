@@ -143,7 +143,7 @@ export async function seed({ users, ctxFor }) {
   // Vendors, purchase bills (stock in) and what was paid against them.
   const V = {};
   for (const [i, [key, data]] of VENDORS.entries()) V[key] = await step(ago(99 - i, 11), () => createVendor(ctx, data));
-  await step(ago(75, 12), () => payVendor(ctx, { vendorId: String(V.sv._id), amount: R(12000), mode: 'Bank transfer', reference: 'NEFT 87310', accountId: String(bank._id), paidAt: ago(75, 12), note: 'Old balance cleared' }));
+  await step(ago(75, 12), () => payVendor(ctx, { vendorId: String(V.sv._id), amount: R(12000), mode: 'Bank transfer', reference: 'HDFCR52026873100', accountId: String(bank._id), paidAt: ago(75, 12), note: 'Old balance cleared' }));
   for (const [days, vk, billNo, lines, creditDays, pays] of PURCHASES) {
     const items = lines.filter(([sku]) => P[sku]).map(([sku, qty]) => line(P[sku], qty, P[sku].purchasePrice || Math.round(P[sku].price * 0.7)));
     if (!items.length || !V[vk]) continue;
@@ -156,7 +156,9 @@ export async function seed({ users, ctxFor }) {
       if (amount <= 0) continue;
       paid += amount;
       const account = mode === 'Cash' ? cash : bank;
-      const ref = mode === 'Cash' ? undefined : `${mode === 'UPI' ? 'UPI' : mode === 'Cheque' ? 'CHQ' : 'NEFT'} ${String(88000 + days * 37 + pd).slice(-5)}`;
+      // References as banks print them (each used once: payment checks refuse a reference used before).
+      const n = 880000 + days * 1000 + pd;
+      const ref = mode === 'Cash' ? undefined : mode === 'UPI' ? `UPI 4127${String(n).padStart(8, '0')}` : mode === 'Cheque' ? `CHQ ${String(n).slice(-6)}` : `HDFCR520268${String(n).padStart(6, '0').slice(-6)}`;
       await step(ago(pd, 15), () => payVendor(ctx, { purchaseId: String(bill._id), amount, mode, reference: ref, accountId: String(account._id), paidAt: ago(pd, 15) }));
     }
   }
@@ -227,7 +229,7 @@ export async function seed({ users, ctxFor }) {
     for (const [ci, days, label, rupees] of REPEAT) {
       const c = custs[ci];
       const inv = await inBranch(tenantId, c.branchId, () => step(ago(days, 12), () => billing.createDoc(ctx, { type: 'invoice', saveAs: 'final', customerId: String(c._id), date: ago(days, 12), items: [{ name: label, qty: 1, unit: 'Job', unitPrice: R(rupees), gstRate: 18, hsn: '998719' }] })));
-      if (days > 8) await step(ago(days - 2, 16), () => billing.recordPayment(ctx, { docId: String(inv._id), amount: inv.totals.grandTotal, mode: 'UPI', accountId: String(bank._id), receivedAt: ago(days - 2, 16) }));
+      if (days > 8) await step(ago(days - 2, 16), () => billing.recordPayment(ctx, { docId: String(inv._id), amount: inv.totals.grandTotal, mode: 'UPI', reference: `UPI 4131${String(ci * 100 + days).padStart(8, '0')}`, accountId: String(bank._id), receivedAt: ago(days - 2, 16) }));
       repeatInvs.push([c, inv, days]);
     }
 

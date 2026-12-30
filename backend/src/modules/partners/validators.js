@@ -101,6 +101,7 @@ export const V = {
   payment: z.object({
     buyerId: id, amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), date: date.optional(), note: optStr(500),
     transferIds: z.array(id).max(100).optional(),
+    proofFileIds: z.array(id).max(5).optional(), // proof of payment, uploaded at /portal/trade/files
   }),
   statement: z.object({ with: z.union([id, z.literal('company')]).optional(), from: ymd.optional(), to: ymd.optional() }),
   bills: z.object({ ...page, status: z.enum(['open']).optional() }),

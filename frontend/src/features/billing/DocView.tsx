@@ -293,7 +293,7 @@ export default function DocView() {
           <FileList files={[...(d.delivery.photos || []), ...(d.delivery.signature ? [d.delivery.signature] : [])]} className="mt-4" />
         </Panel>
       )}
-      <PaymentDialog open={pay} onOpenChange={setPay} docId={d.id} max={d.balance} onDone={refresh} />
+      <PaymentDialog open={pay} onOpenChange={setPay} docId={d.id} max={d.balance} onDone={refresh} partyId={typeof d.customerId === 'string' ? d.customerId : undefined} />
       {hasDelivery && <DeliveryDialog doc={d} open={delivery} onOpenChange={setDelivery} />}
     </div>
   )

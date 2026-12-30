@@ -11,6 +11,7 @@ import { SkeletonRows } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 import { AccountSelect, MODES, isoOf, money, refreshBilling, rupeeInput } from './kit'
 import type { Purchase } from './types'
+import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../payproof/ProofFields'
 
 type Open = { id: string; label: string; sub: string; date: string; dueDate?: string | null; balance: number }
 type Result = { amount: number; onAccount: number; invoices?: { number: string; paid: number }[]; bills?: { number: string; billNo: string; paid: number }[] }
@@ -28,7 +29,7 @@ export function SpreadPayDialog({ party, onOpenChange }: { party: { kind: 'custo
   const [amount, setAmount] = useState('')
   const [mode, setMode] = useState('Bank transfer')
   const [accountId, setAccountId] = useState('')
-  const [reference, setReference] = useState('')
+  const [proof, setProof] = useState<Proof>(emptyProof)
   const [date, setDate] = useState(ymd())
   const [note, setNote] = useState('')
   const [picked, setPicked] = useState<string[]>([])
@@ -37,7 +38,7 @@ export function SpreadPayDialog({ party, onOpenChange }: { party: { kind: 'custo
     setAmount('')
     setMode(party.kind === 'customer' ? 'Cash' : 'Bank transfer')
     setAccountId('')
-    setReference('')
+    setProof(emptyProof())
     setDate(ymd())
     setNote('')
     setPicked([])
@@ -74,7 +75,7 @@ export function SpreadPayDialog({ party, onOpenChange }: { party: { kind: 'custo
   const m = useMutation({
     mutationFn: () =>
       post<Result>(isCustomer ? `/billing/customers/${party!.id}/receive` : `/billing/vendors/${party!.id}/pay`, {
-        amount: Number(amount), mode, accountId: accountId || undefined, reference: reference || undefined, date: isoOf(date), note: note || undefined,
+        amount: Number(amount), mode, accountId: accountId || undefined, ...proofBody(proof), date: isoOf(date), note: note || undefined,
         docIds: picked.length ? order.map((x) => x.id) : undefined,
       }),
     onSuccess: (r) => {
@@ -86,6 +87,7 @@ export function SpreadPayDialog({ party, onOpenChange }: { party: { kind: 'custo
     onError: errMsg,
   })
   const word = isCustomer ? 'invoice' : 'bill'
+  const rule = useProofRule(mode)
   return (
     <Dialog
       open={!!party}
@@ -98,7 +100,7 @@ export function SpreadPayDialog({ party, onOpenChange }: { party: { kind: 'custo
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button disabled={!(value > 0)} loading={m.isPending} onClick={() => m.mutate()}>
+          <Button disabled={!(value > 0) || (rule.required && !proof.files.length)} loading={m.isPending} onClick={() => m.mutate()}>
             Record payment
           </Button>
         </>
@@ -119,10 +121,8 @@ export function SpreadPayDialog({ party, onOpenChange }: { party: { kind: 'custo
           <Input type="date" value={date} max={ymd()} onChange={(e) => setDate(e.target.value)} />
         </Field>
         <AccountSelect value={accountId} onChange={setAccountId} mode={mode} label={isCustomer ? 'Received into' : 'Paid from'} className="sm:col-span-2" />
-        <Field label="Reference" hint="UTR, cheque no., etc.">
-          <Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} />
-        </Field>
-        <Field label="Note">
+        <ProofFields mode={mode} value={proof} onChange={setProof} partyId={isCustomer ? party?.id : undefined} />
+        <Field label="Note" className="sm:col-span-2">
           <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
         </Field>
       </div>

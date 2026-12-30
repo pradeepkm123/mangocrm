@@ -18,6 +18,7 @@ import { creditDaysFor, enforceCredit, markApprovalUsed } from '../modules/billi
 import { User } from '../models/core.js';
 import { branchMatch } from '../models/plugins.js';
 import { tellCustomerOfPayment } from '../modules/partners/notices.js';
+import { prepareCheck, saveCheck, paymentsRemoved } from '../modules/payproof/checks.js';
 
 /** Run fn(session) in a MongoDB transaction. */
 export async function withTxn(fn) {
@@ -704,6 +705,12 @@ export async function resolveAccount(ctx, { accountId, mode }, session) {
  * input.accountId (optional) is the cash/bank account the money went into.
  */
 export async function recordPayment(ctx, input) {
+  // Proof and reference checks (modules/payproof), before the transaction: who paid, for a cheque number.
+  const payer = input.customerId
+    || (input.docId && (await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: assertId(input.docId) }).select('customerId').lean())?.customerId)
+    || (input.serviceId && (await Service.findOne({ tenantId: ctx.tenantId, _id: assertId(input.serviceId) }).select('customerId').lean())?.customerId);
+  const prep = await prepareCheck(ctx, { mode: input.mode || 'Cash', reference: input.reference, amount: input.amount, fileIds: input.proofFileIds, partyId: payer });
+  const { proofFileIds: _proof, ...fields } = input;
   const session = await mongoose.startSession();
   let payment;
   try {
@@ -733,9 +740,10 @@ export async function recordPayment(ctx, input) {
       const cust = await Customer.findOne({ tenantId: ctx.tenantId, _id: customerId }).session(session);
       if (!cust) throw ApiError.badRequest('Customer not found');
       const account = await resolveAccount(ctx, input, session);
-      [payment] = await Payment.create([{ ...input, tenantId: ctx.tenantId, customerId, docId: doc?._id, serviceId: svc?._id, receivedBy: ctx.userId, accountId: account?._id || null }], { session });
+      [payment] = await Payment.create([{ ...fields, tenantId: ctx.tenantId, customerId, docId: doc?._id, serviceId: svc?._id, receivedBy: ctx.userId, accountId: account?._id || null }], { session });
       if (doc) { doc.amountPaid += input.amount; doc.status = invoiceStatus(doc); await doc.save({ session }); }
       if (svc) { svc.paid += input.amount; await svc.save({ session }); }
+      await saveCheck(ctx, prep, { kind: 'receipt', paymentIds: [payment._id], customerId, partyName: cust.name, amount: input.amount, paidAt: payment.receivedAt, note: input.note, docIds: doc ? [doc._id] : [] }, session);
     });
   } finally {
     await session.endSession();
@@ -748,22 +756,28 @@ export async function recordPayment(ctx, input) {
   return payment;
 }
 
+/** Takes one receipt off its invoice and ticket and deletes it, inside the caller's transaction. */
+export async function undoReceipt(ctx, p, session) {
+  if (p.docId) {
+    const doc = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: p.docId }).session(session);
+    if (doc) { doc.amountPaid = Math.max(0, doc.amountPaid - p.amount); if (!['Cancelled', 'Draft'].includes(doc.status)) doc.status = invoiceStatus(doc); await doc.save({ session }); }
+  }
+  if (p.serviceId) {
+    const s = await Service.findOne({ tenantId: ctx.tenantId, _id: p.serviceId }).session(session);
+    if (s) { s.paid = Math.max(0, s.paid - p.amount); await s.save({ session }); }
+  }
+  p.deletedAt = new Date(); p.deletedBy = ctx.userId;
+  await p.save({ session });
+}
+
 export async function removePayment(ctx, id) {
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
       const p = await Payment.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).session(session);
       if (!p) throw ApiError.notFound('Payment not found');
-      if (p.docId) {
-        const doc = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: p.docId }).session(session);
-        if (doc) { doc.amountPaid = Math.max(0, doc.amountPaid - p.amount); if (!['Cancelled', 'Draft'].includes(doc.status)) doc.status = invoiceStatus(doc); await doc.save({ session }); }
-      }
-      if (p.serviceId) {
-        const s = await Service.findOne({ tenantId: ctx.tenantId, _id: p.serviceId }).session(session);
-        if (s) { s.paid = Math.max(0, s.paid - p.amount); await s.save({ session }); }
-      }
-      p.deletedAt = new Date(); p.deletedBy = ctx.userId;
-      await p.save({ session });
+      await undoReceipt(ctx, p, session);
+      await paymentsRemoved(ctx, 'receipt', [p._id], session);
     });
   } finally {
     await session.endSession();

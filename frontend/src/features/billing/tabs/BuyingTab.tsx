@@ -17,6 +17,7 @@ import { ProductAdder } from '../editor/ProductAdder'
 import type { Vendor } from '../types'
 import { AskQuotesDialog, QuotesView } from './QuotesView'
 import { ShipmentDocs, type Shipment } from '@/features/portal/dispatch'
+import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../../payproof/ProofFields'
 
 /**
  * Buying: what to reorder, purchase requests (asked → approved → ordered), and purchase orders with
@@ -490,10 +491,12 @@ function VendorTrack({ d }: { d: Order }) {
 function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
   const can = useCan()
   const [paying, setPaying] = useState(false)
-  const [f, setF] = useState({ amount: '', mode: 'Bank transfer', reference: '', paidAt: '' })
+  const [f, setF] = useState({ amount: '', mode: 'Bank transfer', paidAt: '' })
+  const [proof, setProof] = useState<Proof>(emptyProof)
+  const rule = useProofRule(f.mode)
   const mny = d.money
   const pay = useMutation({
-    mutationFn: () => post<Order>(`/procure/orders/${d.id}/pay`, { amount: Number(f.amount), mode: f.mode, reference: f.reference.trim() || undefined, paidAt: f.paidAt || undefined }),
+    mutationFn: () => post<Order>(`/procure/orders/${d.id}/pay`, { amount: Number(f.amount), mode: f.mode, ...proofBody(proof), paidAt: f.paidAt || undefined }),
     onSuccess: (o) => { toast.success(`Paid ${money(Number(f.amount) * 100)} against ${o.number}`); setPaying(false); onPaid() },
     onError: errMsg,
   })
@@ -506,7 +509,7 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
         {mny.state !== 'none' && <Badge tone={MONEY_TONE[mny.state]}>{MONEY_LABEL[mny.state]}</Badge>}
         <span className="flex-1" />
         {can('purchases.edit') && owed > 0 && d.status !== 'cancelled' && !paying && (
-          <Button size="sm" variant="secondary" onClick={() => { setF({ amount: String(owed / 100), mode: 'Bank transfer', reference: '', paidAt: '' }); setPaying(true) }}><IndianRupee className="h-4 w-4" /> Pay</Button>
+          <Button size="sm" variant="secondary" onClick={() => { setF({ amount: String(owed / 100), mode: 'Bank transfer', paidAt: '' }); setProof(emptyProof()); setPaying(true) }}><IndianRupee className="h-4 w-4" /> Pay</Button>
         )}
       </div>
       <p className="text-[12.5px] text-dim">{termsText(d.terms, d.creditDays)}{mny.dueOn && mny.state !== 'paid' ? ` · due ${fmtDate(mny.dueOn)}` : ''}</p>
@@ -524,10 +527,10 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
               {['Bank transfer', 'UPI', 'Cash', 'Cheque', 'Card', 'Other'].map((x) => <option key={x}>{x}</option>)}
             </Select>
           </Field>
-          <Field label="Reference (optional)"><Input value={f.reference} onChange={(e) => setF({ ...f, reference: e.target.value })} maxLength={120} /></Field>
-          <Field label="Date (optional)"><Input type="date" value={f.paidAt} onChange={(e) => setF({ ...f, paidAt: e.target.value })} /></Field>
+          <Field label="Date (optional)" className="sm:col-span-2"><Input type="date" value={f.paidAt} onChange={(e) => setF({ ...f, paidAt: e.target.value })} /></Field>
+          <ProofFields mode={f.mode} value={proof} onChange={setProof} className="sm:col-span-4" />
           <div className="flex gap-2 sm:col-span-4">
-            <Button type="submit" size="sm" disabled={!(Number(f.amount) > 0)} loading={pay.isPending}>Record payment</Button>
+            <Button type="submit" size="sm" disabled={!(Number(f.amount) > 0) || (rule.required && !proof.files.length)} loading={pay.isPending}>Record payment</Button>
             <Button size="sm" variant="ghost" onClick={() => setPaying(false)}>Cancel</Button>
           </div>
         </form>

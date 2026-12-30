@@ -7,6 +7,7 @@ import { CreditApproval, Expense, Purchase, Vendor } from './model.js';
 import { branchCustomerIds, customerBalances, vendorBalances } from './balances.js';
 import { listAccounts } from './accounts.js';
 import { istStart, monthKeys, ymdBounds } from './util.js';
+import { PaymentCheck } from '../payproof/model.js';
 
 const OPEN = { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } };
 const DUE = { $max: [0, { $subtract: [{ $subtract: ['$totals.grandTotal', '$amountPaid'] }, { $ifNull: ['$amountCredited', 0] }] }] };
@@ -109,6 +110,8 @@ export async function tabCounts(ctx) {
   if (can(ctx, 'inventory.view')) jobs.push(Product.countDocuments({ ...t, trackStock: true, $expr: { $lte: ['$stock', '$lowStockAt'] } }).then((n) => { out.inventoryAlerts = n; }));
   if (can(ctx, 'customers.view')) jobs.push(Customer.countDocuments(t).then((n) => { out.customers = n; }));
   if (can(ctx, 'vendors.view')) jobs.push(Vendor.countDocuments(t).then((n) => { out.vendors = n; }));
+  // Payment checks: the payments still to verify (modules/payproof).
+  if (can(ctx, 'payments.verify')) jobs.push(PaymentCheck.countDocuments({ ...t, removedAt: null, kind: { $in: ['receipt', 'vendor'] }, state: { $in: ['waiting', 'flagged'] } }).then((n) => { out.paymentChecks = n; }));
   await Promise.all(jobs);
   return out;
 }

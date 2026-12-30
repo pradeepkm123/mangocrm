@@ -149,7 +149,7 @@ export default function DocsTab({ type }: { type: DocType }) {
           </>
         )}
       </Panel>
-      <PaymentDialog open={!!paying} onOpenChange={(o) => !o && setPaying(null)} docId={paying?.id} max={paying?.balance ?? 0} />
+      <PaymentDialog open={!!paying} onOpenChange={(o) => !o && setPaying(null)} docId={paying?.id} max={paying?.balance ?? 0} partyId={typeof paying?.customerId === 'string' ? paying.customerId : undefined} />
     </>
   )
 }

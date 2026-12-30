@@ -1,6 +1,7 @@
 import { Purchase, VendorPayment } from '../billing-plus/model.js';
 import { GoodsReceipt } from './models.js';
 import { localDate } from '../../services/helpers.js';
+import { paymentSplit } from '../payproof/checks.js';
 
 /**
  * Money on a purchase order (modules/procure), for the company's Buying page and the vendor's
@@ -101,7 +102,8 @@ export async function applyAdvance(ctx, po, billId, session) {
       r.amount -= room;
       await r.save({ session });
       const { _id, createdAt: _c, updatedAt: _u, __v, ...rest } = r.toObject();
-      await VendorPayment.create([{ ...rest, amount: room, purchaseId: b._id, ...(b.branchId ? { branchId: b.branchId } : {}) }], { session });
+      const [part] = await VendorPayment.create([{ ...rest, amount: room, purchaseId: b._id, ...(b.branchId ? { branchId: b.branchId } : {}) }], { session });
+      await paymentSplit(ctx, 'vendor', r._id, part._id, session);
       return room;
     },
   }, session);
@@ -131,7 +133,8 @@ export async function applyOnAccount(ctx, vendorId, billIds, session) {
       r.amount -= room;
       await r.save({ session });
       const { _id, createdAt: _c, updatedAt: _u, __v, ...rest } = r.toObject();
-      await VendorPayment.create([{ ...rest, amount: room, purchaseId: b._id, ...(b.branchId ? { branchId: b.branchId } : {}) }], { session });
+      const [part] = await VendorPayment.create([{ ...rest, amount: room, purchaseId: b._id, ...(b.branchId ? { branchId: b.branchId } : {}) }], { session });
+      await paymentSplit(ctx, 'vendor', r._id, part._id, session);
       return room;
     },
   }, session);

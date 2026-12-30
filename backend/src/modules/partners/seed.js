@@ -116,7 +116,7 @@ async function seedNetwork({ tenantId, users, ctxFor, passwordHash, roleId }) {
   }));
 
   // 4. Money: the dealer paid part of its bill; the distributor records it.
-  await asPartner(D, () => recordTradePayment(D, { buyerId: String(dealer._id), amount: 10000_00, mode: 'UPI', reference: 'UPI-DEMO-001' }));
+  await asPartner(D, () => recordTradePayment(D, { buyerId: String(dealer._id), amount: 10000_00, mode: 'UPI', reference: 'UPI 4111 0000 0001' }));
 
   // 5. A warranty claim on a sold camera: raised by the dealer, passed on by the distributor to the company.
   const claim = await asPartner(R, () => raiseClaim(R, { serial: camS[0], problem: 'No picture at night: the infrared lights do not switch on.' }));

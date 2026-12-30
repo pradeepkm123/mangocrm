@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import { FileObject } from '../models/index.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId, can } from '../middleware/auth.js';
-import { sign, safeEqual } from '../utils/crypto.js';
+import { sign, safeEqual, sha256Buffer } from '../utils/crypto.js';
 import { signedUrl } from '../utils/fileUrl.js';
 
 export { signedUrl };
@@ -47,7 +47,7 @@ export async function saveFile(ctx, { buffer, name, mime, purpose, ref }) {
       .pipe(bucket().openUploadStreamWithId(gridId, safeName, { metadata: { tenantId: ctx.tenantId, mime: type } }))
       .on('finish', resolve).on('error', reject);
   });
-  return FileObject.create({ tenantId: ctx.tenantId, gridId, name: safeName, mime: type, size: buffer.length, purpose, ownerId: ctx.userId, ...(ref ? { ref } : {}) });
+  return FileObject.create({ tenantId: ctx.tenantId, gridId, name: safeName, mime: type, size: buffer.length, purpose, ownerId: ctx.userId, sha256: sha256Buffer(buffer), ...(ref ? { ref } : {}) });
 }
 
 /**

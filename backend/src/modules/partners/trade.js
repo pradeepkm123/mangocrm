@@ -8,6 +8,7 @@ import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, SerialUnit } from './model.js';
 import { tellPartner, rs } from './notices.js';
+import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
   bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits,
@@ -79,7 +80,7 @@ export async function linkCredit(ctx, link, amount = 0) {
   const now = new Date();
   const [open, adv] = await Promise.all([
     TradeTransfer.find({ tenantId: ctx.tenantId, sellerId: link.distributorId, buyerId: link.dealerId, state: { $ne: 'cancelled' } }).select('number sellerId totals paid credited dueDate').lean(),
-    TradePayment.aggregate([{ $match: { tenantId: ctx.tenantId, sellerId: link.distributorId, buyerId: link.dealerId } }, { $group: { _id: null, t: { $sum: '$unallocated' } } }]),
+    TradePayment.aggregate([{ $match: { tenantId: ctx.tenantId, sellerId: link.distributorId, buyerId: link.dealerId, reversedAt: null } }, { $group: { _id: null, t: { $sum: '$unallocated' } } }]),
   ]);
   // What the dealer owes: every sale less what was paid and credited on it (a return beyond a sale's
   // balance is money in the dealer's favour), less advances. The same figure as the statement's.
@@ -329,11 +330,20 @@ export async function cancelTransfer(ctx, id) {
 
 // ------------------------------------------------------------------ payments between partners
 
-/** A distributor records money its dealer paid: spread over the sales chosen (else the oldest due first); the rest is an advance. */
-export async function recordTradePayment(ctx, input) {
+/**
+ * A distributor records money its dealer paid: spread over the sales chosen (else the oldest due
+ * first); the rest is an advance. Its transaction reference and proof are checked (modules/payproof).
+ * `fromCheck` (set by the server, never by the client): the dealer reported this payment and the
+ * distributor verified it; the report's check gets this payment.
+ */
+export async function recordTradePayment(ctx, input, { fromCheck, decisionNote } = {}) {
   const p = me(ctx, 'distributor');
   const link = await TradeLink.findOne({ tenantId: ctx.tenantId, distributorId: p.id, dealerId: assertId(input.buyerId) });
   if (!link) throw ApiError.badRequest('This dealer is not one of yours');
+  // A cheque number is kept per payer, by its customer record with the company (as the company's own receipts are).
+  const dealer = await partnerBrief(ctx.tenantId, link.dealerId);
+  const prep = fromCheck ? null : await prepareCheck(ctx, { mode: input.mode || 'Bank transfer', reference: input.reference, amount: input.amount, fileIds: input.proofFileIds, source: 'portal', partyId: dealer?.customerId || link.dealerId });
+  const dealerName = dealer?.name || 'Dealer';
   const pay = await withTxn(async (session) => {
     const f = { tenantId: ctx.tenantId, sellerId: p.id, buyerId: link.dealerId, state: { $ne: 'cancelled' } };
     if (input.transferIds?.length) f._id = { $in: input.transferIds.map(assertId) };
@@ -356,6 +366,10 @@ export async function recordTradePayment(ctx, input) {
       tenantId: ctx.tenantId, sellerId: p.id, buyerId: link.dealerId, amount: input.amount, mode: input.mode || 'Bank transfer', reference: input.reference,
       paidAt: input.date || new Date(), allocations, unallocated: left, note: input.note, recordedBy: ctx.userId,
     }], { session });
+    await saveCheck(ctx, prep, {
+      kind: 'trade', paymentIds: [x._id], sellerId: p.id, buyerId: link.dealerId, partyName: dealerName, amount: input.amount, paidAt: x.paidAt, note: input.note,
+      transferIds: allocations.map((a) => a.transferId), fromCheck, decisionNote,
+    }, session);
     return x;
   });
   await audit(ctx, 'partner.payment', { entity: 'TradePayment', entityId: pay._id, summary: `${p.name} recorded ${rs(pay.amount)} received from a dealer` });
@@ -369,7 +383,7 @@ export async function recordTradePayment(ctx, input) {
 
 export const paymentView = (x) => ({
   id: String(x._id), sellerId: String(x.sellerId), buyerId: String(x.buyerId), amount: x.amount, mode: x.mode, reference: x.reference || '',
-  paidAt: x.paidAt, unallocated: x.unallocated || 0, note: x.note || '', allocations: (x.allocations || []).map((a) => ({ transferId: idOf(a.transferId), number: a.number, amount: a.amount })),
+  paidAt: x.paidAt, unallocated: x.unallocated || 0, note: x.note || '', reversedAt: x.reversedAt || null, reverseReason: x.reverseReason || '', allocations: (x.allocations || []).map((a) => ({ transferId: idOf(a.transferId), number: a.number, amount: a.amount })),
 });
 
 // ------------------------------------------------------------------ statements and balances
@@ -384,7 +398,7 @@ export async function tradeStatement(ctx, sellerId, buyerId, q = {}) {
   const t = { tenantId: ctx.tenantId, sellerId, buyerId };
   const [sales, pays, rets] = await Promise.all([
     TradeTransfer.find({ ...t, state: { $ne: 'cancelled' } }).select('number date dueDate totals').lean(),
-    TradePayment.find(t).select('amount mode reference paidAt allocations unallocated').lean(),
+    TradePayment.find({ ...t, reversedAt: null }).select('amount mode reference paidAt allocations unallocated').lean(),
     ReturnNote.find({ ...t, state: 'accepted' }).select('number amount decidedAt').lean(),
   ]);
   const all = [
@@ -413,7 +427,7 @@ export async function tradeBalances(ctx, side, partnerId) {
   const now = new Date();
   const [sales, adv] = await Promise.all([
     TradeTransfer.find({ tenantId: ctx.tenantId, [key]: partnerId, sellerId: { $ne: null }, state: { $ne: 'cancelled' } }).select('sellerId buyerId totals paid credited dueDate').lean(),
-    TradePayment.aggregate([{ $match: { tenantId: ctx.tenantId, [key]: partnerId } }, { $group: { _id: `$${other}`, t: { $sum: '$unallocated' } } }]),
+    TradePayment.aggregate([{ $match: { tenantId: ctx.tenantId, [key]: partnerId, reversedAt: null } }, { $group: { _id: `$${other}`, t: { $sum: '$unallocated' } } }]),
   ]);
   const m = new Map();
   const row = (id) => {

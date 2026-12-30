@@ -208,6 +208,11 @@ const tradePaymentSchema = new Schema({
   unallocated: { type: Number, default: 0 },
   note: { type: String, trim: true, maxlength: 300 },
   recordedBy: { type: ObjectId, ref: 'User' },
+  // Rejected on its payment check (the transaction reference or proof did not hold up): its money came
+  // off the sales it paid and it counts nowhere; the record stays, with who reversed it and why.
+  reversedAt: { type: Date, default: null },
+  reversedBy: { type: ObjectId, ref: 'User' },
+  reverseReason: { type: String, trim: true, maxlength: 300 },
 }, { timestamps: true });
 applyCommon(tradePaymentSchema, { soft: false });
 tradePaymentSchema.index({ tenantId: 1, sellerId: 1, paidAt: -1 });

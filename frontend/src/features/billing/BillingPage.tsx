@@ -34,8 +34,9 @@ const VendorsTab = lazy(() => import('./tabs/VendorsTab'))
 const ReportsTab = lazy(() => import('./tabs/ReportsTab'))
 const SettingsTab = lazy(() => import('./tabs/SettingsTab'))
 const PartnersTab = lazy(() => import('../partners/PartnersTab'))
+const ChecksTab = lazy(() => import('../payproof/ChecksTab'))
 
-type TabKey = 'overview' | 'insights' | DocType | 'purchases' | 'buying' | 'expenses' | 'products' | 'inventory' | 'customers' | 'vendors' | 'partners' | 'reports' | 'settings'
+type TabKey = 'overview' | 'insights' | DocType | 'purchases' | 'buying' | 'expenses' | 'products' | 'inventory' | 'customers' | 'vendors' | 'partners' | 'checks' | 'reports' | 'settings'
 /** perm: every one is needed, or any one of them with `any` (the tab's own views check theirs). */
 type TabDef = { key: TabKey; label: string; perm: string[]; any?: boolean; color: string; count?: string; icon?: typeof Gauge }
 
@@ -56,6 +57,7 @@ const TABS: TabDef[] = [
   { key: 'customers', label: 'Customers', perm: ['customers.view'], color: '#2fa38a', count: 'customers' },
   { key: 'vendors', label: 'Vendors', perm: ['vendors.view'], color: '#7c5c2e', count: 'vendors' },
   { key: 'partners', label: 'Partners', perm: ['customers.view', 'vendors.view', 'billing.view', 'warranty.view'], any: true, color: '#0e7490', icon: Network },
+  { key: 'checks', label: 'Payment checks', perm: ['payments.verify'], color: '#0f766e', count: 'paymentChecks' },
   { key: 'reports', label: 'Reports', perm: ['reports.view'], color: '#5b5bd6', icon: BarChart3 },
   { key: 'settings', label: 'Settings', perm: ['settings.manage'], color: '#64748b', icon: Settings2 },
 ]
@@ -130,6 +132,8 @@ export default function BillingPage() {
           <VendorsTab />
         ) : tab === 'partners' ? (
           <PartnersTab />
+        ) : tab === 'checks' ? (
+          <ChecksTab />
         ) : tab === 'reports' ? (
           <ReportsTab />
         ) : (

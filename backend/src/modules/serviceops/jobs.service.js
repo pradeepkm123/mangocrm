@@ -439,7 +439,7 @@ export async function review(ctx, id, { rating, engineerRating, comment }) {
  * technician or helper on the job records what they collected on site, which stays "with the
  * collector" until accounts confirm the hand-over. A fully paid ticket waiting for payment resolves.
  */
-export async function settle(ctx, id, { amount, mode, reference, note, accountId }) {
+export async function settle(ctx, id, { amount, mode, reference, note, accountId, proofFileIds }) {
   const s = await loadTicket(ctx, id);
   const office = can(ctx, 'payments.create');
   const crew = isCrew(ctx, s) && can(ctx, 'services.edit');
@@ -452,7 +452,7 @@ export async function settle(ctx, id, { amount, mode, reference, note, accountId
     if (d && d.status !== 'Cancelled' && d.totals.grandTotal - d.amountPaid >= amount) docId = String(d._id);
   }
   const payment = await billing.recordPayment(ctx, {
-    serviceId: String(s._id), docId, amount, mode, reference, accountId,
+    serviceId: String(s._id), docId, amount, mode, reference, accountId, proofFileIds,
     note: note || (office ? `Ticket #${s.ticketNo}` : `Collected on site by ${ctx.userName} (ticket #${s.ticketNo})`),
   });
   if (!office) await FieldCollection.create({ tenantId: ctx.tenantId, paymentId: payment._id, serviceId: s._id, ticketNo: s.ticketNo, userId: ctx.userId, amount, mode, reference });

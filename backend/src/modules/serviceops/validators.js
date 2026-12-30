@@ -22,7 +22,8 @@ export const job = {
   signature: z.object({ fileId: id, name: str(100).min(1, 'Name of the person signing'), who: z.enum(['customer', 'engineer']).default('customer') }),
   done: z.object({ resolution: str(4000).min(3, 'Describe the work done'), billing: z.enum(['site', 'office']).optional() }),
   pending: z.object({ reason: str(500).min(3, 'Give a reason') }),
-  settle: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), note: optStr(300), accountId: optId }),
+  // proofFileIds: a screenshot or receipt photo of the payment (modules/payproof).
+  settle: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), note: optStr(300), accountId: optId, proofFileIds: z.array(z.string().regex(/^[a-f0-9]{24}$/i)).max(5).optional() }),
   review: z.object({ rating: z.coerce.number().int().min(1).max(5), engineerRating: z.coerce.number().int().min(1).max(5).optional(), comment: optStr(1000) }),
   reviewApprove: z.object({ approve: z.boolean() }),
   reallocate: z.object({

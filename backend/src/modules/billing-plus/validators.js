@@ -7,6 +7,8 @@ const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'];
 /** Signed rupee amount → integer paise (opening balances may be negative). */
 const signedRupees = z.coerce.number().min(-1e10).max(1e10).transform((v) => Math.round(v * 100));
 const positiveRupees = rupees.refine((v) => v > 0, 'Amount must be greater than zero');
+/** Proof of payment: files uploaded with purpose payment.proof (modules/payproof). */
+const proofFileIds = z.array(id).max(5).optional();
 const gstin = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined));
 const gstRate = z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate');
 const date = z.coerce.date();
@@ -46,9 +48,9 @@ const purchaseBase = {
 export const purchase = {
   create: z.object(purchaseBase),
   update: z.object(purchaseBase).partial(),
-  pay: z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), paidAt: date.optional(), accountId: optId, note: optStr(500) }),
+  pay: z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), paidAt: date.optional(), accountId: optId, note: optStr(500), proofFileIds }),
 };
-export const vendorPay = z.object({ vendorId: id, amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), paidAt: date.optional(), accountId: optId, note: optStr(500) });
+export const vendorPay = z.object({ vendorId: id, amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), paidAt: date.optional(), accountId: optId, note: optStr(500), proofFileIds });
 
 const expenseBase = {
   date: date.optional(), category: str(60).min(1, 'Choose a category'), payee: optStr(140), description: optStr(500), amount: positiveRupees,
@@ -103,7 +105,7 @@ export const inventory = {
 
 export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditDays: z.coerce.number().int().min(0).max(365).optional(), blockOverdue: z.boolean().nullable().optional() });
 /** One payment spread over several open invoices (or bills): the ones chosen in order, else oldest due first; the rest stays on account. */
-export const spread = z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), date: date.optional(), accountId: optId, note: optStr(500), docIds: z.array(id).max(100).optional() });
+export const spread = z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), date: date.optional(), accountId: optId, note: optStr(500), docIds: z.array(id).max(100).optional(), proofFileIds });
 export const credit = {
   check: z.object({ customerId: id, amount: z.coerce.number().min(0).max(1e10).optional() }),
   request: z.object({ customerId: id, amount: rupees.optional(), note: optStr(500) }),

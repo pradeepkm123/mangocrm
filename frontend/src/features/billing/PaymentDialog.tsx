@@ -8,29 +8,31 @@ import { Button } from '@/components/ui/button'
 import { Field, Input, Select } from '@/components/ui/form'
 import { errMsg } from '../shared'
 import { AccountSelect } from './kit'
+import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../payproof/ProofFields'
 
 const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']
 
-/** Records a (partial) payment against an invoice or a service ticket. */
-export function PaymentDialog({ open, onOpenChange, docId, serviceId, max, onDone }: { open: boolean; onOpenChange: (o: boolean) => void; docId?: string; serviceId?: string; max: number; onDone?: () => void }) {
+/** Records a (partial) payment against an invoice or a service ticket, with its reference and proof. */
+export function PaymentDialog({ open, onOpenChange, docId, serviceId, max, onDone, partyId }: { open: boolean; onOpenChange: (o: boolean) => void; docId?: string; serviceId?: string; max: number; onDone?: () => void; /** The customer (a cheque number is per payer). */ partyId?: string }) {
   const qc = useQueryClient()
   const [amount, setAmount] = useState('')
   const [mode, setMode] = useState('UPI')
-  const [reference, setReference] = useState('')
+  const [proof, setProof] = useState<Proof>(emptyProof)
   const [date, setDate] = useState('')
   const [accountId, setAccountId] = useState('')
   useEffect(() => {
     if (open) {
       setAmount(toRupees(max))
-      setReference('')
+      setProof(emptyProof())
       setAccountId('')
       setDate(new Date().toISOString().slice(0, 10))
     }
   }, [open, max])
   const value = Math.round(Number(amount) * 100)
-  const invalid = !amount || !(value > 0) || value > max
+  const rule = useProofRule(mode)
+  const invalid = !amount || !(value > 0) || value > max || (rule.required && !proof.files.length)
   const m = useMutation({
-    mutationFn: () => post('/payments', { docId, serviceId, amount: Number(amount), mode, accountId: accountId || undefined, reference: reference || undefined, receivedAt: date ? new Date(`${date}T12:00:00+05:30`).toISOString() : undefined }),
+    mutationFn: () => post('/payments', { docId, serviceId, amount: Number(amount), mode, accountId: accountId || undefined, ...proofBody(proof), receivedAt: date ? new Date(`${date}T12:00:00+05:30`).toISOString() : undefined }),
     onSuccess: () => {
       toast.success(`Payment of ${inr(value)} recorded`)
       qc.invalidateQueries({ queryKey: ['dashboard'] })
@@ -60,9 +62,7 @@ export function PaymentDialog({ open, onOpenChange, docId, serviceId, max, onDon
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
         <AccountSelect value={accountId} onChange={setAccountId} mode={mode} label="Received into" className="col-span-2" />
-        <Field label="Reference" hint="UPI txn id, cheque no., etc." className="col-span-2">
-          <Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} />
-        </Field>
+        <ProofFields mode={mode} value={proof} onChange={setProof} partyId={partyId} className="col-span-2" />
       </div>
     </Dialog>
   )

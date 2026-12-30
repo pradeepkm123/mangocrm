@@ -13,22 +13,24 @@ import { Dialog } from '@/components/ui/dialog'
 import { ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { Balance, Statement, Transfer } from '@/features/partners/trade'
 import { Table, money, th, usePage, useTab, type List } from '../ui'
+import { ProofFields, emptyProof, proofBody, type Proof } from '@/features/payproof/ProofFields'
+import { PaymentChecksView } from './PaymentChecks'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
-const TABS = ['balances', 'statement', 'payments'] as const
+const TABS = ['balances', 'statement', 'payments', 'checks'] as const
 type Supplier = { id: string; name: string; owed: number; billed: number; overdue: { count: number; amount: number }; creditLimit: number; creditDays: number; available: number | null }
-type TradePay = { id: string; amount: number; mode: string; reference: string; paidAt: string; unallocated: number; note: string; allocations: { transferId: string | null; number: string; amount: number }[]; direction: 'in' | 'out'; other: string }
+type TradePay = { id: string; amount: number; mode: string; reference: string; paidAt: string; unallocated: number; note: string; reversedAt: string | null; reverseReason: string; allocations: { transferId: string | null; number: string; amount: number }[]; direction: 'in' | 'out'; other: string }
 type Payments = { trade: TradePay[]; total: number; page: number; limit: number; company: { id: string; amount: number; mode: string; reference: string; paidAt: string; against: string | null }[] }
 type DealerRow = { id: string; dealer: { id: string; name: string }; active: boolean }
 
-/** Money with the company and the partners on the other side: balances, statements and payments. */
+/** Money with the company and the partners on the other side: balances, statements, payments and their proof. */
 export function TradeMoney() {
   const [tab, setTab] = useTab(TABS, 'balances')
   return (
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Money" subtitle="What you owe, what you are owed, statements and payments." />
-      <Segmented className="mb-4" label="Money" value={tab} onChange={setTab} options={[{ value: 'balances', label: 'Balances' }, { value: 'statement', label: 'Statement' }, { value: 'payments', label: 'Payments' }]} />
-      {tab === 'balances' ? <Balances /> : tab === 'statement' ? <StatementView /> : <PaymentsView />}
+      <Segmented className="mb-4" label="Money" value={tab} onChange={setTab} options={[{ value: 'balances', label: 'Balances' }, { value: 'statement', label: 'Statement' }, { value: 'payments', label: 'Payments' }, { value: 'checks', label: 'Proof & reports' }]} />
+      {tab === 'balances' ? <Balances /> : tab === 'statement' ? <StatementView /> : tab === 'payments' ? <PaymentsView /> : <PaymentChecksView />}
     </div>
   )
 }
@@ -230,10 +232,11 @@ function PaymentsView() {
               }
             >
               {p.trade.map((x) => (
-                <tr key={x.id} className="border-t border-line">
+                <tr key={x.id} className={cn('border-t border-line', x.reversedAt && 'opacity-60')}>
                   <td className={`${th} text-dim`}>{fmtDate(x.paidAt)}</td>
                   <td className={th}>
                     <span className={x.direction === 'in' ? 'font-bold text-ok' : 'font-bold'}>{x.direction === 'in' ? `From ${x.other}` : `To ${x.other}`}</span>
+                    {x.reversedAt && <span className="block text-xs font-semibold text-bad">Reversed: {x.reverseReason || 'not accepted'}</span>}
                   </td>
                   <td className={`${th} text-[12.5px]`}>
                     {x.allocations.map((a) => `${a.number} (${money(a.amount)})`).join(', ') || 'On account'}
@@ -243,7 +246,7 @@ function PaymentsView() {
                     {x.mode}
                     {x.reference && <span className="block text-xs text-faint">{x.reference}</span>}
                   </td>
-                  <td className={`${th} text-right font-bold tabular-nums`}>{money(x.amount)}</td>
+                  <td className={cn(th, 'text-right font-bold tabular-nums', x.reversedAt && 'line-through')}>{money(x.amount)}</td>
                 </tr>
               ))}
             </Table>
@@ -293,7 +296,7 @@ function RecordPayment({ open, onOpenChange }: { open: boolean; onOpenChange: (o
   const [buyer, setBuyer] = useState('')
   const [amount, setAmount] = useState('')
   const [mode, setMode] = useState('Bank transfer')
-  const [reference, setReference] = useState('')
+  const [proof, setProof] = useState<Proof>(emptyProof)
   const [date, setDate] = useState(ymd())
   const [picked, setPicked] = useState<string[]>([])
   useEffect(() => {
@@ -301,7 +304,7 @@ function RecordPayment({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     setBuyer('')
     setAmount('')
     setMode('Bank transfer')
-    setReference('')
+    setProof(emptyProof())
     setDate(ymd())
     setPicked([])
   }, [open])
@@ -309,7 +312,7 @@ function RecordPayment({ open, onOpenChange }: { open: boolean; onOpenChange: (o
   const due = (sales.data?.items || []).filter((t) => t.balance > 0 && t.state !== 'cancelled')
   const value = Math.round(Number(amount || 0) * 100)
   const m = useMutation({
-    mutationFn: () => post('/portal/trade/payments', { buyerId: buyer, amount: Number(amount), mode, reference: reference || undefined, date: isoOf(date), ...(picked.length ? { transferIds: picked } : {}) }),
+    mutationFn: () => post('/portal/trade/payments', { buyerId: buyer, amount: Number(amount), mode, ...proofBody(proof), date: isoOf(date), ...(picked.length ? { transferIds: picked } : {}) }),
     onSuccess: () => {
       toast.success(`${money(value)} recorded; the dealer is told`)
       qc.invalidateQueries({ queryKey: ['portal', 'trade'] })
@@ -359,9 +362,7 @@ function RecordPayment({ open, onOpenChange }: { open: boolean; onOpenChange: (o
         <Field label="Date received">
           <Input type="date" value={date} max={ymd()} onChange={(e) => setDate(e.target.value)} />
         </Field>
-        <Field label="Reference" hint="UTR, cheque no., etc.">
-          <Input value={reference} onChange={(e) => setReference(e.target.value)} maxLength={120} />
-        </Field>
+        <ProofFields mode={mode} value={proof} onChange={setProof} portal />
       </div>
       {buyer && (
         <div className="mt-4">

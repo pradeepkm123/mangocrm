@@ -18,6 +18,8 @@ const fileSchema = new Schema({
   ownerId: { type: ObjectId, ref: 'User' },
   // Optional back-reference to the record the file belongs to (set by the owning module).
   ref: { kind: String, id: ObjectId },
+  /** SHA-256 of the bytes: the same file uploaded twice has the same one (proof of payment reuse). */
+  sha256: { type: String, maxlength: 64 },
 }, { timestamps: true });
 applyCommon(fileSchema);
 fileSchema.index({ tenantId: 1, 'ref.kind': 1, 'ref.id': 1 });

@@ -16,6 +16,7 @@ import { tellVendorOfOrder } from '../partners/service.js';
 import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
 import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder } from './payments.js';
 import { billNoTaken, linkBillToInvoice, matchOf, shipmentDocs } from './dispatch.js';
+import { prepareCheck, saveCheck } from '../payproof/checks.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -53,6 +54,7 @@ export const S = {
     paidAt: z.coerce.date().optional(),
     accountId: id.optional(),
     note: z.string().trim().max(500).optional(),
+    proofFileIds: z.array(id).max(5).optional(), // proof of payment (modules/payproof)
   }),
   receive: z.object({
     items: z.array(z.object({ lineId: id, qty })).min(1).max(100),
@@ -306,6 +308,8 @@ export async function cancelOrder(ctx, poId) {
  * vendor's bill is recorded (then it pays that bill). Not more than is still owed on the order.
  */
 export async function payOrder(ctx, poId, input) {
+  // Proof and reference checks (modules/payproof), before the transaction. The company wrote the cheque.
+  const prep = await prepareCheck(ctx, { mode: input.mode, reference: input.reference, amount: input.amount, fileIds: input.proofFileIds, partyId: ctx.tenantId });
   const out = await withTxn(async (session) => {
     const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) }).session(session);
     if (!po) throw ApiError.notFound('Purchase order not found');
@@ -320,7 +324,11 @@ export async function payOrder(ctx, poId, input) {
       paidBy: ctx.userId, accountId: account?._id || null, note: input.note || `Against purchase order ${po.number}`,
     };
     const payments = await payAgainstOrder(ctx, po, input.amount, base, session);
-    return { po, payments };
+    const check = await saveCheck(ctx, prep, {
+      kind: 'vendor', paymentIds: payments.map((p) => p._id), vendorId: po.vendorId, partyName: po.vendorSnapshot?.name || 'Vendor',
+      amount: input.amount, paidAt: base.paidAt, note: base.note, docIds: [...new Set(payments.map((p) => p.purchaseId).filter(Boolean).map(String))],
+    }, session);
+    return { po, payments, check };
   });
   await audit(ctx, 'purchase.order.pay', { entity: 'PurchaseOrder', entityId: out.po._id, summary: `Paid ${out.po.vendorSnapshot?.name || 'the vendor'} ${rs(input.amount)} against ${out.po.number} (${input.mode})` });
   await tellVendorOfPayments(ctx, out.po.vendorId, out.payments);

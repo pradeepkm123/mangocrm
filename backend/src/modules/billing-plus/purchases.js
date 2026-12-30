@@ -14,6 +14,7 @@ import { linesEffect, syncRefStock, assertStockAvailable, loggedEffect } from '.
 import { getBillingSettings } from './settings.js';
 import { ymdBounds } from './util.js';
 import { tellVendorOfPayments } from '../partners/notices.js';
+import { prepareCheck, saveCheck, paymentsRemoved } from '../payproof/checks.js';
 
 const status = (p) => (p.status === 'Cancelled' ? 'Cancelled' : p.amountPaid <= 0 ? 'Unpaid' : p.amountPaid >= p.totals.grandTotal ? 'Paid' : 'Partially Paid');
 const ref = (p) => ({ kind: 'Purchase', id: p._id, label: p.billNo ? `${p.number} (bill ${p.billNo})` : p.number });
@@ -212,6 +213,9 @@ export async function removePurchase(ctx, id) {
 
 /** Pay a vendor, against a purchase bill or on account. */
 export async function payVendor(ctx, input) {
+  // Proof and reference checks (modules/payproof), before the transaction. The company wrote the cheque.
+  const prep = await prepareCheck(ctx, { mode: input.mode || 'Bank transfer', reference: input.reference, amount: input.amount, fileIds: input.proofFileIds, partyId: ctx.tenantId });
+  const { proofFileIds: _proof, ...fields } = input;
   let pay;
   await withTxn(async (session) => {
     let purchase = null;
@@ -228,8 +232,9 @@ export async function payVendor(ctx, input) {
     if (!vendor) throw ApiError.badRequest('Vendor not found');
     const account = await resolveAccount(ctx, { accountId: input.accountId, mode: input.mode || 'Bank transfer' }, session);
     // A payment against a bill belongs to the bill's branch.
-    [pay] = await VendorPayment.create([{ ...input, vendorId: vendor._id, purchaseId: purchase?._id, tenantId: ctx.tenantId, paidBy: ctx.userId, accountId: account?._id || null, ...(purchase?.branchId ? { branchId: purchase.branchId } : {}) }], { session });
+    [pay] = await VendorPayment.create([{ ...fields, vendorId: vendor._id, purchaseId: purchase?._id, tenantId: ctx.tenantId, paidBy: ctx.userId, accountId: account?._id || null, ...(purchase?.branchId ? { branchId: purchase.branchId } : {}) }], { session });
     if (purchase) { purchase.amountPaid += input.amount; purchase.status = status(purchase); await purchase.save({ session }); }
+    await saveCheck(ctx, prep, { kind: 'vendor', paymentIds: [pay._id], vendorId: vendor._id, partyName: vendor.name, amount: input.amount, paidAt: pay.paidAt, note: input.note }, session);
   });
   await audit(ctx, 'purchase.pay', { entity: 'VendorPayment', entityId: pay._id, summary: `Paid vendor ₹${(pay.amount / 100).toLocaleString('en-IN')} (${pay.mode})` });
   await tellVendorOfPayments(ctx, pay.vendorId, [pay]);
@@ -237,17 +242,23 @@ export async function payVendor(ctx, input) {
   return pay;
 }
 
+/** Takes one payment to a vendor off its bill and deletes it, inside the caller's transaction. */
+export async function undoVendorPayment(ctx, pay, session) {
+  if (pay.purchaseId) {
+    const p = await Purchase.findOne({ tenantId: ctx.tenantId, _id: pay.purchaseId }).session(session);
+    if (p) { p.amountPaid = Math.max(0, p.amountPaid - pay.amount); p.status = status(p); await p.save({ session }); }
+  }
+  pay.deletedAt = new Date(); pay.deletedBy = ctx.userId;
+  await pay.save({ session });
+}
+
 export async function removeVendorPayment(ctx, id) {
   await withTxn(async (session) => {
     const pay = await VendorPayment.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).session(session);
     if (!pay) throw ApiError.notFound('Payment not found');
     if (pay.kind === 'note') throw ApiError.conflict(`This is ${pay.mode === 'Credit note' ? 'a credit' : 'a debit'} note (${pay.reference}): cancel the note instead`);
-    if (pay.purchaseId) {
-      const p = await Purchase.findOne({ tenantId: ctx.tenantId, _id: pay.purchaseId }).session(session);
-      if (p) { p.amountPaid = Math.max(0, p.amountPaid - pay.amount); p.status = status(p); await p.save({ session }); }
-    }
-    pay.deletedAt = new Date(); pay.deletedBy = ctx.userId;
-    await pay.save({ session });
+    await undoVendorPayment(ctx, pay, session);
+    await paymentsRemoved(ctx, 'vendor', [pay._id], session);
   });
   await audit(ctx, 'purchase.unpay', { entity: 'VendorPayment', entityId: assertId(id), summary: 'Deleted a payment to a vendor' });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });

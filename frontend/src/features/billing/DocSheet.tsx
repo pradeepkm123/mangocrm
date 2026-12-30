@@ -354,7 +354,7 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
         </div>
       </div>
 
-      <PaymentDialog open={pay} onOpenChange={setPay} docId={d.id} max={d.balance} onDone={refresh} />
+      <PaymentDialog open={pay} onOpenChange={setPay} docId={d.id} max={d.balance} onDone={refresh} partyId={typeof d.customerId === 'string' ? d.customerId : undefined} />
       {hasDelivery && <DeliveryDialog doc={d} open={delivery} onOpenChange={setDelivery} />}
     </>
   )

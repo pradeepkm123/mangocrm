@@ -221,7 +221,7 @@ async function seedJobs({ tenant, users, ctxFor }) {
   await W.setStatus(admin, id3, { status: 'Back from partner', date: day(-4), note: 'Screen replaced, button repaired' });
   await W.addTransport(admin, id3, { leg: 'from_partner', date: day(-4), mode: 'courier', courier: 'DTDC', docket: 'D10992231' });
   await W.payPartner(admin, String(hik._id), { amount: 110000, mode: 'Bank transfer', reference: 'NEFT 22019', paidOn: day(-3), caseId: id3, accountId: accounts.bank, note: 'UTR 22019 for the door phone screen' });
-  await W.customerPayment(admin, id3, { amount: 180000, mode: 'UPI', reference: 'UPI 7781' });
+  await W.customerPayment(admin, id3, { amount: 180000, mode: 'UPI', reference: 'UPI 4106 2207 7781' });
   await W.setStatus(admin, id3, { status: 'Delivered', date: day(-2), note: 'Delivered and demonstrated to the customer' });
   await W.setStatus(admin, id3, { status: 'Closed', note: 'Customer satisfied' });
 
@@ -254,7 +254,7 @@ async function seedJobs({ tenant, users, ctxFor }) {
   const w9 = await W.create(admin, { customerId: c(8), kind: 'Repair', item: 'NVR 8 Channel', brand: 'Vision', model: 'NV-8108', problem: 'Loud fan and the unit overheats.', engineerId: t(users.tech2), chargeType: 'paid', customerCharge: 75000 });
   await W.setStatus(admin, String(w9._id), { status: 'In repair' });
   await W.setStatus(admin, String(w9._id), { status: 'Delivered', note: 'Fan replaced and dust cleaned' });
-  await W.customerPayment(admin, String(w9._id), { amount: 25000, mode: 'UPI', reference: 'UPI 9912', accountId: accounts.upi });
+  await W.customerPayment(admin, String(w9._id), { amount: 25000, mode: 'UPI', reference: 'UPI 4107 3318 9912', accountId: accounts.upi });
 
   // A UPS vendor: the unit went by lorry with an LR number, recorded as it left, which moved the case to "With vendor".
   const ups = await W.createPartner(admin, { name: 'PowerLine UPS Services', company: 'PowerLine Energy Systems', phone: '9876507744', handles: 'UPS, inverters, batteries', turnaroundDays: 12, city: 'Coimbatore', state: 'Tamil Nadu', notes: 'Bills monthly; pays freight both ways.' });
@@ -332,7 +332,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     await M.giveReason(tech2, String(cutIssue._id), { kind: 'damaged', note: 'The rolling shutter cut the spare cable while we were pulling it.' });
     await M.decide(admin, String(cutIssue._id), { action: 'write_off', note: 'Site accident, nobody at fault.' });
   }
-  await J.settle(admin, cut, { amount: 110000, mode: 'UPI', reference: 'UPI 6620 1187', accountId: accounts.upi });
+  await J.settle(admin, cut, { amount: 110000, mode: 'UPI', reference: 'UPI 4105 6620 1187', accountId: accounts.upi });
   await J.review(tech2, cut, { rating: 3, engineerRating: 4, comment: 'Work is fine but the site was left dusty.' });
 
   // Part of the material came back; the rest is still with the engineer.
@@ -351,7 +351,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
   const remote = await ticket({ customerId: c(8), kind: 'Service', issueType: 'Repair', visitMode: 'remote', description: 'Forgot the NVR password; mobile app shows offline.', charges: 30000, scheduledAt: at(-1, '17:00') }, users.tech);
   await J.start(tech, remote, {});
   await J.done(tech, remote, { resolution: 'Password reset over a video call and the app linked again.' });
-  await J.settle(admin, remote, { amount: 30000, mode: 'UPI', reference: 'UPI 3301 4410', accountId: accounts.upi });
+  await J.settle(admin, remote, { amount: 30000, mode: 'UPI', reference: 'UPI 4108 3301 4410', accountId: accounts.upi });
   await J.review(tech, remote, { rating: 5, engineerRating: 5, comment: 'Solved in ten minutes without a visit.' });
   await R.approveReview(admin, remote, { approve: true });
 
@@ -418,7 +418,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
   await J.start(tech2, officeD, { lat: 12.9716, lng: 77.5946, accuracy: 14 });
   await J.done(tech2, officeD, { resolution: 'Loose bell wire on the indoor unit fixed; ring tested.', billing: 'office' });
   await J.makeBill(admin, officeD, { lines: [{ label: 'Service charges — door phone repair', qty: 1, unit: 'Job', rate: 45000, gstRate: 18 }] });
-  await J.settle(admin, officeD, { amount: 45000, mode: 'UPI', reference: 'UPI 7781 2290', accountId: accounts.upi });
+  await J.settle(admin, officeD, { amount: 45000, mode: 'UPI', reference: 'UPI 4109 7781 2290', accountId: accounts.upi });
   // Taken back from Billing before the bill: the customer called again, so the same engineer goes back.
   // The finished work, the quotation and the amounts stay on the ticket as an earlier allocation.
   const officeE = await ticket({ customerId: c(6), kind: 'Service', issueType: 'Camera Issue', description: 'Camera 3 at the back gate shows a flickering picture at night.', charges: 0, scheduledAt: at(-2, '11:30') }, users.tech);
@@ -465,7 +465,7 @@ async function more({ tenant, users, admin, tech, tech2, accounts, c, pid, ticke
     const id = await ticket({ customerId: c(k + 6), kind: 'Service', issueType: k === 1 ? 'Maintenance' : 'Repair', description: ['Two cameras show no picture after the rain; check the connectors.', 'Clean and refocus the parking-lot cameras.', 'Biometric device shows "memory full".'][k], charges: [60000, 45000, 35000][k], scheduledAt: at(-(k + 1), '11:00') }, u);
     await J.start(uctx, id, {});
     await J.done(uctx, id, { resolution: ['Connectors re-done with weatherproof boots; picture back on both cameras.', 'Domes cleaned and refocused; night view checked.', 'Old logs backed up and cleared; device syncing again.'][k] });
-    await J.settle(admin, id, { amount: [60000, 45000, 35000][k], mode: 'UPI', reference: `UPI 55${k}0 21${k}9`, accountId: accounts.upi });
+    await J.settle(admin, id, { amount: [60000, 45000, 35000][k], mode: 'UPI', reference: `UPI 4110 55${k}0 21${k}9`, accountId: accounts.upi });
     freeDone.push(id);
   }
   if (freeDone.length) {
