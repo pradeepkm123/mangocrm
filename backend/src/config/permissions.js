@@ -31,6 +31,8 @@ export const MODULES = {
   mail: ['use', 'manage'],
   chat: ['use'],
   whatsapp: ['view', 'send', 'bulk', 'templates', 'manage'],
+  // Customer CRM (CHANNEL_NETWORK_PLAN phase C): the network-wide customer list, campaigns on WhatsApp / SMS / email, follow-ups.
+  outreach: ['view', 'send', 'followup', 'manage'],
   projects: ['view', 'create', 'edit', 'delete'],
   warranty: ['view', 'create', 'edit', 'delete'],
   materials: ['use', 'approve'],
@@ -65,7 +67,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 13;
+export const PERM_VERSION = 14;
 /**
  * The hidden role every partner portal login has (modules/partners): no permission, never listed in
  * Roles & features, never given to staff. A portal login's access comes from the partner guard, not
@@ -125,6 +127,12 @@ export const ROLE_ADDITIONS = {
   // permission) verifies payments; other roles get it only when given in Roles & features.
   13: {
     finance: ['payments.verify'],
+  },
+  // Customer CRM (phase C): the list and campaigns stay with the Super Admin (it has every
+  // permission) until given in Roles & features; branch heads work on the follow-ups given to them.
+  14: {
+    branch_admin: ['outreach.followup'],
+    sales_admin: ['outreach.followup'],
   },
 };
 
@@ -368,6 +376,10 @@ export const PERMISSION_META = {
   'whatsapp.send': { group: 'Features', label: 'WhatsApp — reply and send messages', feature: 'whatsapp' },
   'whatsapp.bulk': { group: 'Features', label: 'Bulk WhatsApp — send one message to many leads / customers', feature: 'whatsapp' },
   'whatsapp.templates': { group: 'Features', label: 'WhatsApp — message templates', feature: 'whatsapp' },
+  'outreach.view': { group: 'Features', label: 'Customer CRM — see the customer list across the network (dealers’ customers too), campaigns and their results', feature: 'whatsapp' },
+  'outreach.send': { group: 'Features', label: 'Customer CRM — send campaigns on WhatsApp, SMS and email; templates, groups and recording consent', feature: 'whatsapp' },
+  'outreach.followup': { group: 'Features', label: 'Customer CRM — work on follow-ups (the ones given to me; with the list, all of them)', feature: 'whatsapp' },
+  'outreach.manage': { group: 'Features', label: 'Customer CRM — channels (the SMS gateway), the consent rule, monthly limits and follow-up automations', feature: 'whatsapp' },
   'field.use': { group: 'Features', label: 'Field visits — check in / out at customer sites with GPS, photos & km travelled', feature: 'field' },
   'calls.view': { group: 'Features', label: 'Call leads — phone calls from the Android app come in as leads', feature: 'leads' },
   'calls.view_team': { group: 'Features', label: 'Call leads — see the team’s calls', feature: 'leads' },

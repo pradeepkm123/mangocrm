@@ -225,35 +225,38 @@ export async function preview(ctx, input) {
 }
 
 // ---------- Automations (Birthday Automation) ----------
-/** An approved template the CRM can fill by itself: no header blanks or photo, at most two body blanks. */
-export const automatable = (tpl) => Boolean(tpl) && tpl.status === 'APPROVED' && !tpl.headerParamCount && (!tpl.header?.format || tpl.header.format === 'TEXT') && tpl.paramCount <= 2;
+/** An approved template the CRM can fill by itself from a person's fields: no header blanks or photo. */
+export const fillable = (tpl) => Boolean(tpl) && tpl.status === 'APPROVED' && !tpl.headerParamCount && (!tpl.header?.format || tpl.header.format === 'TEXT');
+/** The same, with at most two body blanks (Birthday Automation fills a name and the company). */
+export const automatable = (tpl) => fillable(tpl) && tpl.paramCount <= 2;
 
-/** Numbers and the approved templates an automation may use (Birthday Automation → Settings). */
-export async function automationOptions(ctx) {
+/** Numbers and the approved templates an automation may use (Birthday Automation → Settings; Customer CRM with anyBlanks). */
+export async function automationOptions(ctx, { anyBlanks = false } = {}) {
   const [cfg, numbers] = await Promise.all([loadConfig(ctx), WaNumber.find({ tenantId: ctx.tenantId }).sort({ label: 1 })]);
   const accounts = [...new Set(numbers.map((n) => n.wabaId).filter(Boolean))];
   const templates = accounts.length ? await WaTemplate.find({ tenantId: ctx.tenantId, wabaId: { $in: accounts }, status: 'APPROVED' }).sort({ name: 1 }) : [];
   return {
     connected: cfg.ready,
     numbers: numbers.map((n) => ({ id: String(n._id), label: n.label, display: n.displayNumber || null, wabaId: n.wabaId || '', sample: Boolean(n.sample), sendable: Boolean(n.enabled && !n.sample && n.phoneNumberId) })),
-    templates: templates.filter(automatable).map((t) => ({ id: String(t._id), name: t.name, language: t.language, wabaId: t.wabaId, body: t.body, paramCount: t.paramCount })),
+    templates: templates.filter(anyBlanks ? fillable : automatable).map((t) => ({ id: String(t._id), name: t.name, language: t.language, wabaId: t.wabaId, category: t.category, body: t.body, paramCount: t.paramCount })),
   };
 }
 
 /**
  * One template message the CRM sends by itself, through the same path as every other send: a
  * real, switched-on number, an approved template, the do-not-message list and the monthly
- * template limit, then Meta's answer. Blanks are filled in order from `values`. Never throws:
- * returns { status: 'sent' | 'failed', error?, ref? (the chat), body? }.
+ * template limit, then Meta's answer. Blanks are filled in order from `values`. anyBlanks allows any
+ * number of body blanks (Customer CRM). Never throws: returns { status: 'sent' | 'failed', error?,
+ * ref? (the chat), messageId? (its WaMessage, for the delivery reports), body? }.
  */
-export async function sendAutomatedTemplate(ctx, { numberId, templateId, phone, name, values = [] }) {
+export async function sendAutomatedTemplate(ctx, { numberId, templateId, phone, name, values = [], anyBlanks = false }) {
   try {
     const settings = await loadSettings(ctx);
     const number = numberId ? await WaNumber.findOne({ tenantId: ctx.tenantId, _id: assertId(numberId) }) : null;
     assertSendable(number);
     const cfg = await requireReady(ctx);
     const tpl = templateId ? await WaTemplate.findOne({ tenantId: ctx.tenantId, _id: assertId(templateId), wabaId: number.wabaId || '__none__', status: 'APPROVED' }) : null;
-    if (!automatable(tpl)) throw ApiError.badRequest('The chosen WhatsApp template is not approved for this number (or has blanks the CRM cannot fill). Pick another in Birthday Automation → Settings.');
+    if (!(anyBlanks ? fillable : automatable)(tpl)) throw ApiError.badRequest(anyBlanks ? 'The chosen WhatsApp template is not approved for this number (or has a header the CRM cannot fill). Pick another in the Customer CRM template.' : 'The chosen WhatsApp template is not approved for this number (or has blanks the CRM cannot fill). Pick another in Birthday Automation → Settings.');
     const params = values.slice(0, tpl.paramCount);
     checkTemplateParams(tpl, params, []);
     const e164 = normalizePhone(phone, settings.defaultCountryCode);
@@ -267,8 +270,8 @@ export async function sendAutomatedTemplate(ctx, { numberId, templateId, phone, 
     });
     await dispatch(ctx, { cfg, number, thread, message: m, payload: templatePayload(tpl, params, []) });
     changed(ctx);
-    if (m.status === 'failed') return { status: 'failed', error: `WhatsApp did not accept it: ${m.error.message}`, ref: String(thread._id), body: m.body };
-    return { status: 'sent', ref: String(thread._id), body: m.body };
+    if (m.status === 'failed') return { status: 'failed', error: `WhatsApp did not accept it: ${m.error.message}`, ref: String(thread._id), messageId: String(m._id), body: m.body };
+    return { status: 'sent', ref: String(thread._id), messageId: String(m._id), body: m.body };
   } catch (e) {
     return { status: 'failed', error: String(e?.message || 'Sending failed').slice(0, 500) };
   }

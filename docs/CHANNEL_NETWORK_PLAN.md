@@ -19,7 +19,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 0 | Vendor requests for quotation, vendor credit account, dispatch documents with serials (VENDOR_SCM_PLAN phases 1–3) | built and committed |
 | A | Corrected hierarchy: one distributor per dealer, reassignment by the Super Admin only, a distributor adds its own dealers, the dealer sees only its two suppliers | built and committed |
 | B | Payment proof and transaction checks on every payment | built and committed |
-| C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | not started |
+| C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | not started |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | not started |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | not started |
@@ -48,7 +48,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 18 Reports | Billing, staff, partner reports | The 20 network reports in one place |
 | 19 Notifications | Rules engine, portal notices | The brief's 14 events |
 | 20 Security | Roles, sessions, login history, audit log, encryption of secrets | Partner staff roles, two-factor sign-in |
-| Customer CRM | Customers, WhatsApp inbox and bulk campaigns, email, birthday wishes | Network-wide customer list, consent, SMS, multi-channel campaigns, RSVP, enquiries, follow-ups, analytics |
+| Customer CRM | Customers, WhatsApp inbox and bulk campaigns, email, birthday wishes | Built in phase C |
 | Payment proof | Payments record mode and reference | Built in phase B |
 
 ## Decisions taken for this build
@@ -141,29 +141,71 @@ Code: `backend/src/modules/payproof/` (new: `model.js`, `refs.js`, `checks.js`, 
 - **Demo data** uses references that fit their modes, each used once.
 - **Tests** (`payproof.test.js`, 15): reference reading, statement dates and amounts, header detection and the .xlsx reader; a receipt flagged for format and missing proof, proof added later, verified; reuse refused in another spelling, on a vendor payment and five at the same moment (one saved), cheques per payer, a deleted receipt freeing its reference; a reused proof file flagged; the refuse-without-proof rule and who can change it; Razorpay with no keys, refused keys, captured, wrong amount and unknown id; reject reversing an invoice and a vendor bill, the reference kept or released; an order payment's check; a dealer's report to the company (proof required, another login's file refused, counted only when verified, the reference refused again without details); a report to a distributor decided only by it; a distributor's own record rejected and reversed off the sale and statement; the partner guard; a CSV statement matched by reference and by amount and date, verified in one go, a missing payment listed, columns chosen again, a PDF refused.
 
-### Phase C: customer CRM
-- **Customers:** one list across the company's customers and dealers' end customers. Each shows dealer and distributor, products and serials, warranty, service history, messages and consent.
-  - A distributor or dealer sees only its own customers, as today.
-  - A vendor sees none.
-- **Groups:** filters for distributor, dealer, city, district, state, brand and model, purchase date, warranty status, pending service, inactive, commercial or residential, past campaign and consent. Groups can be saved.
-- **Channels:**
-  - WhatsApp: the existing Cloud API and approved templates.
-  - Email: the existing organisation relay or SMTP.
-  - SMS: new, with a gateway set in Channel integrations (DLT entity ID, sender ID and template IDs). With no gateway it says so and sends nothing.
-- **Templates:** a category; a body per channel; fields for customer, product, serial, warranty end, service date, company, contact, event date and place.
-- **Campaigns:** type, channels, audience, content, then send now or at a time.
-  - Each recipient and channel gets its own message record: queued, sent, failed, delivered or read as the provider reports.
-  - Opted-out and unconsented customers are skipped and counted.
-  - Monthly safety limits apply.
-- **Public pages:** unsubscribe, invitation reply (Attending / Not attending / Interested), and product enquiry. An enquiry becomes a lead.
-- **Service follow-ups:**
-  - after installation;
-  - maintenance;
-  - feedback after service;
-  - warranty ending.
-  - Each can be assigned, the customer's response noted and the next one set.
-- **Automations:** every timing is a setting.
-- **Analytics:** targeted, sent, delivered, failed, replies, enquiries and unsubscribes, by channel.
+### Phase C: customer CRM (built)
+Code: `backend/src/modules/outreach/` (new: `model.js`, `contacts.js`, `channels.js`, `fields.js`, `templates.js`, `campaigns.js`, `followups.js`, `public.js`, `overview.js`, `validators.js`, `index.js`), with changes in `whatsapp/bulk.service.js` (templates with any number of body blanks), `mail/service.js` (the unsubscribe header) and `config/permissions.js`. Screens: `frontend/src/features/outreach/` (Customer CRM in the menu, tabs Customers, Campaigns, Follow-ups, Templates, Settings) and the public page `/c/:token` (`PublicOutreach.tsx`). Tests: `backend/tests/outreach.test.js`.
+
+- **Endpoints** (feature `whatsapp`; Postman folder "Outreach"):
+  - `/outreach/overview`; `/outreach/contacts` (list with every filter, `refresh`, `consent`, `/:id`, `/:id/prefs`), `/outreach/options`, `/outreach/groups`.
+  - `/outreach/templates`; `/outreach/campaigns` (`preview`, create, `/:id`, `stop`, `resume`, `cancel`), `/outreach/analytics`.
+  - `/outreach/followups` (list, add, change, `done`, `cancel`); `/outreach/settings` (and `settings/test`), `/outreach/automations`.
+  - Public, no login: `GET /public/c/:token`, `POST …/rsvp`, `…/enquiry`, `…/stop`.
+- **Jobs:** sending (every 20 seconds), WhatsApp delivered, read and replied (every minute), follow-up automations (every hour), the customer list rebuild (every 15 minutes, once a company has used the list).
+- **Tests** (`outreach.test.js`, 8):
+  - who may get a message on each channel and purpose, and a WhatsApp STOP; filling the fields, and leaving out a person whose field is empty;
+  - one list from the company's customers and a dealer's retail sales, matched on the phone, partners' own records left out, its filters, a saved group, staff's changes kept through a rebuild, and portal logins and staff without access refused;
+  - consent recorded for many with how it was given;
+  - an SMS and email campaign: refused while no channel is set up, a private gateway address refused, the API key never returned, only the person who agreed gets it, the gateway's call checked, a refused SMS failing with the key masked, the monthly limit refusing a campaign, and "everyone who has not said no";
+  - the public page: an altered link, an invitation reply changed, an enquiry becoming a lead, stopping promotional email, and the address masked;
+  - WhatsApp with a three-blank template, a person with an empty blank left out, and read status from Meta;
+  - follow-ups: the automation made once even when two runs meet, its SMS sent, a promotional template refused, the branch admin seeing only its own, done with the next one, a second done refused, moving one and who may give it to another person; analytics and the overview.
+
+- **One customer list** (`Contact`, one row per person, matched on the last 10 digits of the phone, else the email). It brings together:
+  - the company's customers, leaving out the business records of its distributors, dealers and vendors;
+  - dealers' end customers, from their retail sales and the serial register.
+  - Each row shows its dealer and distributor, products and serials with their warranty end, service jobs (the last one, how many are open), messages, replies and consent.
+  - The list is rebuilt from those records every 15 minutes and on Refresh. A rebuild never touches what staff set on the row: consent, type (residential or commercial), district, notes.
+  - Staff with `outreach.view` see the whole list. Portal logins (distributors, dealers, vendors) never reach it; a dealer keeps its own customer list in the portal, as today.
+- **Groups:** filters for distributor, dealer, city, district, state, brand, model, purchase date, warranty status (active, ending in 30 days, ended, none), open service, inactive (no purchase or service for N months), type, consent and past campaign (got it, replied, did not reply). Filters can be saved as a group.
+- **Consent** (decision 5):
+  - Each channel (WhatsApp, SMS, email) records two answers: service messages and promotional messages. Each is yes, no or not asked, with a log of who changed it, when and how.
+  - **Service messages** (follow-ups, maintenance, warranty) go unless the answer is no.
+  - **Promotional messages** (new products, festivals, invitations, announcements) go only where the answer is yes. The Super Admin can choose instead "everyone who has not said no", with the warning that WhatsApp's and TRAI's rules ask for opt-in.
+  - Staff record consent for many at once, and say how it was given (at purchase, on a form, by phone).
+  - A WhatsApp STOP stops every WhatsApp message.
+  - Every email carries an unsubscribe link and a `List-Unsubscribe` header; the person's page lets them stop promotional or all messages on any channel.
+- **Channels** (Customer CRM › Settings):
+  - **WhatsApp:** the connected Cloud API number and an approved template. Body blanks are filled from the customer's fields; templates with header blanks or a header photo are not offered.
+  - **Email:** the organisation mail relay (Mail › Settings).
+  - **SMS (new):** any HTTPS SMS gateway. The settings hold its address, GET or POST, the parameters with `{to}`, `{message}`, `{sender}`, `{entity_id}`, `{template_id}` and `{api_key}` in them, the DLT entity ID, the sender ID and how a success is recognised. The API key is stored encrypted. A test message can be sent. The gateway address must be public HTTPS, and redirects are not followed.
+  - A channel that is not set up says so: nothing is sent on it, and a campaign cannot choose it.
+  - Delivered and read are shown for WhatsApp, as Meta reports them. Email and SMS show "accepted by the server or gateway", never "delivered".
+- **Templates:**
+  - Each template has a category (service follow-up, maintenance, feedback, warranty, new product, festival, invitation, announcement, other) and a purpose (service or promotional), plus a body for each channel: the SMS text with its DLT template ID, the email subject and text, and the WhatsApp template with a field for each blank.
+  - Fields: `{name}` `{first_name}` `{product}` `{serial}` `{warranty_end}` `{service_date}` `{company}` `{contact}` `{event_date}` `{event_place}` `{link}`. `{link}` opens the person's own page: the invitation reply, the product enquiry, or their message preferences.
+- **Campaigns:**
+  - A campaign has a category and purpose, its channels (every chosen channel, or the first one each person can get), an audience (filters, a saved group, or people picked by hand, one or many), a template, and for an invitation the event date and place. It is sent now or at a time up to 90 days ahead.
+  - A preview counts, for each channel, who gets it and who is left out and why: no consent, said no, no number or email, channel not set up, already in the list.
+  - Each person and channel gets its own message record: queued, sending, sent, failed or skipped, then delivered or read for WhatsApp.
+  - A job sends every 20 seconds at the set rate. Each message is claimed once, so no one gets it twice, and consent is checked again at send time.
+  - **Monthly limits:** SMS 1,000 and email 2,000 by default, changed by the Super Admin; WhatsApp keeps its own monthly limits. A campaign that reaches a limit stops with the reason and can be resumed.
+  - A sending campaign can be stopped and resumed; a scheduled one can be cancelled.
+- **Public page** (`/c/:token`, no login). The link is signed and belongs to one message. On it the person can:
+  - answer an invitation: attending (with how many), not attending, or interested;
+  - send a product enquiry, which becomes a lead with the campaign as its source;
+  - stop promotional or all messages, on one channel or every channel.
+  - A wrong or altered link shows "not found". The page is rate limited.
+- **Follow-ups** (`FollowUp`):
+  - Kinds: installation check after a sale, maintenance every N months, feedback after a service job is resolved, warranty ending, and ones added by hand.
+  - **Automations** (Settings): each kind is on or off, with its timing (days after the sale, months between visits, days after the job, days before the warranty ends), who gets it, and optionally a template sent to the customer on the chosen channels, as a service message.
+  - A job checks every hour and creates each one once per serial or job and cycle; the person it is given to is notified, and the notification opens it.
+  - Staff with `outreach.followup` see the ones given to them; with `outreach.view`, all of them, and they also add follow-ups by hand and give them to others. They record the outcome (reached, no answer, not interested, service booked, other) with a note, and set the next one. A follow-up can be moved to another date; a closed one cannot be closed twice.
+- **Analytics:** for a period and per campaign, by channel: targeted, sent, delivered, read, failed, skipped, replies, enquiries and unsubscribes.
+- **Permissions** (catalogue version 14):
+  - `outreach.view`: the list, campaigns and analytics.
+  - `outreach.send`: campaigns, templates, groups and recording consent.
+  - `outreach.followup`: working on follow-ups.
+  - `outreach.manage`: channels, the consent rule, limits and automations.
+  - The Super Admin has all four. Admin staff and Sales admins get `outreach.followup`.
 
 ### Phase D: dashboard
 - **Network figures:** sales, purchases, vendor payables, partner receivables, vendor / distributor / dealer counts, units in stock, pending warranty claims, pending gift requests, and a monthly purchase vs sales chart.

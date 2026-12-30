@@ -37,6 +37,7 @@ const ProfilePage = lazy(() => import('@/features/settings/ProfilePage'))
 const AuditPage = lazy(() => import('@/features/settings/AuditPage'))
 const CompaniesPage = lazy(() => import('@/features/platform/CompaniesPage'))
 const PublicServiceReport = lazy(() => import('@/features/services/PublicServiceReport'))
+const PublicOutreach = lazy(() => import('@/features/outreach/PublicOutreach'))
 const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').then((m) => ({ default: m.SubscriptionInvoice })))
 const PortalApp = lazy(() => import('@/features/portal/PortalApp'))
 
@@ -115,6 +116,7 @@ export default function App() {
         <Route path="/accept-invite" element={<AcceptInvitePage />} />
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/r/service/:token" element={<PublicServiceReport />} />
+        <Route path="/c/:token" element={<PublicOutreach />} />
         <Route
           element={
             <RequireAuth>

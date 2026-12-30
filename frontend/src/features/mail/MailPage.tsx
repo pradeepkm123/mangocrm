@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { CheckCircle2, ChevronDown, FileText, Loader2, Mail, Paperclip, PenSquare, RefreshCw, Reply, XCircle } from 'lucide-react'
 import { api, del, download, get, post, put, qs } from '@/lib/api'
@@ -27,7 +27,8 @@ export default function MailPage() {
   const status = useMailStatus()
   const can = useCan()
   const s = status.data
-  const [tab, setTab] = useState<string | null>(null)
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<string | null>(params.get('tab')) // ?tab=settings from Customer CRM › Settings
   const [compose, setCompose] = useState<Draft | null>(null)
   const tabs = s ? [...(s.canReadInbox ? [{ value: 'inbox', label: 'Inbox' }, { value: 'sent', label: 'Sent' }] : []), { value: 'log', label: 'Sent from CRM' }, { value: 'settings', label: 'Settings' }] : []
   const current = tab && tabs.some((t) => t.value === tab) ? tab : s ? (s.canReadInbox ? 'inbox' : s.canSend ? 'log' : 'settings') : 'settings'

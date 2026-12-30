@@ -275,13 +275,14 @@ export async function relayStatus(ctx) {
  * no signed-in sender. Never throws, and reports "sent" only when the SMTP server accepted it:
  * returns { status: 'sent', ref } or { status: 'failed', error }.
  */
-export async function sendAsOrganisation(ctx, { to, subject, text, html, fromName }) {
+export async function sendAsOrganisation(ctx, { to, subject, text, html, fromName, list }) {
   const relay = await loadRelay(ctx);
   if (!relay) return { status: 'failed', error: 'The organisation mail relay is not set up. An administrator sets it up in Mail → Settings.' };
   const from = `"${quote(relay.fromName || fromName || 'CRM')}" <${relay.fromEmail}>`;
   try {
     const t = await factories.smtp(smtpOptions(relay, { user: relay.username || relay.fromEmail, pass: relay.password }));
-    const info = await t.sendMail({ from, to, subject, text, ...(html ? { html } : {}) });
+    // list: List-Unsubscribe (and its one-click form) for messages to customers, e.g. { unsubscribe: { url, comment } }.
+    const info = await t.sendMail({ from, to, subject, text, ...(html ? { html } : {}), ...(list ? { list } : {}) });
     t.close?.();
     if ((info.rejected || []).length) return { status: 'failed', error: `The mail server refused ${info.rejected.join(', ')}` };
     return { status: 'sent', ref: info.messageId || null };
