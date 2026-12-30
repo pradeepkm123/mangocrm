@@ -1226,7 +1226,7 @@ function ResolveDialog({ c, onOpenChange, onDone }: { c: ClaimV | null; onOpenCh
 
 // ------------------------------------------------------------------ serial search
 
-const UNIT_LABEL: Record<string, string> = { in_stock: 'In stock', in_transit: 'On the way', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Back with us', inspection: 'Waiting for inspection', quarantined: 'In quarantine', vendor_returned: 'Sent back to the vendor' }
+const UNIT_LABEL: Record<string, string> = { in_stock: 'In stock', in_transit: 'On the way', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Back with us', inspection: 'Waiting for inspection', quarantined: 'In quarantine', vendor_returned: 'Sent back to the vendor', missing: 'Missing from a warehouse' }
 
 const INSPECTION: Record<string, string> = { pending: 'Waiting for inspection', passed: 'Passed', damaged: 'Damaged' }
 

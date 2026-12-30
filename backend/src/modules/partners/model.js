@@ -283,7 +283,13 @@ const serialUnitSchema = new Schema({
   // inspection and quarantined: with the company after a goods receipt (procure/inspect.js), not
   // passed yet or damaged; neither can be sent or sold. in_stock with no owner: in the company's stock.
   // vendor_returned: a damaged unit sent back to its vendor on a claim (procure/claims.js).
-  status: { type: String, enum: ['in_transit', 'in_stock', 'sold', 'with_service', 'replaced', 'returned', 'inspection', 'quarantined', 'vendor_returned'], default: 'in_transit' },
+  // missing: in the company's stock, not found on a warehouse transfer or a stock audit (modules/stores).
+  status: { type: String, enum: ['in_transit', 'in_stock', 'sold', 'with_service', 'replaced', 'returned', 'inspection', 'quarantined', 'vendor_returned', 'missing'], default: 'in_transit' },
+  // Where a unit in the company's stock is (modules/stores): its warehouse (null: the main one) and bin,
+  // and the warehouse transfer it is on (status in_transit with no owner and nobody to go to).
+  warehouseId: { type: ObjectId, ref: 'Warehouse', default: null },
+  bin: { type: String, trim: true, uppercase: true, maxlength: 40 },
+  storeTransferId: { type: ObjectId, ref: 'StoreTransfer', default: null },
   // Where the company bought it, for units received on a purchase order (phase 4).
   vendorId: { type: ObjectId, ref: 'Vendor', default: null },
   orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },

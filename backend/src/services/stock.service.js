@@ -3,6 +3,15 @@ import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { emitEvent } from '../jobs/events.js';
 
+const followers = [];
+/**
+ * Called after every stock move, inside its transaction when it has one: fn(ctx, { product, qty,
+ * move, session }). The warehouses module (modules/stores) uses it to keep its split of the stock whole.
+ */
+export function followStockMoves(fn) {
+  followers.push(fn);
+}
+
 /**
  * The only way to change a product's stock. Atomically applies a signed quantity to
  * Product.stock and writes a StockMove row with the resulting balance.
@@ -27,6 +36,8 @@ export async function moveStock(ctx, { productId, qty, kind, ref, note, unitCost
     throw ApiError.conflict(`Not enough stock for ${exists.name}: ${exists.stock} ${exists.unit || ''} available`.trim());
   }
   const [move] = await StockMove.create([{ tenantId: ctx.tenantId, productId: _id, qty: q, balance: p.stock, kind, unitCost, ref, note, by: ctx.userId }], { session });
+  // Modules that keep their own view of the stock follow the move in the same transaction (warehouses).
+  for (const fn of followers) await fn(ctx, { product: p, qty: q, move, session });
   // Stock just fell to its low-stock level (or ran out): Mango's low-stock rule tells who restocks.
   // The rule re-reads the product, so a move whose transaction is undone causes nothing.
   const low = p.lowStockAt || 0;

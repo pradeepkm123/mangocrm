@@ -24,7 +24,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
-| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | in progress: H1 (price lists) and H2 (downstream sales) built and committed |
+| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | in progress: H1 (price lists), H2 (downstream sales) and H3 (warehouses) built and committed |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
 
 ## What exists, against the corrected brief
@@ -533,7 +533,7 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - Goods can be a product, a brand or a category (matched without case). A dealer appears under each distributor it is linked to, or bought from in the period. A dealer that bought from the company and has no distributor is listed apart.
   - What a partner holds is its stock now, whatever the period. The drill-down lists its serial numbers in stock.
 
-**H3: warehouses, transfers and stock audits** (5.1, 5.5–5.7).
+**H3: warehouses, transfers and stock audits** (5.1, 5.5–5.7) **(built).**
 - **Warehouses:**
   - Each has a name and code, location, branch, manager, capacity, status, and its racks, shelves and bins.
   - The list shows each warehouse's stock quantity and value (at purchase price).
@@ -553,6 +553,17 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - The expected figures are taken when counting starts. The physical count and serial scans are entered, and the excess, the shortage and the missing or extra serial numbers are worked out.
   - The counter submits. A supervisor, never the counter, approves the adjustments; each is a stock move. The audit report can be printed and exported.
 - **Access:** `inventory.view` sees warehouses, stock, transfers and audits; `inventory.adjust` makes transfers and counts; a new `inventory.approve` approves dispatches, write-offs and audit adjustments and sets up warehouses.
+- **Built.** Code: `backend/src/modules/stores/` (`split.js` how the stock is split, `warehouses.js`, `transfers.js`, `audits.js`); the stock service tells it of every move (`followStockMoves` in `services/stock.service.js`); screen: Warehouses (`frontend/src/features/warehouses/`: Inventory, Warehouses, Transfers, Stock audits); tests: `backend/tests/stores.test.js` (6). Permission catalogue version 17.
+- **Decisions made while building it:**
+  - The main warehouse is made the first time warehouses are opened, with the code MAIN. It is always active. Another warehouse can be made inactive only when it holds nothing and has no open transfer. Warehouses are never deleted.
+  - Bills, purchases, job materials, adjustments and sales to partners take from the main warehouse, as they took from the one stock figure. When one takes more than the main warehouse holds, the rest comes off the other warehouses, largest first, and each warehouse's history shows it as taken by that bill. A serial-numbered unit the company sends out from another warehouse takes its count from that warehouse.
+  - Asking for a transfer moves nothing. A supervisor approves and dispatches it, and the stock is checked again then. What is dispatched is on the way, in no warehouse, until the destination confirms it. Whatever did not arrive is short. It can be found later, by whoever receives, or written off by a supervisor with a reason, as a stock adjustment. The transfer closes when nothing is short.
+  - A transfer moves serial numbers with it. A unit on the way, or missing, cannot be sold or sent until it is found. Only a write-off changes the company's stock.
+  - An audit takes what each product should hold when counting starts. Products found that were not expected can be added. Every product must be counted (0 for one not found) before it is submitted. One warehouse has one open audit at a time.
+  - Whoever started, counted or submitted an audit cannot approve it. Approving makes each product's difference a stock adjustment (counted less expected), at the purchase price taken when counting started. Serial numbers expected and not scanned are marked missing. A unit of the company's scanned here that was recorded in another warehouse is moved here: the stock stays the same, and that warehouse gives it. The result shows how much the stock changed.
+  - The overview counts units for the states only serial numbers can tell (under inspection, quarantined, damaged, returned, sold). Available, reserved, in transit and missing are quantities. Reserved is the company's sales packed and not yet dispatched. Damaged is units sent back to the vendor as damaged; units found damaged on receipt are quarantined.
+  - A person held to a branch sees and works with the warehouses of that branch only.
+  - The audit report is printed from the page and exported as CSV or Excel (`reports.export`). In CSV files a negative number is no longer written as text.
 
 **H4: the reports centre** (18, 15.14; VENDOR_SCM_PLAN phase 8's reports).
 - **One page of the brief's 20 network reports:**

@@ -13,6 +13,7 @@ import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
 import { couponFor, discountLines, giveBackCoupon, pctOf, useCoupon } from '../rewards/coupons.js';
 import { fillRates } from '../pricing/engine.js';
+import { unitsLeft } from '../stores/split.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
   bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable, totalsOf,
@@ -169,7 +170,7 @@ async function assertCompanyUnits(ctx, lines, { exceptTransfer } = {}) {
   if (!serials.length) return;
   // Units the company holds (in its stock, passed if inspected, or returned to it), or ones new to the
   // register; never one waiting for inspection, in quarantine, or out with a partner.
-  const units = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: serials } }).select('serial ownerId status').lean();
+  const units = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: serials } }).select('serial ownerId status storeTransferId').lean();
   const blocked = units.filter((u) => !atCompany(u));
   if (blocked.length) throw ApiError.conflict(notSendable(blocked));
   // A serial typed with a space is in the register without it (goods receipts take spaces out).
@@ -267,6 +268,7 @@ export async function dispatchTransfer(ctx, id, input) {
     await t.save({ session });
     const events = [];
     const fromVendors = []; // the company's units bought on purchase orders: sales-through for their vendors
+    const leaving = []; // the company's units kept in a warehouse other than the main one
     for (const l of t.lines) {
       if (p) await bumpStock(ctx.tenantId, p.id, l, { reserved: -l.qty, onHand: -l.qty }, session);
       await bumpOtherStock(ctx.tenantId, t.buyerId, l, { incoming: l.qty }, session);
@@ -278,9 +280,11 @@ export async function dispatchTransfer(ctx, id, input) {
         if (!p && u && !atCompany(u)) throw ApiError.conflict(notSendable([u]));
         if (!u) u = new SerialUnit({ tenantId: ctx.tenantId, serial: s, trail: [] });
         if (!p && u.vendorId) fromVendors.push({ u, l });
+        if (!p && u.warehouseId) leaving.push({ warehouseId: u.warehouseId, productId: l.productId, name: l.name });
         const x = prod.get(String(l.productId));
         u.set({ productId: l.productId, name: l.name, brand: x?.brand || u.brand, category: x?.category || u.category, toId: t.buyerId, status: 'in_transit', transferId: t._id, heldBy: null });
-        if (!p) u.ownerId = null;
+        // Leaving the company's warehouses: a unit that comes back is in the main one (modules/stores).
+        if (!p) u.set({ ownerId: null, warehouseId: null, bin: undefined });
         u.trail.addToSet(t.buyerId);
         await u.save({ session });
         events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: s, kind: 'sent', partnerId: sellerId, otherId: t.buyerId, ref: { kind: 'TradeTransfer', id: t._id, number: t.number }, by: ctx.userId });
@@ -288,6 +292,8 @@ export async function dispatchTransfer(ctx, id, input) {
     }
     await addEvents(events, session);
     if (fromVendors.length) await recordSalesThrough(ctx, t, fromVendors, session);
+    // The sale took them off the main warehouse's figure; they left another one (modules/stores).
+    if (leaving.length) await unitsLeft(ctx, leaving, { kind: 'TradeTransfer', id: t._id, label: t.number }, session);
     earned = await saveDispatch(ctx, t, rewards, session);
   });
   if (earned) await tellRewards(ctx, t.buyerId, earned.counted ? 'counted' : 'waiting', earned.counted || earned.waiting, t.number);

@@ -173,11 +173,16 @@ export function notSendable(units) {
   const waiting = units.filter((u) => u.ownerId == null && u.status === 'inspection');
   const held = units.filter((u) => u.ownerId == null && u.status === 'quarantined');
   const back = units.filter((u) => u.ownerId == null && u.status === 'vendor_returned');
-  const out = units.filter((u) => !waiting.includes(u) && !held.includes(u) && !back.includes(u));
+  // Warehouses (modules/stores): on a transfer between two of the company's warehouses, or not found.
+  const moving = units.filter((u) => u.ownerId == null && u.status === 'in_transit' && u.storeTransferId);
+  const lost = units.filter((u) => u.ownerId == null && u.status === 'missing');
+  const out = units.filter((u) => ![waiting, held, back, moving, lost].some((l) => l.includes(u)));
   return [
     waiting.length && `Waiting for inspection: ${names(waiting)}`,
     held.length && `Failed inspection and in quarantine: ${names(held)}`,
     back.length && `Sent back to the vendor: ${names(back)}`,
+    moving.length && `On a transfer between warehouses: ${names(moving)}`,
+    lost.length && `Missing from the warehouse: ${names(lost)}`,
     out.length && `Already sent out: ${names(out)}`,
   ].filter(Boolean).join('. ');
 }

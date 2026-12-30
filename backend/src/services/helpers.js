@@ -117,7 +117,8 @@ export function lastMonths(n = 12, tz = 'Asia/Kolkata') {
 export function toCsv(rows, columns) {
   const cell = (v) => {
     let s = v == null ? '' : String(v);
-    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`; // neutralise spreadsheet formula injection
+    // Neutralise spreadsheet formula injection in text; a number (−2) is never a formula.
+    if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   return [columns.map((c) => cell(c.label)).join(','), ...rows.map((r) => columns.map((c) => cell(c.get(r))).join(','))].join('\r\n');

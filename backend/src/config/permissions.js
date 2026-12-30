@@ -42,7 +42,7 @@ export const MODULES = {
   materials: ['use', 'approve'],
   purchases: ['view', 'create', 'edit', 'delete'],
   expenses: ['view', 'create', 'edit', 'delete'],
-  inventory: ['view', 'adjust'],
+  inventory: ['view', 'adjust', 'approve'],
   vendors: ['view', 'create', 'edit', 'delete'],
   accounts: ['view', 'manage'],
   // The Champions leaderboard on the To-do page: the Super Admin and Admin staff by default.
@@ -71,7 +71,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 16;
+export const PERM_VERSION = 17;
 /**
  * The hidden role every partner portal login has (modules/partners): no permission, never listed in
  * Roles & features, never given to staff. A portal login's access comes from the partner guard, not
@@ -144,6 +144,9 @@ export const ROLE_ADDITIONS = {
   // Partner prices (phase H1): the Super Admin only (the upgrade gives it every permission) until given
   // in Roles & features. Sales to partners take the listed price whoever makes them.
   16: {},
+  // Warehouses (phase H3): approving transfers, write-offs and audit adjustments, and setting up
+  // warehouses, stay with the Super Admin until given in Roles & features.
+  17: {},
 };
 
 /**
@@ -343,7 +346,8 @@ export const PERMISSION_META = {
   'products.edit': { group: 'Billing', label: 'Edit products and prices' },
   'products.delete': { group: 'Billing', label: 'Delete products' },
   'inventory.view': { group: 'Billing', label: 'See stock', feature: 'billing' },
-  'inventory.adjust': { group: 'Billing', label: 'Edit stock by hand — stock in, stock out, set stock', feature: 'billing' },
+  'inventory.adjust': { group: 'Billing', label: 'Edit stock by hand — stock in, stock out, set stock; ask for warehouse transfers, receive them and count stock audits', feature: 'billing' },
+  'inventory.approve': { group: 'Billing', label: 'Warehouses — set them up, approve transfers and write-offs, and approve stock audit adjustments', feature: 'billing' },
   'purchases.view': { group: 'Billing', label: 'Purchases — see', feature: 'billing' },
   'purchases.create': { group: 'Billing', label: 'Purchases — record', feature: 'billing' },
   'purchases.edit': { group: 'Billing', label: 'Purchases — edit & pay vendors', feature: 'billing' },
