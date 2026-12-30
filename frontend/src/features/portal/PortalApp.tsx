@@ -1,9 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Award, Boxes, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
-import { api } from '@/lib/api'
+import { Award, Boxes, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, MessagesSquare, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
+import { api, get } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
 import { disconnectSocket } from '@/lib/socket'
@@ -36,6 +36,7 @@ const TradeCredit = lazy(() => import('./trade/Credit').then((m) => ({ default: 
 const TradeDealerPrices = lazy(() => import('./trade/DealerPrices').then((m) => ({ default: m.TradeDealerPrices })))
 const TradeReports = lazy(() => import('./trade/Reports').then((m) => ({ default: m.TradeReports })))
 const PortalTeam = lazy(() => import('./Team').then((m) => ({ default: m.PortalTeam })))
+const PortalMessages = lazy(() => import('./Messages').then((m) => ({ default: m.PortalMessages })))
 
 /**
  * The partner portal (docs/PARTNER_NETWORK_PLAN.md): what a vendor's, distributor's or dealer's
@@ -55,6 +56,7 @@ const VENDOR_NAV: NavItem[] = [
   { to: '/portal/payments', label: 'Payments', icon: Wallet, perm: 'money.view' },
   { to: '/portal/credit', label: 'Credit', icon: Gauge, perm: 'money.view' },
   { to: '/portal/statement', label: 'Statement', icon: BookOpen, perm: 'money.view' },
+  { to: '/portal/messages', label: 'Messages', icon: MessagesSquare, perm: 'messages.view' },
   { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },
 ]
 const TRADE_NAV: NavItem[] = [
@@ -67,10 +69,15 @@ const TRADE_NAV: NavItem[] = [
   { to: '/portal/warranty', label: 'Warranty', icon: ShieldCheck, perm: 'warranty.view' },
   { to: '/portal/rewards', label: 'Rewards', icon: Award, perm: 'rewards.view' },
   { to: '/portal/reports', label: 'Reports', icon: FileBarChart, perm: 'reports.view' },
+  { to: '/portal/messages', label: 'Messages', icon: MessagesSquare, perm: 'messages.view' },
   { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },
 ]
 // A distributor also keeps its own prices for its dealers (phase H1).
 const DIST_NAV: NavItem[] = [...TRADE_NAV.slice(0, 4), { to: '/portal/prices', label: 'Dealer prices', icon: Tags, perm: 'selling.view' }, ...TRADE_NAV.slice(4)]
+/** Unread messages, for the Messages entry (when the role has it). */
+const useUnread = (on: boolean) => useQuery({ queryKey: ['conversations', 'portal', 'unread'], queryFn: async () => (await get<{ unread: number }>('/portal/messages/unread')).unread, enabled: on, refetchInterval: 60_000, staleTime: 10_000 }).data || 0
+const MSG = '/portal/messages'
+
 const useNav = () => {
   const kind = useAuth((s) => s.profile?.partner?.kind)
   const can = usePortalCan()
@@ -109,6 +116,7 @@ const isOn = (pathname: string, n: NavItem) => (n.end ? pathname === n.to : path
 function Sidebar() {
   const { pathname } = useLocation()
   const NAV = useNav()
+  const unread = useUnread(NAV.some((n) => n.to === MSG))
   return (
     <aside className="glass-clear no-print relative z-30 my-3 ml-3 hidden w-[248px] shrink-0 flex-col rounded-[30px] md:flex">
       <div className="flex items-center gap-2.5 px-5 pb-3 pt-5">
@@ -129,6 +137,7 @@ function Sidebar() {
                 {active && <Pill id="portal-rail-pill" />}
                 <n.icon className="relative z-[1] h-[21px] w-[21px] shrink-0" strokeWidth={active ? 2.1 : 1.8} />
                 <span className="relative z-[1] truncate">{n.label}</span>
+                {n.to === MSG && unread > 0 && <span className="relative z-[1] ml-auto rounded-full bg-bad px-1.5 text-[10.5px] font-bold text-white" aria-label={`${unread} unread`}>{unread}</span>}
               </Link>
             )
           })}
@@ -212,6 +221,7 @@ function Topbar() {
 
 function BottomNav() {
   const NAV = useNav()
+  const unread = useUnread(NAV.some((n) => n.to === MSG))
   return (
     <LayoutGroup id="portal-bottom">
       {/* A vendor has more pages than fit across a phone: the bar scrolls sideways instead of squeezing them. */}
@@ -223,6 +233,7 @@ function BottomNav() {
                 <span className={cn('relative isolate grid h-8 w-12 place-items-center rounded-2xl', isActive && 'text-accent-fg')}>
                   {isActive && <Pill id="portal-bottom-pill" />}
                   <n.icon className="relative z-[1] h-5 w-5" />
+                  {n.to === MSG && unread > 0 && <span className="absolute right-1 top-0.5 z-[2] h-2 w-2 rounded-full bg-bad" aria-label={`${unread} unread`} />}
                 </span>
                 {n.label}
               </>
@@ -272,6 +283,7 @@ export default function PortalApp() {
                       <Route path="payments" element={<Need perm="money.view"><PortalPayments /></Need>} />
                       <Route path="credit" element={<Need perm="money.view"><PortalCredit /></Need>} />
                       <Route path="statement" element={<Need perm="money.view"><PortalStatement /></Need>} />
+                      <Route path="messages" element={<Need perm="messages.view"><PortalMessages /></Need>} />
                       <Route path="team" element={<Need perm="users.manage"><PortalTeam /></Need>} />
                       <Route path="account" element={<PortalAccount />} />
                       <Route path="*" element={<Navigate to="/portal" replace />} />
@@ -291,6 +303,7 @@ export default function PortalApp() {
                       <Route path="warranty" element={<Need perm="warranty.view"><TradeWarranty /></Need>} />
                       <Route path="rewards" element={<Need perm="rewards.view"><TradeRewards /></Need>} />
                       <Route path="reports" element={<Need perm="reports.view"><TradeReports /></Need>} />
+                      <Route path="messages" element={<Need perm="messages.view"><PortalMessages /></Need>} />
                       <Route path="team" element={<Need perm="users.manage"><PortalTeam /></Need>} />
                       <Route path="account" element={<PortalAccount />} />
                       <Route path="*" element={<Navigate to="/portal" replace />} />

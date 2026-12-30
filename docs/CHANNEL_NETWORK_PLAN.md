@@ -694,7 +694,7 @@ Phase I adds to them, in five parts, each committed on its own.
     - Notices are on the pages. Messages about them by SMS or email are the outreach campaigns' work.
   - **The profile:** name, the other contact detail, the address, and yes or no to offers and invitations. That choice is written on the company's customer list for every channel, from their page, in the consent log. Service messages about their own products are always allowed.
 
-**I5: conversations and notifications** (19)
+**I5: conversations and notifications** (19) **(built).** Code: `backend/src/modules/conversations/` (model.js, service.js: who may write to whom, unread counts, files, shipment reports; index.js: the staff, portal and customer routes), `partners/dues.js` (the payment-due job), `partners/retail.js`, `trade.js` and `network.js` (the added notices), `partners/staff.js` (the Messages area and its rules) and `scopes.js` (the partner's share); screens: Messages for staff (`frontend/src/features/messages/`, one inbox shared by all three), Messages in the portal (`frontend/src/features/portal/Messages.tsx`), with Message and Report a problem on a shipment's page, and Messages on the customer's pages; tests: `backend/tests/conversations.test.js` (7) and `backend/tests/network-notices.test.js` (4).
 - **Conversations, about a transaction or general, between the allowed parties only:**
   - vendor and company;
   - distributor and company;
@@ -712,6 +712,31 @@ Phase I adds to them, in five parts, each committed on its own.
   - a warranty started, to the holder;
   - a payment due, to the buyer;
   - reward points earned, to the partner.
+- **Decisions made in building it:**
+  - **One conversation per pair and subject.** A conversation is general (by subject) or about one record: a shipment, a warranty claim or a service request, which both sides must be on. Starting one that exists adds to it, whichever side starts.
+  - **Who may write to whom, checked at every message:**
+    - The server lists only the parties a reader may write to, and refuses any other, whoever asks.
+    - A dealer writes to the customers who sent it a service request; a customer writes to the shops on their bills.
+    - A link ended, or a partner switched off, closes the conversation: it stays to read, and no one can write in it.
+    - Vendors write only to the company.
+  - **Who reads:**
+    - The company's staff never see a conversation between a dealer and its distributor, or between a customer and a shop.
+    - Messages are only ever added, never edited.
+    - In the portal, messages.view reads and messages.manage writes. Both are in every built-in role and can be taken away.
+  - **Unread counts and notices:**
+    - Unread counts are kept per reader: each side's messages count only for the other sides.
+    - A new message goes first to the staff who wrote in that conversation, else to everyone whose role reads it.
+    - Partners are told through their portal logins, and customers through a notice on their pages.
+  - **Files:** each message carries up to 5 photos or PDFs, which must be the writer's own uploads.
+  - **The 14 events:** each was checked against the code. Eight were sent already. These were added:
+    - **Shortage or damage reported:** the buyer of a shipment reports it from the shipment's page, with the serial numbers and photos, in the conversation about that shipment. So it goes to the account that actually supplied it, the company or the distributor, and it is audited. It is put right with what exists: a return, a credit note, the goods sent again. Stock is not changed by the report.
+    - **Payment due:** a job runs every 6 hours. It tells the buyer once a week per bill when a bill falls due within 3 days or is overdue. This covers the company's invoices to partners and a distributor's bills to its dealers. When the Super Admin switches on the "Partner bill due" rule, the rule tells the buyer instead, so no one is told twice.
+    - **Dealer registered:** when the Super Admin assigns a dealer to a distributor, both are told (registering or inviting a dealer already told them).
+    - **Dealer sales invoice:** each retail bill tells the Super Admin.
+    - **Warranty activated:**
+      - At a retail sale, the customer is told on their pages, if they have signed in there.
+      - At a receipt where the dealer_purchase months have already passed, the dealer is told, as the 6-hourly job tells it.
+  - **Not done:** a shortage at receipt does not yet change stock. The receipt still takes the whole shipment, and the report records what was missing for the supplier to put right.
 
 ## Rules every phase keeps
 

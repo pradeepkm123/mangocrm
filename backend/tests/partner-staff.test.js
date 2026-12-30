@@ -69,7 +69,7 @@ describe('a distributor’s own team', () => {
     expect(t.roles.map((r) => r.name)).toEqual(['Business administrator', 'Accountant', 'Sales employee', 'Service technician', 'Warehouse employee']);
     expect(role('admin').permissions).toEqual(permissionsOf('distributor'));
     expect(t.members).toEqual([expect.objectContaining({ id: D.id, you: true, role: expect.objectContaining({ name: 'Business administrator', admin: true }) })]);
-    expect(t.areas.map((a) => a.key)).toEqual(['buying', 'selling', 'stock', 'money', 'warranty', 'rewards', 'reports', 'users']);
+    expect(t.areas.map((a) => a.key)).toEqual(['buying', 'selling', 'stock', 'money', 'warranty', 'rewards', 'reports', 'messages', 'users']);
   });
 
   it('a sales employee sells but sees no money, no team and a trimmed overview', async () => {
@@ -192,7 +192,7 @@ describe('a vendor’s own team', () => {
     const add = ok(await api.post(`${V}/partners/vendor/${v.id}/logins`).set(org.auth).send({ name: 'Vendor Owner', email: mail('vendor') }), 201);
     const owner = await accept(add.devInviteLink);
     const t = ok(await api.get(`${V}/portal/team`).set(owner));
-    expect(t.areas.map((a) => a.key)).toEqual(['orders', 'money', 'warranty', 'reports', 'users']);
+    expect(t.areas.map((a) => a.key)).toEqual(['orders', 'money', 'warranty', 'reports', 'messages', 'users']);
     const tech = t.roles.find((r) => r.key === 'technician');
     const hire = ok(await api.post(`${V}/portal/team`).set(owner).send({ name: 'Claims Person', email: mail('claims'), roleId: tech.id }), 201);
     const C = await accept(hire.devInviteLink);

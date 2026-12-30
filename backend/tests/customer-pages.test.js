@@ -233,6 +233,8 @@ describe('the end customer’s pages', () => {
 
     const raised = ok(await api.post(`${V}/portal/trade/customer-requests/${req1.id}/claim`).set(R1.auth).send({}));
     expect(raised).toMatchObject({ state: 'claim_raised', claim: { state: 'raised' } });
+    // The shop's step reaches the customer (written as the company, not through the portal's guard).
+    expect(await CustomerNotice.exists({ tenantId, title: `${req1.number}: warranty claim raised` })).toBeTruthy();
     const claim = await WarrantyClaim.findOne({ tenantId, serial: 'CP-0001' }).lean();
     expect(claim).toMatchObject({ customer: { name: 'Asha', phone: '9840092001' } });
     expect(claim.problem).toContain(req1.number);

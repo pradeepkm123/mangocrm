@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { FileDown, PackageCheck, Truck, Undo2, X } from 'lucide-react'
+import { FileDown, MessagesSquare, PackageCheck, PackageX, Truck, Undo2, X } from 'lucide-react'
 import { ApiError, get, post } from '@/lib/api'
 import { cn, fmtDate, fmtDateTime, ymd } from '@/lib/utils'
 import { openPdf } from '@/features/billing/kit'
@@ -11,7 +11,9 @@ import { Field, Input, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { ErrorState, KV, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { TransferView } from '@/features/partners/trade'
-import { Back, ReturnBadge, Row, StateBadge, Table, money, serialsOf, th } from '../ui'
+import { Back, Can, ReturnBadge, Row, StateBadge, Table, money, serialsOf, th } from '../ui'
+import { MessageAbout, type To } from '@/features/messages/Inbox'
+import { usePortalSource } from '../Messages'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 
@@ -311,12 +313,20 @@ export function TradeTransferPage({ side }: { side: 'buy' | 'sell' }) {
   const qc = useQueryClient()
   const confirm = useConfirm()
   const q = useQuery({ queryKey: ['portal', 'trade', 'transfer', id], queryFn: () => get<TransferView>(`/portal/trade/transfers/${id}`) })
-  const [dialog, setDialog] = useState<'receive' | 'return' | 'dispatch' | null>(null)
+  const [dialog, setDialog] = useState<'receive' | 'return' | 'dispatch' | 'message' | 'report' | null>(null)
+  const navigate = useNavigate()
+  const source = usePortalSource()
   const done = () => qc.invalidateQueries({ queryKey: ['portal', 'trade'] })
   const cancel = useMutation({ mutationFn: () => post(`/portal/trade/sales/${id}/cancel`), onSuccess: () => { toast.success('Sale cancelled'); done() }, onError: fail })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows rows={8} />
   const t = q.data
+  // The other side of this shipment: the buyer writes to whoever supplied it (the company or its
+  // distributor); a distributor writes to its dealer.
+  const other: { to: To; name: string } | null = t.mine.buyer
+    ? (t.seller.id ? { to: { kind: 'partner', id: t.seller.id }, name: t.seller.name } : { to: { kind: 'company' }, name: t.seller.name || 'the company' })
+    : t.mine.seller && t.buyer.id ? { to: { kind: 'partner', id: t.buyer.id }, name: t.buyer.name } : null
+  const serials = (t.lines || []).flatMap((l) => l.serials || [])
   return (
     <div className="page-in">
       <Back to={side === 'buy' ? '/portal/buying' : '/portal/selling'}>{side === 'buy' ? 'Buying' : 'Selling'}</Back>
@@ -333,6 +343,20 @@ export function TradeTransferPage({ side }: { side: 'buy' | 'sell' }) {
           <Button onClick={() => setDialog('receive')}>
             <PackageCheck className="h-4 w-4" /> Mark received
           </Button>
+        )}
+        {other && t.state !== 'cancelled' && (
+          <Can perm="messages.manage">
+            <Button variant="ghost" onClick={() => setDialog('message')}>
+              <MessagesSquare className="h-4 w-4" /> Message
+            </Button>
+          </Can>
+        )}
+        {t.mine.buyer && other && (t.state === 'dispatched' || t.state === 'received') && (
+          <Can perm="messages.manage">
+            <Button variant="secondary" onClick={() => setDialog('report')}>
+              <PackageX className="h-4 w-4" /> Report a problem
+            </Button>
+          </Can>
         )}
         {t.mine.buyer && t.state === 'received' && (
           <Button variant="secondary" onClick={() => setDialog('return')}>
@@ -359,6 +383,11 @@ export function TradeTransferPage({ side }: { side: 'buy' | 'sell' }) {
       <TransferBody t={t} />
       {t.mine.buyer && <ReceiveDialog t={t} open={dialog === 'receive'} onOpenChange={(o) => !o && setDialog(null)} onDone={done} />}
       {t.mine.buyer && <ReturnDialog t={t} open={dialog === 'return'} onOpenChange={(o) => !o && setDialog(null)} onDone={done} />}
+      {other && (dialog === 'message' || dialog === 'report') && (
+        <MessageAbout source={source} open onClose={() => setDialog(null)} to={other.to} toName={other.name}
+          refTo={{ kind: 'TradeTransfer', id: t.id, number: t.number }} report={dialog === 'report'} serials={serials}
+          onDone={(c) => { setDialog(null); navigate(`/portal/messages?c=${c.id}`) }} />
+      )}
       {t.mine.seller && <DispatchDialog path={`/portal/trade/sales/${t.id}/dispatch`} number={t.number} open={dialog === 'dispatch'} onOpenChange={(o) => !o && setDialog(null)} onDone={done} />}
     </div>
   )

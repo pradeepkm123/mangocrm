@@ -33,6 +33,13 @@ partnerScope('ServiceRequest', {
   write: (p) => (p.kind === 'dealer' ? { dealerId: p.id } : null),
   save: (p, doc) => p.kind === 'dealer' && !doc.isNew && same(doc.dealerId, p.id) && sidesKept(doc, 'dealerId', 'customerId', 'unitId'),
 });
+// Conversations it is a side of (modules/conversations): read, counted and marked read by its logins;
+// messages added as its own only. Conversations themselves are opened by the server (asCompany) once
+// the pair is allowed.
+const inConversation = (p) => ({ partnerIds: p.id });
+const onSide = (doc, p) => (doc.partnerIds || []).some((x) => same(x, p.id));
+partnerScope('Conversation', { read: inConversation, write: inConversation, save: (p, doc) => !doc.isNew && onSide(doc, p) && sidesKept(doc, 'partnerIds', 'customerId', 'company', 'pairKey') });
+partnerScope('ConversationMessage', { read: inConversation, save: (p, doc) => doc.isNew && onSide(doc, p) && same(doc.author?.partnerId, p.id) && doc.author?.side === `p${p.id}` });
 // Their own sessions (signed-in devices) and notifications.
 partnerScope('Session', { read: ownRows, write: ownRows, save: (p, doc) => same(doc.userId, p.userId) });
 partnerScope('Notification', { read: ownRows, write: ownRows });

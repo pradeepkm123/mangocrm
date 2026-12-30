@@ -10,6 +10,7 @@ import { TradePartner, TradeLink, TradeTransfer, StockBalance, RetailSale, Warra
 import { giveLogin, resendLogin, loginStatus, partnerStatus, loginsOf } from './service.js';
 import { linkCredit, tradeBalances } from './trade.js';
 import { idOf } from './common.js';
+import { tellPartner } from './notices.js';
 import { noteCreditChange } from '../finance/history.js';
 import { assertCanLink, ensureCodes, nextCode } from './dealers.js';
 
@@ -170,7 +171,7 @@ export async function addLink(ctx, input) {
   if (d.kind !== 'distributor' || r.kind !== 'dealer') throw ApiError.badRequest('Link a distributor to a dealer');
   // A dealer has one assigned distributor: changing it is Move dealer (reassignDealer), which closes the old link.
   await assertCanLink(ctx, r._id, d._id);
-  const prev = await TradeLink.findOne({ tenantId: ctx.tenantId, distributorId: d._id, dealerId: r._id }).select('creditLimit creditDays').lean();
+  const prev = await TradeLink.findOne({ tenantId: ctx.tenantId, distributorId: d._id, dealerId: r._id }).select('creditLimit creditDays active').lean();
   const l = await TradeLink.findOneAndUpdate(
     { tenantId: ctx.tenantId, distributorId: d._id, dealerId: r._id },
     { $unset: { endedAt: 1, endedBy: 1, endReason: 1 }, $set: { active: true, ...(input.creditDays !== undefined ? { creditDays: input.creditDays } : {}), ...(input.creditLimit !== undefined ? { creditLimit: input.creditLimit } : {}), ...(input.blockOverdue !== undefined ? { blockOverdue: input.blockOverdue } : {}) }, $setOnInsert: { createdBy: ctx.userId } },
@@ -178,6 +179,11 @@ export async function addLink(ctx, input) {
   ).catch((err) => { throw err?.code === 11000 ? ApiError.conflict('This dealer was given a distributor a moment ago. Refresh and look again.') : err; });
   if (prev) await noteCreditChange(ctx, { kind: 'network', linkId: l._id, partnerId: r._id, providerId: d._id, from: { limit: prev.creditLimit, days: prev.creditDays }, to: { limit: l.creditLimit, days: l.creditDays }, why: 'edit' });
   await audit(ctx, 'partner.link', { entity: 'TradeLink', entityId: l._id, summary: `${d.name} may supply ${r.name} (${l.creditDays} days, limit ₹${(l.creditLimit / 100).toLocaleString('en-IN')})` });
+  // A dealer newly assigned (19.1): its distributor and the dealer are told.
+  if (!prev?.active) {
+    await tellPartner(ctx.tenantId, { _id: d._id }, { type: 'partner', title: `New dealer: ${r.name}`, body: `The company assigned ${r.name} to you.`, link: '/portal/selling?tab=dealers' });
+    await tellPartner(ctx.tenantId, { _id: r._id }, { type: 'partner', title: `Your distributor is ${d.name}`, body: `The company assigned you to ${d.name}. You can buy from it and from the company.`, link: '/portal/buying?tab=suppliers' });
+  }
   changed(ctx);
   return { id: String(l._id), distributorId: String(d._id), dealerId: String(r._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, active: l.active };
 }

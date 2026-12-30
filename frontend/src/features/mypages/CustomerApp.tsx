@@ -2,8 +2,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Bell, FileText, ImagePlus, Loader2, LogOut, Package, Receipt, Search, ShieldCheck, User, Wrench, X } from 'lucide-react'
-import { ApiError } from '@/lib/api'
+import { Bell, FileText, ImagePlus, Loader2, LogOut, MessagesSquare, Package, Receipt, Search, ShieldCheck, User, Wrench, X } from 'lucide-react'
+import { ApiError, qs } from '@/lib/api'
 import { cn, fmtDate, fmtDateTime, inr } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
@@ -11,6 +11,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { my, onSignedOut, setToken, tokenOf } from './api'
 import { KIND, METHOD, RequestBadge, RequestCard, type CustomerRequest } from './kit'
+import { Inbox, type Contact, type FileView, type Row, type Source, type Thread } from '@/features/messages/Inbox'
 
 /**
  * The end customer's own pages, at /my/<company> (backend modules/mypages): sign in with a code by
@@ -72,6 +73,8 @@ function Pages() {
               <Route index element={<Products />} />
               <Route path="requests" element={<Requests />} />
               <Route path="requests/:id" element={<RequestPage />} />
+              <Route path="messages" element={<Messages />} />
+              <Route path="messages/:id" element={<Messages />} />
               <Route path="bills" element={<Bills />} />
               <Route path="notices" element={<Notices />} />
               <Route path="profile" element={<Profile onSignOut={() => { setToken(slug, null); setTok(null); qc.removeQueries({ queryKey: ['my', slug] }) }} />} />
@@ -89,6 +92,7 @@ function Pages() {
 const NAV = [
   { to: '', label: 'Products', icon: Package, end: true },
   { to: 'requests', label: 'Service', icon: Wrench },
+  { to: 'messages', label: 'Messages', icon: MessagesSquare },
   { to: 'bills', label: 'Bills', icon: Receipt },
   { to: 'notices', label: 'Notices', icon: Bell },
   { to: 'profile', label: 'Profile', icon: User },
@@ -99,6 +103,8 @@ function Shell({ company, signedIn, children }: { company: string; signedIn: boo
   const me = useQuery({ queryKey: ['my', slug, 'me'], queryFn: () => my<Me>(slug, '/me'), enabled: signedIn })
   const base = `/my/${slug}`
   const unread = me.data?.unread || 0
+  const msgs = useQuery({ queryKey: ['my', slug, 'messages', 'unread'], queryFn: () => my<{ unread: number }>(slug, '/messages/unread'), enabled: signedIn, refetchInterval: 30_000 }).data?.unread || 0
+  const count = (to: string) => (to === 'notices' ? unread : to === 'messages' ? msgs : 0)
   return (
     <div className="min-h-screen bg-s2">
       <header className="sticky top-0 z-20 border-b border-line bg-surface/90 backdrop-blur">
@@ -113,7 +119,7 @@ function Shell({ company, signedIn, children }: { company: string; signedIn: boo
             {NAV.map((n) => (
               <NavLink key={n.to} to={n.to ? `${base}/${n.to}` : base} end={n.end} className={({ isActive }) => cn('inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-bold', isActive ? 'bg-accent text-accent-fg' : 'text-dim hover:bg-hover hover:text-fg')}>
                 <n.icon className="h-4 w-4" /> {n.label}
-                {n.to === 'notices' && unread > 0 && <span className="rounded-full bg-bad px-1.5 text-[10px] text-white">{unread}</span>}
+                {count(n.to) > 0 && <span className="rounded-full bg-bad px-1.5 text-[10px] text-white">{count(n.to)}</span>}
               </NavLink>
             ))}
           </nav>
@@ -126,7 +132,7 @@ function Shell({ company, signedIn, children }: { company: string; signedIn: boo
             <NavLink key={n.to} to={n.to ? `${base}/${n.to}` : base} end={n.end} className={({ isActive }) => cn('relative flex flex-1 flex-col items-center gap-0.5 py-2 text-[10.5px] font-bold', isActive ? 'text-accent' : 'text-faint')}>
               <n.icon className="h-5 w-5" />
               {n.label}
-              {n.to === 'notices' && unread > 0 && <span className="absolute right-[28%] top-1 h-2 w-2 rounded-full bg-bad" aria-label={`${unread} unread`} />}
+              {count(n.to) > 0 && <span className="absolute right-[28%] top-1 h-2 w-2 rounded-full bg-bad" aria-label={`${count(n.to)} unread`} />}
             </NavLink>
           ))}
         </nav>
@@ -436,6 +442,32 @@ function RequestPage() {
           {q.data.history.length <= 1 && <p className="mt-2 text-xs text-faint">Sent {fmtDateTime(q.data.createdAt)}. Waiting for {q.data.to.name}.</p>}
         </>
       )}
+    </>
+  )
+}
+
+// ------------------------------------------------------------------ messages
+
+/** Conversations with the shop that sold them something, or the company's service team. */
+function Messages() {
+  const slug = useSlug()
+  const { id = null } = useParams()
+  const navigate = useNavigate()
+  const source: Source = {
+    key: ['my', slug, 'messages'],
+    list: (q) => my<{ items: Row[]; unread: number }>(slug, `/messages${qs({ q: q.q })}`),
+    open: (cid) => my<Thread>(slug, `/messages/${cid}`),
+    send: (cid, body) => my<Thread>(slug, `/messages/${cid}`, { body }),
+    start: (body) => my<Thread>(slug, '/messages', { body }),
+    contacts: (q) => my<Contact[]>(slug, `/messages/contacts${qs({ q })}`),
+    upload: (f) => { const form = new FormData(); form.append('file', f, f.name); return my<FileView>(slug, '/files', { form }) },
+    poll: 15_000,
+  }
+  return (
+    <>
+      <H1>Messages</H1>
+      <p className="-mt-2 mb-3 text-[13px] text-dim">Write to the shop that sold you a product, or to our service team. Photos and PDFs can go with a message.</p>
+      <Inbox source={source} selected={id} onSelect={(c) => navigate(c ? `/my/${slug}/messages/${c}` : `/my/${slug}/messages`)} />
     </>
   )
 }

@@ -329,7 +329,9 @@ export async function receiveTransfer(ctx, id, input = {}) {
   const policies = new Map();
   for (const x of products) policies.set(String(x._id), await policyFor(ctx.tenantId, x));
   const now = new Date();
+  const started = [];
   await withTxn(async (session) => {
+    started.length = 0; // a transaction tried again starts over
     await moveState(TradeTransfer, t, 'dispatched', 'received', session); // received once
     t.set('shipment.receivedAt', now);
     t.set('shipment.receivedBy', ctx.userId);
@@ -349,12 +351,18 @@ export async function receiveTransfer(ctx, id, input = {}) {
         await asCompany(() => u.save({ session }));
         const ref = { kind: 'TradeTransfer', id: t._id, number: t.number };
         events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, kind: 'received', partnerId: p.id, otherId: t.sellerId || null, ref, by: ctx.userId });
+        if (due) started.push(u.serial);
         if (due) events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, at: u.warranty.graceEndsAt, kind: 'warranty_auto', partnerId: p.id, ref, note: `${u.warranty.graceMonths} months after the dealer's purchase` });
       }
     }
     await addEvents(events, session);
   });
   await audit(ctx, 'partner.receive', { entity: 'TradeTransfer', entityId: t._id, summary: `${p.name} received ${t.number}` });
+  // Warranty started at the receipt (19.1, the holder): the dealer's logins hear of it as from the 6-hourly job.
+  if (started.length) {
+    const list = `${started.slice(0, 4).join(', ')}${started.length > 4 ? ` and ${started.length - 4} more` : ''}`;
+    await tellPartner(ctx.tenantId, { _id: p.id }, { type: 'portal.warranty', title: `Warranty started on ${started.length} unit${started.length === 1 ? '' : 's'} in your stock`, body: `The months after your purchase had already passed when ${t.number} arrived: ${list}. Their warranty runs from that day.`, link: '/portal/warranty' });
+  }
   if (t.sellerId) {
     await tellPartner(ctx.tenantId, { _id: t.sellerId }, { type: 'portal.received', title: `${p.name} received ${t.number}`, body: `The shipment arrived on ${now.toISOString().slice(0, 10)}.`, link: `/portal/selling/${t._id}` });
   } else if (t.createdBy) {

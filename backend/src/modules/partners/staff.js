@@ -30,6 +30,7 @@ export const AREAS = {
     { key: 'warranty', label: 'Warranty', about: 'Warranty claims and serial look-ups', actions: ['view', 'manage'] },
     { key: 'rewards', label: 'Rewards', about: 'Points, gifts, coupons and targets', actions: ['view', 'manage'] },
     { key: 'reports', label: 'Reports', about: 'Business reports', actions: ['view', 'export'] },
+    { key: 'messages', label: 'Messages', about: 'Conversations with the company, your distributor or dealers, and your customers', actions: ['view', 'manage'] },
     { key: 'users', label: 'Team', about: 'People and their roles', actions: ['manage'] },
   ],
   vendor: [
@@ -37,6 +38,7 @@ export const AREAS = {
     { key: 'money', label: 'Money', about: 'Bills, payments, credit and the statement', actions: ['view', 'approve'] },
     { key: 'warranty', label: 'Claims', about: 'Shortage, damage and warranty claims', actions: ['view', 'manage'] },
     { key: 'reports', label: 'Reports', about: 'Sales-through', actions: ['view', 'export'] },
+    { key: 'messages', label: 'Messages', about: 'Conversations with the company', actions: ['view', 'manage'] },
     { key: 'users', label: 'Team', about: 'People and their roles', actions: ['manage'] },
   ],
 };
@@ -48,17 +50,17 @@ export const permissionsOf = (kind) => AREAS[sideOf(kind)].flatMap((a) => a.acti
 export const BUILT_IN = {
   trade: [
     { key: 'admin', name: 'Business administrator', permissions: null },
-    { key: 'sales', name: 'Sales employee', permissions: ['buying.view', 'selling.view', 'selling.manage', 'stock.view', 'warranty.view', 'rewards.view', 'reports.view'] },
-    { key: 'accountant', name: 'Accountant', permissions: ['money.view', 'money.manage', 'money.approve', 'buying.view', 'selling.view', 'reports.view', 'reports.export'] },
-    { key: 'warehouse', name: 'Warehouse employee', permissions: ['stock.view', 'stock.manage', 'buying.view', 'selling.view'] },
-    { key: 'technician', name: 'Service technician', permissions: ['warranty.view', 'warranty.manage', 'stock.view'] },
+    { key: 'sales', name: 'Sales employee', permissions: ['buying.view', 'selling.view', 'selling.manage', 'stock.view', 'warranty.view', 'rewards.view', 'reports.view', 'messages.view', 'messages.manage'] },
+    { key: 'accountant', name: 'Accountant', permissions: ['money.view', 'money.manage', 'money.approve', 'buying.view', 'selling.view', 'reports.view', 'reports.export', 'messages.view', 'messages.manage'] },
+    { key: 'warehouse', name: 'Warehouse employee', permissions: ['stock.view', 'stock.manage', 'buying.view', 'selling.view', 'messages.view', 'messages.manage'] },
+    { key: 'technician', name: 'Service technician', permissions: ['warranty.view', 'warranty.manage', 'stock.view', 'messages.view', 'messages.manage'] },
   ],
   vendor: [
     { key: 'admin', name: 'Business administrator', permissions: null },
-    { key: 'sales', name: 'Sales employee', permissions: ['orders.view', 'orders.manage', 'reports.view'] },
-    { key: 'accountant', name: 'Accountant', permissions: ['money.view', 'money.approve', 'orders.view', 'reports.view', 'reports.export'] },
-    { key: 'warehouse', name: 'Warehouse employee', permissions: ['orders.view', 'orders.manage'] },
-    { key: 'technician', name: 'Service technician', permissions: ['warranty.view', 'warranty.manage'] },
+    { key: 'sales', name: 'Sales employee', permissions: ['orders.view', 'orders.manage', 'reports.view', 'messages.view', 'messages.manage'] },
+    { key: 'accountant', name: 'Accountant', permissions: ['money.view', 'money.approve', 'orders.view', 'reports.view', 'reports.export', 'messages.view', 'messages.manage'] },
+    { key: 'warehouse', name: 'Warehouse employee', permissions: ['orders.view', 'orders.manage', 'messages.view', 'messages.manage'] },
+    { key: 'technician', name: 'Service technician', permissions: ['warranty.view', 'warranty.manage', 'messages.view', 'messages.manage'] },
   ],
 };
 
@@ -132,6 +134,11 @@ export const RULES = [
   // End customers' service requests to the dealer that sold the unit (modules/mypages)
   R('GET', p('trade/customer-requests'), ['warranty.view']),
   R('POST', p(`trade/customer-requests/${ID}/(claim|close)`), ['warranty.manage']),
+
+  // Messages (modules/conversations)
+  R('GET', p('messages(/unread|/contacts)?'), ['messages.view']),
+  R('GET', p(`messages/${ID}`), ['messages.view']),
+  R('POST', p(`messages(/files|/${ID})?`), ['messages.manage']),
 
   // Rewards
   R('GET', p('rewards(/[a-z]+)?'), ['rewards.view']),

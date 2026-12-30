@@ -1,17 +1,16 @@
-import { Customer, User, Role } from '../../models/index.js';
+import { Customer, User } from '../../models/index.js';
 import { nextSeq } from '../../models/core.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { withTxn } from '../../services/billing.service.js';
 import { TradePartner, TradeLink, DealerInvite, TradeTransfer, TradeOrder, ReturnNote, WarrantyClaim } from './model.js';
 import { giveLogin, resendLogin, loginsOf } from './service.js';
 import { tellPartner, rs } from './notices.js';
-import { me, partnerNames } from './common.js';
+import { me, partnerNames, tellSuperAdmins } from './common.js';
 import { linkCredit } from './trade.js';
 
 /**
@@ -52,19 +51,6 @@ export async function ensureCodes(tenantId) {
 }
 
 /** Active staff who are the company's Super Admin (never portal logins). */
-async function superAdminIds(tenantId) {
-  return asCompany(async () => {
-    const roles = await Role.find({ tenantId, key: 'tenant_admin' }).select('_id').lean();
-    return (await User.find({ tenantId, status: 'active', tradePartnerId: null, roleId: { $in: roles.map((r) => r._id) } }).select('_id').lean()).map((u) => u._id);
-  });
-}
-async function tellSuperAdmins(tenantId, notice) {
-  try {
-    const ids = await superAdminIds(tenantId);
-    await asCompany(async () => { for (const id of ids) await notify(tenantId, id, notice); });
-  } catch { /* a notice never fails what it is called from */ }
-}
-
 // ------------------------------------------------------------------ matching an existing dealer
 
 /** Customers of the company that match a phone (last 10 digits), email or GSTIN. Read as the company. */

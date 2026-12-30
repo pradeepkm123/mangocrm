@@ -8,6 +8,7 @@ import * as N from './network.js';
 import * as T from './trade.js';
 import * as O from './orders.js';
 import * as R from './retail.js';
+import { remindDues } from './dues.js';
 import * as W from './warranty.js';
 import * as PT from './portal.js';
 import * as DL from './dealers.js';
@@ -244,6 +245,8 @@ export default {
   jobs: [
     // A dealer's unsold units start their warranty when the grace period ends (Option A).
     { name: 'partners.warranty', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => W.activateDue({ tenantId, now }) },
+    // Bills due within 3 days or overdue: the buyer is told once a week per bill (19.1).
+    { name: 'partners.dues', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => remindDues({ tenantId, now }) },
   ],
   // The network goes with the billing data when the Super Admin deletes it.
   wipe: [{

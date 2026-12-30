@@ -2,6 +2,7 @@ import { nextSeq, Service, FileObject } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
+import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
 import { saveFile, loadFiles } from '../../services/files.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
@@ -141,7 +142,27 @@ export async function invoice(cust, id) {
 
 const STATE_TEXT = { open: 'Sent', claim_raised: 'Warranty claim raised', in_service: 'With the service team', resolved: 'Done', closed: 'Closed', rejected: 'Turned down' };
 const CLAIM_TEXT = { raised: 'raised', forwarded: 'passed to the company', accepted: 'accepted for service', resolved: 'done', rejected: 'turned down' };
-export const notice = (tenantId, customerId, n) => CustomerNotice.create({ tenantId, customerId, ...n }).catch(() => null);
+// Written as the company: a dealer's portal request may tell its customer, never read their notices.
+export const notice = (tenantId, customerId, n) => asCompany(() => CustomerNotice.create({ tenantId, customerId, ...n })).catch(() => null);
+
+/**
+ * The end customer a bill was made out to, if they have signed in on the pages: by the bill's phone
+ * (the same country code, however typed) or its email. Null when they have not.
+ */
+export async function customerOfBill(ctx, customer) {
+  try {
+    return await asCompany(async () => {
+      const cc = (await waSettings({ tenantId: ctx.tenantId })).defaultCountryCode || '91';
+      const or = [];
+      const phone = customer?.phone ? normalizePhone(customer.phone, cc) : null;
+      if (phone) or.push({ phone });
+      if (customer?.email) or.push({ email: String(customer.email).trim().toLowerCase() });
+      return or.length ? EndCustomer.findOne({ tenantId: ctx.tenantId, $or: or }).select('_id').lean() : null;
+    });
+  } catch {
+    return null;
+  }
+}
 
 /** A request as its customer sees it, with the claim or ticket it became, read now. */
 export async function requestViews(tenantId, rows, { forCustomer = true } = {}) {

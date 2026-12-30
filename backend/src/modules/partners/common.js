@@ -1,4 +1,4 @@
-import { Product, User, nextSeq } from '../../models/index.js';
+import { Product, User, Role, nextSeq } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { asCompany } from '../../utils/tenantContext.js';
@@ -281,6 +281,20 @@ export function warrantyState(w, now = new Date()) {
 export async function staffWith(tenantId, perm) {
   return asCompany(async () => (await User.find({ tenantId, status: 'active', ...(await permissionFilter(tenantId, perm)) }).select('_id').lean()).map((u) => u._id));
 }
+/** The Super Admins (tenant_admin), by their role: the events the brief sends to the Super Admin. */
+export async function superAdminIds(tenantId) {
+  return asCompany(async () => {
+    const roles = await Role.find({ tenantId, key: 'tenant_admin' }).select('_id').lean();
+    return (await User.find({ tenantId, status: 'active', tradePartnerId: null, roleId: { $in: roles.map((r) => r._id) } }).select('_id').lean()).map((u) => u._id);
+  });
+}
+export async function tellSuperAdmins(tenantId, notice) {
+  try {
+    const ids = await superAdminIds(tenantId);
+    await asCompany(async () => { for (const id of ids) await notify(tenantId, id, notice); });
+  } catch { /* a notice never fails what it is called from */ }
+}
+
 export async function tellStaff(tenantId, perm, notice, { except } = {}) {
   try {
     const ids = await staffWith(tenantId, perm);
