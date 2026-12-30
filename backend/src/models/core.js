@@ -32,6 +32,9 @@ const tenantSchema = new Schema({
     issueTypes: [String],
     leadAutoAssign: { type: String, enum: ['off', 'round_robin'], default: 'off' },
     rrCursor: { type: Number, default: 0 },
+    // Who must sign in with a second step (an authenticator app code): no one, the Super Admins, all staff,
+    // or everyone including partner portal logins (services/twofactor.service.js). Set by the Super Admin.
+    twoFactor: { type: String, enum: ['off', 'admins', 'staff', 'everyone'], default: 'off' },
     // Permission catalogue version this tenant's system roles were last upgraded to (see migrations.service.js).
     permVersion: { type: Number, default: PERM_VERSION },
   },
@@ -81,8 +84,19 @@ const userSchema = new Schema({
   avatarUrl: String,
   photoFileId: { type: ObjectId, ref: 'FileObject', default: null }, // profile photo (purpose user.photo)
   lastLoginAt: Date,
-  failedLogins: { type: Number, default: 0 },
+  failedLogins: { type: Number, default: 0 }, // wrong passwords and wrong sign-in codes alike
   lockedUntil: Date,
+  // Two-factor sign-in (services/twofactor.service.js). The key is encrypted with ENCRYPTION_KEY, the
+  // recovery codes are kept as SHA-256 only, and none of them is ever read unless asked for (select: false).
+  twoFactor: {
+    enabled: { type: Boolean, default: false },
+    enabledAt: Date,
+    secret: { type: String, select: false },
+    pending: { type: String, select: false }, // a key being set up, until a code from it is entered
+    pendingAt: { type: Date, select: false },
+    recovery: { type: [String], select: false, default: undefined },
+    lastStep: { type: Number, select: false }, // the last code's time step: a code is used once
+  },
   prefs: {
     theme: { type: String, enum: ['light', 'dark', 'system'], default: 'system' },
     language: { type: String, default: 'en' },
@@ -139,7 +153,8 @@ export const Session = model('Session', sessionSchema);
 // ---------- One-time tokens (email verification, password reset, invitation) ----------
 const tokenSchema = new Schema({
   userId: { type: ObjectId, ref: 'User', required: true },
-  purpose: { type: String, enum: ['verify_email', 'reset_password', 'invite'], required: true },
+  // two_factor: the password was right and the sign-in waits for the code (10 minutes).
+  purpose: { type: String, enum: ['verify_email', 'reset_password', 'invite', 'two_factor'], required: true },
   tokenHash: { type: String, required: true, unique: true },
   expiresAt: { type: Date, required: true },
   usedAt: Date,
@@ -154,6 +169,8 @@ const loginEventSchema = new Schema({
   email: String,
   success: Boolean,
   reason: String,
+  // How a sign-in was completed: password, authenticator (a code after it) or recovery_code.
+  method: String,
   ip: String,
   userAgent: String,
 }, { timestamps: { createdAt: true, updatedAt: false } });

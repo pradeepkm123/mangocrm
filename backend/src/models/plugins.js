@@ -193,6 +193,8 @@ export function toJsonPlugin(schema) {
       delete ret._id;
       delete ret.passwordHash;
       delete ret.deletedBy;
+      // A user's two-factor key and recovery codes never leave the server, even when read.
+      if (ret.twoFactor) ret.twoFactor = { enabled: Boolean(ret.twoFactor.enabled), enabledAt: ret.twoFactor.enabledAt || null };
       return ret;
     },
   });

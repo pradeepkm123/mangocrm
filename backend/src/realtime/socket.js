@@ -14,6 +14,8 @@ export function initSocket(httpServer) {
   io.use(async (socket, next) => {
     try {
       const ctx = await buildContext(socket.handshake.auth?.token);
+      // Required to set up two-factor sign-in first: nothing to hear until it is on.
+      if (ctx.twoFactorSetup) return next(new Error('two_factor_setup'));
       socket.data.ctx = ctx;
       next();
     } catch {

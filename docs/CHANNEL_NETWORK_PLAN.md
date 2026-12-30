@@ -25,7 +25,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
-| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | In progress. Built and committed: I1 (the 4-month warranty rule) |
+| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | In progress. Built and committed: I1 (the 4-month warranty rule) and I2 (two-factor sign-in) |
 
 ## What exists, against the corrected brief
 
@@ -616,7 +616,7 @@ Phase I adds to them, in five parts, each committed on its own.
   - Every serial look-up gives the same facts: the state (scheduled, grace, not started, active, expired or none), the start and end (for a scheduled warranty, before it starts; for Option A, the latest it can end), the days left of the grace period or of the warranty, and whether a claim can be raised. Only an expired warranty, or none, cannot be claimed. The customer list keeps the scheduled end, so its warranty filters and follow-ups see it.
   - The reminder before a warranty starts in a dealer's stock covers the new rule too, and tells the dealer it starts whether the units are sold or not.
 
-**I2: two-factor sign-in** (20.3)
+**I2: two-factor sign-in** (20.3) **(built).** Code: `backend/src/utils/totp.js` (the codes, RFC 6238), `backend/src/services/twofactor.service.js` and `twofactor.policy.js`, `auth.service.js` (login, loginCode), `middleware/auth.js` and `routes/index.js` (the set-up gate), `realtime/socket.js`; screens: the code step on the sign-in page, Two-factor sign-in on the staff and portal profiles, the set-up page when it is required, Sign-in security in Settings, the reset on Team and on partners' portal logins, the method in Login activity (`frontend/src/features/auth/TwoFactor.tsx`); tests: `backend/tests/two-factor.test.js` (10).
 - **An authenticator app code (TOTP),** which needs no message provider:
   - set up with a QR code or the key, and confirmed with a code;
   - ten one-time recovery codes;
@@ -625,6 +625,14 @@ Phase I adds to them, in five parts, each committed on its own.
 - **A company security setting:** require two-factor for no one, for Super Admins, for all staff, or for everyone including partner logins. Anyone required who has not set it up can only set it up after signing in.
 - **A Super Admin can reset a staff member's two-factor.** It is audited.
 - **Wrong codes** count towards the account lock, and login history records the second step.
+- **Decisions made while building it:**
+  - The codes are the standard time-based kind (30-second steps, 6 digits, SHA-1), so any authenticator app works: Google Authenticator, Microsoft Authenticator, Authy and others. A code from one step either side of now is taken, for phones whose clock is a little off. Each code is used once: a code at or before the last one used is refused.
+  - The key is encrypted with ENCRYPTION_KEY. The recovery codes are kept only as SHA-256, and none of them is read unless the code is checked. No reply ever carries them, except the set-up (the key, once) and the recovery codes (once, when made).
+  - Set-up has two steps: a new key as a QR code and as text, then a code from it. Nothing changes until that code is entered, and a key not confirmed within 30 minutes has to be made again. Ten recovery codes are shown once, to copy or download. New ones need a code from the app, and the old ones stop working.
+  - Signing in: a right password gives a one-time challenge (10 minutes), not a session. The code or a recovery code against it gives the session, and the challenge is used once. A wrong code counts towards the same lock as a wrong password (5 in a row, 15 minutes), and the lock ends the challenge. Login activity shows "password right, code asked", "wrong code", and whether a sign-in used a code or a recovery code.
+  - The company setting (Settings › Sign-in security) is the Super Admin's: no one (the default), Super Admins, all staff, or everyone including partner portal logins. To require it of themselves, the Super Admin must have it on already. Someone it covers who has not set it up signs in with the password, and can then reach only the set-up and their own account: the API refuses everything else with TWO_FACTOR_SETUP, the realtime connection is refused, and the app shows only the set-up page.
+  - Turning it off needs the password and a code, and is refused while the company requires it. Only the Super Admin resets someone else's (a lost phone), for staff on Team and for portal logins on the partner's page. The reset signs them out everywhere. Every change is in the audit log.
+  - A password reset by email leaves two-factor as it is, so the email alone does not get past it.
 
 **I3: partner staff** (20.1, 20.2)
 - **A partner's business administrator adds its own employees** in the portal (Team): their name, email and role, an invitation, switching a login off, and sending a new invitation.

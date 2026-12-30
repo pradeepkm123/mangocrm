@@ -5,7 +5,7 @@ export type Ref = { id: Id; name: string; phone?: string } | null
 export type RoleScope = 'all' | 'branch' | 'team' | 'own'
 
 export type Profile = {
-  user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; branchId?: Id | null; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string; notifySound?: boolean } }
+  user: { id: Id; name: string; email: string; phone?: string; title?: string; photoUrl?: string | null; emailVerified: boolean; branchId?: Id | null; twoFactor?: { enabled: boolean; enabledAt: string | null }; prefs?: { theme?: 'light' | 'dark' | 'system'; language?: string; notifySound?: boolean } }
   tenant: { id: Id; name: string; slug: string; plan: string; planInfo: { name: string; maxUsers: number }; settings: OrgSettings }
   role: { id: Id; name: string; key: string; scope: RoleScope; worksLike?: string | null }
   permissions: string[]
@@ -23,6 +23,8 @@ export type Profile = {
   aiCalls?: boolean
   /** Set for a vendor's, distributor's or dealer's partner portal login: the app shows the portal only. */
   partner?: { id: Id; kind: 'vendor' | 'distributor' | 'dealer'; name: string } | null
+  /** The company requires two-factor sign-in of this person and it is not set up yet: only its set-up is open. */
+  twoFactorSetup?: boolean
 }
 
 export type PlanState = {
@@ -287,6 +289,8 @@ export type Member = {
   /** One-person feature overrides on top of the role (Roles & features). */
   permGrants?: string[]
   permRevokes?: string[]
+  /** Two-factor sign-in on (the key itself never leaves the server). */
+  twoFactor?: { enabled: boolean; enabledAt: string | null }
 }
 
 export type Role = { id: Id; key: string; name: string; system: boolean; scope: RoleScope; permissions: string[]; users: number; worksLike?: string | null }

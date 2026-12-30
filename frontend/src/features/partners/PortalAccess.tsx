@@ -8,8 +8,9 @@ import { useConfirm } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
 import { Badge } from '@/components/ui/misc'
+import { ResetTwoFactor } from '@/features/auth/TwoFactor'
 
-type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string }
+type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor?: boolean }
 type Access = { vendor: { id: string; name: string }; partner: { id: string; status: 'active' | 'disabled' } | null; logins: Login[]; canManage: boolean }
 type Invite = { emailDelivered: boolean; devInviteLink?: string }
 
@@ -111,6 +112,7 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
                 <span className="block text-xs text-faint">{l.lastLoginAt ? `Last signed in ${fmtDateTime(l.lastLoginAt)}` : `Added ${fmtDate(l.createdAt)}, not signed in yet`}</span>
               </span>
               <Badge tone={STATUS[l.status][1]}>{STATUS[l.status][0]}</Badge>
+              <ResetTwoFactor login={l} onDone={refresh} />
               {a.canManage && l.status === 'invited' && (
                 <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === l.id} onClick={() => resend.mutate(l)}>
                   Send again

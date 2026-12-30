@@ -12,6 +12,7 @@ import { Field, Input, PasswordInput, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { Back, Row, Table, Tile, money, th, usePage, type List } from './ui'
 import { OrderDispatches as Dispatches, type Shipment } from './dispatch'
+import { TwoFactorPanel } from '@/features/auth/TwoFactor'
 
 /** The vendor portal's pages. Money from the server is integer paise. */
 
@@ -684,6 +685,7 @@ export function PortalAccount() {
             </Button>
           </form>
         </Panel>
+        <TwoFactorPanel />
       </div>
     </div>
   )

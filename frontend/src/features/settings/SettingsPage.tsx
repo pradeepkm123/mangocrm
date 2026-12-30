@@ -23,6 +23,7 @@ import { BankAccountsPanel, ServiceReportPanel, ServiceTypesPanel } from '../ser
 import { OfficeLocationPanel } from '../hr/office-location'
 import { MangoCompanyPanel } from './MangoPanels'
 import { AiProviderPanel } from './AiProviderPanel'
+import { SecurityPanel } from '../auth/TwoFactor'
 
 const EMPTY: string[] = []
 
@@ -134,6 +135,7 @@ export default function SettingsPage() {
         </Panel>
         <MangoCompanyPanel />
         {superAdmin && <AiProviderPanel />}
+        <SecurityPanel superAdmin={superAdmin} />
         <ServiceTypesPanel initial={data.settings.issueTypes || EMPTY} />
         <ServiceReportPanel />
         <BankAccountsPanel />

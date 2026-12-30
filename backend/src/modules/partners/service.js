@@ -78,6 +78,7 @@ async function vendorOf(ctx, vendorId) {
 const loginView = (u) => ({
   id: String(u._id), name: u.name, email: u.email, phone: u.phone || '', status: u.status,
   lastLoginAt: u.lastLoginAt || null, createdAt: u.createdAt,
+  twoFactor: Boolean(u.twoFactor?.enabled), // reset by the Super Admin from here (POST /users/:id/two-factor/reset)
 });
 
 export async function vendorAccess(ctx, vendorId) {

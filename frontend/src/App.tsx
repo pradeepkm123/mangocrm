@@ -17,6 +17,7 @@ import { TicketSheetHost } from '@/features/services/TicketSheetHost'
 import { DocSheetHost } from '@/features/billing/DocSheetHost'
 import { CustomerSheetHost } from '@/features/customers/CustomerSheetHost'
 import { RequestAlertHost } from '@/components/layout/RequestAlert'
+import { TwoFactorRequired } from '@/features/auth/TwoFactor'
 
 const DashboardPage = lazy(() => import('@/features/dashboard/DashboardPage'))
 const LeadsPage = lazy(() => import('@/features/leads/LeadsPage'))
@@ -81,6 +82,8 @@ export default function App() {
   }, [restore])
   const reduceMotion = useUi((s) => s.reduceMotion)
   if (!ready) return <Spinner />
+  // The company requires two-factor sign-in and it is not set up: that set-up is the only page (the API holds the session to it too).
+  if (profile?.twoFactorSetup) return <TwoFactorRequired />
   // A vendor's or dealer's portal login sees the partner portal and nothing of the staff app.
   if (profile?.partner) {
     return (

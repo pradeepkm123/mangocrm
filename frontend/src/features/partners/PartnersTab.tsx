@@ -20,6 +20,7 @@ import { ClaimBadge, StateBadge, Table, WarrantyBadge, WarrantyFacts, money, th,
 import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
 import { OrderRows, ReturnRows } from '@/features/portal/trade/Buying'
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
+import { ResetTwoFactor } from '@/features/auth/TwoFactor'
 import { TransferRows } from '@/features/portal/trade/Overview'
 import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, useCouponCheck, type Balance, type ClaimV, type Credit, type VendorWarranty, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
 
@@ -49,7 +50,7 @@ type VendorPartner = {
   id: string; vendorId: string; name: string; status: 'active' | 'disabled'; vendorActive: boolean; logins: number; activeLogins: number; lastLoginAt: string | null
   purchased: number; paid: number; outstanding: number; bills: number; overdue: { count: number; amount: number }; openOrders: number
 }
-type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string }
+type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor?: boolean }
 type PartnerView = {
   id: string; kind: 'distributor' | 'dealer'; name: string; code: string; status: 'active' | 'disabled'; customerId: string | null; createdAt: string
   registeredBy: Ref | null
@@ -487,6 +488,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
                       <span className="block text-xs text-faint">{l.lastLoginAt ? `Last signed in ${fmtDateTime(l.lastLoginAt)}` : `Added ${fmtDate(l.createdAt)}, not signed in yet`}</span>
                     </span>
                     <Badge tone={LOGIN[l.status][1]}>{LOGIN[l.status][0]}</Badge>
+                    <ResetTwoFactor login={l} onDone={() => qc.invalidateQueries({ queryKey: ['partners'] })} />
                     {p.canManage && l.status === 'invited' && (
                       <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === l.id} onClick={() => resend.mutate(l)}>
                         Send again

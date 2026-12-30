@@ -25,6 +25,7 @@ import { ListsPanel } from './Lists'
 import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
 import { ServiceTypesCard } from './ServiceTypes'
 import { MangoVoicePanel } from './MangoPanels'
+import { TwoFactorPanel } from '@/features/auth/TwoFactor'
 
 type Sess = { id: string; ip?: string; userAgent?: string; createdAt: string }
 type EmailChange = { emailDelivered?: boolean; devVerifyLink?: string }
@@ -312,6 +313,7 @@ export default function ProfilePage() {
               <Button className="justify-self-end" loading={change.isPending} disabled={!pw.current || !pw.next || pw.next !== pw.confirm} onClick={() => change.mutate()}>Change password</Button>
             </div>
           </Panel>
+          <TwoFactorPanel />
         </div>
         {/* The lists everyone picks from: Edit shows for admins and staff given “Settings lists”. */}
         <ListsPanel className="lg:col-span-2" />

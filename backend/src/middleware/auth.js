@@ -7,6 +7,7 @@ import { entitlement, platformConfig } from '../services/plan.service.js';
 import { effectivePermissions } from '../services/access.service.js';
 import { ApiError } from '../utils/errors.js';
 import { tenantStore } from '../utils/tenantContext.js';
+import { requiredFor } from '../services/twofactor.policy.js';
 
 /**
  * Verifies the bearer access token and builds req.ctx from the database — never from
@@ -38,7 +39,10 @@ export async function contextForUser(user) {
   ]);
   if (!tenant) throw ApiError.unauthorized();
   if (tenant.status !== 'active' && user.platformRole !== 'superadmin') throw ApiError.forbidden(tenant.status === 'deletion_requested' ? 'This organization has been deleted' : 'Your organization is suspended');
-  if (user.tradePartnerId) return partnerContext(user, tenant, cfg);
+  // The company requires two-factor sign-in of this person and it is not on yet: until it is, the
+  // session reaches only its set-up (routes/index.js).
+  const twoFactorSetup = !user.twoFactor?.enabled && requiredFor(tenant.settings?.twoFactor || 'off', { partner: user.tradePartnerId, roleKey: role?.key });
+  if (user.tradePartnerId) return { ...(await partnerContext(user, tenant, cfg)), twoFactorSetup };
 
   // Scope 'branch' (Admin staff, Sales admin): everyone whose home branch is mine, and only that branch.
   // Without a home branch there is no branch to hold, so the role falls back to the person's own records.
@@ -73,6 +77,7 @@ export async function contextForUser(user) {
     homeBranchId,
     // Held to the home branch: the topbar switcher cannot widen what they see.
     branchLocked: scope === 'branch',
+    twoFactorSetup,
   };
 }
 

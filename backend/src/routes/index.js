@@ -55,6 +55,8 @@ r.post('/auth/verify-email', authLimiter, validate({ body: V.auth.verify }), A.v
 r.post('/auth/forgot-password', authLimiter, validate({ body: V.auth.forgot }), A.forgot);
 r.post('/auth/reset-password', authLimiter, validate({ body: V.auth.reset }), A.reset);
 r.post('/auth/accept-invite', authLimiter, validate({ body: V.auth.reset }), A.acceptInvite);
+// The second step of a sign-in with two-factor on: the challenge from /auth/login and a code.
+r.post('/auth/login/two-factor', authLimiter, validate({ body: V.auth.loginCode }), A.loginCode);
 
 // Signed file downloads: the HMAC signature in the URL is the capability (no session needed for <img>/<audio>).
 r.get('/files/:id/raw', Files.raw);
@@ -66,10 +68,17 @@ r.use(requireAuth); // ---- everything below needs a valid access token ----
 
 // A vendor's or dealer's portal login reaches the portal, its own account and its notifications;
 // every other route is closed to it, whatever the route's own checks say.
-const PARTNER_ROUTES = [/^\/portal(\/|$)/, /^\/auth\/(me|logout-all|change-password|sessions)\/?$/, /^\/notifications(\/|$)/];
+const PARTNER_ROUTES = [/^\/portal(\/|$)/, /^\/auth\/(me|logout-all|change-password|sessions|two-factor(\/[\w-]+)?)\/?$/, /^\/notifications(\/|$)/];
 r.use((req, _res, next) => (!req.ctx?.tradePartnerId || PARTNER_ROUTES.some((re) => re.test(req.path))
   ? next()
   : next(ApiError.forbidden('Not available in the partner portal'))));
+
+// Someone the company requires to use two-factor sign-in who has not set it up reaches only that set-up
+// and their own account until they do (services/twofactor.service.js).
+const SETUP_ROUTES = [/^\/auth\/(me|logout-all|two-factor(\/[\w-]+)?)\/?$/];
+r.use((req, _res, next) => (!req.ctx?.twoFactorSetup || SETUP_ROUTES.some((re) => re.test(req.path))
+  ? next()
+  : next(new ApiError(403, 'TWO_FACTOR_SETUP', 'Your company requires two-factor sign-in. Set it up to continue.'))));
 
 // Plan gating for core modules (the reference's PLAN_MENU): leads, service desk, billing.
 r.use('/leads', requireFeature('leads'));
@@ -87,6 +96,12 @@ r.post('/auth/resend-verification', A.resendVerification);
 r.post('/auth/change-password', validate({ body: V.auth.changePassword }), A.changePassword);
 r.get('/auth/sessions', A.sessions);
 r.get('/auth/login-history', A.loginHistory);
+// Two-factor sign-in: one's own (any login, portal logins included).
+r.get('/auth/two-factor', A.twoFactor);
+r.post('/auth/two-factor/setup', A.twoFactorSetup);
+r.post('/auth/two-factor/enable', validate({ body: V.auth.code }), A.twoFactorEnable);
+r.post('/auth/two-factor/disable', validate({ body: V.auth.disableTwoFactor }), A.twoFactorDisable);
+r.post('/auth/two-factor/recovery-codes', validate({ body: V.auth.code }), A.twoFactorRecovery);
 r.patch('/users/me', validate({ body: V.user.me }), users.updateMe);
 
 // ---------- Dashboard, reports, search, notifications ----------
@@ -183,6 +198,8 @@ r.post('/users/:id/reset-password', P('team.edit'), users.resetPassword);
 r.get('/users/:id/features', P('team.view', 'roles.manage'), roles.memberFeatures);
 r.put('/users/:id/features', P('team.view', 'roles.manage'), validate({ body: V.role.memberFeatures }), roles.setMemberFeatures);
 r.post('/users/:id/resend-invite', P('team.create'), users.resendInvite);
+// A lost phone: the Super Admin resets a person's two-factor sign-in (staff or portal login).
+r.post('/users/:id/two-factor/reset', P('team.edit'), A.twoFactorReset);
 r.delete('/users/:id', P('team.delete'), users.remove);
 
 r.get('/roles', P('team.view'), roles.list);
@@ -193,6 +210,9 @@ r.delete('/roles/:id', P('roles.manage'), roles.remove);
 
 r.get('/settings/organization', misc.org);
 r.patch('/settings/organization', P('settings.manage'), validate({ body: V.settings.org }), misc.updateOrg);
+// Who must use two-factor sign-in, and how many have it on (set by the Super Admin only).
+r.get('/settings/security', P('settings.manage'), A.security);
+r.put('/settings/security', P('settings.manage'), validate({ body: V.settings.security }), A.setSecurity);
 r.get('/audit-logs', P('audit.view'), misc.audit);
 
 // ---------- Feature modules (src/modules/*) ----------

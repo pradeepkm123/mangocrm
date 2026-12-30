@@ -9,6 +9,7 @@ import { ApiError } from '../utils/errors.js';
 import { sendMail } from '../utils/mailer.js';
 import { audit } from './audit.service.js';
 import { addDays, entitlement, platformConfig, plansOn, todayIst } from './plan.service.js';
+import { SECRET_FIELDS, checkCode } from './twofactor.service.js';
 
 const X = { crossTenant: true }; // lookups by globally-unique keys (email, token hash) before tenant is known
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -110,7 +111,7 @@ export async function registerOrganization({ organization, name, email, password
 
 export async function login({ email, password }, meta) {
   const user = await User.findOne({ email }).setOptions(X);
-  const record = (success, reason) => LoginEvent.create({ tenantId: user?.tenantId ?? new mongoose.Types.ObjectId('000000000000000000000000'), userId: user?._id, email, success, reason, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300) });
+  const record = (success, reason, method) => LoginEvent.create({ tenantId: user?.tenantId ?? new mongoose.Types.ObjectId('000000000000000000000000'), userId: user?._id, email, success, reason, method, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300) });
 
   if (!user || !user.passwordHash) {
     await bcrypt.compare(password, dummyHash()); // equalise timing for unknown accounts
@@ -141,10 +142,53 @@ export async function login({ email, password }, meta) {
     throw ApiError.forbidden('Your portal access is switched off. Contact the company.');
   }
 
+  // The password is right. With two-factor sign-in on, no session yet: the code comes next, within 10
+  // minutes, against this one-time challenge (loginCode). The wrong-password count is not cleared until then.
+  if (user.twoFactor?.enabled) {
+    const challenge = await createOneTimeToken(user, 'two_factor', 1 / 6);
+    await record(false, 'code_needed');
+    return { twoFactor: true, challenge };
+  }
   user.failedLogins = 0; user.lockedUntil = null; user.lastLoginAt = new Date();
   await user.save();
-  await record(true);
+  await record(true, undefined, 'password');
   return { user, ...(await issueSession(user, meta)) };
+}
+
+/**
+ * The second step of a sign-in: a code from the authenticator app, or a recovery code. A wrong code
+ * counts towards the same lock as a wrong password, and the lock voids the challenge.
+ */
+export async function loginCode({ challenge, code }, meta) {
+  const expired = () => ApiError.unauthorized('This sign-in has expired. Enter your email and password again.');
+  const t = await OneTimeToken.findOne({ tokenHash: sha256(String(challenge)), purpose: 'two_factor' }).setOptions(X);
+  if (!t || t.usedAt || t.expiresAt < new Date()) throw expired();
+  const user = await User.findOne({ _id: t.userId, tenantId: t.tenantId }).select(SECRET_FIELDS);
+  if (!user) throw expired();
+  const record = (success, reason, method) => LoginEvent.create({ tenantId: user.tenantId, userId: user._id, email: user.email, success, reason, method, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300) });
+  if (user.lockedUntil && user.lockedUntil > new Date()) {
+    await record(false, 'locked');
+    throw new ApiError(423, 'LOCKED', `Too many failed attempts. Try again after ${user.lockedUntil.toLocaleTimeString('en-IN')}`);
+  }
+  if (user.status !== 'active' || !user.twoFactor?.enabled) throw expired();
+  const method = checkCode(user, code);
+  if (!method) {
+    user.failedLogins += 1;
+    const locked = user.failedLogins >= MAX_FAILED;
+    if (locked) { user.lockedUntil = new Date(Date.now() + LOCK_MINUTES * 6e4); user.failedLogins = 0; }
+    await user.save();
+    if (locked) await OneTimeToken.updateOne({ tenantId: t.tenantId, _id: t._id }, { $set: { usedAt: new Date() } });
+    await record(false, 'bad_code');
+    throw locked ? new ApiError(423, 'LOCKED', `Too many failed attempts. Try again after ${user.lockedUntil.toLocaleTimeString('en-IN')}`) : ApiError.unauthorized('That code is not right');
+  }
+  // The challenge is used once, even by two requests at the same moment.
+  const claimed = await OneTimeToken.updateOne({ tenantId: t.tenantId, _id: t._id, usedAt: null }, { $set: { usedAt: new Date() } });
+  if (!claimed.modifiedCount) throw expired();
+  user.failedLogins = 0; user.lockedUntil = null; user.lastLoginAt = new Date();
+  await user.save();
+  await record(true, undefined, method);
+  const recoveryLeft = method === 'recovery_code' ? (user.twoFactor.recovery || []).length : undefined;
+  return { user, method, recoveryLeft, ...(await issueSession(user, meta)) };
 }
 
 /** Refresh-token rotation with reuse detection: a revoked token being replayed revokes the whole family. */
@@ -286,6 +330,7 @@ export async function profile(ctx) {
       platformRole: null,
       branchLocked: false,
       aiCalls: false,
+      twoFactorSetup: Boolean(ctx.twoFactorSetup),
     };
   }
   const [user, tenant, cfg] = await Promise.all([
@@ -309,6 +354,8 @@ export async function profile(ctx) {
     branchLocked: Boolean(ctx.branchLocked),
     // AI calls switched on for the platform (AI_CALLS_ENABLED); off = no AI calls page.
     aiCalls: env.aiCallsEnabled,
+    // The company requires two-factor sign-in and it is not set up: the app shows only its set-up.
+    twoFactorSetup: Boolean(ctx.twoFactorSetup),
   };
 }
 

@@ -1,5 +1,7 @@
 import env from '../config/env.js';
 import * as auth from '../services/auth.service.js';
+import * as TF from '../services/twofactor.service.js';
+import { assertId } from '../middleware/auth.js';
 import { ok } from '../utils/errors.js';
 
 const COOKIE = 'rt';
@@ -30,7 +32,16 @@ export async function register(req, res) {
   const r = await auth.registerOrganization(req.body, meta(req));
   return sendSession(res, r, { emailDelivered: r.emailDelivered, devVerifyLink: r.devVerifyLink }, 201);
 }
-export async function login(req, res) { return sendSession(res, await auth.login(req.body, meta(req))); }
+export async function login(req, res) {
+  const r = await auth.login(req.body, meta(req));
+  // Two-factor on: the password was right, and the code is asked for next (no session yet).
+  if (r.twoFactor) return ok(res, { twoFactor: true, challenge: r.challenge });
+  return sendSession(res, r);
+}
+export async function loginCode(req, res) {
+  const r = await auth.loginCode(req.body, meta(req));
+  return sendSession(res, r, { method: r.method, recoveryLeft: r.recoveryLeft });
+}
 export async function refresh(req, res) {
   try {
     return sendSession(res, await auth.refresh(req.cookies?.[COOKIE], meta(req)));
@@ -64,3 +75,13 @@ export async function loginHistory(req, res) {
   const all = req.query.all === '1' && req.ctx.permissions.has('team.view');
   return ok(res, await auth.loginHistory(req.ctx, { all }));
 }
+
+// ---------- Two-factor sign-in (services/twofactor.service.js) ----------
+export async function twoFactor(req, res) { return ok(res, await TF.status(req.ctx)); }
+export async function twoFactorSetup(req, res) { return ok(res, await TF.startSetup(req.ctx)); }
+export async function twoFactorEnable(req, res) { return ok(res, await TF.enable(req.ctx, req.body)); }
+export async function twoFactorDisable(req, res) { return ok(res, await TF.disable(req.ctx, req.body)); }
+export async function twoFactorRecovery(req, res) { return ok(res, await TF.newRecovery(req.ctx, req.body)); }
+export async function twoFactorReset(req, res) { return ok(res, await TF.resetFor(req.ctx, assertId(req.params.id))); }
+export async function security(req, res) { return ok(res, await TF.coverage(req.ctx)); }
+export async function setSecurity(req, res) { return ok(res, await TF.setPolicy(req.ctx, req.body)); }

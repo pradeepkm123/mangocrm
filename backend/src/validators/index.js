@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isMapsLink } from '../utils/maps.js';
+import { POLICIES as TWO_FACTOR } from '../services/twofactor.policy.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES, ALL_PERMISSIONS } from '../config/permissions.js';
 
 const id = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id');
@@ -30,6 +31,10 @@ export const auth = {
   reset: z.object({ token: z.string().min(10).max(200), password }),
   verify: z.object({ token: z.string().min(10).max(200) }),
   changePassword: z.object({ current: z.string().min(1), next: password }),
+  // A 6-digit authenticator code, or a recovery code (XXXX-XXXX).
+  code: z.object({ code: z.string().trim().min(6).max(20) }),
+  loginCode: z.object({ challenge: z.string().min(10).max(200), code: z.string().trim().min(6).max(20) }),
+  disableTwoFactor: z.object({ password: z.string().min(1).max(128), code: z.string().trim().min(6).max(20) }),
 };
 
 export const user = {
@@ -222,6 +227,7 @@ export const settings = {
     invoiceTerms: optStr(4000), leadSources: z.array(str(60).min(1)).max(50).optional(), issueTypes: z.array(str(100).min(1)).max(100).optional(),
     leadAutoAssign: z.enum(['off', 'round_robin']).optional(),
   }),
+  security: z.object({ twoFactor: z.enum(TWO_FACTOR) }),
 };
 
 export const platform = {

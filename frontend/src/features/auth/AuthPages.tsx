@@ -18,6 +18,7 @@ import { StoryFooter, WorkspaceStory } from './WorkspaceStory'
 import { MobileHero } from './MobileHero'
 import { SignupClosed, SignupHint } from './signup'
 import { useSignupOpen } from './useSignupOpen'
+import { CodeStep } from './TwoFactor'
 
 const FEATURES = [
   { title: 'Never miss a follow-up', sub: 'Reminders for every lead', icon: Target, a: BellRing, b: Check },
@@ -84,15 +85,28 @@ export function LoginPage() {
   const [params] = useSearchParams()
   const schema = z.object({ email: z.string().trim().email('Enter your email'), password: z.string().min(1, 'Enter your password') })
   const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema), defaultValues: { email: '', password: '' } })
+  // Two-factor sign-in on: the password was right and the code comes next, against this challenge.
+  const [challenge, setChallenge] = useState<string | null>(null)
+  const signedIn = async (token: string) => {
+    await start(token)
+    navigate(params.get('next') || '/', { replace: true })
+  }
   const submit = handleSubmit(async (v) => {
     try {
-      const r = await post<{ accessToken: string }>('/auth/login', v)
-      await start(r.accessToken)
-      navigate(params.get('next') || '/', { replace: true })
+      const r = await post<{ accessToken?: string; twoFactor?: boolean; challenge?: string }>('/auth/login', v)
+      if (r.twoFactor && r.challenge) setChallenge(r.challenge)
+      else if (r.accessToken) await signedIn(r.accessToken)
     } catch (e) {
       applyServerErrors(e, setError)
     }
   })
+  if (challenge) {
+    return (
+      <AuthCard kicker="Two-factor sign-in" title="Enter your code." subtitle="Your password was right. One more step.">
+        <CodeStep challenge={challenge} onSignedIn={signedIn} onBack={() => setChallenge(null)} />
+      </AuthCard>
+    )
+  }
   return (
     <AuthCard
       kicker="Your connected workspace"

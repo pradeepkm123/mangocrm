@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Building2, ChevronDown, ChevronRight, Copy, Crown, KeyRound, Lock, MailPlus, Plus, Search, Shield, Trash2, UserPlus } from 'lucide-react'
+import { Building2, ChevronDown, ChevronRight, Copy, Crown, KeyRound, Lock, MailPlus, Plus, Search, Shield, ShieldCheck, ShieldOff, Trash2, UserPlus } from 'lucide-react'
 import { del, get, patch, post, put } from '@/lib/api'
 import type { Member, Role } from '@/lib/types'
 import { ago, cn, fmtDateTime, ymd } from '@/lib/utils'
@@ -18,7 +18,7 @@ import { FeatureChecklist, RolesButton, useRoles } from './RolesDialog'
 import { MemberFeatures } from './MemberFeatures'
 import { RolePicker } from './RolePicker'
 
-type LoginEvent = { id: string; email: string; success: boolean; reason?: string; ip?: string; userAgent?: string; createdAt: string }
+type LoginEvent = { id: string; email: string; success: boolean; reason?: string; method?: string; ip?: string; userAgent?: string; createdAt: string }
 type Tab = 'members' | 'branches' | 'roles' | 'usernames' | 'logins'
 /** Starting values for Add member (from a branch card: "Add admin" / "Add staff"). */
 type Preset = { roleKey?: string; branchId?: string }
@@ -121,6 +121,13 @@ function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (
   })
   const resend = useMutation({ mutationFn: (u: Member) => post<{ emailDelivered: boolean; devInviteLink?: string }>(`/users/${u.id}/resend-invite`), onSuccess: (r) => { toast.success(r.emailDelivered ? 'Invitation sent' : 'Email is not configured — invitation link was not emailed'); if (r.devInviteLink) console.info('[dev] invite link:', r.devInviteLink) }, onError: errMsg })
   const remove = useMutation({ mutationFn: (u: Member) => del(`/users/${u.id}`), onSuccess: () => { toast.success('Member removed'); qc.invalidateQueries({ queryKey: ['users'] }) }, onError: errMsg })
+  // A lost phone: only the Super Admin resets someone's two-factor sign-in (the API checks it too).
+  const superAdmin = me?.role.key === 'tenant_admin'
+  const resetTwoFactor = useMutation({
+    mutationFn: (u: Member) => post<{ reset: boolean }>(`/users/${u.id}/two-factor/reset`),
+    onSuccess: (r, u) => { toast.success(r.reset ? `${u.name}'s two-factor sign-in is reset` : 'It was not on'); qc.invalidateQueries({ queryKey: ['users'] }) },
+    onError: errMsg,
+  })
   const plan = me?.tenant.planInfo
   const all = users.data || []
   const active = all.filter((u) => u.status !== 'disabled').length
@@ -167,11 +174,13 @@ function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (
                 {!!(u.permGrants?.length || u.permRevokes?.length) && <Badge>Own features</Badge>}
                 {u.status === 'invited' && <Badge tone="warn">Invited</Badge>}
                 {u.status === 'disabled' && <Badge tone="bad">Disabled</Badge>}
+                {u.twoFactor?.enabled && <span title="Two-factor sign-in on" aria-label="Two-factor sign-in on"><ShieldCheck className="h-4 w-4 text-ok" /></span>}
                 <span className="hidden w-28 text-right text-xs text-faint sm:block">{u.lastLoginAt ? `Seen ${ago(u.lastLoginAt)}` : 'Never signed in'}</span>
                 <div className="flex gap-1">
                   {!mine && <span className="grid h-9 w-9 place-items-center text-faint" title="Only the Super Admin manages admins"><Lock className="h-4 w-4" /></span>}
                   {mine && can('team.create') && u.status === 'invited' && <Button size="icon" variant="ghost" aria-label="Resend invite" onClick={() => resend.mutate(u)}><MailPlus className="h-4 w-4" /></Button>}
                   {mine && can('team.edit') && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Reset password" onClick={async () => (await confirm({ title: `Reset ${u.name}'s password?`, body: 'Their sessions are signed out and a temporary password is generated, shown to you once.', confirm: 'Reset' })).ok && reset.mutate(u)}><KeyRound className="h-4 w-4" /></Button>}
+                  {superAdmin && u.twoFactor?.enabled && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Reset two-factor sign-in" title="Reset two-factor sign-in" onClick={async () => (await confirm({ title: `Reset ${u.name}'s two-factor sign-in?`, body: 'For a lost phone. It is turned off and they are signed out everywhere. If the company requires it, they set it up again at their next sign-in.', confirm: 'Reset', danger: true })).ok && resetTwoFactor.mutate(u)}><ShieldOff className="h-4 w-4" /></Button>}
                   {mine && can('team.delete') && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Remove" onClick={async () => (await confirm({ title: `Remove ${u.name}?`, body: 'Their records stay. Open jobs must be reassigned first. To keep history visible, disable instead.', confirm: 'Remove', danger: true })).ok && remove.mutate(u)}><Trash2 className="h-4 w-4" /></Button>}
                 </div>
               </li>
@@ -588,7 +597,7 @@ function Logins() {
               <tr key={e.id} className="border-t border-line">
                 <td className="whitespace-nowrap px-4 py-2.5">{fmtDateTime(e.createdAt)}</td>
                 <td className="px-4 py-2.5">{e.email}</td>
-                <td className="px-4 py-2.5">{e.success ? <Badge tone="ok">Signed in</Badge> : <Badge tone="bad">{(e.reason || 'failed').replace(/_/g, ' ')}</Badge>}</td>
+                <td className="px-4 py-2.5">{e.success ? <Badge tone="ok">{e.method === 'authenticator' ? 'Signed in with a code' : e.method === 'recovery_code' ? 'Signed in with a recovery code' : 'Signed in'}</Badge> : e.reason === 'code_needed' ? <Badge tone="info">Password right, code asked</Badge> : <Badge tone="bad">{e.reason === 'bad_code' ? 'wrong code' : (e.reason || 'failed').replace(/_/g, ' ')}</Badge>}</td>
                 <td className="px-4 py-2.5 text-dim">{e.ip}</td>
                 <td className="max-w-xs truncate px-4 py-2.5 text-dim" title={e.userAgent}>{e.userAgent}</td>
               </tr>
