@@ -41,6 +41,7 @@ const PublicServiceReport = lazy(() => import('@/features/services/PublicService
 const PublicOutreach = lazy(() => import('@/features/outreach/PublicOutreach'))
 const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').then((m) => ({ default: m.SubscriptionInvoice })))
 const PortalApp = lazy(() => import('@/features/portal/PortalApp'))
+const CustomerApp = lazy(() => import('@/features/mypages/CustomerApp'))
 
 const Spinner = () => (
   <div className="grid min-h-[50vh] place-items-center text-faint">
@@ -81,6 +82,17 @@ export default function App() {
     restore()
   }, [restore])
   const reduceMotion = useUi((s) => s.reduceMotion)
+  const { pathname } = useLocation()
+  // An end customer's own pages (/my/<company>): their own sign-in, whatever session this browser has.
+  if (pathname.startsWith('/my/')) {
+    return (
+      <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>
+        <Suspense fallback={<Spinner />}>
+          <CustomerApp />
+        </Suspense>
+      </MotionConfig>
+    )
+  }
   if (!ready) return <Spinner />
   // The company requires two-factor sign-in and it is not set up: that set-up is the only page (the API holds the session to it too).
   if (profile?.twoFactorSetup) return <TwoFactorRequired />

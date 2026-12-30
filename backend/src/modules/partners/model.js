@@ -307,6 +307,10 @@ const serialUnitSchema = new Schema({
   lastClaimAt: Date, // set first by a claim raised on it, so two claims at once run one after the other
   retailSaleId: { type: ObjectId, ref: 'RetailSale', default: null },
   customer: { name: String, phone: String },
+  // The end customer who registered it on their pages with its bill number (modules/mypages); a unit
+  // is otherwise theirs by the phone or email on its retail bill.
+  endCustomerId: { type: ObjectId, ref: 'EndCustomer', default: null },
+  registeredAt: Date,
   receivedAt: Date, // by its current owner
   soldAt: Date, // to the end customer
   // The vendor's warranty to the company (VENDOR_SCM_PLAN phase 7), for units received on a purchase

@@ -25,7 +25,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
-| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | In progress. Built and committed: I1 (the 4-month warranty rule), I2 (two-factor sign-in) and I3 (partner staff roles) |
+| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | In progress. Built and committed: I1 (the 4-month warranty rule), I2 (two-factor sign-in), I3 (partner staff roles) and I4 (end-customer pages) |
 
 ## What exists, against the corrected brief
 
@@ -655,7 +655,7 @@ Phase I adds to them, in five parts, each committed on its own.
     - change their own role, or make a role allowing what theirs does not.
   - The Super Admin still sees every portal login on the partner's page, and can reset its two-factor (I2).
 
-**I4: end-customer pages** (17, 12.3, 12.4)
+**I4: end-customer pages** (17, 12.3, 12.4) **(built).** Code: `backend/src/modules/mypages/` (auth.js: the codes and the session; service.js: the pages; requests.js: the shop and the service team; pdf.js: the bill), `partners/warranty.js` (the claim's steps as an event), `partners/staff.js` and `scopes.js` (the dealer's share); screens: the customer's pages at `/my/<company>` (`frontend/src/features/mypages/CustomerApp.tsx`), Customer requests for staff, with the switch that opens the pages, and Warranty › Customer requests in the dealer's portal; tests: `backend/tests/customer-pages.test.js` (9).
 - **A light, phone-friendly customer portal.** The customer signs in with a one-time code sent by SMS or email, through a configured channel only. When none is set up, the page says sign-in is not available. There is no password.
 - **The pages:**
   - My products: units sold to this phone or email, with their warranty;
@@ -667,6 +667,32 @@ Phase I adds to them, in five parts, each committed on its own.
   - Notifications;
   - Profile: name, email, address and consent.
 - **Never shown to a customer:** partners' purchase prices, credit limits, or who supplied whom.
+- **Decisions made while building it:**
+  - The pages are at `/my/<company's short name>`. They are closed until the Super Admin opens them (Customer requests › Your customers' pages), where the link to give customers is shown, with whether SMS and email codes can go.
+  - **Signing in:**
+    - A code goes by the company's SMS gateway (Customer CRM settings), with the DLT template set there. An email code goes by the company's mail relay, else by the platform's mail. With neither set up, the page says signing in is not available. A code that the provider did not take is not kept, and the customer is told it was not sent.
+    - Codes are 6 digits, kept only as a keyed hash. Each works once, for 10 minutes and 5 tries. A phone or email gets one a minute and 5 an hour, and each network address is limited too (10 code requests in 15 minutes).
+    - The session is a 30-day token signed with its own key, so it is never taken as a staff or partner session, nor they as it. "Sign out on every device" ends every token.
+  - **Whose records:**
+    - A customer is the phone or the email they proved with a code. Only that finds their records: dealers' retail bills with the same phone (with the same country code, however it was typed) or the same email.
+    - A phone and an email are two sign-ins, unless the bills carry both. The other contact detail on the profile is for the service team only, and finds nothing.
+  - **Product registration:**
+    - The serial number and the number of the bill it was sold on make a unit the customer's: a gift, a second owner, or a bill with another phone on it. A unit someone has registered is theirs, and nobody else can register it.
+    - Registering shows the unit, never the bill, which stays its buyer's. Five wrong pairs a day are allowed.
+    - A replacement under warranty keeps the registration.
+  - **The warranty, as a customer is told it:** under warranty until a date, with the days left; scheduled from one date to another (the 4-month rule); not started; ended; or none. Grace periods and the dealer's dates are never shown.
+  - **The public warranty check** gives the product and the warranty only: nothing about the shop, the buyer or the price. Units still with the company or a vendor are not found.
+  - **My invoices:** the dealers' bills to them, as a PDF with the shop's details, the lines with serial numbers, the GST and what was paid.
+  - **Service requests:**
+    - Repair or replacement, what is wrong, how (a visit, carried in, or collected), contact details, and up to 5 photos or PDFs. Uploads are held to the customer. One open request per unit.
+    - A request goes to the shop that sold the unit, or to the service team if the customer chooses, or if there is no shop.
+    - The shop sees it in its portal (Warranty › Customer requests: see needs warranty.view, act needs warranty.manage). It raises its warranty claim from it, with the customer's words, name and phone, or closes it itself as done or turned down, with the reason.
+    - The service team sees its own requests in Customer requests (services.view), opens a service ticket from one (services.create), with the customer found by phone or added, or closes it (services.edit). The shops' requests can be followed there too.
+  - **Track service and notifications:**
+    - The claim's steps (passed on, accepted, done, turned down) and the ticket's (assigned, started, waiting, done, closed) reach the customer as notices. A closed claim or a finished ticket closes the request.
+    - These steps are business events, so a step missed is tried again. The customer sees the claim's or the ticket's state as it is now.
+    - Notices are on the pages. Messages about them by SMS or email are the outreach campaigns' work.
+  - **The profile:** name, the other contact detail, the address, and yes or no to offers and invitations. That choice is written on the company's customer list for every channel, from their page, in the consent log. Service messages about their own products are always allowed.
 
 **I5: conversations and notifications** (19)
 - **Conversations, about a transaction or general, between the allowed parties only:**

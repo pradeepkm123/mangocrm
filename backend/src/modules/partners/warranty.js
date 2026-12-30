@@ -6,6 +6,7 @@ import { withTxn } from '../../services/billing.service.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { logger } from '../../utils/logger.js';
+import { emitEvent } from '../../jobs/events.js';
 import { WarrantyCase } from '../serviceops/model.js';
 import { create as openCase } from '../serviceops/warranty.service.js';
 import { warranty as inventoryWarranty } from '../warehouse/service.js';
@@ -280,6 +281,8 @@ async function claimToDecide(ctx, id) {
 }
 
 async function tellRaiser(ctx, c, title, body) {
+  // A customer's service request raised as this claim follows it (modules/mypages/requests.js).
+  emitEvent('partner.claim_changed', ctx, { claimId: String(c._id), state: c.state });
   await tellPartner(ctx.tenantId, { _id: c.partnerId }, { type: 'portal.claim', title, body, link: '/portal/warranty?tab=claims' });
   if (c.supplierId && !sameId(c.supplierId, ctx.partner?.id)) await tellPartner(ctx.tenantId, { _id: c.supplierId }, { type: 'portal.claim', title, body, link: '/portal/warranty?tab=claims' });
 }
@@ -294,6 +297,7 @@ export async function forwardClaim(ctx, id, { note }) {
   log(c, 'forwarded', `Passed to ${ctx.tenantName}${note ? `: ${note}` : ''}`, ctx);
   await c.save();
   await tellStaff(ctx.tenantId, 'warranty.edit', { type: 'partner.claim', title: `Warranty claim ${c.number} passed on by ${p.name}`, body: `${c.name} · ${c.serial}: ${c.problem.slice(0, 200)}`, link: '/billing?tab=partners&view=claims' });
+  emitEvent('partner.claim_changed', ctx, { claimId: String(c._id), state: c.state });
   await tellPartner(ctx.tenantId, { _id: c.partnerId }, { type: 'portal.claim', title: `Claim ${c.number} passed to ${ctx.tenantName}`, body: note || `${p.name} sent it on for service.`, link: '/portal/warranty?tab=claims' });
   await audit(ctx, 'partner.claim_forward', { entity: 'WarrantyClaim', entityId: c._id, summary: `${p.name} passed claim ${c.number} to the company` });
   changed(ctx);
@@ -382,7 +386,7 @@ export async function resolveClaim(ctx, id, input) {
       const nu = fresh.clashId ? await SerialUnit.findOne({ tenantId: ctx.tenantId, _id: fresh.clashId }).session(session) : new SerialUnit({ tenantId: ctx.tenantId, serial: fresh.serial });
       nu.set({
         productId: u.productId, name: u.name, brand: u.brand, category: u.category, ownerId: u.ownerId, toId: null, trail: u.trail, status: back,
-        transferId: u.transferId, retailSaleId: u.retailSaleId, customer: u.customer, receivedAt: now, soldAt: u.soldAt, replaces: u.serial,
+        transferId: u.transferId, retailSaleId: u.retailSaleId, customer: u.customer, endCustomerId: u.endCustomerId || null, receivedAt: now, soldAt: u.soldAt, replaces: u.serial,
         // The rest of the old unit's warranty (or grace period), or a fresh one from today.
         warranty: remaining ? { ...w } : { ...w, graceEndsAt: null, startedAt: now, endsAt: addMonths(now, months), startedBy: 'replacement' },
       });

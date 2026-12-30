@@ -11,9 +11,10 @@ import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { ClaimV } from '@/features/partners/trade'
 import { Can, ClaimBadge, WarrantyBadge, WarrantyFacts, usePage, useTab, type List, type Warranty } from '../ui'
+import { DealerCustomerRequests } from './CustomerRequests'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
-const TABS = ['serial', 'claims', 'to_me'] as const
+const TABS = ['serial', 'claims', 'to_me', 'requests'] as const
 
 type Event = { at: string; kind: string; by: string; other: string | null; ref: string; note: string }
 type PortalSerial = {
@@ -46,9 +47,9 @@ export function TradeWarranty() {
         label="Warranty"
         value={tab}
         onChange={setTab}
-        options={[{ value: 'serial', label: 'Serial number' }, { value: 'claims', label: 'My claims' }, ...(kind === 'distributor' ? [{ value: 'to_me' as const, label: 'From my dealers' }] : [])]}
+        options={[{ value: 'serial', label: 'Serial number' }, { value: 'claims', label: 'My claims' }, ...(kind === 'distributor' ? [{ value: 'to_me' as const, label: 'From my dealers' }] : []), ...(kind === 'dealer' ? [{ value: 'requests' as const, label: 'Customer requests' }] : [])]}
       />
-      {tab === 'serial' ? <SerialLookup /> : tab === 'to_me' && kind === 'distributor' ? <Claims side="to_me" /> : <Claims side="mine" />}
+      {tab === 'serial' ? <SerialLookup /> : tab === 'to_me' && kind === 'distributor' ? <Claims side="to_me" /> : tab === 'requests' && kind === 'dealer' ? <DealerCustomerRequests /> : <Claims side="mine" />}
     </div>
   )
 }

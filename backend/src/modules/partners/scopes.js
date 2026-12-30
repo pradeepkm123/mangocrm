@@ -26,6 +26,13 @@ partnerScope('TradePartner', { read: (p) => ({ _id: p.id }) });
 // Its own roles for its own people (staff.js): read and changed by its users.manage holders only.
 partnerScope('PartnerRole', { read: (p) => ({ partnerId: p.id }), write: (p) => ({ partnerId: p.id }), save: (p, doc) => same(doc.partnerId, p.id) });
 partnerScope('User', { read: ownUser, write: ownUser, save: (p, doc) => !doc.isNew && same(doc._id, p.userId) });
+// End customers' service requests to the dealer that sold the unit (modules/mypages): read and moved
+// on by that dealer only, never made or passed to anyone else by it.
+partnerScope('ServiceRequest', {
+  read: (p) => (p.kind === 'dealer' ? { dealerId: p.id } : null),
+  write: (p) => (p.kind === 'dealer' ? { dealerId: p.id } : null),
+  save: (p, doc) => p.kind === 'dealer' && !doc.isNew && same(doc.dealerId, p.id) && sidesKept(doc, 'dealerId', 'customerId', 'unitId'),
+});
 // Their own sessions (signed-in devices) and notifications.
 partnerScope('Session', { read: ownRows, write: ownRows, save: (p, doc) => same(doc.userId, p.userId) });
 partnerScope('Notification', { read: ownRows, write: ownRows });

@@ -129,6 +129,9 @@ export const RULES = [
   // Warranty
   R('GET', p('trade/claims'), ['warranty.view']),
   R('POST', p(`trade/claims(/${ID}/(forward|reject))?`), ['warranty.manage']),
+  // End customers' service requests to the dealer that sold the unit (modules/mypages)
+  R('GET', p('trade/customer-requests'), ['warranty.view']),
+  R('POST', p(`trade/customer-requests/${ID}/(claim|close)`), ['warranty.manage']),
 
   // Rewards
   R('GET', p('rewards(/[a-z]+)?'), ['rewards.view']),
