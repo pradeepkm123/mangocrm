@@ -9,6 +9,7 @@ import { monthly } from '../billing-plus/overview.js';
 import { monthKeys } from '../billing-plus/util.js';
 import { PurchaseOrder } from '../procure/models.js';
 import { PaymentCheck } from '../payproof/model.js';
+import { giftCounts } from '../rewards/gifts.js';
 import { ReturnNote, RetailSale, SerialUnit, StockBalance, TradeLink, TradeOrder, TradePartner, TradePayment, TradeTransfer, WarrantyClaim } from './model.js';
 
 const OPEN_CLAIM = ['raised', 'forwarded', 'accepted'];
@@ -158,6 +159,11 @@ export async function networkDashboard(ctx, q = {}) {
   if (can(ctx, 'payments.verify')) {
     jobs.push(PaymentCheck.aggregate([{ $match: { ...t, removedAt: null, kind: { $in: ['receipt', 'vendor'] }, state: { $in: ['waiting', 'flagged'] } } }, { $group: { _id: '$state', n: { $sum: 1 } } }])
       .then((rows) => { out.checks = { waiting: rows.find((x) => x._id === 'waiting')?.n || 0, flagged: rows.find((x) => x._id === 'flagged')?.n || 0 }; }));
+  }
+
+  // Gift orders waiting on the company (Partner Rewards, phase F2): requests and direct gifts to approve, gifts to dispatch.
+  if (can(ctx, 'rewards.view')) {
+    jobs.push(giftCounts(ctx.tenantId).then((g) => { out.gifts = g; }));
   }
 
   // Sales (invoices less credit notes) against purchases (bills), month by month, the same as Billing › Overview.

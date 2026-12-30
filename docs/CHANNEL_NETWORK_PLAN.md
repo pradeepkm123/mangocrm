@@ -22,7 +22,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
-| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | F1 (points, campaigns, ledger, tiers) built and committed; F2–F4 planned (below) |
+| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | F1 (points, campaigns, ledger, tiers) and F2 (gifts, redemptions, direct gifts) built and committed; F3–F4 planned (below) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
@@ -231,7 +231,7 @@ Code: `backend/src/modules/partners/dashboard.js`; screens: `frontend/src/featur
 - **Every figure is counted from the records** when the page asks; none is stored or typed in.
 - **Customer figures:** the Customer CRM's overview for this month (`outreach.view`): customers and how many agreed to offers, campaigns and saved groups, messages sent (with WhatsApp delivered), replies, and follow-ups due and late.
 - **Each figure opens its page:** Partners (network, sales, orders, returns, claims), Billing (purchases, buying, inventory, checks) and Customer CRM (campaigns, follow-ups).
-- **Gift requests** are left out until phase F, because rewards do not exist yet. Nothing is shown in their place.
+- **Gift requests** were left out until phase F, because rewards did not exist yet. Phase F2 added "Gift requests waiting" (redemptions and direct gifts to approve, and those to dispatch), shown to whoever has `rewards.view`.
 - **Tests** (`network-dashboard.test.js`, 2):
   - every part against records made for it:
     - sales to distributors and dealers, sales between partners, a retail sale;
@@ -373,7 +373,19 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - each partner sees only its own points;
   - who may see and change what.
 
-**F2: gifts, redemptions and direct gifts** (13.5–13.7, 16.13).
+**F2: gifts, redemptions and direct gifts** (13.5–13.7, 16.13) **(built).** Code: `backend/src/modules/rewards/gifts.js`, the figure in `partners/dashboard.js`; screens: Partner Rewards › Gifts (`frontend/src/features/rewards/GiftOrders.tsx`, `GiftCatalogue.tsx`), the portal's Rewards › Gifts and My gift orders (`frontend/src/features/portal/trade/RewardGifts.tsx`), the dashboard's "Gift requests waiting"; tests: `backend/tests/rewards-gifts.test.js` (6).
+- **How it was built:**
+  - A gift's stock is three counts: free to promise, promised to orders not yet dispatched, and given. Each change is a line of the stock log in the same transaction.
+  - A request takes the points and the stock with conditional updates in one transaction. Two requests at once for the last points or the last unit: one goes through, the other is refused with what is left.
+  - The ledger shows the points out at the request ("waiting for approval"); approval makes it final, and rejection or cancellation writes a "released" line that gives them back.
+  - The company can cancel an approved order it cannot send, before dispatch: the points spent and the stock come back.
+  - A gift for a higher tier shows to the partner, locked, so it sees what the next tier opens. Gifts for other kinds or other partners, out of their dates, or switched off are not shown.
+  - Gifts cannot be asked for while the programme is off.
+  - A direct gift can come from the stock of a gift no longer in the catalogue (a welcome kit kept for this) or be a named item. The partner sees it once approved.
+  - The partner's history of a gift order names the company's steps, not the person.
+  - The delivery address starts as the partner's customer record (its shipping address first) and can be changed on each order.
+  - Gift photos are files with the purpose `rewards.gift`. Points, gifts and gift orders go with the billing data when the Super Admin deletes it; the programme's settings stay.
+  - Endpoints: `GET|POST /rewards/gifts`, `PATCH /rewards/gifts/:id`, `GET|POST /rewards/gifts/:id/stock`, `GET /rewards/orders`, `GET /rewards/orders/:id`, `POST /rewards/orders/:id/approve|reject|cancel|dispatch|deliver`, `POST /rewards/direct-gifts`; portal `GET /portal/rewards/gifts`, `POST /portal/rewards/gifts/:id/redeem`, `GET /portal/rewards/orders`, `POST /portal/rewards/orders/:id/cancel|delivered`.
 - **The gift catalogue:** name, description, picture, points needed, stock, for which partner kinds, a lowest tier, chosen partners only, from and to dates, on or off. The stock has its own log.
 - **A redemption:**
   1. The partner picks a gift and where to send it.

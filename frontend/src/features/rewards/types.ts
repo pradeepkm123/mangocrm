@@ -41,6 +41,8 @@ export type MemberDetail = Account & {
   partner: { id: string; name: string; kind: Stage; code: string; status: string }
   waitingSales: { transferId: string; number: string; points: number; since: string }[]
   campaigns: OpenCampaign[]
+  /** Where a direct gift goes unless another address is given. */
+  address: Address
 }
 
 export type EntryKind = 'earned' | 'taken_back' | 'held' | 'adjusted' | 'redeemed' | 'released' | 'target'
@@ -58,6 +60,7 @@ export type Overview = {
   period: { issued: number; earned: number; targets: number; added: number; takenBack: number; held: number; taken: number; redeemed: number }
   now: { available: number; waiting: number; reserved: number; members: number }
   tiers: { key: string; name: string; min: number; members: number }[]
+  gifts: GiftCounts
 }
 
 export type PortalRewards = Account & {
@@ -76,3 +79,34 @@ export const STATE_TONE: Record<CampaignState, 'ok' | 'info' | 'neutral' | 'bad'
 
 export const pts = (n?: number | null) => `${Number(n || 0).toLocaleString('en-IN')}`
 export const signed = (n: number) => (n > 0 ? `+${pts(n)}` : n < 0 ? `−${pts(-n)}` : '0')
+
+// ------------------------------------------------------------------ gifts (phase F2)
+
+export type Photo = { id: string; url: string; name: string } | null
+export type Gift = {
+  id: string; name: string; description: string; photo: Photo; points: number; stock: number; reserved: number; given: number
+  stages: Stage[]; minTier: string | null; partners: { id: string; name: string }[]; from: string | null; to: string | null; active: boolean
+  createdAt: string; createdByName: string
+}
+export type GiftMove = { id: string; at: string; kind: 'added' | 'removed' | 'reserved' | 'released' | 'dispatched'; qty: number; stock: number; reserved: number; orderId: string | null; number: string; note: string; byName: string }
+export type Address = { name?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string }
+export type GiftReason = 'festival' | 'welcome' | 'achievement' | 'appreciation' | 'anniversary' | 'other'
+export type OrderState = 'requested' | 'approved' | 'dispatched' | 'delivered' | 'rejected' | 'cancelled'
+export type GiftOrder = {
+  id: string; number: string; kind: 'redemption' | 'direct'; gift: { id: string } | null; name: string; photo: Photo; qty: number; pointsEach: number; points: number
+  reason: GiftReason | null; note: string; address: Address; state: OrderState
+  carrier: string; tracking: string; dispatchedAt: string | null; deliveredAt: string | null; deliveredBy: 'partner' | 'staff' | null
+  decidedAt: string | null; decisionNote: string; createdAt: string
+  history: { at: string; state: OrderState; text: string; by: 'partner' | 'staff'; byName: string }[]
+  // Staff
+  partner?: { id: string; name: string; kind: string }; decidedByName?: string; requestedByName?: string
+  // Portal
+  canCancel?: boolean; canConfirm?: boolean
+}
+export type GiftCounts = { requests: number; direct: number; toDispatch: number; onTheWay: number }
+export type PortalGift = { id: string; name: string; description: string; photo: Photo; points: number; needed: number; stock: number; to: string | null; lockedTo: string | null }
+export type PortalCatalogue = { enabled: boolean; available: number; tier: { key: string; name: string }; address: Address; items: PortalGift[] }
+
+export const REASON_LABEL: Record<GiftReason, string> = { festival: 'Festival', welcome: 'Welcome kit', achievement: 'Achievement', appreciation: 'Appreciation', anniversary: 'Anniversary', other: 'Other' }
+export const ORDER_LABEL: Record<OrderState, string> = { requested: 'Waiting for approval', approved: 'Approved', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' }
+export const ORDER_TONE: Record<OrderState, 'warn' | 'info' | 'accent' | 'ok' | 'bad' | 'neutral'> = { requested: 'warn', approved: 'info', dispatched: 'accent', delivered: 'ok', rejected: 'bad', cancelled: 'neutral' }

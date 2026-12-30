@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { get, qs } from '@/lib/api'
 import { Field, Input } from '@/components/ui/form'
@@ -38,10 +39,18 @@ export default function OverviewTab() {
             <Figure label="Points issued" value={v.period.issued} hint={`${pts(v.period.earned)} on sales · ${pts(v.period.added)} by hand${v.period.targets ? ` · ${pts(v.period.targets)} targets` : ''}`} />
             <Figure label="Taken back" value={v.period.takenBack + v.period.taken} hint={`${pts(v.period.takenBack)} on returns and cancelled invoices · ${pts(v.period.taken)} by hand`} />
             <Figure label="Held: unpaid again" value={v.period.held} hint="A payment was rejected after the points counted" />
-            <Figure label="Redeemed" value={v.period.redeemed} hint="Spent on gifts" />
+            <Figure label="Redeemed" value={v.period.redeemed} hint="Spent on gifts, with requests still waiting" />
           </div>
         )}
       </Panel>
+      {v && v.gifts.requests + v.gifts.direct + v.gifts.toDispatch > 0 && (
+        <Link to="/rewards?tab=gifts" className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-2xl border border-warn/30 bg-warn-d px-4 py-3 text-[13px] text-warn hover:brightness-95">
+          <b>Gift orders waiting on you</b>
+          <span>{v.gifts.requests} request{v.gifts.requests === 1 ? '' : 's'} to decide</span>
+          <span>{v.gifts.direct} direct gift{v.gifts.direct === 1 ? '' : 's'} to approve</span>
+          <span>{v.gifts.toDispatch} to dispatch</span>
+        </Link>
+      )}
       {v && (
         <div className="grid gap-4 lg:grid-cols-2">
           <Panel title="Now">

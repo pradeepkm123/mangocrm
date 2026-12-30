@@ -160,6 +160,7 @@ const rewardEntrySchema = new Schema({
     number: String, // the sale's number (the company's invoice number for its own sales)
     returnId: { type: ObjectId, ref: 'ReturnNote' },
     returnNumber: String,
+    orderId: { type: ObjectId, ref: 'RewardOrder' }, // a gift request (its number is in `number`)
   },
   rules: [{ _id: false, id: ObjectId, name: String }],
   campaigns: [{ _id: false, id: ObjectId, name: String }],
@@ -190,3 +191,103 @@ const rewardAccountSchema = new Schema({
 applyCommon(rewardAccountSchema, { soft: false });
 rewardAccountSchema.index({ tenantId: 1, partnerId: 1 }, { unique: true });
 export const RewardAccount = model('RewardAccount', rewardAccountSchema);
+
+// ------------------------------------------------------------------ gifts (phase F2)
+
+export const GIFT_REASONS = ['festival', 'welcome', 'achievement', 'appreciation', 'anniversary', 'other'];
+export const ORDER_STATES = ['requested', 'approved', 'dispatched', 'delivered', 'rejected', 'cancelled'];
+
+/**
+ * A gift of the catalogue (13.5). `stock` is free to promise; `reserved` is promised to gift orders
+ * not yet dispatched; `given` has gone out. Each change is in the stock log (RewardGiftMove), made in
+ * the same transaction. Who may ask for it: the partner kinds, from a lowest tier (a tier key), and
+ * only the chosen partners when there are any; between two dates; while it is on.
+ */
+const rewardGiftSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  description: { type: String, trim: true, maxlength: 1000 },
+  photoId: { type: ObjectId, ref: 'FileObject', default: null },
+  points: { type: Number, required: true, min: 1 },
+  stock: { type: Number, default: 0, min: 0 },
+  reserved: { type: Number, default: 0, min: 0 },
+  given: { type: Number, default: 0, min: 0 },
+  stages: { type: [String], enum: STAGES, default: () => [...STAGES] },
+  minTier: { type: String, default: null },
+  partnerIds: [{ type: ObjectId, ref: 'TradePartner' }],
+  from: ymd,
+  to: ymd,
+  active: { type: Boolean, default: true },
+  createdBy: { type: ObjectId, ref: 'User' },
+  createdByName: String,
+}, { timestamps: true });
+applyCommon(rewardGiftSchema, { soft: false });
+rewardGiftSchema.index({ tenantId: 1, active: 1, name: 1 });
+export const RewardGift = model('RewardGift', rewardGiftSchema);
+
+/** The gift stock log: units added or removed by hand, reserved for an order, released, dispatched. */
+const rewardGiftMoveSchema = new Schema({
+  giftId: { type: ObjectId, ref: 'RewardGift', required: true },
+  at: { type: Date, default: Date.now },
+  kind: { type: String, enum: ['added', 'removed', 'reserved', 'released', 'dispatched'], required: true },
+  qty: { type: Number, required: true, min: 1 },
+  stock: { type: Number, required: true }, // free to promise, after it
+  reserved: { type: Number, required: true }, // after it
+  orderId: { type: ObjectId, ref: 'RewardOrder', default: null },
+  number: String,
+  note: { type: String, maxlength: 300 },
+  by: { type: ObjectId, ref: 'User' },
+  byName: String,
+}, { timestamps: true });
+applyCommon(rewardGiftMoveSchema, { soft: false });
+rewardGiftMoveSchema.index({ tenantId: 1, giftId: 1, at: -1 });
+export const RewardGiftMove = model('RewardGiftMove', rewardGiftMoveSchema);
+
+const addressSchema = new Schema({
+  name: { type: String, trim: true, maxlength: 120 },
+  phone: { type: String, trim: true, maxlength: 20 },
+  address: { type: String, trim: true, maxlength: 500 },
+  city: { type: String, trim: true, maxlength: 80 },
+  state: { type: String, trim: true, maxlength: 80 },
+  pincode: { type: String, trim: true, maxlength: 6 },
+}, { _id: false });
+
+/**
+ * A gift going to a partner: a redemption of its points (13.6, number GR-…) or a direct gift without
+ * points (13.7, DG-…). requested → approved (by someone with rewards.approve) → dispatched → delivered;
+ * or rejected (while requested), or cancelled (by the partner while requested; by the company once
+ * approved, before dispatch). A redemption's points and a gift's stock are reserved when it is asked
+ * for, made final on approval, and given back on rejection or cancellation.
+ */
+const rewardOrderSchema = new Schema({
+  number: { type: String, required: true },
+  kind: { type: String, enum: ['redemption', 'direct'], required: true },
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  giftId: { type: ObjectId, ref: 'RewardGift', default: null }, // null: a direct gift of a named item, not from the gift stock
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  photoId: { type: ObjectId, ref: 'FileObject', default: null },
+  qty: { type: Number, required: true, min: 1 },
+  pointsEach: { type: Number, default: 0, min: 0 },
+  points: { type: Number, default: 0, min: 0 },
+  reason: { type: String, enum: GIFT_REASONS }, // a direct gift's occasion
+  note: { type: String, trim: true, maxlength: 500 },
+  address: { type: addressSchema, default: () => ({}) },
+  state: { type: String, enum: ORDER_STATES, default: 'requested' },
+  entryId: { type: ObjectId, ref: 'RewardEntry', default: null }, // a redemption's ledger entry
+  carrier: { type: String, trim: true, maxlength: 80 },
+  tracking: { type: String, trim: true, maxlength: 80 },
+  dispatchedAt: Date,
+  deliveredAt: Date,
+  deliveredBy: { type: String, enum: ['partner', 'staff'] },
+  decidedAt: Date,
+  decidedBy: { type: ObjectId, ref: 'User' },
+  decidedByName: String,
+  decisionNote: { type: String, trim: true, maxlength: 300 }, // why it was rejected or cancelled
+  history: [{ _id: false, at: { type: Date, default: Date.now }, state: String, text: String, byName: String, by: { type: String, enum: ['partner', 'staff'] } }],
+  requestedBy: { type: ObjectId, ref: 'User' },
+  requestedByName: String,
+}, { timestamps: true });
+applyCommon(rewardOrderSchema, { soft: false });
+rewardOrderSchema.index({ tenantId: 1, number: 1 }, { unique: true });
+rewardOrderSchema.index({ tenantId: 1, partnerId: 1, createdAt: -1 });
+rewardOrderSchema.index({ tenantId: 1, state: 1, kind: 1 });
+export const RewardOrder = model('RewardOrder', rewardOrderSchema);

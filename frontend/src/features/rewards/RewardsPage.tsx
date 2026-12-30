@@ -8,17 +8,19 @@ const OverviewTab = lazy(() => import('./OverviewTab'))
 const MembersTab = lazy(() => import('./MembersTab'))
 const RulesTab = lazy(() => import('./RulesTab'))
 const CampaignsTab = lazy(() => import('./CampaignsTab'))
+const GiftsTab = lazy(() => import('./GiftsTab'))
 const SettingsTab = lazy(() => import('./SettingsTab'))
 
-const TABS = ['overview', 'members', 'rules', 'campaigns', 'settings'] as const
+const TABS = ['overview', 'members', 'gifts', 'rules', 'campaigns', 'settings'] as const
 type Tab = (typeof TABS)[number]
-const LABEL: Record<Tab, string> = { overview: 'Overview', members: 'Members', rules: 'Point rules', campaigns: 'Campaigns', settings: 'Settings' }
+const LABEL: Record<Tab, string> = { overview: 'Overview', members: 'Members', gifts: 'Gifts', rules: 'Point rules', campaigns: 'Campaigns', settings: 'Settings' }
 
 /**
  * Partner Rewards (/rewards, docs/CHANNEL_NETWORK_PLAN.md phase F): points distributors and dealers
  * earn on what they buy in the network, the rules and campaigns that give them, each member's tier
- * and ledger, and the programme's settings. rewards.view sees it; rewards.manage changes rules,
- * campaigns and settings; rewards.approve adds or takes points by hand.
+ * and ledger, gifts (redemptions, direct gifts and the catalogue), and the programme's settings.
+ * rewards.view sees it; rewards.manage changes rules, campaigns, gifts and settings; rewards.approve
+ * approves gift orders and adds or takes points by hand.
  */
 export default function RewardsPage() {
   const [params, setParams] = useSearchParams()
@@ -44,6 +46,7 @@ export default function RewardsPage() {
         {tab === 'members' && <MembersTab />}
         {tab === 'rules' && <RulesTab />}
         {tab === 'campaigns' && <CampaignsTab />}
+        {tab === 'gifts' && <GiftsTab />}
         {tab === 'settings' && <SettingsTab />}
       </Suspense>
     </div>

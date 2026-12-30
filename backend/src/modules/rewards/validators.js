@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SCOPES, STAGES, ENTRY_KINDS } from './model.js';
+import { SCOPES, STAGES, ENTRY_KINDS, GIFT_REASONS, ORDER_STATES } from './model.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A date as YYYY-MM-DD');
@@ -91,3 +91,48 @@ export const adjust = z.object({
 export const range = z.object({ from: ymd.optional(), to: ymd.optional() });
 export const portalLedger = z.object({ page, limit });
 export const idParam = z.object({ id });
+
+// ------------------------------------------------------------------ gifts (phase F2)
+
+const address = z.object({
+  name: z.string().trim().min(2, 'Who receives it').max(120),
+  phone: z.string().trim().min(6, 'A phone number for the delivery').max(20),
+  address: z.string().trim().min(5, 'The delivery address').max(500),
+  city: z.string().trim().max(80).optional(),
+  state: z.string().trim().max(80).optional(),
+  pincode: z.union([z.string().trim().regex(/^\d{6}$/, 'A 6-digit PIN code'), z.literal('')]).optional(),
+});
+const giftShape = {
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(1000).optional(),
+  photoId: id.nullable().optional(),
+  points: z.coerce.number().int().min(1).max(1e7),
+  stages: z.array(z.enum(STAGES)).min(1, 'For distributors, dealers or both'),
+  minTier: z.string().trim().max(40).nullable().optional(),
+  partnerIds: z.array(id).max(500),
+  from: ymd.nullable().optional(),
+  to: ymd.nullable().optional(),
+  active: z.boolean(),
+};
+export const gift = z.object({ ...withDefaults(giftShape, { stages: [...STAGES], partnerIds: [], active: true }), stock: z.coerce.number().int().min(0).max(1e6).default(0) }).refine(datesOk, datesMsg);
+export const giftUpdate = z.object(giftShape).partial().refine(datesOk, datesMsg);
+export const gifts = z.object({ q: z.string().trim().max(80).optional(), active: z.enum(['true', 'false']).optional(), page, limit });
+export const stockChange = z.object({
+  change: z.coerce.number().int().min(-1e6).max(1e6).refine((n) => n !== 0, 'Units to add (or take out, below zero)'),
+  note: z.string().trim().min(3, 'Say why').max(300),
+});
+export const redeem = z.object({ qty: z.coerce.number().int().min(1).max(20).default(1), address });
+export const direct = z.object({
+  partnerId: id,
+  giftId: id.optional(),
+  itemName: z.string().trim().min(2).max(120).optional(),
+  qty: z.coerce.number().int().min(1).max(1000).default(1),
+  reason: z.enum(GIFT_REASONS),
+  note: z.string().trim().max(500).optional(),
+  address: address.optional(),
+}).refine((v) => Boolean(v.giftId) !== Boolean(v.itemName), { message: 'Choose a gift from the stock, or name the item', path: ['giftId'] });
+export const orders = z.object({ kind: z.enum(['redemption', 'direct']).optional(), state: z.enum([...ORDER_STATES, 'open']).optional(), partnerId: id.optional(), page, limit });
+export const note = z.object({ note: z.string().trim().max(300).optional() });
+export const reason = z.object({ reason: z.string().trim().min(3, 'Say why').max(300) });
+export const dispatch = z.object({ carrier: z.string().trim().max(80).optional(), tracking: z.string().trim().max(80).optional(), note: z.string().trim().max(300).optional() });
+export const portalOrders = z.object({ page, limit });

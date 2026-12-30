@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { BadgeCheck, Boxes, CalendarClock, HeartHandshake, IndianRupee, Megaphone, MessageSquareReply, Network, Send, ShieldAlert, ShoppingCart, Store, Truck, Users } from 'lucide-react'
+import { BadgeCheck, Boxes, Gift, CalendarClock, HeartHandshake, IndianRupee, Megaphone, MessageSquareReply, Network, Send, ShieldAlert, ShoppingCart, Store, Truck, Users } from 'lucide-react'
 import { get, qs } from '@/lib/api'
 import { inr, inrShort } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
@@ -30,6 +30,7 @@ type Network = {
   stock?: { company?: number; products?: number; distributors?: number; dealers?: number; inTransit?: number; onHold?: number }
   claims?: { open: number; withUs: number; withDistributors: number; oldestDays: number | null; raised: number; closed: number }
   checks?: { waiting: number; flagged: number }
+  gifts?: { requests: number; direct: number; toDispatch: number; onTheWay: number }
   trend?: { month: string; sales: number; purchases?: number }[]
 }
 
@@ -44,7 +45,7 @@ type CrmOverview = {
   followUps: { due: number; overdue: number }
 }
 
-const NETWORK_PERMS = ['customers.view', 'vendors.view', 'billing.view', 'purchases.view', 'inventory.view', 'warranty.view', 'payments.verify']
+const NETWORK_PERMS = ['customers.view', 'vendors.view', 'billing.view', 'purchases.view', 'inventory.view', 'warranty.view', 'payments.verify', 'rewards.view']
 const n = (x: number, one: string, many = `${one}s`) => `${x} ${x === 1 ? one : many}`
 const monthLabel = (m: string) => new Date(`${m}-15T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' })
 
@@ -96,7 +97,7 @@ export function NetworkFigures({ params, rangeLabel }: { params: Record<string, 
       </>
     )
   }
-  const { partners: p, sales: s, receivables: r, purchases: b, stock: st, claims: c, checks: k } = d
+  const { partners: p, sales: s, receivables: r, purchases: b, stock: st, claims: c, checks: k, gifts: g } = d
   const money = [
     s && <Kpi key="sold" icon={<Send className="h-5 w-5" />} tone="ok" label={`Sold to the network ${rangeLabel}`} value={inrShort(s.toNetwork.amount)} sub={`${n(s.toNetwork.n, 'sale')} · distributors ${inrShort(s.toNetwork.distributors.v)} · dealers ${inrShort(s.toNetwork.dealers.v)}`} to="/partners?view=sales" />,
     r && <Kpi key="owed" icon={<IndianRupee className="h-5 w-5" />} tone="warn" label="Partners owe us" value={inrShort(r.total)} sub={`${inr(r.overdue)} overdue · ${n(r.overdueInvoices, 'invoice')}`} to="/partners?view=network" />,
@@ -111,12 +112,13 @@ export function NetworkFigures({ params, rangeLabel }: { params: Record<string, 
     st && <Kpi key="stock" icon={<Boxes className="h-5 w-5" />} tone="info" label="Units in stock" value={units.toLocaleString('en-IN')} sub={[st.company !== undefined && `${st.company.toLocaleString('en-IN')} with us`, st.distributors !== undefined && `${st.distributors.toLocaleString('en-IN')} distributors`, st.dealers !== undefined && `${st.dealers.toLocaleString('en-IN')} dealers`, st.inTransit ? `${st.inTransit} on the way` : null].filter(Boolean).join(' · ')} to={st.company !== undefined ? '/billing?tab=inventory' : '/partners?view=network'} />,
     c && <Kpi key="claims" icon={<ShieldAlert className="h-5 w-5" />} tone={c.withUs ? 'warn' : 'accent'} label="Open warranty claims" value={c.open} sub={`${c.withUs} with us · ${c.withDistributors} with distributors${c.oldestDays !== null ? ` · oldest ${n(c.oldestDays, 'day')}` : ''}`} to="/partners?view=claims" />,
     k && <Kpi key="checks" icon={<BadgeCheck className="h-5 w-5" />} tone={k.flagged ? 'bad' : 'accent'} label="Payments to check" value={k.waiting + k.flagged} sub={`${k.flagged} flagged · ${k.waiting} waiting`} to="/billing?tab=checks" />,
+    g && <Kpi key="gifts" icon={<Gift className="h-5 w-5" />} tone={g.requests + g.direct ? 'warn' : 'accent'} label="Gift requests waiting" value={g.requests + g.direct} sub={`${n(g.requests, 'redemption')} · ${n(g.direct, 'direct gift')} · ${g.toDispatch} to dispatch`} to="/rewards?tab=gifts" />,
   ].filter(Boolean)
   return (
     <>
       {heading}
       {money.length > 0 && <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Network money">{money}</div>}
-      {counts.length > 0 && <div className="mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6" aria-label="Network counts">{counts}</div>}
+      {counts.length > 0 && <div className={counts.length > 6 ? 'mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4' : 'mb-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6'} aria-label="Network counts">{counts}</div>}
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         {d.trend && (
           <Panel title="Sales and purchases · last 12 months" className="lg:col-span-2">
