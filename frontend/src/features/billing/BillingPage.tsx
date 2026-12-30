@@ -55,7 +55,7 @@ const TABS: TabDef[] = [
   { key: 'inventory', label: 'Inventory', perm: ['inventory.view'], color: '#0f8a6a', count: 'inventoryAlerts' },
   { key: 'customers', label: 'Customers', perm: ['customers.view'], color: '#2fa38a', count: 'customers' },
   { key: 'vendors', label: 'Vendors', perm: ['vendors.view'], color: '#7c5c2e', count: 'vendors' },
-  { key: 'partners', label: 'Partners', perm: ['customers.view', 'billing.view', 'warranty.view'], any: true, color: '#0e7490', icon: Network },
+  { key: 'partners', label: 'Partners', perm: ['customers.view', 'vendors.view', 'billing.view', 'warranty.view'], any: true, color: '#0e7490', icon: Network },
   { key: 'reports', label: 'Reports', perm: ['reports.view'], color: '#5b5bd6', icon: BarChart3 },
   { key: 'settings', label: 'Settings', perm: ['settings.manage'], color: '#64748b', icon: Settings2 },
 ]

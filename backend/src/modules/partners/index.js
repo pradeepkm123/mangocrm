@@ -47,6 +47,7 @@ export default {
   paths: ['/partners', '/portal'],
   routes(r) {
     // ---------------------------------------------------------------- staff: vendors' portal access (phase 1)
+    r.get('/partners/vendors', P('vendors.view'), validate({ query: VS.vendors }), async (req, res) => ok(res, await S.listVendorPartners(req.ctx, q(req))));
     r.get('/partners/vendor/:vendorId', P('vendors.view'), validate({ params: VS.vendorParam }), async (req, res) => ok(res, await S.vendorAccess(req.ctx, req.params.vendorId)));
     r.patch('/partners/vendor/:vendorId', P('vendors.edit'), validate({ params: VS.vendorParam, body: VS.status }), async (req, res) => ok(res, await S.setPartnerStatus(req.ctx, req.params.vendorId, req.body)));
     r.post('/partners/vendor/:vendorId/logins', P('vendors.edit'), validate({ params: VS.vendorParam, body: VS.login }), async (req, res) => created(res, await S.addVendorLogin(req.ctx, req.params.vendorId, req.body)));

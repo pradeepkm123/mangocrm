@@ -64,6 +64,27 @@ describe('partner portal: vendor logins', () => {
     expect(await TradePartner.countDocuments({ tenantId })).toBe(2);
   });
 
+  it('Billing › Partners lists every vendor with a login and its figures, for people who see vendors', async () => {
+    const r = await api.get(`${V}/partners/vendors`).set(org.auth);
+    expect(r.status).toBe(200);
+    expect(r.body.data.canManage).toBe(true);
+    expect(r.body.data.items.map((x) => x.name)).toEqual(['Vendor A', 'Vendor B']);
+    const balA = (await api.get(`${V}/billing/ledger/vendor/${vendorA.id}`).set(org.auth)).body.data.closing;
+    expect(r.body.data.items[0]).toMatchObject({
+      vendorId: vendorA.id, status: 'active', vendorActive: true, logins: 1, activeLogins: 1,
+      bills: 2, paid: 50000, outstanding: balA, openOrders: 1, overdue: { count: 1, amount: billLate.totals.grandTotal },
+    });
+    expect(r.body.data.items[1]).toMatchObject({ vendorId: vendorB.id, logins: 1, bills: 1, paid: 30000, overdue: { count: 0, amount: 0 } });
+    // Search by name; people who see vendors see the list (but do not manage it); others do not.
+    expect((await api.get(`${V}/partners/vendors?q=vendor b`).set(org.auth)).body.data.items.map((x) => x.name)).toEqual(['Vendor B']);
+    const fin = await api.get(`${V}/partners/vendors`).set(finance.auth);
+    expect(fin.status).toBe(200);
+    expect(fin.body.data).toMatchObject({ canManage: false });
+    expect(fin.body.data.items).toHaveLength(2);
+    expect((await api.get(`${V}/partners/vendors`).set(sales.auth)).status).toBe(403);
+    expect((await api.get(`${V}/partners/vendors`).set(a.auth)).status).toBe(403);
+  });
+
   it('a portal login is not staff: not in Team, people pickers or roles, and not managed from Team', async () => {
     const team = await api.get(`${V}/users`).set(org.auth);
     const emails = JSON.stringify(team.body);

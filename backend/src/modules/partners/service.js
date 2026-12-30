@@ -13,6 +13,7 @@ import { asCompany } from '../../utils/tenantContext.js';
 import { createInvite } from '../../services/auth.service.js';
 import { audit } from '../../services/audit.service.js';
 import { fields } from '../../validators/index.js';
+import { escapeRegex } from '../../utils/query.js';
 
 const X = { crossTenant: true };
 const { id, ymd, email, optPhone } = fields;
@@ -29,6 +30,7 @@ export const S = {
     limit: z.coerce.number().int().min(1).max(100).default(25),
   }),
   statement: z.object({ from: ymd.optional(), to: ymd.optional() }),
+  vendors: z.object({ q: z.string().trim().max(100).optional() }),
   pdf: z.object({ download: z.enum(['0', '1']).optional() }),
   me: z.object({ name: z.string().trim().min(2, 'Enter your name').max(100).optional(), phone: z.union([fields.phone, z.literal('')]).optional() }),
 };
@@ -169,6 +171,48 @@ export async function setPartnerStatus(ctx, vendorId, { status }) {
   if (!tp) throw ApiError.notFound('This vendor has no portal access yet');
   await partnerStatus(ctx, tp, status, { entity: 'Vendor', entityId: v._id });
   return vendorAccess(ctx, vendorId);
+}
+
+/**
+ * Every vendor with portal access, for Billing › Partners: its logins, what the company bought from
+ * it, what is still owed (and overdue) and its open purchase orders. Read only; logins are given and
+ * switched off on the vendor's own page (vendorAccess above).
+ */
+export async function listVendorPartners(ctx, q = {}) {
+  const t = { tenantId: ctx.tenantId };
+  const f = { ...t, kind: 'vendor' };
+  if (q.q) f.name = new RegExp(escapeRegex(q.q), 'i');
+  const list = await TradePartner.find(f).sort({ name: 1 }).limit(500).lean();
+  const vids = list.map((x) => x.vendorId).filter(Boolean);
+  const now = new Date();
+  const [vendors, bal, late, orders, logins] = await Promise.all([
+    Vendor.find({ ...t, _id: { $in: vids } }).select('name active').lean(),
+    vendorBalances(ctx, vids),
+    Purchase.aggregate([
+      { $match: { ...t, deletedAt: null, vendorId: { $in: vids }, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: now } } },
+      { $group: { _id: '$vendorId', count: { $sum: 1 }, amount: { $sum: { $max: [0, { $subtract: ['$totals.grandTotal', { $ifNull: ['$amountPaid', 0] }] }] } } } },
+    ]),
+    PurchaseOrder.aggregate([{ $match: { ...t, vendorId: { $in: vids }, status: { $in: ['open', 'partly_received'] } } }, { $group: { _id: '$vendorId', n: { $sum: 1 } } }]),
+    User.aggregate([
+      { $match: { ...t, tradePartnerId: { $in: list.map((x) => x._id) } } },
+      { $group: { _id: '$tradePartnerId', n: { $sum: 1 }, active: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } }, lastLoginAt: { $max: '$lastLoginAt' } } },
+    ]).option({ withPartners: true }),
+  ]);
+  const by = (rows) => new Map(rows.map((r) => [String(r._id), r]));
+  const vn = by(vendors), ln = by(late), on = by(orders), lg = by(logins);
+  return {
+    items: list.map((x) => {
+      const v = String(x.vendorId), b = bal.get(v) || { purchased: 0, paid: 0, balance: 0, bills: 0 }, l = lg.get(String(x._id));
+      return {
+        id: String(x._id), vendorId: v, name: vn.get(v)?.name || x.name, status: x.status, vendorActive: vn.get(v)?.active !== false,
+        logins: l?.n || 0, activeLogins: l?.active || 0, lastLoginAt: l?.lastLoginAt || null,
+        purchased: b.purchased, paid: b.paid, outstanding: b.balance, bills: b.bills,
+        overdue: { count: ln.get(v)?.count || 0, amount: ln.get(v)?.amount || 0 },
+        openOrders: on.get(v)?.n || 0,
+      };
+    }),
+    canManage: isSuperAdmin(ctx),
+  };
 }
 
 // The notices to a vendor (new order, payment) live in notices.js; kept here for phase 1 callers.

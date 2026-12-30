@@ -12,6 +12,8 @@ import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, KV, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { isoOf, rupeeInput } from '@/features/billing/kit'
 import { TermsDialog } from '@/features/billing/tabs/CustomersTab'
+import { VendorWindow } from '@/features/billing/party/PartyWindows'
+import type { Vendor } from '@/features/billing/types'
 import { WarrantyResult } from '@/features/warehouse/WarrantyResult'
 import type { WarrantyCheck } from '@/features/warehouse/types'
 import { ClaimBadge, StateBadge, Table, WarrantyBadge, money, th, type List, type Warranty } from '@/features/portal/ui'
@@ -35,6 +37,11 @@ type Partner = {
   purchased: number; owes: number; overdue: number; creditLimit: number; creditDays: number
   stock: { onHand: number; incoming: number; low: number }; sales: { total: number; n: number }; retail: { total: number; n: number }
   openClaims: number; openOrders: number; openReturns: number
+}
+/** A vendor with portal access (GET /partners/vendors). */
+type VendorPartner = {
+  id: string; vendorId: string; name: string; status: 'active' | 'disabled'; vendorActive: boolean; logins: number; activeLogins: number; lastLoginAt: string | null
+  purchased: number; paid: number; outstanding: number; bills: number; overdue: { count: number; amount: number }; openOrders: number
 }
 type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string }
 type PartnerView = {
@@ -60,7 +67,7 @@ type StaffSerial =
     }
 
 const VIEWS: { key: View; label: string; perms: string[] }[] = [
-  { key: 'network', label: 'Partners', perms: ['customers.view'] },
+  { key: 'network', label: 'Partners', perms: ['customers.view', 'vendors.view'] },
   { key: 'sales', label: 'Stock sent', perms: ['billing.view'] },
   { key: 'orders', label: 'Orders', perms: ['billing.view'] },
   { key: 'returns', label: 'Returns', perms: ['billing.view'] },
@@ -102,43 +109,74 @@ const refresh = (qc: ReturnType<typeof useQueryClient>) => {
 // ------------------------------------------------------------------ the network
 
 function Network() {
-  const [kind, setKind] = useState<'all' | 'distributor' | 'dealer'>('all')
+  const can = useCan()
+  const qc = useQueryClient()
+  // Distributors and dealers show with customers.view, vendors with vendors.view.
+  const trade = can('customers.view')
+  const vend = can('vendors.view')
+  const [kind, setKind] = useState<'all' | 'distributor' | 'dealer' | 'vendor'>(trade ? 'all' : 'vendor')
   const [q, setQ] = useState('')
   const [dq, setDq] = useState('')
   const [open, setOpen] = useState<string | null>(null)
+  const [vendor, setVendor] = useState<Vendor | null>(null)
   const [adding, setAdding] = useState(false)
   useEffect(() => {
     const t = setTimeout(() => setDq(q.trim()), 300)
     return () => clearTimeout(t)
   }, [q])
-  const r = useQuery({ queryKey: ['partners', 'network', kind, dq], queryFn: () => get<{ items: Partner[]; canManage: boolean }>(`/partners/network${qs({ kind: kind === 'all' ? undefined : kind, q: dq || undefined })}`), placeholderData: keepPreviousData })
+  const showTrade = trade && kind !== 'vendor'
+  const showVendors = vend && (kind === 'all' || kind === 'vendor')
+  const r = useQuery({ queryKey: ['partners', 'network', kind, dq], queryFn: () => get<{ items: Partner[]; canManage: boolean }>(`/partners/network${qs({ kind: kind === 'all' ? undefined : kind, q: dq || undefined })}`), placeholderData: keepPreviousData, enabled: showTrade })
+  const vr = useQuery({ queryKey: ['partners', 'vendors', dq], queryFn: () => get<{ items: VendorPartner[]; canManage: boolean }>(`/partners/vendors${qs({ q: dq || undefined })}`), placeholderData: keepPreviousData, enabled: showVendors })
   const items = r.data?.items || []
+  const vendors = vr.data?.items || []
   const dist = items.filter((x) => x.kind === 'distributor')
   const tot = items.reduce((a, x) => ({ owes: a.owes + x.owes, overdue: a.overdue + x.overdue, stock: a.stock + x.stock.onHand, claims: a.claims + x.openClaims }), { owes: 0, overdue: 0, stock: 0, claims: 0 })
+  const vt = vendors.reduce((a, x) => ({ owe: a.owe + Math.max(0, x.outstanding), overdue: a.overdue + x.overdue.amount, bought: a.bought + x.purchased, bills: a.bills + x.bills, orders: a.orders + x.openOrders, on: a.on + (x.status === 'active' && x.activeLogins > 0 ? 1 : 0) }), { owe: 0, overdue: 0, bought: 0, bills: 0, orders: 0, on: 0 })
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+  const openVendor = (x: VendorPartner) => get<Vendor>(`/billing/vendors/${x.vendorId}`).then(setVendor, fail)
+  const vendorRows = <VendorPartners r={vr} items={vendors} onOpen={openVendor} />
   return (
     <>
-      {r.data && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <MiniStat label="Partners" value={items.length} sub={`${dist.length} distributor${dist.length === 1 ? '' : 's'} · ${items.length - dist.length} dealer${items.length - dist.length === 1 ? '' : 's'}`} />
-          <MiniStat label="They owe us" value={money(tot.owes)} tone={tot.overdue ? 'bad' : undefined} sub={tot.overdue ? `${money(tot.overdue)} overdue` : 'Nothing overdue'} />
-          <MiniStat label="Stock with them" value={tot.stock} sub="Units across the network" />
-          <MiniStat label="Open claims" value={tot.claims} tone={tot.claims ? 'warn' : undefined} />
-        </div>
-      )}
+      {kind === 'vendor'
+        ? vr.data && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <MiniStat label="Vendors" value={vendors.length} sub={`${vt.on} with a login switched on`} />
+              <MiniStat label="We owe them" value={money(vt.owe)} tone={vt.overdue ? 'bad' : undefined} sub={vt.overdue ? `${money(vt.overdue)} overdue` : 'Nothing overdue'} />
+              <MiniStat label="Bought from them" value={money(vt.bought)} sub={plural(vt.bills, 'bill')} />
+              <MiniStat label="Open purchase orders" value={vt.orders} />
+            </div>
+          )
+        : r.data && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <MiniStat label="Partners" value={items.length + (showVendors ? vendors.length : 0)} sub={[plural(dist.length, 'distributor'), plural(items.length - dist.length, 'dealer'), showVendors ? plural(vendors.length, 'vendor') : ''].filter(Boolean).join(' · ')} />
+              <MiniStat label="They owe us" value={money(tot.owes)} tone={tot.overdue ? 'bad' : undefined} sub={tot.overdue ? `${money(tot.overdue)} overdue` : 'Nothing overdue'} />
+              <MiniStat label="Stock with them" value={tot.stock} sub="Units across the network" />
+              <MiniStat label="Open claims" value={tot.claims} tone={tot.claims ? 'warn' : undefined} />
+            </div>
+          )}
       <Panel>
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <Segmented label="Kind" value={kind} onChange={setKind} options={[{ value: 'all', label: 'All' }, { value: 'distributor', label: 'Distributors' }, { value: 'dealer', label: 'Dealers' }]} />
+          <Segmented
+            label="Kind"
+            value={kind}
+            onChange={setKind}
+            options={[
+              ...(trade ? [{ value: 'all' as const, label: 'All' }, { value: 'distributor' as const, label: 'Distributors' }, { value: 'dealer' as const, label: 'Dealers' }] : []),
+              ...(vend ? [{ value: 'vendor' as const, label: 'Vendors' }] : []),
+            ]}
+          />
           <div className="relative min-w-56 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
             <Input className="pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a partner" aria-label="Search a partner" />
           </div>
-          {r.data?.canManage && (
+          {showTrade && r.data?.canManage && (
             <Button variant="secondary" onClick={() => setAdding(true)}>
               <Plus className="h-4 w-4" /> Add a partner
             </Button>
           )}
         </div>
-        {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !items.length ? <Empty title="No partners yet">{r.data.canManage ? 'Make one of your customers a distributor or a dealer.' : 'The Super Admin adds distributors and dealers.'}</Empty> : (
+        {!showTrade ? vendorRows : r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !items.length ? <Empty title="No partners yet">{r.data.canManage ? 'Make one of your customers a distributor or a dealer.' : 'The Super Admin adds distributors and dealers.'}</Empty> : (
           <Table
             min={900}
             head={
@@ -179,9 +217,68 @@ function Network() {
           </Table>
         )}
       </Panel>
+      {showTrade && showVendors && <Panel title="Vendors">{vendorRows}</Panel>}
       <PartnerSheet id={open} onClose={() => setOpen(null)} />
       <AddPartnerDialog open={adding} onOpenChange={setAdding} onAdded={setOpen} />
+      <VendorWindow
+        vendor={vendor}
+        onClose={() => {
+          setVendor(null)
+          // Its logins may have changed in the window (Partner portal card).
+          qc.invalidateQueries({ queryKey: ['partners', 'vendors'] })
+        }}
+      />
     </>
+  )
+}
+
+/** The vendors with portal access: their logins, what we bought from them and still owe, open orders. */
+function VendorPartners({ r, items, onOpen }: { r: { error: unknown; data?: { canManage: boolean }; refetch: () => unknown }; items: VendorPartner[]; onOpen: (x: VendorPartner) => void }) {
+  if (r.error) return <ErrorState error={r.error} onRetry={r.refetch} />
+  if (!r.data) return <SkeletonRows />
+  if (!items.length)
+    return (
+      <Empty title="No vendor has a portal login yet">
+        {r.data.canManage ? 'Open a vendor in Billing › Vendors and use Give a login in its Partner portal section.' : 'The Super Admin gives vendors a login.'}
+      </Empty>
+    )
+  return (
+    <Table
+      min={820}
+      head={
+        <tr>
+          <th className={th}>Vendor</th>
+          <th className={`${th} text-right`}>Bought from them</th>
+          <th className={`${th} text-right`}>We owe them</th>
+          <th className={`${th} text-right`}>Paid</th>
+          <th className={`${th} text-right`}>Open orders</th>
+        </tr>
+      }
+    >
+      {items.map((x) => (
+        <tr key={x.id} className="cursor-pointer border-t border-line hover:bg-hover" onClick={() => onOpen(x)}>
+          <td className={th}>
+            <b>{x.name}</b> {x.status === 'disabled' && <Badge>Switched off</Badge>} {!x.vendorActive && <Badge>Archived</Badge>}
+            <span className="block text-xs text-dim">
+              {KIND_LABEL.vendor} · {x.activeLogins}/{x.logins} login{x.logins === 1 ? '' : 's'} active · {x.lastLoginAt ? `last signed in ${fmtDateTime(x.lastLoginAt)}` : 'not signed in yet'}
+            </span>
+          </td>
+          <td className={`${th} text-right tabular-nums`}>
+            {money(x.purchased)}
+            <span className="block text-xs text-faint">
+              {x.bills} bill{x.bills === 1 ? '' : 's'}
+            </span>
+          </td>
+          <td className={`${th} text-right tabular-nums`}>
+            <b className={x.overdue.amount ? 'text-bad' : ''}>{money(Math.max(0, x.outstanding))}</b>
+            {x.overdue.amount > 0 && <span className="block text-xs text-bad">{money(x.overdue.amount)} overdue</span>}
+            {x.outstanding < 0 && <span className="block text-xs text-dim">{money(-x.outstanding)} paid ahead</span>}
+          </td>
+          <td className={`${th} text-right tabular-nums`}>{money(x.paid)}</td>
+          <td className={`${th} text-right tabular-nums`}>{x.openOrders || <span className="text-faint">—</span>}</td>
+        </tr>
+      ))}
+    </Table>
   )
 }
 
