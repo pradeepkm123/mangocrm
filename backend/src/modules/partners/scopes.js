@@ -52,6 +52,8 @@ partnerScope('FileObject', { read: (p) => ({ ownerId: p.userId }), save: (p, doc
 partnerScope('GoodsReceipt', { read: vendorRows });
 // Shortage and damage claims on its goods: it acknowledges or disputes them (updates only, by the server's filter).
 partnerScope('VendorClaim', { read: vendorRows, write: vendorRows });
+// Sales-through: its goods the company sent on (read only; the record holds no buyer or price).
+partnerScope('SalesThrough', { read: vendorRows });
 partnerScope('Purchase', { read: vendorRows });
 partnerScope('VendorPayment', { read: vendorRows });
 

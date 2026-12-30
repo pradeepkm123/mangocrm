@@ -11,7 +11,7 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 | 3 | Dispatch documents: the vendor's invoice (file), the expected serial numbers, duplicate checks, invoice against order against receipt | built: `procure/dispatch.js`, `DispatchSerial`, `VendorInvoice`, portal → an order → Dispatch, Buying → an order; `tests/procure-vendor-dispatch.test.js` (2) |
 | 4 | Goods receipt with inspection: serials scanned into MangoFlo, passed or damaged, quarantine, stock approved after inspection; camera scanning and CSV import | built: `procure/inspect.js`, Buying → Goods receipts, an order → Goods that arrived; `tests/procure-inspection.test.js` (2) |
 | 5 | Shortage and damage claims, returns and replacements, settled by replacement or debit note | built: `procure/claims.js`, Buying → Claims, a receipt → Claim from the vendor, the vendor portal's Claims; `tests/procure-claims.test.js` (3) |
-| 6 | Sending verified stock to distributors by serial; sales-through records for the vendor with the distributor and price kept back | not started |
+| 6 | Sending verified stock to distributors by serial; sales-through records for the vendor with the distributor and price kept back | built: `procure/sales.js`, `SalesThrough`, a vendor's window → Their goods, portal → Sales-through; `tests/procure-sales-through.test.js` (1) |
 | 7 | Each serial's whole life, vendor warranty, Warranty & Service link | not started |
 | 8 | Vendor portal dashboard and reports, staff reports, reminder rules, isolation and confidentiality tests, concurrency, load test, security review, demo data | not started |
 
@@ -148,6 +148,18 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 - Sending stock to a distributor checks each serial is in the company's stock and passed inspection.
 - Each sale makes a sales-through record for the vendor the units came from (decision 6). The vendor's portal lists them.
 - Staff see, per vendor and product, how the verified stock was allocated.
+- **As built:**
+  - **Sending verified stock:** built with phase 4. The company sends only units it holds, in stock or returned to it; a unit waiting for inspection, in quarantine or sent back to the vendor is refused, with the reason.
+  - **The record** (`SalesThrough`): made in the company's dispatch, in the same transaction, for the units that came from a vendor (received on a purchase order). One record per dispatch, vendor, product and batch: the serials, the quantity, the vendor's orders they came on and the day they were sent. A packed sale is not yet sent: no record.
+  - **What it never holds:** the buyer, its contacts, GSTIN or address, the customer, the price or the margin. The sale it was is kept for staff and never put in the vendor's reply.
+  - **The vendor's portal** (`GET /portal/vendor/sales-through`, by the day sent, `from` / `to` as YYYY-MM-DD):
+    - its own records only (partner scope `SalesThrough`: its vendor id), newest first;
+    - where each unit is now: in the market (with a distributor or dealer), sold to an end customer (with the day), or back with the company;
+    - its totals over all its units the company has sent on.
+    - The units are read as the company for their status and sale date only.
+    - A test checks the reply holds none of the buyer's name, GSTIN or phone, the customer's name or phone, the sale's number or id, the prices, and no buyer, customer, price, rate, amount, margin, transfer, owner, dealer or distributor field.
+  - **Staff** (`GET /procure/vendors/:id/stock-flow`, needs `purchases.view` or `inventory.view`; the vendor's window, "Their goods, from the receipt to the customer"): per product, the units received, waiting for inspection, in quarantine, sent back, in the company's stock, with partners, and sold to end customers.
+  - **By serial only:** goods without serial numbers are one stock figure per product with no vendor on it, so they have no sales-through.
 
 ### Phase 7: lifecycle and warranty
 - One serial's timeline: listed by the vendor, order confirmed, dispatched, received, verified, inspected, allocated, sold, warranty, service.

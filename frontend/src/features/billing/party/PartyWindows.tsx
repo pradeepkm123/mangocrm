@@ -18,6 +18,7 @@ import { VendorForm } from '../VendorForm'
 import { VendorPayDialog } from '../VendorPayDialog'
 import { PortalAccess } from '../../partners/PortalAccess'
 import { VendorCredit } from './VendorCredit'
+import { VendorStock } from './VendorStock'
 import type { BDoc, BillingCustomer, Purchase, Vendor } from '../types'
 
 function Tile({ label, value, tone, sub }: { label: string; value: ReactNode; tone?: 'bad' | 'ok' | 'warn'; sub?: ReactNode }) {
@@ -275,6 +276,7 @@ export function VendorWindow({ vendor, onClose }: { vendor: Vendor | null; onClo
           </>
         )}
         {can('vendors.view') && <VendorCredit vendorId={v.id} />}
+        {(can('purchases.view') || can('inventory.view')) && <VendorStock vendorId={v.id} />}
         {can('vendors.view') && <PortalAccess vendorId={v.id} />}
       </Dialog>
       <VendorForm vendor={v} open={editing} onOpenChange={(o) => !o && setEditing(false)} />

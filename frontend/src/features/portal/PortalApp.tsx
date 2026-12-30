@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Boxes, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, UserCog, Wallet } from 'lucide-react'
+import { Boxes, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, TrendingUp, UserCog, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -20,6 +20,7 @@ import { PortalHome, PortalOrders, PortalOrder, PortalBills, PortalBill, PortalP
 import { PortalQuote, PortalQuotes } from './quotes'
 import { PortalCredit } from './credit'
 import { PortalClaim, PortalClaims } from './claims'
+import { PortalSalesThrough } from './sales'
 
 const TradeHome = lazy(() => import('./trade/Overview').then((m) => ({ default: m.TradeHome })))
 const TradeBuying = lazy(() => import('./trade/Buying').then((m) => ({ default: m.TradeBuying })))
@@ -41,6 +42,7 @@ const VENDOR_NAV: NavItem[] = [
   { to: '/portal/requests', label: 'Requests', icon: FileQuestion },
   { to: '/portal/orders', label: 'Orders', icon: ClipboardList },
   { to: '/portal/claims', label: 'Claims', icon: PackageX },
+  { to: '/portal/sales-through', label: 'Sales-through', icon: TrendingUp },
   { to: '/portal/bills', label: 'Bills', icon: Receipt },
   { to: '/portal/payments', label: 'Payments', icon: Wallet },
   { to: '/portal/credit', label: 'Credit', icon: Gauge },
@@ -179,9 +181,10 @@ function BottomNav() {
   const NAV = useNav()
   return (
     <LayoutGroup id="portal-bottom">
-      <nav className="glass-clear no-print fixed inset-x-3 bottom-[calc(8px+env(safe-area-inset-bottom))] z-30 flex rounded-[26px] px-1.5 md:hidden" aria-label="Portal">
+      {/* A vendor has more pages than fit across a phone: the bar scrolls sideways instead of squeezing them. */}
+      <nav className="glass-clear no-print fixed inset-x-3 bottom-[calc(8px+env(safe-area-inset-bottom))] z-30 flex overflow-x-auto rounded-[26px] px-1.5 [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden" aria-label="Portal">
         {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => cn('press flex flex-1 flex-col items-center gap-1 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
+          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => cn('press flex min-w-[54px] flex-1 shrink-0 flex-col items-center gap-1 whitespace-nowrap px-1 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
             {({ isActive }) => (
               <>
                 <span className={cn('relative isolate grid h-8 w-12 place-items-center rounded-2xl', isActive && 'text-accent-fg')}>
@@ -230,6 +233,7 @@ export default function PortalApp() {
                       <Route path="orders/:id" element={<PortalOrder />} />
                       <Route path="claims" element={<PortalClaims />} />
                       <Route path="claims/:id" element={<PortalClaim />} />
+                      <Route path="sales-through" element={<PortalSalesThrough />} />
                       <Route path="bills" element={<PortalBills />} />
                       <Route path="bills/:id" element={<PortalBill />} />
                       <Route path="payments" element={<PortalPayments />} />

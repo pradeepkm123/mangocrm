@@ -19,6 +19,7 @@ import * as Q from '../procure/quotes.js';
 import * as C from '../procure/credit.js';
 import * as D from '../procure/dispatch.js';
 import * as CL from '../procure/claims.js';
+import * as ST from '../procure/sales.js';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import env from '../../config/env.js';
@@ -135,6 +136,8 @@ export default {
     r.get('/portal/vendor/quotes/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await Q.vendorQuote(req.ctx, req.params.id)));
     r.post('/portal/vendor/quotes/:id/answer', VENDOR, validate({ params: VS.idParam, body: Q.QS.answer }), async (req, res) => ok(res, await Q.answerQuote(req.ctx, req.params.id, req.body)));
     r.post('/portal/vendor/quotes/:id/decline', VENDOR, validate({ params: VS.idParam, body: Q.QS.decline }), async (req, res) => ok(res, await Q.declineQuote(req.ctx, req.params.id, req.body)));
+    // Its goods the company sent into its network, and where each unit is now (never the buyer or the price).
+    r.get('/portal/vendor/sales-through', VENDOR, validate({ query: ST.ST.list }), async (req, res) => ok(res, await ST.portalSalesThrough(req.ctx, q(req))));
     // Shortage and damage claims from the company: the vendor acknowledges or disputes each.
     r.get('/portal/vendor/claims', VENDOR, validate({ query: CL.CL.list }), async (req, res) => ok(res, await CL.portalClaims(req.ctx, q(req))));
     r.get('/portal/vendor/claims/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await CL.portalClaim(req.ctx, req.params.id)));

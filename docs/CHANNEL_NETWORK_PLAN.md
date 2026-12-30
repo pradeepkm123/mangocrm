@@ -21,7 +21,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | B | Payment proof and transaction checks on every payment | built and committed |
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
-| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection) built and committed; E2 (claims) built; E3–E4 not started |
+| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection) and E2 (claims) built and committed; E3 (sales-through) built; E4 not started |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | not started |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
@@ -38,7 +38,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 4 Purchasing | Requests → quotes → orders → dispatch → receipt → bill | Lifecycle page |
 | 5 Warehouse | One company stock figure; partner stock by owner | Inspection on receipt and quarantine built in phase E1; still missing: warehouses with racks, transfers between warehouses, stock audits |
 | 6 Products | Catalogue, price list file, serial register from the first partner sale | Specs, images, barcode, reorder level, reward points; price lists by partner type and slab |
-| 9 Sales | Company → distributor / dealer sales, distributor → dealer, dealer → customer, all linked; dispatch and receipt with serial scans | Downstream monitoring page; vendor sales-through |
+| 9 Sales | Company → distributor / dealer sales, distributor → dealer, dealer → customer, all linked; dispatch and receipt with serial scans | Vendor sales-through built in phase E3; still missing: a downstream monitoring page |
 | 10 Finance | Credit per relationship, statements, spread payments, advances, vendor notes | One page of every credit account; increase requests from distributors and dealers; aging; finance dashboard |
 | 11 Returns | Returns between partners, warranty claims | Shortage and damage claims, replacement register |
 | 12 Warranty | Policies by model / category / brand, grace period, daily start job, claims | The brief's rule: start 4 months after the dealer's purchase, not moved by the retail sale |
@@ -294,10 +294,13 @@ This is VENDOR_SCM_PLAN phases 4–7, built in four parts, each committed on its
     - damaged units sent back and refused when sending to a distributor;
     - a unit sent back coming back as the free replacement, through inspection into stock, with nothing more to bill.
   - Full details: VENDOR_SCM_PLAN phase 5 "As built".
-- **E3: sales-through for vendors.**
-  - When the company dispatches a unit it received on a purchase order, a sales-through record is made for that vendor: product, quantity, serials, batch, date and status.
-  - The vendor's portal lists them. The buyer, its details, the price and the margin are never in the reply (VENDOR_SCM_PLAN decision 6), and a test checks it.
-  - Staff see per vendor and product how the received stock was passed, quarantined, sent and sold.
+- **E3: sales-through for vendors (built).** Code: `backend/src/modules/procure/sales.js`, the record made in `partners/trade.js` dispatchTransfer; screens: `frontend/src/features/portal/sales.tsx` (portal → Sales-through), `frontend/src/features/billing/party/VendorStock.tsx` (a vendor's window); tests: `backend/tests/procure-sales-through.test.js` (1).
+  - When the company dispatches units it received on a purchase order, a record is made for each vendor, product and batch: the serials, quantity, the vendor's orders and the day sent.
+  - The vendor's portal lists them with where each unit is now: in the market, sold to an end customer, or back with the company. The buyer, its details, the customer, the price and the margin are never in the reply (VENDOR_SCM_PLAN decision 6), and a test checks the reply text for each of them.
+  - Staff see, per vendor and product, the units received, waiting for inspection, in quarantine, sent back, in stock, with partners and sold.
+  - Endpoints: `GET /portal/vendor/sales-through`, `GET /procure/vendors/:id/stock-flow`.
+  - The vendor portal's bar on a phone now scrolls sideways: a vendor has nine pages.
+  - Full details: VENDOR_SCM_PLAN phase 6 "As built".
 - **E4: a serial's whole life and the vendor's warranty.**
   - The serial search shows the whole life of a unit: listed by the vendor, received, inspected, sent, sold, warranty and service.
   - Vendor warranty months, per vendor or per quote line, give each received unit a vendor warranty end date. A warranty claim shows whether the vendor's warranty still covers the unit.

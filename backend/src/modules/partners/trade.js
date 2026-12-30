@@ -9,6 +9,7 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, SerialUnit } from './model.js';
 import { tellPartner, rs } from './notices.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
+import { recordSalesThrough } from '../procure/sales.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
   bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable,
@@ -236,6 +237,7 @@ export async function dispatchTransfer(ctx, id, input) {
     t.set('shipment', { ...(t.shipment?.toObject?.() || {}), ...input, dispatchedAt: input.dispatchedAt || new Date() });
     await t.save({ session });
     const events = [];
+    const fromVendors = []; // the company's units bought on purchase orders: sales-through for their vendors
     for (const l of t.lines) {
       if (p) await bumpStock(ctx.tenantId, p.id, l, { reserved: -l.qty, onHand: -l.qty }, session);
       await bumpOtherStock(ctx.tenantId, t.buyerId, l, { incoming: l.qty }, session);
@@ -246,6 +248,7 @@ export async function dispatchTransfer(ctx, id, input) {
         // waiting for inspection, in quarantine, or out with a partner.
         if (!p && u && !atCompany(u)) throw ApiError.conflict(notSendable([u]));
         if (!u) u = new SerialUnit({ tenantId: ctx.tenantId, serial: s, trail: [] });
+        if (!p && u.vendorId) fromVendors.push({ u, l });
         const x = prod.get(String(l.productId));
         u.set({ productId: l.productId, name: l.name, brand: x?.brand || u.brand, category: x?.category || u.category, toId: t.buyerId, status: 'in_transit', transferId: t._id, heldBy: null });
         if (!p) u.ownerId = null;
@@ -255,6 +258,7 @@ export async function dispatchTransfer(ctx, id, input) {
       }
     }
     await addEvents(events, session);
+    if (fromVendors.length) await recordSalesThrough(ctx, t, fromVendors, session);
   });
   const from = p ? p.name : ctx.tenantName;
   const items = t.lines.reduce((a, l) => a + l.qty, 0);

@@ -5,6 +5,7 @@ import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, d
 import { QS, acceptQuote, askQuotes, closeQuote, getQuote, listQuotes, sendRequestToVendor } from './quotes.js';
 import { IS, getReceipt, inspectReceipt, listReceipts } from './inspect.js';
 import { CS, applyCreditToBills, approveNote, cancelNote, createNote, getNote, listNotes, raiseCreditRequest, vendorCredit, withdrawCreditRequest } from './credit.js';
+import { vendorStockFlow } from './sales.js';
 import { CL, cancelClaim, closeShort, getClaim, listClaims, raiseClaim, receiveReplacement, returnToVendor, settleByNote } from './claims.js';
 
 const anyOf = (...perms) => {
@@ -68,6 +69,8 @@ export default {
 
     // The credit each vendor gives: its account, requests for more credit (the vendor decides them),
     // money on account put onto bills, and debit and credit notes (settings.manage approves them).
+    // The vendor's units received on orders, per product: inspected, in stock, sent into the network and sold.
+    r.get('/procure/vendors/:id/stock-flow', anyOf('purchases.view', 'inventory.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await vendorStockFlow(req.ctx, req.params.id)));
     r.get('/procure/vendors/:id/credit', P('vendors.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await vendorCredit(req.ctx, req.params.id)));
     r.post('/procure/vendors/:id/credit-requests', P('vendors.edit'), validate({ params: S.idParam, body: CS.request }), async (req, res) => ok(res, await raiseCreditRequest(req.ctx, req.params.id, req.body), undefined, 201));
     r.post('/procure/credit-requests/:id/withdraw', P('vendors.edit'), validate({ params: S.idParam }), async (req, res) => ok(res, await withdrawCreditRequest(req.ctx, req.params.id)));

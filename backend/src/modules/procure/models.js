@@ -396,3 +396,26 @@ vendorClaimSchema.index({ tenantId: 1, vendorId: 1, createdAt: -1 });
 vendorClaimSchema.index({ tenantId: 1, state: 1, createdAt: -1 });
 vendorClaimSchema.index({ tenantId: 1, receiptId: 1 });
 export const VendorClaim = model('VendorClaim', vendorClaimSchema);
+
+/**
+ * Sales-through (VENDOR_SCM_PLAN phase 6, decision 6): units the company bought from a vendor and sent
+ * into its network, one record per company dispatch, vendor, product and batch. The vendor reads its
+ * own (procure/sales.js). Who bought them and at what price are not on it at all: `transferId`, the
+ * sale it was, is read by staff only and never put in the vendor's reply.
+ */
+const salesThroughSchema = new Schema({
+  vendorId: { type: ObjectId, ref: 'Vendor', required: true },
+  transferId: { type: ObjectId, ref: 'TradeTransfer', required: true },
+  productId: { type: ObjectId, ref: 'Product', default: null },
+  name: { type: String, maxlength: 200 },
+  batch: { type: String, trim: true, maxlength: 60 },
+  unitIds: [{ type: ObjectId, ref: 'SerialUnit' }],
+  serials: [String],
+  qty: { type: Number, required: true },
+  orderIds: [{ type: ObjectId, ref: 'PurchaseOrder' }], // the vendor's orders the units came on
+  sentAt: { type: Date, required: true },
+}, { timestamps: true });
+applyCommon(salesThroughSchema, { soft: false });
+salesThroughSchema.index({ tenantId: 1, vendorId: 1, sentAt: -1 });
+salesThroughSchema.index({ tenantId: 1, transferId: 1 });
+export const SalesThrough = model('SalesThrough', salesThroughSchema);
