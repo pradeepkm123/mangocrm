@@ -33,6 +33,8 @@ export const MODULES = {
   whatsapp: ['view', 'send', 'bulk', 'templates', 'manage'],
   // Customer CRM (CHANNEL_NETWORK_PLAN phase C): the network-wide customer list, campaigns on WhatsApp / SMS / email, follow-ups.
   outreach: ['view', 'send', 'followup', 'manage'],
+  // Partner Rewards (phase F): see points, gifts, coupons and targets; set them up; approve redemptions and points by hand.
+  rewards: ['view', 'manage', 'approve'],
   projects: ['view', 'create', 'edit', 'delete'],
   warranty: ['view', 'create', 'edit', 'delete'],
   materials: ['use', 'approve'],
@@ -67,7 +69,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 14;
+export const PERM_VERSION = 15;
 /**
  * The hidden role every partner portal login has (modules/partners): no permission, never listed in
  * Roles & features, never given to staff. A portal login's access comes from the partner guard, not
@@ -134,6 +136,9 @@ export const ROLE_ADDITIONS = {
     branch_admin: ['outreach.followup'],
     sales_admin: ['outreach.followup'],
   },
+  // Partner Rewards (phase F): the Super Admin only (the upgrade gives it every permission) until
+  // given in Roles & features.
+  15: {},
 };
 
 /**
@@ -380,6 +385,9 @@ export const PERMISSION_META = {
   'outreach.send': { group: 'Features', label: 'Customer CRM — send campaigns on WhatsApp, SMS and email; templates, groups and recording consent', feature: 'whatsapp' },
   'outreach.followup': { group: 'Features', label: 'Customer CRM — work on follow-ups (the ones given to me; with the list, all of them)', feature: 'whatsapp' },
   'outreach.manage': { group: 'Features', label: 'Customer CRM — channels (the SMS gateway), the consent rule, monthly limits and follow-up automations', feature: 'whatsapp' },
+  'rewards.view': { group: 'Features', label: 'Partner Rewards — see distributors’ and dealers’ points, tiers, campaigns, gifts, coupons and targets', feature: 'billing' },
+  'rewards.manage': { group: 'Features', label: 'Partner Rewards — set up point rules, campaigns, tiers, gifts, coupons and targets', feature: 'billing' },
+  'rewards.approve': { group: 'Features', label: 'Partner Rewards — approve gift redemptions and direct gifts, add or take points by hand', feature: 'billing' },
   'field.use': { group: 'Features', label: 'Field visits — check in / out at customer sites with GPS, photos & km travelled', feature: 'field' },
   'calls.view': { group: 'Features', label: 'Call leads — phone calls from the Android app come in as leads', feature: 'leads' },
   'calls.view_team': { group: 'Features', label: 'Call leads — see the team’s calls', feature: 'leads' },

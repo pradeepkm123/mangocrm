@@ -1,0 +1,192 @@
+import mongoose from 'mongoose';
+import { applyCommon } from '../../models/plugins.js';
+
+const { Schema, model } = mongoose;
+const { ObjectId } = Schema.Types;
+
+/**
+ * Partner Rewards (docs/CHANNEL_NETWORK_PLAN.md phase F; the brief's section 13). Points are earned by
+ * distributors and dealers on what they buy inside the network; every change of points is a ledger
+ * entry, and each partner's account totals are changed only in the same transaction as its entry.
+ * Points are whole numbers. Money is integer paise.
+ */
+
+export const STAGES = ['distributor', 'dealer'];
+export const SCOPES = ['all', 'category', 'brand', 'product'];
+const ymd = { type: String, match: /^\d{4}-\d{2}-\d{2}$/ };
+
+/** The membership tiers by qualifying points (13.9): the brief's defaults. */
+export const DEFAULT_TIERS = [
+  { key: 'bronze', name: 'Bronze', min: 0, multiplier: 1, benefits: [] },
+  { key: 'silver', name: 'Silver', min: 2500, multiplier: 1, benefits: [] },
+  { key: 'gold', name: 'Gold', min: 5000, multiplier: 1, benefits: [] },
+  { key: 'platinum', name: 'Platinum', min: 15000, multiplier: 1, benefits: [] },
+  { key: 'diamond', name: 'Diamond', min: 30000, multiplier: 1, benefits: [] },
+];
+
+const tierSchema = new Schema({
+  key: { type: String, required: true, maxlength: 40 },
+  name: { type: String, required: true, trim: true, maxlength: 40 },
+  min: { type: Number, required: true, min: 0 },
+  multiplier: { type: Number, default: 1, min: 1, max: 10 }, // extra points on base points, for this tier's members
+  benefits: { type: [String], default: [] },
+}, { _id: false });
+
+/** One per company. The programme is off until the Super Admin switches it on. */
+const rewardSettingsSchema = new Schema({
+  singleton: { type: Boolean, default: true }, // one per company (the index below)
+  enabled: { type: Boolean, default: false },
+  // When a sale's points count: once it is fully paid (the default), or when it is dispatched.
+  earnWhen: { type: String, enum: ['paid', 'dispatched'], default: 'paid' },
+  // Qualifying points for the tier: over the partner's whole time, or the last 12 months.
+  tierBasis: { type: String, enum: ['lifetime', '12m'], default: 'lifetime' },
+  tiers: { type: [tierSchema], default: () => DEFAULT_TIERS },
+  updatedBy: { type: ObjectId, ref: 'User' },
+  updatedByName: String,
+}, { timestamps: true });
+applyCommon(rewardSettingsSchema, { soft: false });
+rewardSettingsSchema.index({ tenantId: 1, singleton: 1 }, { unique: true });
+export const RewardSettings = model('RewardSettings', rewardSettingsSchema);
+
+/** What a rule or campaign applies to: everything, or chosen categories, brands or products. */
+const productScope = {
+  scope: { type: String, enum: SCOPES, default: 'all' },
+  values: { type: [String], default: [] }, // categories or brands, as written on the products
+  productIds: [{ type: ObjectId, ref: 'Product' }],
+  serialOnly: { type: Boolean, default: false }, // only units sold with their serial number
+  minQty: { type: Number, default: 1, min: 1 }, // on the sale's line
+};
+
+/** Base points (13.2): per unit, or per ₹ of value before GST. */
+const rewardRuleSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  active: { type: Boolean, default: true },
+  ...productScope,
+  stages: { type: [String], enum: STAGES, default: () => [...STAGES] },
+  basis: { type: String, enum: ['unit', 'value'], default: 'unit' },
+  points: { type: Number, required: true, min: 1, max: 1e6 },
+  per: { type: Number, min: 100, default: 10000 }, // value basis: `points` for every this many paise
+  from: ymd,
+  to: ymd,
+  createdBy: { type: ObjectId, ref: 'User' },
+}, { timestamps: true });
+applyCommon(rewardRuleSchema, { soft: false });
+rewardRuleSchema.index({ tenantId: 1, active: 1 });
+export const RewardRule = model('RewardRule', rewardRuleSchema);
+
+/**
+ * A campaign (13.3): a multiplier on base points, or bonus points per unit, for some partners and
+ * products, between two dates. `who`: all (distributors and dealers), distributors, dealers, one
+ * distributor, the dealers of one distributor, or chosen partners.
+ */
+const rewardCampaignSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  description: { type: String, trim: true, maxlength: 1000 },
+  kind: { type: String, enum: ['multiplier', 'bonus'], required: true },
+  multiplier: { type: Number, min: 1, max: 10 },
+  points: { type: Number, min: 1, max: 1e6 }, // bonus per unit
+  who: { type: String, enum: ['all', 'distributors', 'dealers', 'distributor', 'dealers_of', 'partners'], default: 'all' },
+  partnerId: { type: ObjectId, ref: 'TradePartner', default: null }, // the distributor, for distributor and dealers_of
+  partnerIds: [{ type: ObjectId, ref: 'TradePartner' }],
+  ...productScope,
+  from: { ...ymd, required: true },
+  to: { ...ymd, required: true },
+  stoppedAt: Date,
+  stoppedByName: String,
+  createdBy: { type: ObjectId, ref: 'User' },
+  createdByName: String,
+}, { timestamps: true });
+applyCommon(rewardCampaignSchema, { soft: false });
+rewardCampaignSchema.index({ tenantId: 1, to: -1 });
+export const RewardCampaign = model('RewardCampaign', rewardCampaignSchema);
+
+/**
+ * Points one sale's line earns its buyer from one source: the base points (`key` "base") or one
+ * bonus campaign (`key` "c:<id>"). A line with serial numbers has one award per unit, so a unit
+ * earns each source once per stage (the index below); a line without serials has one award.
+ *  - waiting: until the sale is fully paid (or counted at once, by the setting);
+ *  - counted: in the partner's points (entryId);
+ *  - dropped: never counted (returned, or the invoice was cancelled, before it counted);
+ *  - taken_back: counted, then taken back (returned, or the invoice was cancelled).
+ * `back`: points of it returned so far (a line without serials comes back in part).
+ */
+const rewardAwardSchema = new Schema({
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  stage: { type: String, enum: STAGES, required: true },
+  transferId: { type: ObjectId, ref: 'TradeTransfer', required: true },
+  number: String, // the sale's number (the company's invoice number for its own sales)
+  sellerId: { type: ObjectId, ref: 'TradePartner', default: null },
+  line: { type: Number, required: true },
+  productId: { type: ObjectId, ref: 'Product' },
+  name: String,
+  serial: { type: String, default: null },
+  qty: { type: Number, required: true, min: 1 },
+  key: { type: String, required: true },
+  ruleId: { type: ObjectId, ref: 'RewardRule', default: null },
+  campaignId: { type: ObjectId, ref: 'RewardCampaign', default: null }, // a bonus campaign, or the multiplier applied
+  multiplier: { type: Number, default: 1 },
+  points: { type: Number, required: true, min: 0 },
+  back: { type: Number, default: 0, min: 0 },
+  returnedQty: { type: Number, default: 0, min: 0 },
+  state: { type: String, enum: ['waiting', 'counted', 'dropped', 'taken_back'], default: 'waiting' },
+  live: { type: Boolean, default: true }, // waiting or counted: the unit's points for this stage and source are taken
+  onPaid: { type: Boolean, default: false }, // counted because the sale was paid (it is held again if unpaid)
+  countedAt: Date,
+  entryId: { type: ObjectId, ref: 'RewardEntry', default: null },
+}, { timestamps: true });
+applyCommon(rewardAwardSchema, { soft: false });
+rewardAwardSchema.index({ tenantId: 1, stage: 1, key: 1, serial: 1 }, { unique: true, partialFilterExpression: { live: true, serial: { $type: 'string' } }, name: 'once_per_unit_stage' });
+rewardAwardSchema.index({ tenantId: 1, transferId: 1, line: 1, key: 1, serial: 1 }, { unique: true });
+rewardAwardSchema.index({ tenantId: 1, partnerId: 1, state: 1 });
+rewardAwardSchema.index({ tenantId: 1, state: 1, countedAt: -1 });
+export const RewardAward = model('RewardAward', rewardAwardSchema);
+
+/**
+ * One change of a partner's points (13.4). `points` moves the available points and `balance` is
+ * what was available after it; `qualifying` moves the points that count for the tier (redemptions
+ * never do). Earned and taken-back entries name the sale, its rules and campaigns and the serials.
+ */
+export const ENTRY_KINDS = ['earned', 'taken_back', 'held', 'adjusted', 'redeemed', 'released', 'target'];
+const rewardEntrySchema = new Schema({
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  at: { type: Date, default: Date.now },
+  kind: { type: String, enum: ENTRY_KINDS, required: true },
+  points: { type: Number, required: true },
+  balance: { type: Number, required: true },
+  qualifying: { type: Number, default: 0 },
+  text: { type: String, maxlength: 300 },
+  ref: {
+    transferId: { type: ObjectId, ref: 'TradeTransfer' },
+    number: String, // the sale's number (the company's invoice number for its own sales)
+    returnId: { type: ObjectId, ref: 'ReturnNote' },
+    returnNumber: String,
+  },
+  rules: [{ _id: false, id: ObjectId, name: String }],
+  campaigns: [{ _id: false, id: ObjectId, name: String }],
+  serials: { type: [String], default: undefined },
+  items: [{ _id: false, name: String, qty: Number, points: Number }],
+  note: { type: String, maxlength: 500 },
+  // Who decided it: a person for points added or taken by hand; the programme's rule otherwise.
+  approval: { byName: String, at: Date, how: String },
+  by: { type: ObjectId, ref: 'User' },
+  byName: String,
+}, { timestamps: true });
+applyCommon(rewardEntrySchema, { soft: false });
+rewardEntrySchema.index({ tenantId: 1, partnerId: 1, at: -1, _id: -1 });
+rewardEntrySchema.index({ tenantId: 1, at: -1 });
+export const RewardEntry = model('RewardEntry', rewardEntrySchema);
+
+/** A partner's points: changed only with $inc, in the same transaction as the entry that explains it. */
+const rewardAccountSchema = new Schema({
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  available: { type: Number, default: 0 },
+  waiting: { type: Number, default: 0 },
+  reserved: { type: Number, default: 0 },
+  earned: { type: Number, default: 0 }, // counted from sales, campaigns, targets and by hand
+  redeemed: { type: Number, default: 0 },
+  takenBack: { type: Number, default: 0 },
+  qualifying: { type: Number, default: 0 }, // over the partner's whole time
+}, { timestamps: true });
+applyCommon(rewardAccountSchema, { soft: false });
+rewardAccountSchema.index({ tenantId: 1, partnerId: 1 }, { unique: true });
+export const RewardAccount = model('RewardAccount', rewardAccountSchema);

@@ -10,6 +10,7 @@ import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, Retur
 import { tellPartner, rs } from './notices.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
+import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
   bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable,
@@ -232,6 +233,9 @@ export async function dispatchTransfer(ctx, id, input) {
   const products = await Product.find({ tenantId: ctx.tenantId, _id: { $in: t.lines.map((l) => l.productId) } }).select('brand category').lean();
   const prod = new Map(products.map((x) => [String(x._id), x]));
   const sellerId = p ? p.id : null;
+  // Partner Rewards (CHANNEL_NETWORK_PLAN F1): what the sale earns its buyer, worked out before the transaction.
+  const rewards = await planDispatch(ctx, t);
+  let earned = null;
   await withTxn(async (session) => {
     await moveState(TradeTransfer, t, 'packed', 'dispatched', session); // dispatched once
     t.set('shipment', { ...(t.shipment?.toObject?.() || {}), ...input, dispatchedAt: input.dispatchedAt || new Date() });
@@ -259,7 +263,11 @@ export async function dispatchTransfer(ctx, id, input) {
     }
     await addEvents(events, session);
     if (fromVendors.length) await recordSalesThrough(ctx, t, fromVendors, session);
+    earned = await saveDispatch(ctx, t, rewards, session);
   });
+  if (earned) await tellRewards(ctx, t.buyerId, earned.counted ? 'counted' : 'waiting', earned.counted || earned.waiting, t.number);
+  // Already paid (an advance): its points count now.
+  if (earned?.waiting) await settleQuietly(ctx, { transferIds: [t._id] });
   const from = p ? p.name : ctx.tenantName;
   const items = t.lines.reduce((a, l) => a + l.qty, 0);
   await audit(ctx, 'partner.dispatch', { entity: 'TradeTransfer', entityId: t._id, summary: `Dispatched ${t.number}${t.shipment?.docket ? ` (docket ${t.shipment.docket})` : ''}` });
@@ -387,6 +395,8 @@ export async function recordTradePayment(ctx, input, { fromCheck, decisionNote }
     return x;
   });
   await audit(ctx, 'partner.payment', { entity: 'TradePayment', entityId: pay._id, summary: `${p.name} recorded ${rs(pay.amount)} received from a dealer` });
+  // The dealer's reward points on the sales it paid off count now.
+  if (pay.allocations.length) await settleQuietly(ctx, { transferIds: pay.allocations.map((a) => a.transferId) });
   await tellPartner(ctx.tenantId, { _id: link.dealerId }, {
     type: 'portal.payment', title: `Payment recorded: ${rs(pay.amount)}`, link: '/portal/money',
     body: `${p.name} recorded your payment of ${rs(pay.amount)} (${pay.mode}${pay.reference ? `, ${pay.reference}` : ''})${pay.allocations.length ? ` against ${pay.allocations.map((a) => a.number).join(', ')}` : ''}${pay.unallocated ? `; ${rs(pay.unallocated)} kept as an advance` : ''}.`,

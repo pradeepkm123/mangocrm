@@ -7,6 +7,7 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, ReturnNote, SerialUnit } from './model.js';
 import { tellPartner, rs } from './notices.js';
+import { ensureAccount, onReturn as rewardsOnReturn, tell as tellRewards } from '../rewards/engine.js';
 import { idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, assertAvailable, bumpStock, bumpOtherStock, addEvents, tellStaff, moveState } from './common.js';
 
 /**
@@ -186,12 +187,14 @@ export async function decideReturn(ctx, id, { accept, note }) {
   if (!r) throw ApiError.notFound('Return not found');
   if (r.state !== 'requested') throw ApiError.conflict(`This return is already ${r.state}`);
   let t = await TradeTransfer.findOne({ tenantId: ctx.tenantId, _id: r.transferId });
+  let back = null;
   if (!accept) {
     await moveState(ReturnNote, r, 'requested', 'declined');
     r.set({ decidedAt: new Date(), decidedNote: note });
     await r.save();
   } else {
     const buyer = await partnerBrief(ctx.tenantId, r.buyerId);
+    await ensureAccount(ctx.tenantId, r.buyerId);
     await withTxn(async (session) => {
       // The sale first (returns of one sale are decided one at a time), then this return, once.
       await TradeTransfer.updateOne({ tenantId: ctx.tenantId, _id: r.transferId }, { $set: { lastReturnAt: new Date() } }, { session });
@@ -230,8 +233,11 @@ export async function decideReturn(ctx, id, { accept, note }) {
       }
       r.set({ decidedAt: new Date(), decidedNote: note });
       await r.save({ session });
+      // Partner Rewards: the returned units' points come back (CHANNEL_NETWORK_PLAN F1).
+      back = await rewardsOnReturn(ctx, r, t, session);
     });
   }
+  if (back?.takenBack) await tellRewards(ctx, r.buyerId, 'taken_back', back.takenBack, `${r.number} (returned against ${t.number})`);
   await tellPartner(ctx.tenantId, { _id: r.buyerId }, {
     type: 'portal.return', title: `Return ${r.number} ${accept ? 'accepted' : 'declined'}`, link: '/portal/buying?tab=returns',
     body: accept ? `${rs(r.amount)} is credited to you against ${t?.number}.` : `${p ? p.name : ctx.tenantName}: ${note || 'declined'}`,

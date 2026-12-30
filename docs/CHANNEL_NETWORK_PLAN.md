@@ -21,8 +21,8 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | B | Payment proof and transaction checks on every payment | built and committed |
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
-| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection), E2 (claims) and E3 (sales-through) built and committed; E4 (a serial's life, vendor warranty) built |
-| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | not started |
+| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
+| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | F1 (points, campaigns, ledger, tiers) built and committed; F2–F4 planned (below) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
@@ -313,9 +313,104 @@ This is VENDOR_SCM_PLAN phases 4–7, built in four parts, each committed on its
   - No new endpoints. `GET /partners/serials/:serial` gains `source`, the vendor steps are now in its `events`, and staff claims and `GET /warranty/cases/:id` gain `vendorWarranty`.
   - Full details: VENDOR_SCM_PLAN phase 7 "As built".
 
-### Phases F–I
+### Phase F: Partner Rewards (brief section 13, and 15.12–15.13 and 16.11–16.13 for the portals)
 
-These follow the brief's sections 13, 10, 6.3, 9.5, 18, 5 and 17–20, and VENDOR_SCM_PLAN phase 8. Each phase is planned in detail here when it starts.
+A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the partner network), and a new staff page, Partner Rewards. Distributors and dealers get a Rewards page in their portal. Four parts, each built, tested and committed on its own.
+
+**Decisions for this phase** (choices the brief leaves open become settings with safe defaults, decision 7):
+- **What earns points:** purchases inside the network, that is the company's sales to a distributor or dealer and a distributor's sales to its dealer. The buyer earns. Its kind is the stage (distributor or dealer), so "the same campaign can reward eligible distributor and dealer stages independently". A sale earns when it is dispatched, never while only packed, since a packed sale can still be cancelled.
+- **When points count:** once the sale is fully paid (the default), or at dispatch (a setting). Until then they show as waiting. Moving stock between the company's own warehouses never earns: there is no such transfer yet (phase H), and when there is, it is not a sale.
+- **Once per unit and stage:** a unit with a serial number earns its base points once per stage, and each campaign's bonus once per stage. A database index holds this. A unit returned and sold again can earn again, because the return took its points back. A line without serials earns once per sale.
+- **Returns:** an accepted return takes back the points of the units returned: by serial, or in proportion for lines without serials. Points still waiting for those units are dropped.
+- **Unpaid again:** if a payment is later rejected (a bounced cheque) and the sale is no longer fully paid, its points are held again until it is paid. This applies to points counted in the last 180 days.
+- **A cancelled invoice:** the company's invoice cancelled after dispatch drops or takes back the sale's points.
+- **Whose points:** the points are the company's programme, whoever the seller is. A distributor's sale earns its dealer points the same way.
+- **Membership:** qualifying points are those earned, less those taken back. Spending points on gifts never lowers them, so a redemption never downgrades a partner. They are counted over the partner's whole time (the default) or the last 12 months (a setting). The tiers, their thresholds, benefits and an optional extra points multiplier per tier are the Super Admin's to edit. The defaults are the brief's: Bronze from 0, Silver 2,500, Gold 5,000, Platinum 15,000, Diamond 30,000.
+- **Permissions** (catalogue version 15): `rewards.view` (see members, points, gifts, coupons and targets), `rewards.manage` (rules, campaigns, gifts, coupons, targets, settings) and `rewards.approve` (approve redemptions and direct gifts, add or take points by hand). The Super Admin only, until given in Roles & features.
+- **Reports:** each part's page has its own figures: points issued, redeemed and reversed; gift deliveries; coupon use; target results. The reports centre is phase H.
+
+**F1: points, campaigns, the ledger and membership (built).** Code: `backend/src/modules/rewards/` (`engine.js` works out, counts, holds and takes back points; `service.js` the pages), the points given in `partners/trade.js` dispatchTransfer and taken back in `partners/orders.js` decideReturn; screens: `frontend/src/features/rewards/` (Partner Rewards: Overview, Members, Point rules, Campaigns, Settings) and the portal's Rewards (`frontend/src/features/portal/trade/Rewards.tsx`); tests: `backend/tests/rewards-points.test.js` (5).
+- **How it was built:**
+  - A sale's points are worked out when it is dispatched, line by line, and saved in the dispatch's own transaction as awards: one per serial number, plus one for the units without serials, for the base points and for each bonus campaign. The rule and campaigns are kept with each award, so changing a rule later changes later sales only.
+  - Waiting points count when the sale is fully paid. This is checked after a distributor records a payment, when the partner's points are read (the portal page and the member's window), and every 10 minutes for payments recorded anywhere else (a job). Each sale is counted once, even when two of these run at the same time.
+  - Within 180 days of counting, a sale no longer fully paid (a payment check rejected) has its points held again. A cancelled invoice drops waiting points and takes back counted ones.
+  - Points by hand need `rewards.approve` and a reason the partner sees. A partner cannot be taken below zero available points.
+  - The portal's ledger shows how each line was approved and when, never the staff member's name.
+  - Endpoints: `GET /rewards/overview`, `GET|PUT /rewards/settings`, `GET|POST /rewards/rules`, `PATCH /rewards/rules/:id`, `GET|POST /rewards/campaigns`, `PATCH /rewards/campaigns/:id`, `POST /rewards/campaigns/:id/stop`, `GET /rewards/members`, `GET /rewards/members/:id`, `POST /rewards/members/:id/adjust`, `GET /rewards/ledger`; portal `GET /portal/rewards`, `GET /portal/rewards/ledger`.
+- **Settings:** the programme on or off, when points count (paid or dispatched), the tiers and how qualifying points are counted.
+- **Point rules** (13.2):
+  - what earns: a product, a brand, a category, or everything;
+  - points per unit, or per ₹ of value before GST;
+  - for distributors, dealers or both;
+  - a minimum quantity on the line;
+  - "verified serial only": only units sold with their serial number;
+  - from and to dates.
+  - When several rules fit a line, the most specific wins (product, then brand, then category, then everything), then the one giving the most points.
+- **Campaigns** (13.3):
+  - a points multiplier (for example 2× for a festival) or bonus points per unit (for example 50 points for each 4MP camera bought in January);
+  - for whom: all distributors, all dealers, one distributor, the dealers of one distributor, or chosen partners;
+  - which products: products, brands or categories, or everything;
+  - from and to dates; it can be stopped early.
+  - Multipliers do not stack: the highest one that fits a line applies. Bonus campaigns add up.
+- **The ledger** (13.4):
+  - Every change of points is an entry: earned, taken back (return or cancelled invoice), held (unpaid again), added or taken by hand (Super Admin, with the reason), and in later parts redemption, release and target bonus.
+  - Each entry holds the partner, the time, the points, the balance after, the qualifying points, the sale and its invoice number, the rules and campaigns, the serial numbers, and who approved it.
+  - Each partner's account keeps the available, waiting, earned, redeemed and taken-back points, changed only in the same transaction as its entry.
+- **Membership** (13.9): the partner's tier, the points to the next tier, and the tier's benefits.
+- **Staff page:**
+  - Overview: points issued, counted, taken back and waiting; members by tier.
+  - Members: each partner's points, tier and ledger.
+  - Rules, Campaigns, Settings.
+- **Portal Rewards page** (15.12, 16.11): available points, waiting points, tier and progress to the next, the campaigns open to it, and its points history.
+- **Tests:**
+  - rules: the order they win in, per unit and per value, minimum quantity, verified serial, partner kind, dates;
+  - campaigns: multiplier and bonus, who it is for, dates, stopped;
+  - once per unit and stage across the distributor and the dealer;
+  - waiting until paid, and counted at dispatch with that setting;
+  - returns by serial and by quantity;
+  - a payment rejected after the points counted;
+  - the running balance, tiers, adjustments by hand;
+  - each partner sees only its own points;
+  - who may see and change what.
+
+**F2: gifts, redemptions and direct gifts** (13.5–13.7, 16.13).
+- **The gift catalogue:** name, description, picture, points needed, stock, for which partner kinds, a lowest tier, chosen partners only, from and to dates, on or off. The stock has its own log.
+- **A redemption:**
+  1. The partner picks a gift and where to send it.
+  2. Its points and the stock are checked and reserved in one transaction, so two requests at once cannot overspend either.
+  3. The Super Admin approves it, which makes the points deduction final, or rejects it with a reason, which releases the points and the stock.
+  4. The gift is dispatched (carrier, tracking number).
+  5. Delivery is confirmed, by the partner or by staff.
+  - The partner can cancel while it is waiting. Every step is in its history.
+- **A direct gift:** sent without points (festival, welcome kit, achievement, appreciation, anniversary, or another reason), from the gift stock or as a named item. It needs the Super Admin's approval, then is dispatched and delivered like a redemption.
+- **Notices:** a redemption waiting goes to staff with `rewards.approve`; a dispatch goes to the partner. The Super Admin dashboard gets "Gift requests waiting", which phase D left out.
+- **Portal:** the catalogue, with the points still needed for each gift, and My gift orders.
+
+**F3: coupons** (13.8, 16.2, 16.12).
+- **A coupon:** a code and name; a percentage off, a fixed amount off, or free units of a product.
+- **Its conditions:** a minimum order value, a minimum quantity (bulk), first purchase only, and chosen products, brands or categories. It has a maximum discount, from and to dates, and usage limits in all and per partner.
+- **Who may use it:** partner kinds, chosen partners, the dealers of one distributor, or a lowest tier.
+- **Where it can be used:** with the company, with distributors, or both. A distributor's sales take a coupon only after that distributor has agreed to it in its portal: "the selected seller must agree to or be authorised for the promotion".
+- **Using it:**
+  - The seller enters the buyer's code on the sale, or the buyer picks it on its order.
+  - The discount lowers the value before GST of the lines it applies to, so GST is charged on the lower value. It shows on the invoice.
+  - One coupon per sale. The use is counted in the sale's own transaction, within its limits.
+  - A cancelled sale gives the use back.
+- **Portal:** My coupons: active, used, expired and coming. Each says whether it works with the company, the distributor, or both.
+
+**F4: sales targets** (13.10, 15.13).
+- **A target:** for one distributor or dealer, over a period, measured on one of:
+  - purchase value;
+  - purchase quantity;
+  - downstream sales: a distributor's sales to its dealers;
+  - end-customer sales: a dealer's sales to end customers, or for a distributor, its units that its dealers sold to end customers.
+  - It can be held to chosen brands, categories or products.
+- **The reward:** points. Progress is worked out as it happens. When the period ends, a target reached gives its bonus once (a target-bonus entry in the ledger) and the partner is told; a target not reached is marked missed.
+- **Portal:** its targets, how far it has got, what is left and the reward.
+
+### Phases G–I
+
+These follow the brief's sections 10, 6.3, 9.5, 18, 5 and 17–20, and VENDOR_SCM_PLAN phase 8. Each phase is planned in detail here when it starts.
 
 ## Rules every phase keeps
 
