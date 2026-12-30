@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { User, Role, Session } from '../../models/index.js';
 import { Vendor, Purchase, VendorPayment } from '../billing-plus/model.js';
-import { PurchaseOrder, GoodsReceipt } from '../procure/models.js';
+import { PurchaseOrder, PurchaseRequest, GoodsReceipt } from '../procure/models.js';
+import { orderMoney, moneyOf } from '../procure/payments.js';
+import { tellStaff } from './common.js';
+import { localDate } from '../../services/helpers.js';
+import { emitToTenant } from '../../realtime/socket.js';
 import { vendorLedger } from '../billing-plus/parties.js';
 import { vendorBalances } from '../billing-plus/balances.js';
 import { renderPdf } from '../billing-plus/pdf.js';
@@ -31,6 +35,14 @@ export const S = {
   }),
   statement: z.object({ from: ymd.optional(), to: ymd.optional() }),
   vendors: z.object({ q: z.string().trim().max(100).optional() }),
+  decline: z.object({ reason: z.string().trim().min(3, 'Say why you cannot take this order').max(500) }),
+  dispatch: z.object({
+    carrier: z.string().trim().min(2, 'Enter the transport or courier').max(80),
+    trackingNo: z.string().trim().max(80).optional(),
+    dispatchedOn: ymd.optional(),
+    expectedOn: ymd.optional(),
+    note: z.string().trim().max(300).optional(),
+  }).refine((v) => !v.expectedOn || !v.dispatchedOn || v.expectedOn >= v.dispatchedOn, { message: 'Delivery cannot be before dispatch', path: ['expectedOn'] }),
   pdf: z.object({ download: z.enum(['0', '1']).optional() }),
   me: z.object({ name: z.string().trim().min(2, 'Enter your name').max(100).optional(), phone: z.union([fields.phone, z.literal('')]).optional() }),
 };
@@ -263,49 +275,136 @@ const overdue = (b, now) => b.status !== 'Cancelled' && b.status !== 'Paid' && b
 export async function vendorSummary(ctx) {
   const vid = vendorId(ctx);
   const now = new Date();
-  const [terms, bal, open, openOrders, recentBills, recentOrders] = await Promise.all([
+  const [terms, bal, open, openOrders, recentBills, recentOrders, waiting] = await Promise.all([
     Vendor.findOne({ tenantId: ctx.tenantId, _id: vid }).select('creditDays creditLimit').lean(),
     vendorBalances(ctx, [vid]),
     Purchase.find({ tenantId: ctx.tenantId, vendorId: vid, status: { $in: ['Unpaid', 'Partially Paid'] } }).select('number billNo date dueDate status totals amountPaid orderId').lean(),
     PurchaseOrder.countDocuments({ tenantId: ctx.tenantId, vendorId: vid, status: { $in: ['open', 'partly_received'] } }),
     Purchase.find({ tenantId: ctx.tenantId, vendorId: vid }).sort({ date: -1 }).limit(5).select('number billNo date dueDate status totals amountPaid orderId').lean(),
     PurchaseOrder.find({ tenantId: ctx.tenantId, vendorId: vid }).sort({ date: -1 }).limit(5).lean(),
+    // New orders it has not answered yet (orders made before answers existed have no vendorState).
+    PurchaseOrder.countDocuments({ tenantId: ctx.tenantId, vendorId: vid, status: 'open', vendorState: { $in: ['sent', null] } }),
   ]);
   const b = bal.get(String(vid)) || { purchased: 0, paid: 0, balance: 0, bills: 0 };
   const late = open.filter((x) => overdue(x, now));
   return {
     purchased: b.purchased, paid: b.paid, outstanding: b.balance, bills: b.bills,
     overdue: { count: late.length, amount: late.reduce((a, x) => a + billView(x).balance, 0) },
-    openOrders,
+    openOrders, waiting,
     // The credit this vendor gives the company (set on the vendor's page).
     credit: { days: terms?.creditDays || 0, limit: terms?.creditLimit || 0, available: terms?.creditLimit ? terms.creditLimit - b.balance : null },
     recentBills: recentBills.map(billView),
-    recentOrders: recentOrders.map(orderRow),
+    recentOrders: recentOrders.map((o) => orderRow(o)),
   };
 }
 
-const orderRow = (o) => ({
+const orderRow = (o, money) => ({
   id: String(o._id), number: o.number, date: o.date, expectedAt: o.expectedAt || null, status: o.status,
   total: o.totals?.grandTotal || 0, lines: o.items.length,
   received: o.items.every((i) => i.received >= i.qty) ? 'all' : o.items.some((i) => i.received > 0) ? 'part' : 'none',
+  // Its side of the order (orders made before this have none: waiting for it) and how it is paid.
+  vendorState: o.vendorState || 'sent', terms: o.terms || 'credit', creditDays: o.creditDays || 0,
+  ...(money ? { money } : {}),
 });
 
 export async function vendorOrders(ctx, q) {
   const f = { tenantId: ctx.tenantId, vendorId: vendorId(ctx), ...(q.status ? { status: q.status } : {}) };
   const { skip, limit } = page(q);
   const [rows, total] = await Promise.all([PurchaseOrder.find(f).sort({ date: -1 }).skip(skip).limit(limit).lean(), PurchaseOrder.countDocuments(f)]);
-  return { items: rows.map(orderRow), total, page: q.page, limit };
+  const money = await orderMoney(ctx.tenantId, rows);
+  return { items: rows.map((o) => orderRow(o, money.get(String(o._id)))), total, page: q.page, limit };
+}
+
+// ------------------------------------------------------------------------------------------------
+// The vendor's answer to an order: it accepts or declines it, then reports each dispatch (how the
+// goods are coming: transport, tracking number, dates). Each step is one conditional update of an
+// order of its own (the partner guard holds it there), so two clicks or two logins cannot both win.
+// The company's buyers (purchases.view) are told of each step.
+// ------------------------------------------------------------------------------------------------
+
+const ORDER_LINK = (o) => `/billing?tab=buying&po=${o._id}`;
+const OPEN = ['open', 'partly_received'];
+
+async function ownOrder(ctx, orderId) {
+  const o = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(orderId), vendorId: vendorId(ctx) }).lean();
+  if (!o) throw ApiError.notFound('Purchase order not found');
+  return o;
+}
+
+/** Why a step cannot be taken on this order now (it changed, or was never in that state). */
+function refused(o, step) {
+  const state = o.vendorState || 'sent';
+  if (o.status === 'cancelled') return ApiError.conflict(state === 'declined' ? 'You declined this order' : 'This order was cancelled');
+  if (!OPEN.includes(o.status)) return ApiError.conflict('Everything on this order has arrived');
+  if (step === 'answer') return ApiError.conflict(state === 'sent' ? 'This order changed a moment ago: open it again' : 'You already accepted this order');
+  if (state === 'sent') return ApiError.conflict('Accept the order before you dispatch it');
+  return ApiError.conflict('This order changed a moment ago: open it again');
+}
+
+/** Tells the company's buyers, and refreshes their Buying page. */
+const tellBuyers = (ctx, o, title, body) => {
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  return tellStaff(ctx.tenantId, 'purchases.view', { type: 'purchase.order', title, body, link: ORDER_LINK(o) });
+};
+
+export async function acceptVendorOrder(ctx, orderId) {
+  const o = await ownOrder(ctx, orderId);
+  const r = await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: o._id, vendorId: vendorId(ctx), status: 'open', vendorState: { $in: ['sent', null] } }, { $set: { vendorState: 'accepted', acceptedAt: new Date() } });
+  if (!r.modifiedCount) throw refused(await ownOrder(ctx, orderId), 'answer');
+  await audit(ctx, 'portal.order.accept', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} accepted purchase order ${o.number}` });
+  await tellBuyers(ctx, o, `${ctx.partner.name} accepted ${o.number}`, `${ctx.userName} accepted the order${o.expectedAt ? `, wanted by ${o.expectedAt}` : ''}.`);
+  return vendorOrder(ctx, orderId);
+}
+
+/** It cannot take the order: the order is cancelled, and its purchase requests can be ordered elsewhere. */
+export async function declineVendorOrder(ctx, orderId, { reason }) {
+  const o = await ownOrder(ctx, orderId);
+  const r = await PurchaseOrder.updateOne(
+    { tenantId: ctx.tenantId, _id: o._id, vendorId: vendorId(ctx), status: 'open', vendorState: { $in: ['sent', null] }, 'items.received': { $not: { $gt: 0 } } },
+    { $set: { vendorState: 'declined', vendorNote: reason, declinedAt: new Date(), status: 'cancelled' } },
+  );
+  if (!r.modifiedCount) throw refused(await ownOrder(ctx, orderId), 'answer');
+  // The requests are the company's records, out of the partner's reach: freed as the company.
+  if (o.requestIds?.length) await asCompany(() => PurchaseRequest.updateMany({ tenantId: ctx.tenantId, orderId: o._id, status: 'ordered' }, { $set: { status: 'approved', orderId: null } }));
+  await audit(ctx, 'portal.order.decline', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} declined purchase order ${o.number}: ${reason}` });
+  await tellBuyers(ctx, o, `${ctx.partner.name} declined ${o.number}`, `Reason: ${reason}. The order is cancelled${o.requestIds?.length ? '; its requests can be ordered from another vendor' : ''}.`);
+  return vendorOrder(ctx, orderId);
+}
+
+/** One dispatch: transport, tracking number and dates. An order can come in several. */
+export async function dispatchVendorOrder(ctx, orderId, input) {
+  const o = await ownOrder(ctx, orderId);
+  const today = localDate('Asia/Kolkata');
+  const dispatchedOn = input.dispatchedOn || today;
+  if (dispatchedOn > today) throw ApiError.badRequest('The dispatch date cannot be in the future', { fieldErrors: { dispatchedOn: 'Not in the future' } });
+  if (input.expectedOn && input.expectedOn < dispatchedOn) throw ApiError.badRequest('Delivery cannot be before dispatch', { fieldErrors: { expectedOn: 'On or after the dispatch date' } });
+  const shipment = { carrier: input.carrier, trackingNo: input.trackingNo || undefined, dispatchedOn, expectedOn: input.expectedOn || undefined, note: input.note || undefined, at: new Date(), byName: ctx.userName };
+  const r = await PurchaseOrder.updateOne(
+    { tenantId: ctx.tenantId, _id: o._id, vendorId: vendorId(ctx), status: { $in: OPEN }, vendorState: { $in: ['accepted', 'dispatched'] }, 'shipments.49': { $exists: false } },
+    { $push: { shipments: shipment }, $set: { vendorState: 'dispatched' } },
+  );
+  if (!r.modifiedCount) {
+    const now = await ownOrder(ctx, orderId);
+    if ((now.shipments || []).length >= 50) throw ApiError.conflict('This order already has 50 dispatches');
+    throw refused(now, 'dispatch');
+  }
+  await audit(ctx, 'portal.order.dispatch', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} dispatched ${o.number} by ${input.carrier}${input.trackingNo ? ` (${input.trackingNo})` : ''}` });
+  await tellBuyers(ctx, o, `${o.number} dispatched by ${ctx.partner.name}`, `By ${input.carrier}${input.trackingNo ? `, tracking ${input.trackingNo}` : ''}${input.expectedOn ? `, expected ${input.expectedOn}` : ''}.`);
+  return vendorOrder(ctx, orderId);
 }
 
 export async function vendorOrder(ctx, orderId) {
   const o = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(orderId), vendorId: vendorId(ctx) }).lean();
   if (!o) throw ApiError.notFound('Purchase order not found');
-  const [receipts, bills] = await Promise.all([
+  const [receipts, bills, money] = await Promise.all([
     GoodsReceipt.find({ tenantId: ctx.tenantId, orderId: o._id }).sort({ receivedAt: 1 }).select('number receivedAt challanNo items').lean(),
     Purchase.find({ tenantId: ctx.tenantId, orderId: o._id }).sort({ date: 1 }).select('number billNo date dueDate status totals amountPaid orderId').lean(),
+    moneyOf(ctx.tenantId, o),
   ]);
   return {
-    ...orderRow(o),
+    ...orderRow(o, money),
+    vendorNote: o.vendorNote || '', acceptedAt: o.acceptedAt || null, declinedAt: o.declinedAt || null,
+    shipments: (o.shipments || []).map((s) => ({ id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '' })),
     items: o.items.map((i) => ({ id: String(i._id), name: i.name, hsn: i.hsn || '', unit: i.unit || '', qty: i.qty, unitPrice: i.unitPrice, gstRate: i.gstRate, received: i.received || 0 })),
     totals: { taxable: o.totals?.taxable || 0, tax: o.totals?.tax || 0, grandTotal: o.totals?.grandTotal || 0 },
     receipts: receipts.map((r) => ({ id: String(r._id), number: r.number, receivedAt: r.receivedAt, challanNo: r.challanNo || '', items: r.items.map((i) => ({ name: i.name, qty: i.qty })) })),

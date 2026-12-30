@@ -228,7 +228,7 @@ Partner logins use the existing `User` (with `tradePartnerId`) and the existing 
 - Portal logins are not staff. They are not listed in Team, in people pickers or in Roles & features, they do not take a user seat, and the rules engine never tells them anything.
 - API: `GET/PATCH /partners/vendor/:vendorId`, `POST /partners/vendor/:vendorId/logins`, `PATCH /partners/vendor/:vendorId/logins/:userId`, `POST /partners/vendor/:vendorId/logins/:userId/invite`.
 
-**What the vendor sees (`/portal`).** Each page is read-only.
+**What the vendor sees (`/portal`).** Each page is read-only. (Since section 13, the vendor also accepts, declines and dispatches orders.)
 - **Overview:** what is due to them, what is overdue, open orders, what has been paid, and the latest orders and bills.
 - **Orders:** each purchase order with its lines, what has arrived (goods receipts with their challan numbers) and the bills made from it.
 - **Bills:** each bill with its lines, totals, payments, balance and a PDF. The PDF is the company's copy, with the company's own notes left out.
@@ -269,7 +269,7 @@ What the vendor never sees:
 - No distributor or dealer portal (phase 4).
 - No credit period per vendor (phase 2), so a bill's due date is still typed by hand.
 
-(The distributor and dealer portals and vendor credit periods came in phases 2 to 8, section 12.)
+(The distributor and dealer portals and vendor credit periods came in phases 2 to 8, section 12. Order confirmation and dispatch notes came in section 13; vendors still cannot upload bills.)
 
 ## 12. Phases 2 to 8 as built (30 December 2026)
 
@@ -349,3 +349,39 @@ Everything here is new; the supplier flow, invoices, payments, the Warranty & Se
 - MangoFlo does not import the warehouse's scans from the inventory software (decision 3 (a)). The serials are entered when stock is sent to a partner.
 - No e-way bills or e-invoice (IRN) for partner sales (section 8).
 - Partners cannot sign themselves up (section 8).
+
+## 13. Purchase orders sent to vendors (30 December 2026)
+
+The Super Admin orders from a vendor directly, the vendor answers in its portal and reports each dispatch, and the order is paid on credit, in advance or on delivery.
+
+**Staff (Billing → Buying → Orders).**
+- **New purchase order** (needs `purchases.create`, and only the Super Admin sees the button):
+  - pick the vendor and add products from the catalogue (the price is filled in from the product's purchase price);
+  - choose how it is paid: **Credit** (days to pay, filled in from the vendor's credit days), **Advance** (paid in full before dispatch) or **On delivery**;
+  - add a wanted-by date and a note, then **Send to vendor**.
+  - Orders made from purchase requests work as before and take the same payment choice.
+- Each order shows the vendor's answer (**Waiting for vendor**, **Vendor accepted**, **Vendor declined** with its reason, **Dispatched**) and each dispatch with its transport, tracking number and dates.
+- **Payment** on each order shows the terms, the due date, what is paid and what is still owed, and whether it is not due yet, due or overdue.
+  - **Pay** (needs `purchases.edit`) records a payment against the order. It pays the order's bills, oldest first; any rest is held on the order as an advance.
+  - When the bill is recorded, the advance pays it; a payment larger than the bill is split, so the totals stay the same.
+  - The bill's due date is the bill date for advance and on-delivery orders, and the bill date plus the order's credit days for credit orders.
+- API: `POST /procure/orders` (now with `terms` and `creditDays`), `POST /procure/orders/:id/pay`.
+
+**Vendor (portal → Orders).**
+- The overview's **Open orders** tile counts the orders waiting for its answer.
+- The list shows each order's answer and how it is paid.
+- A new order offers **Accept order** or **Decline** (a reason is required). Declining cancels the order and frees its purchase requests, so they can be ordered from another vendor. Nothing can be declined once goods have arrived.
+- After accepting, **Mark dispatched** records the transport or courier, tracking or LR number, dispatch date (not in the future), expected delivery and a note. An order can come in several dispatches (up to 50).
+- **Payment** shows the terms, the due date, what is billed, paid and still to pay, and any advance held on the order.
+- Each step tells the company's buyers (`purchases.view`) in the bell and refreshes their Buying page. Cancelling an order tells the vendor.
+- API: `POST /portal/vendor/orders/:id/accept`, `/decline` (`reason`), `/dispatch` (`carrier`, `trackingNo`, `dispatchedOn`, `expectedOn`, `note`).
+
+**Safety.** Each answer is one conditional update on an order of the vendor's own. Two clicks, or two logins at once, cannot both accept, or accept and decline. The partner guard holds a vendor's updates to its own orders, and refuses any change of whose order it is.
+
+**Tests.** `backend/tests/procure-vendor-orders.test.js` (4 tests) covers:
+- an advance order: two accepts at once (one wins), payment, dispatch, the advance split over two bills, the ledger closing at zero, and stock;
+- a credit order: the due date, overdue, then paid;
+- on delivery, and declining (the reason is checked, the requests are freed);
+- orders made before this read as waiting, and a cancel tells the vendor.
+
+**Not built.** The vendor cannot change prices or quantities on an order, or upload its bill. The company still records the goods receipt and the bill.

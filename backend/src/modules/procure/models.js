@@ -56,6 +56,17 @@ const orderLine = new Schema({
   billed: { type: Number, default: 0, min: 0 },
 }, { _id: true });
 
+/** One dispatch the vendor reported from its partner portal: how it is coming and when. */
+const shipmentSchema = new Schema({
+  carrier: { type: String, required: true, trim: true, maxlength: 80 }, // transport or courier
+  trackingNo: { type: String, trim: true, maxlength: 80 }, // docket, LR or tracking number
+  dispatchedOn: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  expectedOn: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  note: { type: String, trim: true, maxlength: 300 },
+  at: { type: Date, default: Date.now },
+  byName: String,
+}, { _id: true });
+
 const purchaseOrderSchema = new Schema({
   number: { type: String, required: true },
   seq: { type: Number, required: true },
@@ -69,6 +80,17 @@ const purchaseOrderSchema = new Schema({
   // open → partly_received → received → billed; cancelled only before anything arrives.
   status: { type: String, enum: ['open', 'partly_received', 'received', 'billed', 'cancelled'], default: 'open' },
   notes: { type: String, maxlength: 2000 },
+  // How the company pays for it, chosen when ordering: credit (within creditDays of the vendor's
+  // bill), advance (in full before the vendor dispatches) or on delivery (in full when it arrives).
+  terms: { type: String, enum: ['credit', 'advance', 'on_delivery'], default: 'credit' },
+  creditDays: { type: Number, min: 0, max: 365, default: 0 },
+  // The vendor's side, from its partner portal: sent (waiting for it) → accepted → dispatched, or
+  // declined (the order is then cancelled). Orders made before this have none: read as 'sent'.
+  vendorState: { type: String, enum: ['sent', 'accepted', 'declined', 'dispatched'], default: 'sent' },
+  vendorNote: { type: String, maxlength: 500 }, // why the vendor declined
+  acceptedAt: Date,
+  declinedAt: Date,
+  shipments: { type: [shipmentSchema], default: [] },
   receiptIds: [{ type: ObjectId, ref: 'GoodsReceipt' }],
   billIds: [{ type: ObjectId, ref: 'Purchase' }],
   createdBy: { type: ObjectId, ref: 'User' },

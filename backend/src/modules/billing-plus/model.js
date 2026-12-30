@@ -77,6 +77,9 @@ export const Purchase = model('Purchase', purchaseSchema);
 const vendorPaymentSchema = new Schema({
   vendorId: { type: ObjectId, ref: 'Vendor', required: true },
   purchaseId: { type: ObjectId, ref: 'Purchase' },
+  // Paid against a purchase order (modules/procure): with no purchaseId it is held as the order's
+  // advance and goes onto the order's bill when that is recorded.
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },
   amount: { type: Number, required: true, min: 1 },
   mode: { type: String, enum: ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'], default: 'Bank transfer' },
   reference: { type: String, maxlength: 120 },
@@ -89,6 +92,7 @@ applyCommon(vendorPaymentSchema);
 vendorPaymentSchema.plugin(branchPlugin);
 vendorPaymentSchema.index({ tenantId: 1, vendorId: 1, paidAt: -1 });
 vendorPaymentSchema.index({ tenantId: 1, purchaseId: 1 });
+vendorPaymentSchema.index({ tenantId: 1, orderId: 1 }, { partialFilterExpression: { orderId: { $type: 'objectId' } } });
 vendorPaymentSchema.index({ tenantId: 1, accountId: 1, paidAt: 1 });
 export const VendorPayment = model('VendorPayment', vendorPaymentSchema);
 

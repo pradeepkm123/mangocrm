@@ -1,22 +1,40 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { FileDown } from 'lucide-react'
+import { Check, FileDown, Truck, X } from 'lucide-react'
 import { get, patch, post, qs } from '@/lib/api'
-import { cn, fmtDate } from '@/lib/utils'
+import { cn, fmtDate, ymd } from '@/lib/utils'
 import { useSession } from '@/features/auth/session'
 import { openPdf } from '@/features/billing/kit'
 import { Button } from '@/components/ui/button'
-import { Field, Input, PasswordInput } from '@/components/ui/form'
+import { Field, Input, PasswordInput, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { Back, Row, Table, Tile, money, th, usePage, type List } from './ui'
 
 /** The vendor portal's pages. Money from the server is integer paise. */
 
 type Bill = { id: string; number: string; billNo: string; date: string; dueDate: string | null; status: string; total: number; paid: number; balance: number; orderId: string | null; overdue?: boolean }
-type OrderRow = { id: string; number: string; date: string; expectedAt: string | null; status: string; total: number; lines: number; received: 'all' | 'part' | 'none' }
+type Terms = 'credit' | 'advance' | 'on_delivery'
+type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
+/** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
+type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
+type OrderRow = {
+  id: string; number: string; date: string; expectedAt: string | null; status: string; total: number; lines: number; received: 'all' | 'part' | 'none'
+  /** The vendor's answer to the order, and how the company pays for it. */
+  vendorState: VendorState; terms: Terms; creditDays: number; money?: OrderMoney
+}
 type Payment = { id: string; amount: number; mode: string; reference: string; paidAt: string; bill: { id: string; number: string; billNo: string } | null }
+
+// Said to the vendor: "you" is the vendor, "we" the company.
+const ANSWER: Record<VendorState, [string, Tone]> = { sent: ['Waiting for your answer', 'warn'], accepted: ['You accepted', 'info'], declined: ['You declined', 'bad'], dispatched: ['Dispatched', 'accent'] }
+const PAY: Record<OrderMoney['state'], [string, Tone]> = { none: ['', 'neutral'], paid: ['Paid to you', 'ok'], overdue: ['Payment overdue', 'bad'], due: ['Payment due', 'warn'], not_due: ['Not due yet', 'neutral'] }
+const TERMS_SHORT: Record<Terms, string> = { credit: 'Credit', advance: 'Advance', on_delivery: 'On delivery' }
+const termsText = (t: Terms, days: number) => (t === 'advance' ? 'Advance: we pay in full before you dispatch' : t === 'on_delivery' ? 'On delivery: we pay in full when the goods arrive' : `Credit${days ? `: we pay ${days} days after your bill` : ': we pay by your bill’s pay-by date'}`)
+/** The answer matters while goods are still to come, or when it declined. */
+const showAnswer = (o: Pick<OrderRow, 'status' | 'vendorState'>) => o.vendorState === 'declined' || o.vendorState === 'dispatched' || o.status === 'open' || o.status === 'partly_received'
+const AnswerBadge = ({ o }: { o: Pick<OrderRow, 'status' | 'vendorState'> }) => (showAnswer(o) ? <Badge tone={ANSWER[o.vendorState][1]}>{ANSWER[o.vendorState][0]}</Badge> : null)
+const fail = (e: unknown) => toast.error((e as Error).message)
 
 const ORDER_STATUS: Record<string, [string, Tone]> = {
   open: ['Open', 'info'],
@@ -67,12 +85,14 @@ function BillRows({ bills }: { bills: Bill[] }) {
 function OrderRows({ orders }: { orders: OrderRow[] }) {
   return (
     <Table
+      min={680}
       head={
         <tr>
           <th className={th}>Order</th>
           <th className={th}>Date</th>
           <th className={th}>Wanted by</th>
           <th className={th}>Status</th>
+          <th className={th}>Payment</th>
           <th className={`${th} text-right`}>Lines</th>
           <th className={`${th} text-right`}>Total</th>
         </tr>
@@ -88,7 +108,16 @@ function OrderRows({ orders }: { orders: OrderRow[] }) {
           <td className={`${th} text-dim`}>{fmtDate(o.date)}</td>
           <td className={`${th} text-dim`}>{o.expectedAt ? fmtDate(o.expectedAt) : '—'}</td>
           <td className={th}>
-            <OrderBadge s={o.status} />
+            <span className="flex flex-wrap gap-1">
+              <OrderBadge s={o.status} />
+              <AnswerBadge o={o} />
+            </span>
+          </td>
+          <td className={th}>
+            <span className="flex flex-wrap items-center gap-1">
+              <span className="text-dim">{TERMS_SHORT[o.terms]}</span>
+              {o.money && o.money.state !== 'none' && <Badge tone={PAY[o.money.state][1]}>{PAY[o.money.state][0]}</Badge>}
+            </span>
           </td>
           <td className={`${th} text-right tabular-nums`}>{o.lines}</td>
           <td className={`${th} text-right tabular-nums`}>{money(o.total)}</td>
@@ -102,6 +131,8 @@ function OrderRows({ orders }: { orders: OrderRow[] }) {
 
 type Summary = {
   purchased: number; paid: number; outstanding: number; bills: number; overdue: { count: number; amount: number }; openOrders: number; recentBills: Bill[]; recentOrders: OrderRow[]
+  /** Open orders it has not yet accepted or declined. */
+  waiting?: number
   /** The credit this vendor gives the company, as the company recorded it on the vendor. */
   credit?: { days: number; limit: number; available: number | null }
 }
@@ -117,7 +148,7 @@ export function PortalHome() {
       <div className={cn('grid grid-cols-2 gap-3', s.credit && (s.credit.days || s.credit.limit) ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
         <Tile label="Due to you" value={money(Math.max(0, s.outstanding))} tone={s.outstanding > 0 ? 'warn' : undefined} sub={s.outstanding < 0 ? `Advance with you ${money(-s.outstanding)}` : undefined} />
         <Tile label="Overdue" value={money(s.overdue.amount)} tone={s.overdue.count ? 'bad' : undefined} sub={s.overdue.count ? `${s.overdue.count} bill${s.overdue.count === 1 ? '' : 's'} past the pay-by date` : 'Nothing overdue'} />
-        <Tile label="Open orders" value={s.openOrders} />
+        <Tile label="Open orders" value={s.openOrders} to="/portal/orders" tone={s.waiting ? 'warn' : undefined} sub={s.waiting ? `${s.waiting} waiting for your answer` : undefined} />
         <Tile label="Paid to you" value={money(s.paid)} sub={`Billed ${money(s.purchased)} on ${s.bills} bill${s.bills === 1 ? '' : 's'}`} />
         {s.credit && (s.credit.days || s.credit.limit) ? (
           <Tile
@@ -145,7 +176,7 @@ export function PortalOrders() {
   const q = useQuery({ queryKey: ['portal', 'orders', page], queryFn: () => get<List<OrderRow>>(`/portal/vendor/orders${qs({ page, limit: 25 })}`) })
   return (
     <div className="page-in">
-      <PageHeader kicker="Partner portal" title="Purchase orders" subtitle="What we ordered from you and how much of it has arrived." />
+      <PageHeader kicker="Partner portal" title="Purchase orders" subtitle="What we ordered from you: accept new orders, mark them dispatched, and see what has arrived and what is paid." />
       {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : !q.data.items.length ? <Empty title="No orders yet" /> : (
         <>
           <OrderRows orders={q.data.items} />
@@ -161,6 +192,132 @@ type OrderView = OrderRow & {
   totals: { taxable: number; tax: number; grandTotal: number }
   receipts: { id: string; number: string; receivedAt: string; challanNo: string; items: { name: string; qty: number }[] }[]
   bills: Bill[]
+  vendorNote: string; acceptedAt: string | null; declinedAt: string | null
+  shipments: { id: string; carrier: string; trackingNo: string; dispatchedOn: string | null; expectedOn: string | null; note: string; at: string; byName: string }[]
+}
+
+const STILL_OPEN = ['open', 'partly_received']
+
+/** After a step on the order: show what the server now has, and refresh the lists and the overview. */
+function useOrderStep(id: string) {
+  const qc = useQueryClient()
+  return (msg: string) => (o: OrderView) => {
+    toast.success(msg)
+    qc.setQueryData(['portal', 'order', id], o)
+    qc.invalidateQueries({ queryKey: ['portal', 'orders'] })
+    qc.invalidateQueries({ queryKey: ['portal', 'summary'] })
+  }
+}
+
+/** A new order: accept it, or decline it with a reason (the order is then cancelled). */
+function OrderAnswer({ o, onFail }: { o: OrderView; onFail: (e: unknown) => void }) {
+  const step = useOrderStep(o.id)
+  const [declining, setDeclining] = useState(false)
+  const [reason, setReason] = useState('')
+  const accept = useMutation({ mutationFn: () => post<OrderView>(`/portal/vendor/orders/${o.id}/accept`), onSuccess: step(`You accepted ${o.number}`), onError: onFail })
+  const decline = useMutation({ mutationFn: () => post<OrderView>(`/portal/vendor/orders/${o.id}/decline`, { reason: reason.trim() }), onSuccess: step(`You declined ${o.number}`), onError: onFail })
+  if (o.vendorState === 'declined')
+    return (
+      <Panel title="Your answer" className="mb-4">
+        <p className="text-[13.5px] text-bad">You declined this order{o.declinedAt ? ` on ${fmtDate(o.declinedAt)}` : ''}: {o.vendorNote}</p>
+      </Panel>
+    )
+  if (o.status !== 'open' || o.vendorState !== 'sent') return null
+  return (
+    <Panel title="Your answer" className="mb-4">
+      <p className="text-[13.5px] text-dim">
+        We sent you this order on {fmtDate(o.date)}{o.expectedAt ? `, wanted by ${fmtDate(o.expectedAt)}` : ''}. {termsText(o.terms, o.creditDays)}. Accept it if you can supply it, or decline it and tell us why.
+      </p>
+      {declining ? (
+        <form className="mt-3 grid gap-2" onSubmit={(e) => { e.preventDefault(); decline.mutate() }}>
+          <Field label="Why can you not take this order?">
+            <Textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} minLength={3} maxLength={500} required autoFocus />
+          </Field>
+          <div className="flex gap-2">
+            <Button type="submit" size="sm" variant="danger" disabled={reason.trim().length < 3} loading={decline.isPending}>Decline order</Button>
+            <Button size="sm" variant="ghost" onClick={() => setDeclining(false)}>Back</Button>
+          </div>
+        </form>
+      ) : (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button onClick={() => accept.mutate()} loading={accept.isPending}><Check className="h-4 w-4" /> Accept order</Button>
+          <Button variant="secondary" onClick={() => setDeclining(true)} disabled={accept.isPending}><X className="h-4 w-4" /> Decline</Button>
+        </div>
+      )}
+    </Panel>
+  )
+}
+
+/** How the goods are coming: one row per dispatch, and marking the next one. */
+function OrderDispatches({ o, onFail }: { o: OrderView; onFail: (e: unknown) => void }) {
+  const step = useOrderStep(o.id)
+  const blank = () => ({ carrier: '', trackingNo: '', dispatchedOn: ymd(), expectedOn: '', note: '' })
+  const [f, setF] = useState<ReturnType<typeof blank> | null>(null)
+  const canDispatch = STILL_OPEN.includes(o.status) && (o.vendorState === 'accepted' || o.vendorState === 'dispatched') && o.shipments.length < 50
+  const send = useMutation({
+    mutationFn: (v: ReturnType<typeof blank>) =>
+      post<OrderView>(`/portal/vendor/orders/${o.id}/dispatch`, { carrier: v.carrier.trim(), trackingNo: v.trackingNo.trim() || undefined, dispatchedOn: v.dispatchedOn || undefined, expectedOn: v.expectedOn || undefined, note: v.note.trim() || undefined }),
+    onSuccess: (r) => { setF(null); step(`${o.number} marked dispatched`)(r) },
+    onError: onFail,
+  })
+  return (
+    <Panel
+      title="Dispatches"
+      actions={canDispatch && !f ? <Button size="sm" variant="secondary" onClick={() => setF(blank())}><Truck className="h-4 w-4" /> {o.shipments.length ? 'Add a dispatch' : 'Mark dispatched'}</Button> : undefined}
+    >
+      {o.shipments.length ? (
+        <ul className="divide-y divide-line">
+          {o.shipments.map((s) => (
+            <li key={s.id} className="flex gap-2 py-2.5 text-[13.5px]">
+              <Truck className="mt-0.5 h-4 w-4 shrink-0 text-faint" aria-hidden />
+              <span>
+                <b>{s.carrier}</b>{s.trackingNo && <> · tracking <b className="tabular-nums">{s.trackingNo}</b></>}
+                <span className="block text-xs text-dim">
+                  {[s.dispatchedOn && `Dispatched ${fmtDate(s.dispatchedOn)}`, s.expectedOn && `expected ${fmtDate(s.expectedOn)}`, s.byName && `by ${s.byName}`].filter(Boolean).join(' · ')}{s.note ? ` · ${s.note}` : ''}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-[13px] text-dim">{o.vendorState === 'sent' && o.status === 'open' ? 'Accept the order first, then mark it dispatched here.' : 'Nothing dispatched on this order yet.'}</p>
+      )}
+      {f && (
+        <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); send.mutate(f) }}>
+          <Field label="Transport or courier"><Input value={f.carrier} onChange={(e) => setF({ ...f, carrier: e.target.value })} minLength={2} maxLength={80} required autoFocus /></Field>
+          <Field label="Tracking or LR no. (optional)"><Input value={f.trackingNo} onChange={(e) => setF({ ...f, trackingNo: e.target.value })} maxLength={80} /></Field>
+          <Field label="Dispatched on"><Input type="date" value={f.dispatchedOn} max={ymd()} onChange={(e) => setF({ ...f, dispatchedOn: e.target.value })} /></Field>
+          <Field label="Expected delivery (optional)"><Input type="date" value={f.expectedOn} min={f.dispatchedOn || undefined} onChange={(e) => setF({ ...f, expectedOn: e.target.value })} /></Field>
+          <Field label="Note (optional)" className="sm:col-span-2"><Input value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={300} /></Field>
+          <div className="flex gap-2 sm:col-span-2">
+            <Button type="submit" size="sm" disabled={f.carrier.trim().length < 2} loading={send.isPending}>Save dispatch</Button>
+            <Button size="sm" variant="ghost" onClick={() => setF(null)}>Cancel</Button>
+          </div>
+        </form>
+      )}
+    </Panel>
+  )
+}
+
+/** How we pay for the order: the terms, what is paid, what is still due and by when. */
+function OrderPayment({ o }: { o: OrderView }) {
+  const m = o.money
+  if (!m) return null
+  return (
+    <Panel title="Payment" actions={m.state !== 'none' ? <Badge tone={PAY[m.state][1]}>{PAY[m.state][0]}</Badge> : undefined}>
+      <p className="text-[13px] text-dim">{termsText(o.terms, o.creditDays)}{m.dueOn && m.state !== 'paid' ? ` · due ${fmtDate(m.dueOn)}` : ''}</p>
+      <dl className="mt-3 space-y-1.5 text-[13.5px]">
+        <Row k="Order value" v={m.billed > m.total ? m.billed : m.total} />
+        <Row k="Billed so far" v={m.billed} />
+        <Row k="Paid to you" v={m.paid} />
+        <div className="flex justify-between border-t border-line pt-2 font-bold">
+          <dt>{m.balance < 0 ? 'Paid ahead' : 'Still to pay you'}</dt>
+          <dd className={cn('tabular-nums', m.state === 'overdue' ? 'text-bad' : m.balance > 0 && 'text-warn')}>{money(Math.abs(m.balance))}</dd>
+        </div>
+      </dl>
+      {m.advance > 0 && <p className="mt-2 text-xs text-dim">{money(m.advance)} we paid ahead is held on this order and is set against your bill when we record it.</p>}
+    </Panel>
+  )
 }
 
 export function PortalOrder() {
@@ -169,13 +326,17 @@ export function PortalOrder() {
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows rows={8} />
   const o = q.data
+  // A refused step (someone else answered, or we cancelled it) shows the order as it now stands.
+  const onFail = (e: unknown) => { fail(e); void q.refetch() }
   return (
     <div className="page-in">
       <Back to="/portal/orders">Orders</Back>
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <h1 className="mr-2 text-[26px] font-extrabold tracking-tight">{o.number}</h1>
         <OrderBadge s={o.status} />
+        <AnswerBadge o={o} />
       </div>
+      <OrderAnswer o={o} onFail={onFail} />
       <div className="grid gap-4 lg:grid-cols-3">
         <Panel title="Order" className="lg:col-span-2">
           <dl className="grid gap-4 sm:grid-cols-3">
@@ -223,6 +384,10 @@ export function PortalOrder() {
           ))}
         </Table>
       </Panel>
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+        <OrderDispatches o={o} onFail={onFail} />
+        <OrderPayment o={o} />
+      </div>
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <Panel title="Goods received">
           {o.receipts.length ? (
@@ -484,7 +649,6 @@ export function PortalAccount() {
   const [phone, setPhone] = useState<string | null>(null)
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
-  const fail = (e: unknown) => toast.error((e as Error).message)
   const save = useMutation({
     mutationFn: () => patch<Me>('/portal/me', { name: name ?? undefined, phone: phone ?? undefined }),
     onSuccess: async () => {

@@ -33,9 +33,10 @@ partnerScope('AuditLog', { save: (p, doc) => doc.isNew && same(doc.userId, p.use
 partnerScope('Counter', { read: (p) => ({ key: { $regex: `^p:${p.id}:` } }), write: (p) => ({ key: { $regex: `^p:${p.id}:` } }) });
 
 // A vendor: its own vendor record, the purchase orders to it, the goods received from it, its bills
-// and the payments made to it. Read only.
+// and the payments made to it. Read only, but for the purchase orders below.
 partnerScope('Vendor', { read: (p) => (p.vendorId ? { _id: p.vendorId } : null) });
-partnerScope('PurchaseOrder', { read: vendorRows });
+// It accepts, declines and reports dispatches of its own orders (updates only, never its owner fields).
+partnerScope('PurchaseOrder', { read: vendorRows, write: vendorRows });
 partnerScope('GoodsReceipt', { read: vendorRows });
 partnerScope('Purchase', { read: vendorRows });
 partnerScope('VendorPayment', { read: vendorRows });

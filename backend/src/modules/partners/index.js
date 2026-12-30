@@ -104,6 +104,9 @@ export default {
     r.get('/portal/vendor/summary', VENDOR, async (req, res) => ok(res, await S.vendorSummary(req.ctx)));
     r.get('/portal/vendor/orders', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorOrders(req.ctx, q(req))));
     r.get('/portal/vendor/orders/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorOrder(req.ctx, req.params.id)));
+    r.post('/portal/vendor/orders/:id/accept', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.acceptVendorOrder(req.ctx, req.params.id)));
+    r.post('/portal/vendor/orders/:id/decline', VENDOR, validate({ params: VS.idParam, body: VS.decline }), async (req, res) => ok(res, await S.declineVendorOrder(req.ctx, req.params.id, req.body)));
+    r.post('/portal/vendor/orders/:id/dispatch', VENDOR, validate({ params: VS.idParam, body: VS.dispatch }), async (req, res) => ok(res, await S.dispatchVendorOrder(req.ctx, req.params.id, req.body)));
     r.get('/portal/vendor/bills', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorBills(req.ctx, q(req))));
     r.get('/portal/vendor/bills/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorBill(req.ctx, req.params.id)));
     r.get('/portal/vendor/bills/:id/pdf', VENDOR, validate({ params: VS.idParam, query: VS.pdf }), async (req, res) => {

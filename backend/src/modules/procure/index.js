@@ -1,7 +1,7 @@
 import { validate } from '../../middleware/common.js';
 import { requirePerm as P } from '../../middleware/auth.js';
 import { ApiError, ok } from '../../utils/errors.js';
-import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, decideRequest, getOrder, listOrders, listRequests, receive, reorderList } from './service.js';
+import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, decideRequest, getOrder, listOrders, listRequests, payOrder, receive, reorderList } from './service.js';
 
 const anyOf = (...perms) => {
   const mw = (req, _res, next) => (perms.some((p) => req.ctx?.permissions.has(p)) ? next() : next(ApiError.forbidden(`Missing permission: one of ${perms.join(', ')}`)));
@@ -32,6 +32,8 @@ export default {
     r.post('/procure/orders/:id/cancel', P('purchases.edit'), validate({ params: S.idParam }), async (req, res) => ok(res, await cancelOrder(req.ctx, req.params.id)));
     r.post('/procure/orders/:id/receive', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: S.receive }), async (req, res) => ok(res, await receive(req.ctx, req.params.id, req.body)));
     r.post('/procure/orders/:id/bill', P('purchases.create'), validate({ params: S.idParam, body: S.bill }), async (req, res) => ok(res, await billOrder(req.ctx, req.params.id, req.body), undefined, 201));
+    // Money against the order (advance, on delivery, or towards its bills), as Vendors › Pay needs purchases.edit.
+    r.post('/procure/orders/:id/pay', P('purchases.edit'), validate({ params: S.idParam, body: S.pay }), async (req, res) => ok(res, await payOrder(req.ctx, req.params.id, req.body), undefined, 201));
 
     r.get('/procure/reorder', anyOf('purchases.view', 'inventory.view'), async (req, res) => ok(res, await reorderList(req.ctx)));
   },

@@ -5,7 +5,7 @@ import { PurchaseRequest, PurchaseOrder, GoodsReceipt } from './models.js';
 import { nextSeq } from '../../models/core.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, contextForUser, assertId } from '../../middleware/auth.js';
-import { withTxn, fyLabel } from '../../services/billing.service.js';
+import { withTxn, fyLabel, resolveAccount } from '../../services/billing.service.js';
 import { syncRefStock } from '../billing-plus/stock-sync.js';
 import { createPurchase } from '../billing-plus/purchases.js';
 import { audit } from '../../services/audit.service.js';
@@ -13,6 +13,8 @@ import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { withLease } from '../../jobs/lease.js';
 import { tellVendorOfOrder } from '../partners/service.js';
+import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
+import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder } from './payments.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -36,6 +38,18 @@ export const S = {
     expectedAt: ymd.optional(),
     notes: z.string().trim().max(2000).optional(),
     items: z.array(z.object({ productId: id.optional(), name: z.string().trim().min(1).max(200).optional(), qty, unitPrice: rupees, gstRate: z.coerce.number().min(0).max(28).optional() })).min(1).max(100),
+    // How it is paid: credit (within creditDays of the bill; the vendor's own credit days if not
+    // given), advance (in full before dispatch) or on delivery (in full when it arrives).
+    terms: z.enum(TERMS).optional(),
+    creditDays: z.coerce.number().int().min(0).max(365).optional(),
+  }),
+  pay: z.object({
+    amount: z.coerce.number().positive().max(1e9).transform((v) => Math.round(v * 100)),
+    mode: z.enum(['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']).default('Bank transfer'),
+    reference: z.string().trim().max(120).optional(),
+    paidAt: z.coerce.date().optional(),
+    accountId: id.optional(),
+    note: z.string().trim().max(500).optional(),
   }),
   receive: z.object({
     items: z.array(z.object({ lineId: id, qty })).min(1).max(100),
@@ -179,11 +193,14 @@ export async function createOrder(ctx, input) {
     return { productId: p?._id, name: p?.name || i.name, hsn: p?.hsn, unit: p?.unit, qty: r2(i.qty), unitPrice: i.unitPrice, gstRate: i.gstRate ?? p?.gstRate ?? 18 };
   });
   if (items.some((i) => !i.name)) throw ApiError.badRequest('Each line needs a product or a name');
+  const terms = input.terms || 'credit';
+  const creditDays = terms === 'credit' ? input.creditDays ?? v.creditDays ?? 0 : 0;
   const { seq, number: num } = await number(ctx.tenantId, 'PO');
   const po = await withTxn(async (session) => {
     const [doc] = await PurchaseOrder.create([{
       tenantId: ctx.tenantId, number: num, seq, vendorId: v._id, vendorSnapshot: { name: v.name, company: v.company, gstin: v.gstin, phone: v.phone },
       requestIds: reqs.map((r) => r._id), items, totals: lineTotals(items), expectedAt: input.expectedAt, notes: input.notes, createdBy: ctx.userId,
+      terms, creditDays, vendorState: 'sent',
     }], { session });
     if (reqs.length) {
       const moved = await PurchaseRequest.updateMany({ tenantId: ctx.tenantId, _id: { $in: reqs.map((r) => r._id) }, status: 'approved' }, { $set: { status: 'ordered', orderId: doc._id } }, { session });
@@ -192,7 +209,7 @@ export async function createOrder(ctx, input) {
     }
     return doc;
   });
-  await audit(ctx, 'purchase.order', { entity: 'PurchaseOrder', entityId: po._id, summary: `Ordered from ${v.name} (${num}, ₹${(po.totals.grandTotal / 100).toLocaleString('en-IN')})` });
+  await audit(ctx, 'purchase.order', { entity: 'PurchaseOrder', entityId: po._id, summary: `Ordered from ${v.name} (${num}, ₹${(po.totals.grandTotal / 100).toLocaleString('en-IN')}, ${TERM_LABEL[terms]}${terms === 'credit' && creditDays ? ` ${creditDays} days` : ''})` });
   changed(ctx.tenantId);
   await tellVendorOfOrder(ctx, po); // the vendor's partner portal logins, if it has any
   return orderView(ctx, po);
@@ -214,16 +231,28 @@ function statusOf(po, billed) {
   return billedAll ? 'billed' : all ? 'received' : any ? 'partly_received' : 'open';
 }
 
+const TERM_LABEL = { credit: 'credit', advance: 'advance', on_delivery: 'pay on delivery' };
+
+/** The vendor's side of an order (orders made before it have none: waiting for the vendor). */
+const vendorSide = (doc) => ({
+  vendorState: doc.vendorState || 'sent', vendorNote: doc.vendorNote || '', acceptedAt: doc.acceptedAt || null, declinedAt: doc.declinedAt || null,
+  shipments: (doc.shipments || []).map((s) => ({ id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '' })),
+  terms: doc.terms || 'credit', creditDays: doc.creditDays || 0,
+});
+
 /** An order with the documents before and after it: its requests, its receipts and its bills. */
 export async function orderView(ctx, po) {
   const doc = po.toObject ? po.toObject() : po;
-  const [{ bills, billed }, reqs, receipts] = await Promise.all([
+  const [{ bills, billed }, reqs, receipts, money] = await Promise.all([
     billedOf(ctx, doc),
     doc.requestIds?.length ? PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: doc.requestIds } }).select('number status requestedByName').lean() : [],
     doc.receiptIds?.length ? GoodsReceipt.find({ tenantId: ctx.tenantId, _id: { $in: doc.receiptIds } }).sort({ receivedAt: 1 }).select('number receivedAt receivedByName challanNo items').lean() : [],
+    moneyOf(ctx.tenantId, doc),
   ]);
   return {
     ...view(doc),
+    ...vendorSide(doc),
+    money,
     items: doc.items.map((i) => ({ ...i, id: String(i._id), _id: undefined, billed: billed.get(String(i._id)) || 0 })),
     requests: reqs.map((r) => ({ id: String(r._id), number: r.number, status: r.status, requestedByName: r.requestedByName })),
     receipts: receipts.map((r) => ({ id: String(r._id), number: r.number, receivedAt: r.receivedAt, receivedByName: r.receivedByName, challanNo: r.challanNo, items: r.items })),
@@ -239,7 +268,8 @@ export async function getOrder(ctx, poId) {
 
 export async function listOrders(ctx, q = {}) {
   const list = await PurchaseOrder.find({ tenantId: ctx.tenantId, ...(q.status ? { status: q.status } : {}) }).sort({ date: -1 }).limit(100).lean();
-  return list.map((o) => ({ ...view(o), items: o.items.map((i) => ({ ...i, id: String(i._id), _id: undefined })) }));
+  const money = await orderMoney(ctx.tenantId, list);
+  return list.map((o) => ({ ...view(o), ...vendorSide(o), money: money.get(String(o._id)), items: o.items.map((i) => ({ ...i, id: String(i._id), _id: undefined })) }));
 }
 
 export async function cancelOrder(ctx, poId) {
@@ -253,7 +283,35 @@ export async function cancelOrder(ctx, poId) {
   await PurchaseRequest.updateMany({ tenantId: ctx.tenantId, orderId: po._id, status: 'ordered' }, { $set: { status: 'approved', orderId: null } });
   await audit(ctx, 'purchase.order.cancel', { entity: 'PurchaseOrder', entityId: po._id, summary: `Cancelled purchase order ${po.number}` });
   changed(ctx.tenantId);
+  await tellPartner(ctx.tenantId, { vendorId: po.vendorId }, { type: 'portal.order', title: `Purchase order ${po.number} cancelled`, body: `${ctx.tenantName} cancelled this order. Please do not send it.`, link: `/portal/orders/${po._id}` });
   return orderView(ctx, po);
+}
+
+/**
+ * Money paid against an order: onto its open bills first, the rest held as its advance until the
+ * vendor's bill is recorded (then it pays that bill). Not more than is still owed on the order.
+ */
+export async function payOrder(ctx, poId, input) {
+  const out = await withTxn(async (session) => {
+    const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) }).session(session);
+    if (!po) throw ApiError.notFound('Purchase order not found');
+    if (po.status === 'cancelled') throw ApiError.conflict('This order was cancelled');
+    // Two payments at once on one order: the second waits for the first (it touches the order too).
+    await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: po._id }, { $set: { updatedAt: new Date() } }, { session, timestamps: false });
+    const before = await moneyOf(ctx.tenantId, po, { session });
+    if (input.amount > before.balance) throw ApiError.badRequest(before.balance > 0 ? `Only ${rs(before.balance)} is still owed on ${po.number}` : `Nothing is owed on ${po.number}`);
+    const account = await resolveAccount(ctx, { accountId: input.accountId, mode: input.mode }, session);
+    const base = {
+      tenantId: ctx.tenantId, vendorId: po.vendorId, mode: input.mode, reference: input.reference, paidAt: input.paidAt || new Date(),
+      paidBy: ctx.userId, accountId: account?._id || null, note: input.note || `Against purchase order ${po.number}`,
+    };
+    const payments = await payAgainstOrder(ctx, po, input.amount, base, session);
+    return { po, payments };
+  });
+  await audit(ctx, 'purchase.order.pay', { entity: 'PurchaseOrder', entityId: out.po._id, summary: `Paid ${out.po.vendorSnapshot?.name || 'the vendor'} ${rs(input.amount)} against ${out.po.number} (${input.mode})` });
+  await tellVendorOfPayments(ctx, out.po.vendorId, out.payments);
+  changed(ctx.tenantId);
+  return orderView(ctx, out.po);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -321,8 +379,12 @@ async function billOrderNow(ctx, poId, input) {
   const { billed } = await billedOf(ctx, po);
   const lines = po.items.map((i) => ({ i, qty: r2(i.received - (billed.get(String(i._id)) || 0)) })).filter((x) => x.qty > 0);
   if (!lines.length) throw ApiError.conflict('Nothing has arrived that is not billed yet');
+  // Due by the order's terms: its credit days after the bill (none set: the vendor's own), or at once.
+  const date = input.date || new Date();
+  const dueDate = input.dueDate
+    || (po.terms === 'advance' || po.terms === 'on_delivery' ? date : po.creditDays > 0 ? new Date(new Date(date).getTime() + po.creditDays * 864e5) : undefined);
   const bill = await createPurchase(ctx, {
-    vendorId: po.vendorId, billNo: input.billNo, date: input.date, dueDate: input.dueDate, updateCost: true,
+    vendorId: po.vendorId, billNo: input.billNo, date, dueDate, updateCost: true,
     items: lines.map(({ i, qty: q }) => ({ productId: i.productId, name: i.name, hsn: i.hsn, unit: i.unit, qty: q, unitPrice: i.unitPrice, gstRate: i.gstRate })),
     notes: `Bill for purchase order ${po.number}`,
     orderId: po._id, orderLines: lines.map(({ i, qty: q }) => ({ lineId: i._id, qty: q })), branchId: po.branchId,
@@ -331,6 +393,8 @@ async function billOrderNow(ctx, poId, input) {
   const after = await billedOf(ctx, po);
   po.status = statusOf(po, after.billed);
   await po.save();
+  // What was paid ahead on the order (advance, or paid on delivery before the bill) now pays the bill.
+  await withTxn((session) => applyAdvance(ctx, po, bill._id, session));
   changed(ctx.tenantId);
   return { order: await orderView(ctx, po), bill: { id: String(bill._id), number: bill.number, grandTotal: bill.totals.grandTotal } };
 }
