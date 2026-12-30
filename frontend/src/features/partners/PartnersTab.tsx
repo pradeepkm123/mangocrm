@@ -87,7 +87,12 @@ export default function PartnersTab() {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <Segmented label="Partners" value={view} onChange={(v) => setSp(new URLSearchParams({ tab: 'partners', view: v }), { replace: true })} options={views.map((v) => ({ value: v.key, label: v.label }))} />
+        <Segmented label="Partners" value={view} onChange={(v) => {
+            // Keeps the page's own parameters (Billing's ?tab=partners); on /partners there are none.
+            const next = new URLSearchParams(sp)
+            next.set('view', v)
+            setSp(next, { replace: true })
+          }} options={views.map((v) => ({ value: v.key, label: v.label }))} />
         <span className="flex-1" />
         {can('billing.create') && (view === 'sales' || view === 'orders' || view === 'network') && (
           <Button onClick={() => setSend({})}>
