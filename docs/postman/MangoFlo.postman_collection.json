@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "MangoFlo API",
-    "description": "Every endpoint of the MangoFlo API (965 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
+    "description": "Every endpoint of the MangoFlo API (970 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -12545,6 +12545,133 @@
       ]
     },
     {
+      "name": "Network Reports",
+      "item": [
+        {
+          "name": "GET /network-reports",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/network-reports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "network-reports"
+              ]
+            },
+            "description": "Requires permission: reports.view"
+          }
+        },
+        {
+          "name": "GET /network-reports/choices",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/network-reports/choices",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "network-reports",
+                "choices"
+              ]
+            },
+            "description": "Requires permission: reports.view"
+          }
+        },
+        {
+          "name": "GET /network-reports/:key",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/network-reports/:key",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "network-reports",
+                ":key"
+              ],
+              "variable": [
+                {
+                  "key": "key",
+                  "value": "",
+                  "description": "Required"
+                }
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "to",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "productId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "brand",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "category",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "format",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "partnerId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "vendorId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "serial",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires permission: reports.view"
+          }
+        }
+      ]
+    },
+    {
       "name": "Notes",
       "item": [
         {
@@ -17812,6 +17939,100 @@
               }
             },
             "description": "Requires authentication\n\nOptional fields: approvedLimit, note"
+          }
+        },
+        {
+          "name": "GET /portal/trade/business-reports",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/business-reports",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "business-reports"
+              ]
+            },
+            "description": "Requires authentication"
+          }
+        },
+        {
+          "name": "GET /portal/trade/business-reports/:key",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/portal/trade/business-reports/:key",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "portal",
+                "trade",
+                "business-reports",
+                ":key"
+              ],
+              "variable": [
+                {
+                  "key": "key",
+                  "value": "",
+                  "description": "Required"
+                }
+              ],
+              "query": [
+                {
+                  "key": "from",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "to",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "productId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "brand",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "category",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "format",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "partnerId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires authentication"
           }
         },
         {

@@ -139,7 +139,7 @@ const closeQuietly = async (ctx, opts) => {
 
 // ------------------------------------------------------------------ views
 
-async function targetViews(ctx, rows) {
+export async function targetViews(ctx, rows) {
   const day = dayOf();
   const [partners, names, measures] = await Promise.all([
     partnerNames(ctx.tenantId, rows.map((x) => x.partnerId)),

@@ -24,7 +24,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
-| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | in progress: H1 (price lists), H2 (downstream sales) and H3 (warehouses) built and committed |
+| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
 
 ## What exists, against the corrected brief
@@ -565,7 +565,7 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - A person held to a branch sees and works with the warehouses of that branch only.
   - The audit report is printed from the page and exported as CSV or Excel (`reports.export`). In CSV files a negative number is no longer written as text.
 
-**H4: the reports centre** (18, 15.14; VENDOR_SCM_PLAN phase 8's reports).
+**H4: the reports centre** (18, 15.14; VENDOR_SCM_PLAN phase 8's reports) **(built).** Code: `backend/src/modules/netreports/` (`reports.js` the twenty staff reports at `/network-reports`, `portal.js` a partner's own at `/portal/trade/business-reports`, `kit.js` the shared shape and the CSV and Excel files); screens: Reports centre (`frontend/src/features/netreports/`) and the portal's Reports (`portal/trade/Reports.tsx`); tests: `backend/tests/netreports.test.js` (6).
 - **One page of the brief's 20 network reports:**
   - vendor purchases; sales to distributors; direct dealer sales; distributor-to-dealer sales; end-customer sales;
   - serial number movement; channel inventory; stock aging;
@@ -574,6 +574,15 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - loyalty; gifts; coupons; sales targets.
 - **Every report** has date, partner and product (brand, category) filters, CSV and Excel export, and a printable view. Each is held to the permission of the page its data comes from, and export also needs `reports.export`.
 - **The distributor's own reports in its portal:** purchases, dealer sales, product stock, credit utilisation, outstanding collections, product movement, returns, rewards. Its own records only.
+- **Decisions made while building it:**
+  - Every report has the same shape as a Billing report (columns, rows, totals), with headline figures above it, section headings, subtotals, and for some a second table (profitability by product, warranty claims, gift stock, each coupon use, a partner's gifts). Each takes only the filters it can use. The five that show how things stand now (channel inventory, stock aging, credit, payables, receivables) take no period and say "as of" the day.
+  - Permissions: reports.view to open the page, and each report the permission of the page its figures come from. Vendor purchases and payables need purchases.view. Stock aging, missing and damaged need inventory.view, and channel inventory needs inventory.view and billing.view. Warranty needs warranty.view and service needs services.view. The four rewards reports need rewards.view. Serial number movement needs billing.view or warranty.view. The other sales and money reports need billing.view. Vendors' shortage and damage claims are shown only to those with purchases.view. The list shows only what a person may open. A CSV or Excel file also needs reports.export.
+  - Sales count from dispatch, values are before GST, and returns accepted in the period are shown beside the sales and netted in their own column, as in H2. For a distributor, end-customer sales are its dealers' retail bills, those it supplies now or did before.
+  - Profitability is the company's invoices less its credit notes to its distributors and dealers, against the purchase price kept on each line when it was billed (the product's purchase price today where none was). What partners make on their own sales is not known to MangoFlo.
+  - Stock aging is the company's own stock now, first in, first out. Partners' stock is in channel inventory. Receivables are the partners' only, plus each distributor's dealers. Every other customer is in Finance › Aging.
+  - The service report matches tickets on the product written on them, because a ticket names its product in words. Serial number movement shows the latest 3,000 events, and says so when there are more.
+  - Excel files have a sheet for each table. In CSV files money is a number of rupees, and a second table follows after an empty line and its title.
+  - In the portal, a dealer has the same reports where they apply: retail sales in place of dealer sales, and its customers' unpaid retail bills as its outstanding collections. A partner may print and export its own reports. The other side it can choose is only one it deals with, and it never sees another partner's figures or the company's costs.
 
 ### Phase I
 

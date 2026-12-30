@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Award, Boxes, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Wallet } from 'lucide-react'
+import { Award, Boxes, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -33,6 +33,7 @@ const TradeWarranty = lazy(() => import('./trade/Warranty').then((m) => ({ defau
 const TradeRewards = lazy(() => import('./trade/Rewards').then((m) => ({ default: m.TradeRewards })))
 const TradeCredit = lazy(() => import('./trade/Credit').then((m) => ({ default: m.TradeCredit })))
 const TradeDealerPrices = lazy(() => import('./trade/DealerPrices').then((m) => ({ default: m.TradeDealerPrices })))
+const TradeReports = lazy(() => import('./trade/Reports').then((m) => ({ default: m.TradeReports })))
 
 /**
  * The partner portal (docs/PARTNER_NETWORK_PLAN.md): what a vendor's, distributor's or dealer's
@@ -60,6 +61,7 @@ const TRADE_NAV: NavItem[] = [
   { to: '/portal/credit', label: 'Credit', icon: Gauge },
   { to: '/portal/warranty', label: 'Warranty', icon: ShieldCheck },
   { to: '/portal/rewards', label: 'Rewards', icon: Award },
+  { to: '/portal/reports', label: 'Reports', icon: FileBarChart },
 ]
 // A distributor also keeps its own prices for its dealers (phase H1).
 const DIST_NAV: NavItem[] = [...TRADE_NAV.slice(0, 4), { to: '/portal/prices', label: 'Dealer prices', icon: Tags }, ...TRADE_NAV.slice(4)]
@@ -263,6 +265,7 @@ export default function PortalApp() {
                       <Route path="credit" element={<TradeCredit />} />
                       <Route path="warranty" element={<TradeWarranty />} />
                       <Route path="rewards" element={<TradeRewards />} />
+                      <Route path="reports" element={<TradeReports />} />
                       <Route path="account" element={<PortalAccount />} />
                       <Route path="*" element={<Navigate to="/portal" replace />} />
                     </Routes>
