@@ -13,6 +13,7 @@ import { vendorBalances } from '../billing-plus/balances.js';
 import { tellPartner, rs } from '../partners/notices.js';
 import { tellStaff } from '../partners/common.js';
 import { orderMoney, applyOnAccount } from './payments.js';
+import { recordCreditChange } from '../finance/history.js';
 import { changed, number, vendorOf } from './service.js';
 
 /**
@@ -264,8 +265,12 @@ export async function decideCreditRequest(ctx, requestId, input) {
     if (!claim.modifiedCount) throw ApiError.conflict('This request changed a moment ago: open it again');
     if (status === 'rejected') return;
     // The vendor's record is the company's: the server changes its limit, for this request only.
-    const set = await asCompany(() => Vendor.updateOne({ tenantId: ctx.tenantId, _id: vid, creditLimit: r.currentLimit }, { $set: { creditLimit: limit } }, { session }));
-    if (!set.modifiedCount) throw ApiError.conflict('The credit limit changed since this request was made: it cannot be decided');
+    const set = await asCompany(() => Vendor.findOneAndUpdate({ tenantId: ctx.tenantId, _id: vid, creditLimit: r.currentLimit }, { $set: { creditLimit: limit } }, { session, returnDocument: 'after' }).select('creditDays').lean());
+    if (!set) throw ApiError.conflict('The credit limit changed since this request was made: it cannot be decided');
+    await recordCreditChange(ctx, {
+      kind: 'vendor', vendorId: vid, from: { limit: r.currentLimit, days: set.creditDays }, to: { limit, days: set.creditDays },
+      why: 'request', requestId: r._id, requestNumber: r.number, note: input.note,
+    }, { session });
   });
   const word = { approved: 'approved', partly_approved: 'approved part of', rejected: 'rejected' }[status];
   await audit(ctx, 'portal.credit.decide', { entity: 'CreditLimitRequest', entityId: r._id, summary: `${ctx.partner.name} ${word} credit request ${r.number}${status === 'rejected' ? '' : `: limit ${rs(r.currentLimit)} to ${rs(limit)}`}${input.note ? ` (${input.note})` : ''}` });

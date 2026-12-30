@@ -1,0 +1,9 @@
+import { lazy } from 'react'
+import { Landmark } from 'lucide-react'
+import type { ModuleDef } from '@/modules'
+
+/** Finance & credit (docs/CHANNEL_NETWORK_PLAN.md phase G): credit accounts, requests for more credit and their history. */
+export default {
+  nav: [{ order: 94, to: '/finance', label: 'Finance & Credit', icon: Landmark, kicker: 'Credit accounts & requests', perm: ['billing.view'], feature: 'billing' }],
+  routes: [{ path: '/finance', perm: ['billing.view'], feature: 'billing', element: lazy(() => import('./FinancePage')) }],
+} satisfies ModuleDef

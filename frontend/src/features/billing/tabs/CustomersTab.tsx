@@ -141,15 +141,15 @@ export default function CustomersTab() {
 export function TermsDialog({ customer, onOpenChange }: { customer: { id: string; name: string } | null; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['billing', 'profile', customer?.id], queryFn: () => get<CreditProfile>(`/billing/customers/${customer!.id}/profile`), enabled: !!customer })
-  const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '', blockOverdue: 'default' })
+  const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '', blockOverdue: 'default', reason: '' })
   useEffect(() => {
-    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '', blockOverdue: q.data.blockOverdue == null ? 'default' : q.data.blockOverdue ? 'yes' : 'no' })
+    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '', blockOverdue: q.data.blockOverdue == null ? 'default' : q.data.blockOverdue ? 'yes' : 'no', reason: '' })
   }, [q.data])
   const m = useMutation({
     mutationFn: () =>
       put(`/billing/customers/${customer!.id}/profile`, {
         openingBalance: Number(v.openingBalance || 0), creditLimit: Number(v.creditLimit || 0), creditDays: Number(v.creditDays || 0),
-        blockOverdue: v.blockOverdue === 'default' ? null : v.blockOverdue === 'yes',
+        blockOverdue: v.blockOverdue === 'default' ? null : v.blockOverdue === 'yes', reason: v.reason.trim() || undefined,
       }),
     onSuccess: () => {
       toast.success('Billing terms saved')
@@ -194,6 +194,9 @@ export function TermsDialog({ customer, onOpenChange }: { customer: { id: string
               <option value="yes">Stop new credit while an invoice is overdue</option>
               <option value="no">Do not stop new credit</option>
             </Select>
+          </Field>
+          <Field label="Why the limit or days change (optional)" hint="Kept with the change in Finance › credit history" className="sm:col-span-2">
+            <Input value={v.reason} onChange={(e) => setV({ ...v, reason: e.target.value })} maxLength={300} />
           </Field>
         </div>
       )}

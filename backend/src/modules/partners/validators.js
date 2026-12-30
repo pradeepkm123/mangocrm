@@ -53,8 +53,9 @@ export const V = {
   }),
   linkUpdate: z.object({
     creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), active: z.boolean().optional(),
+    reason: optStr(300), // why the terms change (kept in the account's credit history)
   }),
-  terms: z.object({ creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional() }),
+  terms: z.object({ creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), reason: optStr(300) }),
 
   // A distributor adds its own dealers (docs/CHANNEL_NETWORK_PLAN.md, phase A)
   dealerCheck: z.object(contact).refine(anyContact, { message: 'Enter a phone number, email or GSTIN', path: ['phone'] }),

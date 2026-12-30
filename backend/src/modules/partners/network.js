@@ -10,6 +10,7 @@ import { TradePartner, TradeLink, TradeTransfer, StockBalance, RetailSale, Warra
 import { giveLogin, resendLogin, loginStatus, partnerStatus, loginsOf } from './service.js';
 import { linkCredit, tradeBalances } from './trade.js';
 import { idOf } from './common.js';
+import { noteCreditChange } from '../finance/history.js';
 import { assertCanLink, ensureCodes, nextCode } from './dealers.js';
 
 export { reassignReview, reassignDealer } from './dealers.js';
@@ -169,11 +170,13 @@ export async function addLink(ctx, input) {
   if (d.kind !== 'distributor' || r.kind !== 'dealer') throw ApiError.badRequest('Link a distributor to a dealer');
   // A dealer has one assigned distributor: changing it is Move dealer (reassignDealer), which closes the old link.
   await assertCanLink(ctx, r._id, d._id);
+  const prev = await TradeLink.findOne({ tenantId: ctx.tenantId, distributorId: d._id, dealerId: r._id }).select('creditLimit creditDays').lean();
   const l = await TradeLink.findOneAndUpdate(
     { tenantId: ctx.tenantId, distributorId: d._id, dealerId: r._id },
     { $unset: { endedAt: 1, endedBy: 1, endReason: 1 }, $set: { active: true, ...(input.creditDays !== undefined ? { creditDays: input.creditDays } : {}), ...(input.creditLimit !== undefined ? { creditLimit: input.creditLimit } : {}), ...(input.blockOverdue !== undefined ? { blockOverdue: input.blockOverdue } : {}) }, $setOnInsert: { createdBy: ctx.userId } },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   ).catch((err) => { throw err?.code === 11000 ? ApiError.conflict('This dealer was given a distributor a moment ago. Refresh and look again.') : err; });
+  if (prev) await noteCreditChange(ctx, { kind: 'network', linkId: l._id, partnerId: r._id, providerId: d._id, from: { limit: prev.creditLimit, days: prev.creditDays }, to: { limit: l.creditLimit, days: l.creditDays }, why: 'edit' });
   await audit(ctx, 'partner.link', { entity: 'TradeLink', entityId: l._id, summary: `${d.name} may supply ${r.name} (${l.creditDays} days, limit ₹${(l.creditLimit / 100).toLocaleString('en-IN')})` });
   changed(ctx);
   return { id: String(l._id), distributorId: String(d._id), dealerId: String(r._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, active: l.active };
@@ -186,6 +189,7 @@ export async function updateLink(ctx, id, input) {
   const starting = input.active === true && !l.active;
   const ending = input.active === false && l.active;
   if (starting) await assertCanLink(ctx, l.dealerId, l.distributorId);
+  const was = { limit: l.creditLimit, days: l.creditDays };
   for (const k of ['creditDays', 'creditLimit', 'blockOverdue', 'active']) if (input[k] !== undefined) l[k] = input[k];
   if (ending) Object.assign(l, { endedAt: new Date(), endedBy: ctx.userId, endReason: 'Ended by the company' });
   if (starting) Object.assign(l, { endedAt: undefined, endedBy: undefined, endReason: undefined });
@@ -195,6 +199,7 @@ export async function updateLink(ctx, id, input) {
     if (err?.code === 11000) throw ApiError.conflict('This dealer already has a distributor. Use Move dealer to change it.');
     throw err;
   }
+  await noteCreditChange(ctx, { kind: 'network', linkId: l._id, partnerId: l.dealerId, providerId: l.distributorId, from: was, to: { limit: l.creditLimit, days: l.creditDays }, why: 'edit', note: input.reason });
   await audit(ctx, 'partner.link_update', { entity: 'TradeLink', entityId: l._id, summary: `${l.active ? 'Changed the terms of' : 'Ended'} a distributor–dealer link` });
   changed(ctx);
   return { id: String(l._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, active: l.active };

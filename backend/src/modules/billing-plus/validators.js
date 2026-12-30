@@ -104,7 +104,7 @@ export const inventory = {
   bulk: z.object({ reason: str(300).min(2, 'Give a reason'), items: z.array(z.object({ productId: id, stock: z.coerce.number().min(0).max(1e7) })).min(1).max(500) }),
 };
 
-export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditDays: z.coerce.number().int().min(0).max(365).optional(), blockOverdue: z.boolean().nullable().optional() });
+export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditDays: z.coerce.number().int().min(0).max(365).optional(), blockOverdue: z.boolean().nullable().optional(), reason: z.string().trim().max(300).optional() });
 /** One payment spread over several open invoices (or bills): the ones chosen in order, else oldest due first; the rest stays on account. */
 export const spread = z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), date: date.optional(), accountId: optId, note: optStr(500), docIds: z.array(id).max(100).optional(), proofFileIds });
 export const credit = {

@@ -31,6 +31,7 @@ const TradeRetailPage = lazy(() => import('./trade/Selling').then((m) => ({ defa
 const TradeMoney = lazy(() => import('./trade/Money').then((m) => ({ default: m.TradeMoney })))
 const TradeWarranty = lazy(() => import('./trade/Warranty').then((m) => ({ default: m.TradeWarranty })))
 const TradeRewards = lazy(() => import('./trade/Rewards').then((m) => ({ default: m.TradeRewards })))
+const TradeCredit = lazy(() => import('./trade/Credit').then((m) => ({ default: m.TradeCredit })))
 
 /**
  * The partner portal (docs/PARTNER_NETWORK_PLAN.md): what a vendor's, distributor's or dealer's
@@ -55,6 +56,7 @@ const TRADE_NAV: NavItem[] = [
   { to: '/portal/stock', label: 'Stock', icon: Boxes },
   { to: '/portal/selling', label: 'Selling', icon: Store },
   { to: '/portal/money', label: 'Money', icon: HandCoins },
+  { to: '/portal/credit', label: 'Credit', icon: Gauge },
   { to: '/portal/warranty', label: 'Warranty', icon: ShieldCheck },
   { to: '/portal/rewards', label: 'Rewards', icon: Award },
 ]
@@ -254,6 +256,7 @@ export default function PortalApp() {
                       {kind === 'dealer' && <Route path="selling/retail/:id" element={<TradeRetailPage />} />}
                       {kind === 'distributor' && <Route path="selling/:id" element={<TradeTransferPage side="sell" />} />}
                       <Route path="money" element={<TradeMoney />} />
+                      <Route path="credit" element={<TradeCredit />} />
                       <Route path="warranty" element={<TradeWarranty />} />
                       <Route path="rewards" element={<TradeRewards />} />
                       <Route path="account" element={<PortalAccount />} />

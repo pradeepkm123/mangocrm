@@ -301,12 +301,12 @@ function Dealers() {
 
 function TermsDialog({ d, onOpenChange }: { d: Dealer | null; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
-  const [v, setV] = useState({ creditDays: '', creditLimit: '', blockOverdue: false })
+  const [v, setV] = useState({ creditDays: '', creditLimit: '', blockOverdue: false, reason: '' })
   useEffect(() => {
-    if (d) setV({ creditDays: d.creditDays ? String(d.creditDays) : '', creditLimit: d.creditLimit ? toRupees(d.creditLimit) : '', blockOverdue: d.blockOverdue })
+    if (d) setV({ creditDays: d.creditDays ? String(d.creditDays) : '', creditLimit: d.creditLimit ? toRupees(d.creditLimit) : '', blockOverdue: d.blockOverdue, reason: '' })
   }, [d])
   const m = useMutation({
-    mutationFn: () => patch(`/portal/trade/dealers/${d!.id}`, { creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0), blockOverdue: v.blockOverdue }),
+    mutationFn: () => patch(`/portal/trade/dealers/${d!.id}`, { creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0), blockOverdue: v.blockOverdue, reason: v.reason.trim() || undefined }),
     onSuccess: () => {
       toast.success('Credit terms saved')
       qc.invalidateQueries({ queryKey: ['portal', 'trade'] })
@@ -340,6 +340,9 @@ function TermsDialog({ d, onOpenChange }: { d: Dealer | null; onOpenChange: (o: 
         </Field>
         <Field className="sm:col-span-2">
           <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
+        </Field>
+        <Field className="sm:col-span-2" label="Why (optional)" hint="Kept with the change in the account's credit history">
+          <Input value={v.reason} onChange={(e) => setV({ ...v, reason: e.target.value })} maxLength={300} />
         </Field>
       </div>
     </Dialog>

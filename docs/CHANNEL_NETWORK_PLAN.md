@@ -23,7 +23,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | D | Super Admin dashboard: network and customer figures | built and committed |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
-| G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
+| G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
 
@@ -441,9 +441,56 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
 - **The reward:** points. Progress is worked out as it happens. When the period ends, a target reached gives its bonus once (a target-bonus entry in the ledger) and the partner is told; a target not reached is marked missed.
 - **Portal:** its targets, how far it has got, what is left and the reward.
 
-### Phases G–I
+### Phase G: finance and credit (brief sections 10 and 2.2, and 14.6, 15.7–15.9, 16.8–16.9 for the portals)
 
-These follow the brief's sections 10, 6.3, 9.5, 18, 5 and 17–20, and VENDOR_SCM_PLAN phase 8. Each phase is planned in detail here when it starts.
+**What exists and stays as it is:** the company's receivables and payables with their aging (Billing › Insights), customer and vendor ledgers and statements, payments spread over several invoices, advances, cash and bank accounts and the money timeline, credit approvals to invoice beyond a limit, the vendor's credit account with the company's increase requests (VENDOR_SCM_PLAN phase 2), payment checks and bank-statement matching (phase B), and the due and overdue reminders (Automation rules "Overdue payment" and "Partner bill due"). Phase G adds what joins them up, reusing the permissions that exist: `billing.view` to see, `billing.approve` to decide credit, `vendors.view` for the vendor side (as the vendor's own credit page).
+
+**G1: credit accounts and credit increase requests** (10.2, 10.3, 15.7, 15.9, 16.8, 19.1) **(built).** Code: `backend/src/modules/finance/` (`credit.js` the accounts, requests and decisions; `history.js` the amendment history, written from `billing-plus/parties.js` setProfile and updateVendor, `partners/portal.js` setDealerTerms, `partners/network.js` addLink and updateLink, and `procure/credit.js` decideCreditRequest); screens: Finance & Credit (`frontend/src/features/finance/`: Credit accounts, Credit requests, Credit history), the portal's Credit for distributors and dealers (`frontend/src/features/portal/trade/Credit.tsx`), a "why" on the billing terms and the distributor's dealer terms; tests: `backend/tests/finance-credit.test.js` (5).
+- **One page of every credit account:**
+  - Each buyer-seller relationship is its own account: a vendor's to the company, the company's to each distributor and dealer, and each distributor's to each of its dealers.
+  - Each account shows its limit, what is used and available, the utilisation, what is overdue, the credit days, and a pending request. Filters: over the limit, near it (80% or more), overdue.
+  - A distributor's accounts with its dealers stay in its own ledger. The Super Admin sees them but does not change them.
+- **Credit increase requests:**
+  - A distributor asks the company; a dealer asks its distributor or the company.
+  - The request gives the additional amount, the reason and supporting documents; the outstanding balance at the time is recorded with it.
+  - Only the provider decides: approve, approve in part (the limit it gives) or reject, with a note. The company decides with `billing.approve`; a distributor decides in its portal. The limit changes in the same transaction as the decision.
+  - The requester can withdraw a request while it waits. There is one pending request per account.
+  - Notices: the provider is told of a request, and the requester of the decision.
+- **Amendment history:** every change of a limit or credit days (by a request, or set by hand on the customer's credit terms or the distributor's dealer terms) is kept with who made it, when, the old and new figures, and why.
+- **Portal:** My credit accounts, giving each supplier's limit, used and available credit, what is overdue, requests and their answers. A distributor also sees its dealers' requests to decide.
+- **Decisions made while building it:**
+  - The accounts stay where they were: the company's credit on the partner's customer billing terms, the distributor's on the dealer link, the vendor's on the vendor. The figures are the ones those pages show (a vendor's used credit counts what is ordered on credit and not billed yet).
+  - A limit of 0 means no limit, so an account with none has nothing to raise: a request is refused until a limit is set.
+  - A request is decided only against the limit it was asked from. If the limit changed meanwhile (by hand, or by another decision), approving it is refused: the provider rejects it and the partner asks again from the new limit.
+  - Rejecting needs a note, which the partner sees. The partner sees the company as the decider, never which staff member.
+  - A distributor-dealer link that has ended stays listed while the dealer still owes on it.
+  - The history starts with the first change after G1: the first terms of a new link or customer are not a change. A change by hand whose history fails to save is still made (it is in the audit log) and the failure is logged.
+
+**G2: finance dashboard and aging** (10.1, 10.5, 10.8).
+- **Dashboard, for a period:**
+  - What is owed to the company and what it owes, overdue on both sides, collections and payments made, and advances held either way.
+  - Credit utilisation of the company's accounts given and taken, and settlements pending (payment checks waiting, vendor and partner notes to approve).
+  - Bank reconciliation: the last statement matched, with the payments not found in it.
+  - The network's own receivables (distributors' from their dealers), shown apart.
+- **Aging:** by party, for receivables, payables and the network, in the buckets not due, 1–30, 31–60, 61–90 and 90+ days past due, with totals.
+  - Each row opens the party's statement, and the most overdue come first.
+  - A row can be given to a person as a collection to-do. Reminders stay with Automation, and the page links there.
+  - The list exports as CSV.
+
+**G3: action centre** (2.2).
+- **One page of everything waiting on the company, from the sources the person may see:**
+  - purchase requests and vendor quotations to decide;
+  - credit increase requests and credit approvals;
+  - dealers registered by distributors;
+  - shortage and damage claims, and returns from partners;
+  - partner orders to send, and overdue invoices;
+  - gift requests, payment checks, warranty claims, and vendor notes to approve.
+- **Each item:** can be assigned to a person, given a priority, a due date and remarks. Simple decisions (a credit request, a credit approval, a gift request, a payment check) can be approved or rejected there; the rest open their own page.
+- Counts by source show at the top; a person sees the items given to them.
+
+### Phases H–I
+
+These follow the brief's sections 6.3, 9.5, 18, 5 and 17–20, and VENDOR_SCM_PLAN phase 8. Each phase is planned in detail here when it starts.
 
 ## Rules every phase keeps
 

@@ -9,6 +9,7 @@ import { BillingProfile, Purchase, Vendor, VendorPayment } from './model.js';
 import { customerBalances, vendorBalances, LEDGER_PAYMENT } from './balances.js';
 import { ymdBounds } from './util.js';
 import { TradePartner } from '../partners/model.js';
+import { noteCreditChange } from '../finance/history.js';
 
 // ---------------- Vendors ----------------
 export async function listVendors(ctx, q) {
@@ -51,6 +52,8 @@ export async function updateVendor(ctx, id, data) {
   const before = v.toObject();
   Object.assign(v, data);
   await v.save();
+  // The vendor's credit to the company: its history (finance/history.js).
+  await noteCreditChange(ctx, { kind: 'vendor', vendorId: v._id, from: { limit: before.creditLimit, days: before.creditDays }, to: { limit: v.creditLimit, days: v.creditDays }, why: 'edit' });
   await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes: diff(before, v, ['name', 'gstin', 'state', 'phone', 'openingBalance', 'creditDays', 'creditLimit', 'warrantyMonths', 'active']) });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'vendors' });
   return v;
@@ -92,9 +95,17 @@ export async function getProfile(ctx, customerId) {
   return { customerId: String(c._id), openingBalance: p?.openingBalance || 0, creditLimit: p?.creditLimit || 0, creditDays: p?.creditDays || 0, blockOverdue: p?.blockOverdue ?? null };
 }
 
-export async function setProfile(ctx, customerId, data) {
+export async function setProfile(ctx, customerId, input) {
+  const { reason, ...data } = input;
   const c = await findScoped(Customer, ctx, customerId);
+  const was = await BillingProfile.findOne({ tenantId: ctx.tenantId, customerId: c._id }).select('creditLimit creditDays').lean();
   const p = await BillingProfile.findOneAndUpdate({ tenantId: ctx.tenantId, customerId: c._id }, { $set: data }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
+  // A change of the credit limit or days goes in the account's history (finance/history.js), with
+  // the partner whose account it is when the customer is a distributor or dealer.
+  if ((was?.creditLimit || 0) !== (p.creditLimit || 0) || (was?.creditDays || 0) !== (p.creditDays || 0)) {
+    const tp = await TradePartner.findOne({ tenantId: ctx.tenantId, customerId: c._id }).select('_id').lean();
+    await noteCreditChange(ctx, { kind: 'company', customerId: c._id, partnerId: tp?._id || null, from: { limit: was?.creditLimit, days: was?.creditDays }, to: { limit: p.creditLimit, days: p.creditDays }, why: 'edit', note: reason });
+  }
   const rule = p.blockOverdue == null ? '' : p.blockOverdue ? ', overdue invoices stop new credit' : ', overdue invoices do not stop new credit';
   await audit(ctx, 'customer.credit', { entity: 'Customer', entityId: c._id, summary: `Updated billing terms of ${c.name} (limit ₹${((p.creditLimit || 0) / 100).toLocaleString('en-IN')}, ${p.creditDays || 0} days${rule})` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });

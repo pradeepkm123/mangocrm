@@ -10,6 +10,7 @@ import { renderPdf } from '../billing-plus/pdf.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, RetailSale, StockBalance, SerialUnit, WarrantyClaim } from './model.js';
 import { listTransfers, transferViews, tradeBalances, tradeStatement, linkCredit, paymentView } from './trade.js';
 import { me, page, partnerNames, sameId, DAY } from './common.js';
+import { noteCreditChange } from '../finance/history.js';
 
 /**
  * What a distributor's or dealer's login sees (phase 4). Every query below also passes the partner
@@ -192,8 +193,10 @@ export async function setDealerTerms(ctx, linkId, input) {
   const l = await TradeLink.findOne({ tenantId: ctx.tenantId, _id: assertId(linkId), distributorId: p.id });
   if (!l) throw ApiError.notFound('Dealer not found');
   if (!l.active) throw ApiError.conflict('This dealer is no longer yours');
+  const was = { limit: l.creditLimit, days: l.creditDays };
   for (const k of ['creditDays', 'creditLimit', 'blockOverdue']) if (input[k] !== undefined) l[k] = input[k];
   await l.save();
+  await noteCreditChange(ctx, { kind: 'network', linkId: l._id, partnerId: l.dealerId, providerId: l.distributorId, from: was, to: { limit: l.creditLimit, days: l.creditDays }, why: 'edit', note: input.reason });
   await audit(ctx, 'partner.terms', { entity: 'TradeLink', entityId: l._id, summary: `${p.name} set its dealer's credit: ${l.creditDays} days, limit ₹${(l.creditLimit / 100).toLocaleString('en-IN')}${l.blockOverdue ? ', overdue stops new credit' : ''}` });
   return { id: String(l._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue };
 }
