@@ -1,5 +1,5 @@
 import { Tenant, Role, User } from '../models/index.js';
-import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, EVERY_ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES, RETIRED_ROLES, ROLE_ONLY, roleMayHold } from '../config/permissions.js';
+import { ALL_PERMISSIONS, PERM_VERSION, ROLE_ADDITIONS, EVERY_ROLE_ADDITIONS, SYSTEM_ROLES, RENAMED_ROLES, RETIRED_ROLES, ROLE_ONLY, PARTNER_ROLE, roleMayHold } from '../config/permissions.js';
 import { logger } from '../utils/logger.js';
 
 const X = { crossTenant: true };
@@ -64,7 +64,8 @@ export async function upgradeTenantRoles() {
     }
     if (version < 9) await dropKeptPowers(t._id);
     const forAll = Object.entries(EVERY_ROLE_ADDITIONS).filter(([v]) => Number(v) > version).flatMap(([, perms]) => perms);
-    if (forAll.length) await Role.updateMany({ tenantId: t._id, key: { $ne: 'tenant_admin' } }, { $addToSet: { permissions: { $each: forAll } } }).setOptions(X);
+    // Not the partner portal's hidden role: it holds no permission.
+    if (forAll.length) await Role.updateMany({ tenantId: t._id, key: { $nin: ['tenant_admin', PARTNER_ROLE] } }, { $addToSet: { permissions: { $each: forAll } } }).setOptions(X);
     await Tenant.updateOne({ _id: t._id }, { $set: { 'settings.permVersion': PERM_VERSION } }).setOptions(X);
     logger.info({ tenant: String(t._id), from: version, to: PERM_VERSION }, 'Upgraded system roles');
   }

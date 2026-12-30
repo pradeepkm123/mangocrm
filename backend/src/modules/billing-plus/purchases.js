@@ -13,6 +13,7 @@ import { Purchase, Vendor, VendorPayment } from './model.js';
 import { linesEffect, syncRefStock, assertStockAvailable, loggedEffect } from './stock-sync.js';
 import { getBillingSettings } from './settings.js';
 import { ymdBounds } from './util.js';
+import { tellVendorOfPayments } from '../partners/notices.js';
 
 const status = (p) => (p.status === 'Cancelled' ? 'Cancelled' : p.amountPaid <= 0 ? 'Unpaid' : p.amountPaid >= p.totals.grandTotal ? 'Paid' : 'Partially Paid');
 const ref = (p) => ({ kind: 'Purchase', id: p._id, label: p.billNo ? `${p.number} (bill ${p.billNo})` : p.number });
@@ -132,12 +133,14 @@ export async function createPurchase(ctx, input) {
   const built = await build(ctx, input);
   if (input.attachmentIds?.length) await assertFiles(ctx, input.attachmentIds, { purpose: 'purchase.bill' });
   const date = input.date || new Date();
+  // No due date typed: the bill date plus the credit days the vendor gives us (when set).
+  const dueDate = input.dueDate || (built.vendor.creditDays > 0 ? new Date(new Date(date).getTime() + built.vendor.creditDays * 864e5) : input.dueDate);
   const fy = fyLabel(date);
   const seq = await nextSeq(ctx.tenantId, `purchase:${fy}`);
   const number = `PUR/${fy}/${String(seq).padStart(4, '0')}`;
   const { updateCost, ...rest } = input;
   const p = await withTxn(async (session) => {
-    const [doc] = await Purchase.create([{ ...rest, ...built, vendorId: built.vendor._id, date, number, seq, tenantId: ctx.tenantId, createdBy: ctx.userId, status: 'Unpaid' }], { session });
+    const [doc] = await Purchase.create([{ ...rest, ...built, vendorId: built.vendor._id, date, dueDate, number, seq, tenantId: ctx.tenantId, createdBy: ctx.userId, status: 'Unpaid' }], { session });
     await sync(ctx, doc, settings, session, `Purchase ${number}`);
     if (updateCost !== false) await updateCosts(ctx, doc.items, session);
     return doc;
@@ -229,6 +232,7 @@ export async function payVendor(ctx, input) {
     if (purchase) { purchase.amountPaid += input.amount; purchase.status = status(purchase); await purchase.save({ session }); }
   });
   await audit(ctx, 'purchase.pay', { entity: 'VendorPayment', entityId: pay._id, summary: `Paid vendor ₹${(pay.amount / 100).toLocaleString('en-IN')} (${pay.mode})` });
+  await tellVendorOfPayments(ctx, pay.vendorId, [pay]);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return pay;
 }

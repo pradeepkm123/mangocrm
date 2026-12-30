@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { User, Role } from '../models/index.js';
-import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLES, SYSTEM_ROLE_SCOPE, permissionCatalog, isAdminRole, roleMayHold } from '../config/permissions.js';
+import { ALL_PERMISSIONS, MODULES, STANDARD_PERMISSIONS, SYSTEM_ROLES, SYSTEM_ROLE_SCOPE, PARTNER_ROLE, permissionCatalog, isAdminRole, roleMayHold } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { findScoped } from './helpers.js';
@@ -37,7 +37,8 @@ function assertCanGrant(ctx, keys, what) {
 
 export async function listRoles(ctx) {
   // Built-ins first in their own order, then the company's roles oldest first (a stable sort keeps that).
-  const roles = (await Role.find({ tenantId: ctx.tenantId }).sort({ system: -1, createdAt: 1, name: 1 })).sort((a, b) => builtInRank(a) - builtInRank(b));
+  // The partner portal's hidden role is not one of the company's roles.
+  const roles = (await Role.find({ tenantId: ctx.tenantId, key: { $ne: PARTNER_ROLE } }).sort({ system: -1, createdAt: 1, name: 1 })).sort((a, b) => builtInRank(a) - builtInRank(b));
   const counts = await User.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null } }, { $group: { _id: '$roleId', n: { $sum: 1 } } }]);
   const m = new Map(counts.map((c) => [String(c._id), c.n]));
   return {
@@ -89,7 +90,7 @@ async function applyRoleChange(ctx, role, after, keep) {
  * Everything is checked before anything is written.
  */
 export async function saveRoles(ctx, { roles = [], create = [], remove = [], applyToExisting = false }) {
-  const all = await Role.find({ tenantId: ctx.tenantId });
+  const all = await Role.find({ tenantId: ctx.tenantId, key: { $ne: PARTNER_ROLE } });
   const byId = new Map(all.map((r) => [String(r._id), r]));
   const names = new Set(all.filter((r) => !remove.includes(String(r._id))).map((r) => r.name.trim().toLowerCase()));
   const plan = [];
@@ -217,8 +218,9 @@ export async function removeRole(ctx, id) {
 async function loadMember(ctx, id) {
   // Someone held to a branch only reaches the people of their branch.
   const mine = ctx.branchLocked ? { branchId: ctx.homeBranchId } : {};
-  const user = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(id), ...mine }).select(`name status platformRole ${OVERRIDE_FIELDS}`);
-  if (!user) throw ApiError.notFound('User not found');
+  const user = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(id), ...mine }).select(`name status platformRole tradePartnerId ${OVERRIDE_FIELDS}`);
+  // A partner portal login has no features to give: it is managed on its vendor's page.
+  if (!user || user.tradePartnerId) throw ApiError.notFound('User not found');
   const role = await Role.findOne({ tenantId: ctx.tenantId, _id: user.roleId });
   return { user, role };
 }

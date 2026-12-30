@@ -1,0 +1,1232 @@
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { KeyRound, Link2, Mail, Plus, Power, Search, ShieldCheck, Trash2, Truck, UserPlus, X } from 'lucide-react'
+import { del, get, patch, post, put, qs } from '@/lib/api'
+import { cn, fmtDate, fmtDateTime, toRupees, ymd } from '@/lib/utils'
+import { useCan } from '@/store/auth'
+import { Button } from '@/components/ui/button'
+import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
+import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
+import { Badge, Empty, ErrorState, KV, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
+import { isoOf, rupeeInput } from '@/features/billing/kit'
+import { TermsDialog } from '@/features/billing/tabs/CustomersTab'
+import { WarrantyResult } from '@/features/warehouse/WarrantyResult'
+import type { WarrantyCheck } from '@/features/warehouse/types'
+import { ClaimBadge, StateBadge, Table, WarrantyBadge, money, th, type List, type Warranty } from '@/features/portal/ui'
+import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
+import { OrderRows, ReturnRows } from '@/features/portal/trade/Buying'
+import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
+import { TransferRows } from '@/features/portal/trade/Overview'
+import { KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, type Balance, type ClaimV, type Credit, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
+
+/**
+ * Billing › Partners (docs/PARTNER_NETWORK_PLAN.md, phases 3 to 8): the company's distributors and
+ * dealers, the stock it sends them, their orders and returns, warranty claims, a serial number's
+ * history and the warranty rules. Each view shows with its own permission; only the Super Admin
+ * changes who is in the network, its logins and the warranty rules (the server enforces all of it).
+ */
+const fail = (e: unknown) => toast.error((e as Error).message)
+type View = 'network' | 'sales' | 'orders' | 'returns' | 'claims' | 'serials' | 'warranty'
+
+type Partner = {
+  id: string; kind: 'distributor' | 'dealer'; name: string; status: 'active' | 'disabled'; customerId: string | null; logins: number; activeLogins: number; links: number
+  purchased: number; owes: number; overdue: number; creditLimit: number; creditDays: number
+  stock: { onHand: number; incoming: number; low: number }; sales: { total: number; n: number }; retail: { total: number; n: number }
+  openClaims: number; openOrders: number; openReturns: number
+}
+type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string }
+type PartnerView = {
+  id: string; kind: 'distributor' | 'dealer'; name: string; status: 'active' | 'disabled'; customerId: string | null; createdAt: string
+  figures: Omit<Partner, 'id' | 'kind' | 'name' | 'status' | 'customerId' | 'logins' | 'activeLogins' | 'links'>
+  logins: Login[]
+  links: { id: string; active: boolean; creditDays: number; creditLimit: number; blockOverdue: boolean; partner: { id: string; name: string; status: string | null }; credit: Credit | null }[]
+  balances: Balance[]
+  companyCredit: { creditLimit: number; creditDays: number; blockOverdue: boolean | null }
+  canManage: boolean
+}
+type Policy = { id: string | null; scope: 'default' | 'brand' | 'category' | 'product'; value: string; label: string; months: number; graceMonths: number; startRule: 'sale_or_grace' | 'sale_only'; replacement: 'remaining' | 'fresh'; builtIn?: boolean }
+type StaffSerial =
+  | { serial: string; found: false; inventory: WarrantyCheck | { error: string } | null }
+  | {
+      serial: string; found: true; inventory: WarrantyCheck | { error: string } | null
+      unit: { id: string; serial: string; name: string; brand: string; category: string; status: string; owner: string | null; to: string | null; customer: { name: string; phone: string } | null; receivedAt: string | null; soldAt: string | null; replacedBy: string | null; replaces: string | null }
+      warranty: Warranty
+      events: { at: string; kind: string; by: string; other: string | null; ref: string; note: string }[]
+      transfers: { id: string; number: string; date: string; state: string; seller: string; buyer: string; rate: number; invoiceId: string | null }[]
+      sale: { id: string; number: string; date: string; customer: { name: string; phone: string } } | null
+      claims: { id: string; number: string; state: string; outcome: string | null; problem: string; createdAt: string; caseId: string | null }[]
+    }
+
+const VIEWS: { key: View; label: string; perms: string[] }[] = [
+  { key: 'network', label: 'Partners', perms: ['customers.view'] },
+  { key: 'sales', label: 'Stock sent', perms: ['billing.view'] },
+  { key: 'orders', label: 'Orders', perms: ['billing.view'] },
+  { key: 'returns', label: 'Returns', perms: ['billing.view'] },
+  { key: 'claims', label: 'Claims', perms: ['warranty.view'] },
+  { key: 'serials', label: 'Serial search', perms: ['billing.view', 'warranty.view'] },
+  { key: 'warranty', label: 'Warranty rules', perms: ['billing.view', 'warranty.view'] },
+]
+
+export default function PartnersTab() {
+  const can = useCan()
+  const [sp, setSp] = useSearchParams()
+  const views = VIEWS.filter((v) => v.perms.some(can))
+  const asked = sp.get('view') as View | null
+  const view = views.find((v) => v.key === asked)?.key || views[0]?.key
+  const [send, setSend] = useState<{ order?: OrderV } | null>(null)
+  if (!view) return <Empty title="Nothing here for your role" />
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented label="Partners" value={view} onChange={(v) => setSp(new URLSearchParams({ tab: 'partners', view: v }), { replace: true })} options={views.map((v) => ({ value: v.key, label: v.label }))} />
+        <span className="flex-1" />
+        {can('billing.create') && (view === 'sales' || view === 'orders' || view === 'network') && (
+          <Button onClick={() => setSend({})}>
+            <Truck className="h-4 w-4" /> Send stock
+          </Button>
+        )}
+      </div>
+      {view === 'network' ? <Network /> : view === 'sales' ? <StockSent /> : view === 'orders' ? <Orders onSend={(order) => setSend({ order })} /> : view === 'returns' ? <Returns /> : view === 'claims' ? <Claims /> : view === 'serials' ? <Serials /> : <Policies />}
+      <SendStockDialog open={!!send} order={send?.order} onOpenChange={(o) => !o && setSend(null)} />
+    </div>
+  )
+}
+
+const refresh = (qc: ReturnType<typeof useQueryClient>) => {
+  qc.invalidateQueries({ queryKey: ['partners'] })
+  qc.invalidateQueries({ queryKey: ['billing'] })
+}
+
+// ------------------------------------------------------------------ the network
+
+function Network() {
+  const [kind, setKind] = useState<'all' | 'distributor' | 'dealer'>('all')
+  const [q, setQ] = useState('')
+  const [dq, setDq] = useState('')
+  const [open, setOpen] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setDq(q.trim()), 300)
+    return () => clearTimeout(t)
+  }, [q])
+  const r = useQuery({ queryKey: ['partners', 'network', kind, dq], queryFn: () => get<{ items: Partner[]; canManage: boolean }>(`/partners/network${qs({ kind: kind === 'all' ? undefined : kind, q: dq || undefined })}`), placeholderData: keepPreviousData })
+  const items = r.data?.items || []
+  const dist = items.filter((x) => x.kind === 'distributor')
+  const tot = items.reduce((a, x) => ({ owes: a.owes + x.owes, overdue: a.overdue + x.overdue, stock: a.stock + x.stock.onHand, claims: a.claims + x.openClaims }), { owes: 0, overdue: 0, stock: 0, claims: 0 })
+  return (
+    <>
+      {r.data && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <MiniStat label="Partners" value={items.length} sub={`${dist.length} distributor${dist.length === 1 ? '' : 's'} · ${items.length - dist.length} dealer${items.length - dist.length === 1 ? '' : 's'}`} />
+          <MiniStat label="They owe us" value={money(tot.owes)} tone={tot.overdue ? 'bad' : undefined} sub={tot.overdue ? `${money(tot.overdue)} overdue` : 'Nothing overdue'} />
+          <MiniStat label="Stock with them" value={tot.stock} sub="Units across the network" />
+          <MiniStat label="Open claims" value={tot.claims} tone={tot.claims ? 'warn' : undefined} />
+        </div>
+      )}
+      <Panel>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Segmented label="Kind" value={kind} onChange={setKind} options={[{ value: 'all', label: 'All' }, { value: 'distributor', label: 'Distributors' }, { value: 'dealer', label: 'Dealers' }]} />
+          <div className="relative min-w-56 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
+            <Input className="pl-9" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a partner" aria-label="Search a partner" />
+          </div>
+          {r.data?.canManage && (
+            <Button variant="secondary" onClick={() => setAdding(true)}>
+              <Plus className="h-4 w-4" /> Add a partner
+            </Button>
+          )}
+        </div>
+        {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !items.length ? <Empty title="No partners yet">{r.data.canManage ? 'Make one of your customers a distributor or a dealer.' : 'The Super Admin adds distributors and dealers.'}</Empty> : (
+          <Table
+            min={900}
+            head={
+              <tr>
+                <th className={th}>Partner</th>
+                <th className={`${th} text-right`}>Bought from us</th>
+                <th className={`${th} text-right`}>Owes us</th>
+                <th className={`${th} text-right`}>Stock</th>
+                <th className={`${th} text-right`}>Their sales</th>
+                <th className={`${th} text-right`}>Waiting</th>
+              </tr>
+            }
+          >
+            {items.map((x) => (
+              <tr key={x.id} className="cursor-pointer border-t border-line hover:bg-hover" onClick={() => setOpen(x.id)}>
+                <td className={th}>
+                  <b>{x.name}</b> {x.status === 'disabled' && <Badge>Switched off</Badge>}
+                  <span className="block text-xs text-dim">
+                    {KIND_LABEL[x.kind]} · {x.activeLogins}/{x.logins} login{x.logins === 1 ? '' : 's'} active · {x.links} link{x.links === 1 ? '' : 's'}
+                  </span>
+                </td>
+                <td className={`${th} text-right tabular-nums`}>{money(x.purchased)}</td>
+                <td className={`${th} text-right tabular-nums`}>
+                  <b className={x.overdue ? 'text-bad' : ''}>{money(x.owes)}</b>
+                  {x.overdue > 0 && <span className="block text-xs text-bad">{money(x.overdue)} overdue</span>}
+                </td>
+                <td className={`${th} text-right tabular-nums`}>
+                  {x.stock.onHand}
+                  {(x.stock.low > 0 || x.stock.incoming > 0) && <span className="block text-xs text-dim">{[x.stock.low ? `${x.stock.low} low` : '', x.stock.incoming ? `${x.stock.incoming} coming` : ''].filter(Boolean).join(' · ')}</span>}
+                </td>
+                <td className={`${th} text-right tabular-nums`}>
+                  {money(x.kind === 'dealer' ? x.retail.total : x.sales.total)}
+                  <span className="block text-xs text-faint">{x.kind === 'dealer' ? `${x.retail.n} retail bills` : `${x.sales.n} to dealers`}</span>
+                </td>
+                <td className={`${th} text-right text-[12.5px]`}>{[x.openOrders && `${x.openOrders} order${x.openOrders === 1 ? '' : 's'}`, x.openReturns && `${x.openReturns} return${x.openReturns === 1 ? '' : 's'}`, x.openClaims && `${x.openClaims} claim${x.openClaims === 1 ? '' : 's'}`].filter(Boolean).join(' · ') || <span className="text-faint">—</span>}</td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Panel>
+      <PartnerSheet id={open} onClose={() => setOpen(null)} />
+      <AddPartnerDialog open={adding} onOpenChange={setAdding} onAdded={setOpen} />
+    </>
+  )
+}
+
+function MiniStat({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub?: string; tone?: 'bad' | 'warn' }) {
+  return (
+    <div className="rounded-panel border border-card-line bg-surface px-4 py-3.5 shadow-panel">
+      <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
+      <p className={cn('mt-1 text-[22px] font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'warn' && 'text-warn')}>{value}</p>
+      {sub && <p className="mt-0.5 truncate text-xs text-dim">{sub}</p>}
+    </div>
+  )
+}
+
+function AddPartnerDialog({ open, onOpenChange, onAdded }: { open: boolean; onOpenChange: (o: boolean) => void; onAdded: (id: string) => void }) {
+  const qc = useQueryClient()
+  const [q, setQ] = useState('')
+  const [dq, setDq] = useState('')
+  const [pick, setPick] = useState<{ id: string; name: string } | null>(null)
+  const [kind, setKind] = useState<'distributor' | 'dealer'>('dealer')
+  useEffect(() => {
+    if (open) {
+      setQ('')
+      setPick(null)
+      setKind('dealer')
+    }
+  }, [open])
+  useEffect(() => {
+    const t = setTimeout(() => setDq(q.trim()), 250)
+    return () => clearTimeout(t)
+  }, [q])
+  const c = useQuery({ queryKey: ['partners', 'candidates', dq], queryFn: () => get<{ id: string; name: string; company: string; phone: string; city: string }[]>(`/partners/candidates${qs({ q: dq || undefined })}`), enabled: open })
+  const m = useMutation({
+    mutationFn: () => post<PartnerView>('/partners/network', { customerId: pick!.id, kind }),
+    onSuccess: (p) => {
+      toast.success(`${p.name} is now a ${kind}. Give them a portal login next.`)
+      refresh(qc)
+      onOpenChange(false)
+      onAdded(p.id)
+    },
+    onError: fail,
+  })
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title="Add a partner"
+      description="One of your customers becomes a distributor or a dealer. Their invoices, payments and statement stay on that customer."
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={!pick} loading={m.isPending} onClick={() => m.mutate()}>
+            Add
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Field label="As a">
+          <Segmented label="Kind" value={kind} onChange={setKind} options={[{ value: 'distributor', label: 'Distributor' }, { value: 'dealer', label: 'Dealer' }]} />
+        </Field>
+        <Field label="Customer">
+          <Input value={pick ? pick.name : q} onChange={(e) => { setPick(null); setQ(e.target.value) }} placeholder="Search a customer by name, company or phone" autoFocus />
+        </Field>
+        {!pick && (
+          <ul className="max-h-60 divide-y divide-line overflow-y-auto rounded-xl border border-line">
+            {!c.data ? (
+              <li className="px-3 py-2 text-[13px] text-dim">Searching…</li>
+            ) : !c.data.length ? (
+              <li className="px-3 py-2 text-[13px] text-dim">No customer found (customers already in the network are not shown)</li>
+            ) : (
+              c.data.map((x) => (
+                <li key={x.id}>
+                  <button type="button" className="w-full px-3 py-2 text-left text-[13px] hover:bg-hover" onClick={() => setPick({ id: x.id, name: x.name })}>
+                    <b>{x.name}</b>
+                    <span className="block text-xs text-dim">{[x.company, x.phone, x.city].filter(Boolean).join(' · ')}</span>
+                  </button>
+                </li>
+              ))
+            )}
+          </ul>
+        )}
+      </div>
+    </Dialog>
+  )
+}
+
+const LOGIN: Record<Login['status'], [string, 'ok' | 'warn' | 'neutral']> = { active: ['Active', 'ok'], invited: ['Invited', 'warn'], disabled: ['Off', 'neutral'] }
+
+function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void }) {
+  const qc = useQueryClient()
+  const can = useCan()
+  const confirm = useConfirm()
+  const q = useQuery({ queryKey: ['partners', 'one', id], queryFn: () => get<PartnerView>(`/partners/network/${id}`), enabled: !!id })
+  const [login, setLogin] = useState(false)
+  const [linking, setLinking] = useState(false)
+  const [terms, setTerms] = useState<PartnerView['links'][number] | null>(null)
+  const [company, setCompany] = useState(false)
+  const done = () => refresh(qc)
+  const setAll = useMutation({ mutationFn: (status: 'active' | 'disabled') => patch(`/partners/network/${id}`, { status }), onSuccess: done, onError: fail })
+  const setOne = useMutation({ mutationFn: ({ l, status }: { l: Login; status: 'active' | 'disabled' }) => patch(`/partners/network/${id}/logins/${l.id}`, { status }), onSuccess: done, onError: fail })
+  const resend = useMutation({ mutationFn: (l: Login) => post<{ emailDelivered: boolean; devInviteLink?: string }>(`/partners/network/${id}/logins/${l.id}/invite`), onSuccess: (r, l) => invited(r, l.email), onError: fail })
+  const p = q.data
+  const f = p?.figures
+  return (
+    <Sheet open={!!id} onOpenChange={(o) => !o && onClose()} title={p ? p.name : 'Partner'} description={p ? `${KIND_LABEL[p.kind]} since ${fmtDate(p.createdAt)}` : undefined}>
+      {q.error ? (
+        <ErrorState error={q.error} onRetry={q.refetch} />
+      ) : !p || !f ? (
+        <SkeletonRows rows={8} />
+      ) : (
+        <div className="space-y-5">
+          <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
+            <KV k="Bought from us" v={money(f.purchased)} />
+            <KV k="Owes us" v={<span className={f.overdue ? 'text-bad' : ''}>{money(f.owes)}{f.overdue ? ` (${money(f.overdue)} overdue)` : ''}</span>} />
+            <KV k="Our credit" v={p.companyCredit.creditLimit ? `${money(p.companyCredit.creditLimit)} · ${p.companyCredit.creditDays} days` : p.companyCredit.creditDays ? `${p.companyCredit.creditDays} days` : 'Not set'} />
+            <KV k="Stock with them" v={`${f.stock.onHand}${f.stock.incoming ? ` (+${f.stock.incoming} coming)` : ''}`} />
+            <KV k={p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers'} v={p.kind === 'dealer' ? `${money(f.retail.total)} · ${f.retail.n} bills` : `${money(f.sales.total)} · ${f.sales.n}`} />
+            <KV k="Open" v={`${f.openOrders} orders · ${f.openReturns} returns · ${f.openClaims} claims`} />
+          </dl>
+          <div className="flex flex-wrap gap-2">
+            {can('customers.edit') && can('billing.approve') && p.customerId && (
+              <Button size="sm" variant="secondary" onClick={() => setCompany(true)}>
+                <ShieldCheck className="h-4 w-4" /> Our credit terms
+              </Button>
+            )}
+            {p.canManage && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={async () => {
+                  if (p.status === 'active' && !(await confirm({ title: `Switch off ${p.name}?`, body: 'Every login is signed out, and no new stock can be sent or sold to them until it is switched back on.', confirm: 'Switch off', danger: true })).ok) return
+                  setAll.mutate(p.status === 'active' ? 'disabled' : 'active')
+                }}
+              >
+                <Power className="h-4 w-4" /> {p.status === 'active' ? 'Switch off' : 'Switch on'}
+              </Button>
+            )}
+          </div>
+
+          <section>
+            <div className="mb-2 flex items-center gap-2">
+              <h3 className="flex-1 text-sm font-extrabold">Portal logins</h3>
+              {p.canManage && p.status === 'active' && (
+                <Button size="sm" variant="secondary" onClick={() => setLogin(true)}>
+                  <UserPlus className="h-4 w-4" /> Give a login
+                </Button>
+              )}
+            </div>
+            {p.logins.length ? (
+              <ul className="divide-y divide-line rounded-xl border border-line">
+                {p.logins.map((l) => (
+                  <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-[13px]">
+                    <KeyRound className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+                    <span className="min-w-0 flex-1">
+                      <b>{l.name}</b> <span className="text-dim">{l.email}</span>
+                      <span className="block text-xs text-faint">{l.lastLoginAt ? `Last signed in ${fmtDateTime(l.lastLoginAt)}` : `Added ${fmtDate(l.createdAt)}, not signed in yet`}</span>
+                    </span>
+                    <Badge tone={LOGIN[l.status][1]}>{LOGIN[l.status][0]}</Badge>
+                    {p.canManage && l.status === 'invited' && (
+                      <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === l.id} onClick={() => resend.mutate(l)}>
+                        Send again
+                      </Button>
+                    )}
+                    {p.canManage && (
+                      <Button size="sm" variant="ghost" onClick={() => setOne.mutate({ l, status: l.status === 'disabled' ? 'active' : 'disabled' })}>
+                        {l.status === 'disabled' ? 'Switch on' : 'Switch off'}
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-[13px] text-dim">{p.canManage ? 'No logins yet. Give one so they can see their purchases, stock and money.' : 'No logins yet. The Super Admin can give one.'}</p>
+            )}
+          </section>
+
+          <section>
+            <div className="mb-2 flex items-center gap-2">
+              <h3 className="flex-1 text-sm font-extrabold">{p.kind === 'distributor' ? 'Dealers it supplies' : 'Distributors that supply it'}</h3>
+              {p.canManage && (
+                <Button size="sm" variant="secondary" onClick={() => setLinking(true)}>
+                  <Link2 className="h-4 w-4" /> Link {p.kind === 'distributor' ? 'a dealer' : 'a distributor'}
+                </Button>
+              )}
+            </div>
+            {p.links.length ? (
+              <ul className="divide-y divide-line rounded-xl border border-line">
+                {p.links.map((l) => (
+                  <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-[13px]">
+                    <span className="min-w-0 flex-1">
+                      <b>{l.partner.name}</b> {!l.active && <Badge>Ended</Badge>}
+                      <span className="block text-xs text-dim">
+                        {l.creditDays} days · {l.creditLimit ? `limit ${money(l.creditLimit)}` : 'no limit'}
+                        {l.blockOverdue ? ' · overdue stops credit' : ''}
+                        {l.credit ? ` · owes ${money(l.credit.outstanding)}${l.credit.overdue.n ? `, ${money(l.credit.overdue.amount)} overdue` : ''}` : ''}
+                      </span>
+                    </span>
+                    {p.canManage && (
+                      <Button size="sm" variant="ghost" onClick={() => setTerms(l)}>
+                        Terms
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-[13px] text-dim">{p.kind === 'distributor' ? 'No dealers linked yet.' : 'Buys from the company only.'}</p>
+            )}
+          </section>
+
+          {p.balances.length > 0 && (
+            <section>
+              <h3 className="mb-2 text-sm font-extrabold">{p.kind === 'distributor' ? 'What its dealers owe it' : 'What it owes its distributors'}</h3>
+              <ul className="divide-y divide-line rounded-xl border border-line">
+                {p.balances.map((b) => (
+                  <li key={b.partnerId} className="flex items-center justify-between px-3 py-2 text-[13px]">
+                    <span>{b.name}</span>
+                    <span className="tabular-nums">
+                      <b>{money(b.balance)}</b>
+                      {b.overdue > 0 && <span className="ml-2 text-xs text-bad">{money(b.overdue)} overdue</span>}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          <PartnerSales id={p.id} />
+        </div>
+      )}
+      {p && <GiveLoginDialog id={p.id} name={p.name} open={login} onOpenChange={setLogin} onDone={done} />}
+      {p && <LinkDialog p={p} open={linking} onOpenChange={setLinking} onDone={done} />}
+      <LinkTermsDialog link={terms} onOpenChange={(o) => !o && setTerms(null)} onDone={done} />
+      {p?.customerId && <TermsDialog customer={company ? { id: p.customerId, name: p.name } : null} onOpenChange={(o) => { if (!o) { setCompany(false); done() } }} />}
+    </Sheet>
+  )
+}
+
+function PartnerSales({ id }: { id: string }) {
+  const can = useCan()
+  const q = useQuery({ queryKey: ['partners', 'transfers', 'buyer', id], queryFn: () => get<List<Transfer>>(`/partners/transfers${qs({ buyer: id, limit: 10 })}`), enabled: can('billing.view') })
+  if (!can('billing.view') || !q.data?.items.length) return null
+  return (
+    <section>
+      <h3 className="mb-2 text-sm font-extrabold">Latest stock to them</h3>
+      <ul className="divide-y divide-line rounded-xl border border-line">
+        {q.data.items.map((t) => (
+          <li key={t.id} className="flex flex-wrap items-center gap-2 px-3 py-2 text-[13px]">
+            <b>{t.number}</b>
+            <span className="text-xs text-dim">from {t.seller.name} · {fmtDate(t.date)}</span>
+            <StateBadge s={t.state} />
+            <span className="ml-auto tabular-nums">{money(t.total)}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function invited(r: { emailDelivered: boolean; devInviteLink?: string }, who: string) {
+  if (r.emailDelivered) toast.success(`Invitation emailed to ${who}`)
+  else if (r.devInviteLink) toast.success('Login made', { description: `Email is not set up, so share this link with them: ${r.devInviteLink}`, duration: 20000 })
+  else toast.warning('Login made, but the invitation email could not be sent. Send it again later.')
+}
+
+function GiveLoginDialog({ id, name, open, onOpenChange, onDone }: { id: string; name: string; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
+  const [v, setV] = useState({ name: '', email: '', phone: '' })
+  useEffect(() => {
+    if (open) setV({ name: '', email: '', phone: '' })
+  }, [open])
+  const m = useMutation({
+    mutationFn: () => post<{ login: Login; emailDelivered: boolean; devInviteLink?: string }>(`/partners/network/${id}/logins`, { name: v.name.trim(), email: v.email.trim(), phone: v.phone.trim() || undefined }),
+    onSuccess: (r) => {
+      invited(r, r.login.email)
+      onOpenChange(false)
+      onDone()
+    },
+    onError: fail,
+  })
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`Give ${name} a portal login`}
+      description="They get an email to set their password, then see only their own purchases, stock, sales, money and claims."
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={v.name.trim().length < 2 || !v.email.includes('@')} loading={m.isPending} onClick={() => m.mutate()}>
+            <Mail className="h-4 w-4" /> Send invitation
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Name">
+          <Input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} maxLength={100} autoFocus />
+        </Field>
+        <Field label="Email">
+          <Input type="email" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} maxLength={160} />
+        </Field>
+        <Field label="Phone (optional)">
+          <Input value={v.phone} onChange={(e) => setV({ ...v, phone: e.target.value })} inputMode="tel" maxLength={20} />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+function LinkDialog({ p, open, onOpenChange, onDone }: { p: PartnerView; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
+  const other = p.kind === 'distributor' ? 'dealer' : 'distributor'
+  const list = useQuery({ queryKey: ['partners', 'network', other, ''], queryFn: () => get<{ items: Partner[] }>(`/partners/network${qs({ kind: other })}`), enabled: open })
+  const [pick, setPick] = useState('')
+  const [v, setV] = useState({ creditDays: '30', creditLimit: '', blockOverdue: true })
+  useEffect(() => {
+    if (open) {
+      setPick('')
+      setV({ creditDays: '30', creditLimit: '', blockOverdue: true })
+    }
+  }, [open])
+  const linked = new Set(p.links.filter((l) => l.active).map((l) => l.partner.id))
+  const m = useMutation({
+    mutationFn: () =>
+      post('/partners/links', {
+        distributorId: p.kind === 'distributor' ? p.id : pick, dealerId: p.kind === 'dealer' ? p.id : pick,
+        creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0), blockOverdue: v.blockOverdue,
+      }),
+    onSuccess: () => {
+      toast.success('Linked. The distributor can change the credit terms later.')
+      onOpenChange(false)
+      onDone()
+    },
+    onError: fail,
+  })
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={p.kind === 'distributor' ? `A dealer ${p.name} supplies` : `A distributor that supplies ${p.name}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={!pick} loading={m.isPending} onClick={() => m.mutate()}>
+            Link
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label={other === 'dealer' ? 'Dealer' : 'Distributor'} className="sm:col-span-2">
+          <Select value={pick} onChange={(e) => setPick(e.target.value)} autoFocus>
+            <option value="">Choose…</option>
+            {(list.data?.items || []).filter((x) => !linked.has(x.id) && x.status === 'active').map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="Days to pay">
+          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+        </Field>
+        <Field label="Credit limit (₹)" hint="0 = no limit">
+          <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
+        </Field>
+        <Field className="sm:col-span-2">
+          <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+function LinkTermsDialog({ link, onOpenChange, onDone }: { link: PartnerView['links'][number] | null; onOpenChange: (o: boolean) => void; onDone: () => void }) {
+  const [v, setV] = useState({ creditDays: '', creditLimit: '', blockOverdue: false, active: true })
+  useEffect(() => {
+    if (link) setV({ creditDays: String(link.creditDays || 0), creditLimit: link.creditLimit ? toRupees(link.creditLimit) : '', blockOverdue: link.blockOverdue, active: link.active })
+  }, [link])
+  const m = useMutation({
+    mutationFn: () => patch(`/partners/links/${link!.id}`, { creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0), blockOverdue: v.blockOverdue, active: v.active }),
+    onSuccess: () => {
+      toast.success('Saved')
+      onOpenChange(false)
+      onDone()
+    },
+    onError: fail,
+  })
+  return (
+    <Dialog
+      open={!!link}
+      onOpenChange={onOpenChange}
+      title={`Terms with ${link?.partner.name || ''}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button loading={m.isPending} onClick={() => m.mutate()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Days to pay">
+          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+        </Field>
+        <Field label="Credit limit (₹)" hint="0 = no limit">
+          <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
+        </Field>
+        <Field className="sm:col-span-2">
+          <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
+        </Field>
+        <Field className="sm:col-span-2">
+          <Checkbox checked={v.active} onChange={(active) => setV({ ...v, active })} label="Linked (untick to end it: no new sales between them)" />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+// ------------------------------------------------------------------ the company sends stock
+
+/** Order lines as drafts, priced at the company's list price (changeable). */
+async function draftsOfOrder(o: OrderV): Promise<Draft[]> {
+  return Promise.all(
+    o.lines.map(async (l) => {
+      const hit = (await staffProducts(l.name).catch(() => [])).find((p) => p.id === l.productId)
+      return draftOf(hit || { id: l.productId, name: l.name, price: 0, gstRate: 18 }, l.qty)
+    }),
+  )
+}
+
+function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?: OrderV; onOpenChange: (o: boolean) => void }) {
+  const qc = useQueryClient()
+  const choices = useQuery({ queryKey: ['partners', 'choices'], queryFn: () => get<{ id: string; name: string; kind: string }[]>('/partners/choices'), enabled: open })
+  const [buyer, setBuyer] = useState('')
+  const [rows, setRows] = useState<Draft[]>([])
+  const [due, setDue] = useState('')
+  const [note, setNote] = useState('')
+  useEffect(() => {
+    if (!open) return
+    setBuyer(order?.buyer.id || '')
+    setRows([])
+    setDue('')
+    setNote('')
+    if (order) void draftsOfOrder(order).then(setRows)
+  }, [open, order])
+  const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows)
+  const m = useMutation({
+    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(due ? { dueDate: isoOf(due) } : {}), note: note || undefined }),
+    onSuccess: (t) => {
+      toast.success(`Invoice ${t.number} made for ${t.buyer.name}. Dispatch it from Stock sent when it is packed.`)
+      refresh(qc)
+      onOpenChange(false)
+    },
+    onError: fail,
+  })
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      className="max-w-3xl"
+      title={order ? `Send order ${order.number}` : 'Send stock to a partner'}
+      description="Makes your invoice (books, GST and your stock as any invoice) and the partner's purchase in one step. Credit limits apply as for any invoice."
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={!!problem} loading={m.isPending} onClick={() => m.mutate()}>
+            Make invoice {rows.length ? money(draftTotal(rows)) : ''}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="To">
+            <Select value={buyer} onChange={(e) => setBuyer(e.target.value)} disabled={!!order}>
+              <option value="">Choose a distributor or dealer…</option>
+              {(choices.data || []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · {KIND_LABEL[c.kind]}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Pay by" hint="Empty = from their credit days">
+            <Input type="date" value={due} min={ymd()} onChange={(e) => setDue(e.target.value)} />
+          </Field>
+        </div>
+        <LinesEditor rows={rows} onChange={setRows} search={staffProducts} />
+        <Field label="Note (on the invoice)">
+          <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
+        </Field>
+        {problem && rows.length > 0 && <p className="text-xs font-semibold text-warn">{problem}</p>}
+      </div>
+    </Dialog>
+  )
+}
+
+function StockSent() {
+  const can = useCan()
+  const [scope, setScope] = useState<'company' | 'all'>('company')
+  const [state, setState] = useState('')
+  const [page, setPage] = useState(1)
+  const [open, setOpen] = useState<string | null>(null)
+  const r = useQuery({ queryKey: ['partners', 'transfers', scope, state, page], queryFn: () => get<List<Transfer>>(`/partners/transfers${qs({ seller: scope === 'company' ? 'company' : undefined, state: state || undefined, page, limit: 25 })}`), placeholderData: keepPreviousData })
+  return (
+    <Panel>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Segmented label="Whose" value={scope} onChange={(v) => { setScope(v); setPage(1) }} options={[{ value: 'company', label: 'From us' }, { value: 'all', label: 'All in the network' }]} />
+        <Segmented label="Shipment" value={state || 'all'} onChange={(v) => { setState(v === 'all' ? '' : v); setPage(1) }} options={[{ value: 'all', label: 'All' }, { value: 'packed', label: 'To dispatch' }, { value: 'dispatched', label: 'On the way' }, { value: 'received', label: 'Received' }]} />
+      </div>
+      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="Nothing here">{can('billing.create') ? 'Send stock to a distributor or dealer.' : ''}</Empty> : (
+        <>
+          <div onClickCapture={(e) => {
+            const a = (e.target as HTMLElement).closest('a')
+            if (!a) return
+            e.preventDefault()
+            setOpen(a.getAttribute('href')!.split('/').pop()!)
+          }}>
+            <TransferRows list={r.data.items} side="sell" base="#" />
+          </div>
+          <Pagination page={page} pages={Math.ceil(r.data.total / r.data.limit)} total={r.data.total} onPage={setPage} />
+        </>
+      )}
+      <TransferSheet id={open} onClose={() => setOpen(null)} />
+    </Panel>
+  )
+}
+
+function TransferSheet({ id, onClose }: { id: string | null; onClose: () => void }) {
+  const qc = useQueryClient()
+  const can = useCan()
+  const confirm = useConfirm()
+  const q = useQuery({ queryKey: ['partners', 'transfer', id], queryFn: () => get<TransferView>(`/partners/transfers/${id}`), enabled: !!id })
+  const [dispatching, setDispatching] = useState(false)
+  const cancel = useMutation({ mutationFn: () => post(`/partners/transfers/${id}/cancel`), onSuccess: () => { toast.success('Cancelled; the invoice is cancelled too'); refresh(qc) }, onError: fail })
+  const t = q.data
+  const ours = t && !t.seller.id
+  return (
+    <Sheet
+      open={!!id}
+      onOpenChange={(o) => !o && onClose()}
+      className="max-w-3xl"
+      title={t ? t.number : 'Sale'}
+      description={t ? `${t.seller.name} → ${t.buyer.name}` : undefined}
+      footer={
+        t && ours && t.state === 'packed' && can('billing.edit') ? (
+          <>
+            <Button variant="ghost" loading={cancel.isPending} onClick={async () => { if ((await confirm({ title: `Cancel ${t.number}?`, body: 'Its invoice is cancelled too (refused if the invoice has payments) and the stock comes back.', confirm: 'Cancel it', danger: true })).ok) cancel.mutate() }}>
+              <X className="h-4 w-4" /> Cancel
+            </Button>
+            <Button onClick={() => setDispatching(true)}>
+              <Truck className="h-4 w-4" /> Dispatch
+            </Button>
+          </>
+        ) : undefined
+      }
+    >
+      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !t ? <SkeletonRows rows={8} /> : <TransferBody t={t} />}
+      {t && <DispatchDialog path={`/partners/transfers/${t.id}/dispatch`} number={t.number} open={dispatching} onOpenChange={setDispatching} onDone={() => refresh(qc)} />}
+    </Sheet>
+  )
+}
+
+function Orders({ onSend }: { onSend: (o: OrderV) => void }) {
+  const qc = useQueryClient()
+  const can = useCan()
+  const confirm = useConfirm()
+  const [state, setState] = useState('sent')
+  const [page, setPage] = useState(1)
+  const r = useQuery({ queryKey: ['partners', 'orders', state, page], queryFn: () => get<List<OrderV>>(`/partners/orders${qs({ state: state || undefined, page, limit: 25 })}`), placeholderData: keepPreviousData })
+  const decline = useMutation({ mutationFn: ({ o, note }: { o: OrderV; note: string }) => post(`/partners/orders/${o.id}/decline`, { note }), onSuccess: () => { toast.success('Declined; they are told'); refresh(qc) }, onError: fail })
+  return (
+    <Panel>
+      <Segmented className="mb-3" label="Orders" value={state || 'all'} onChange={(v) => { setState(v === 'all' ? '' : v); setPage(1) }} options={[{ value: 'sent', label: 'Waiting' }, { value: 'fulfilled', label: 'Sent' }, { value: 'all', label: 'All' }]} />
+      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No orders here">Orders distributors and dealers send the company show here.</Empty> : (
+        <>
+          <OrderRows
+            list={r.data.items}
+            who="buyer"
+            actions={(o) =>
+              o.state === 'sent' && can('billing.create') ? (
+                <div className="flex justify-end gap-1">
+                  <Button size="sm" variant="ghost" onClick={async () => { const c = await confirm({ title: `Decline order ${o.number}?`, reason: { label: 'Reason (they see it)', required: true }, confirm: 'Decline', danger: true }); if (c.ok && c.reason) decline.mutate({ o, note: c.reason }) }}>
+                    Decline
+                  </Button>
+                  <Button size="sm" onClick={() => onSend(o)}>
+                    <Truck className="h-4 w-4" /> Send it
+                  </Button>
+                </div>
+              ) : null
+            }
+          />
+          <Pagination page={page} pages={Math.ceil(r.data.total / r.data.limit)} total={r.data.total} onPage={setPage} />
+        </>
+      )}
+    </Panel>
+  )
+}
+
+function Returns() {
+  const qc = useQueryClient()
+  const can = useCan()
+  const confirm = useConfirm()
+  const [state, setState] = useState('requested')
+  const [page, setPage] = useState(1)
+  const r = useQuery({ queryKey: ['partners', 'returns', state, page], queryFn: () => get<List<ReturnV>>(`/partners/returns${qs({ state: state || undefined, page, limit: 25 })}`), placeholderData: keepPreviousData })
+  const decide = useMutation({
+    mutationFn: ({ x, accept, note }: { x: ReturnV; accept: boolean; note?: string }) => post(`/partners/returns/${x.id}/decide`, { accept, note }),
+    onSuccess: (_d, v) => { toast.success(v.accept ? 'Accepted: a credit note is issued against the invoice' : 'Declined; they are told'); refresh(qc) },
+    onError: fail,
+  })
+  return (
+    <Panel>
+      <Segmented className="mb-3" label="Returns" value={state || 'all'} onChange={(v) => { setState(v === 'all' ? '' : v); setPage(1) }} options={[{ value: 'requested', label: 'To decide' }, { value: 'accepted', label: 'Accepted' }, { value: 'all', label: 'All' }]} />
+      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No returns here" /> : (
+        <>
+          <ReturnRows
+            list={r.data.items}
+            who="buyer"
+            actions={(x) =>
+              x.state === 'requested' && !x.seller.id && can('billing.edit') && can('billing.create') ? (
+                <div className="flex justify-end gap-1">
+                  <Button size="sm" variant="ghost" onClick={async () => { const c = await confirm({ title: `Decline return ${x.number}?`, reason: { label: 'Reason (they see it)', required: true }, confirm: 'Decline', danger: true }); if (c.ok) decide.mutate({ x, accept: false, note: c.reason }) }}>
+                    Decline
+                  </Button>
+                  <Button size="sm" onClick={async () => { if ((await confirm({ title: `Accept return ${x.number}?`, body: `A credit note of ${money(x.amount)} is issued against ${x.transfer.number} and the goods leave ${x.buyer.name}'s stock.`, confirm: 'Accept' })).ok) decide.mutate({ x, accept: true }) }}>
+                    Accept
+                  </Button>
+                </div>
+              ) : null
+            }
+          />
+          <Pagination page={page} pages={Math.ceil(r.data.total / r.data.limit)} total={r.data.total} onPage={setPage} />
+        </>
+      )}
+    </Panel>
+  )
+}
+
+// ------------------------------------------------------------------ claims
+
+function Claims() {
+  const qc = useQueryClient()
+  const can = useCan()
+  const confirm = useConfirm()
+  const [side, setSide] = useState<'to_me' | 'all'>('to_me')
+  const [state, setState] = useState<'open' | 'all'>('open')
+  const [page, setPage] = useState(1)
+  const [resolving, setResolving] = useState<ClaimV | null>(null)
+  const r = useQuery({ queryKey: ['partners', 'claims', side, state, page], queryFn: () => get<List<ClaimV>>(`/partners/claims${qs({ side: side === 'to_me' ? 'to_me' : undefined, state: state === 'open' ? 'open' : undefined, page, limit: 25 })}`), placeholderData: keepPreviousData })
+  const act = useMutation({
+    mutationFn: ({ c, how, note }: { c: ClaimV; how: 'accept' | 'reject'; note?: string }) => post(`/partners/claims/${c.id}/${how}`, how === 'reject' ? { note } : {}),
+    onSuccess: (_d, v) => { toast.success(v.how === 'accept' ? 'Taken into the warranty desk as a case' : 'Rejected; the partner is told'); refresh(qc) },
+    onError: fail,
+  })
+  const edit = can('warranty.edit')
+  const open = edit && can('warranty.create') // accepting opens a warranty case
+  return (
+    <Panel>
+      <div className="mb-3 flex flex-wrap gap-2">
+        <Segmented label="Whose" value={side} onChange={(v) => { setSide(v); setPage(1) }} options={[{ value: 'to_me', label: 'With us' }, { value: 'all', label: 'All in the network' }]} />
+        <Segmented label="State" value={state} onChange={(v) => { setState(v); setPage(1) }} options={[{ value: 'open', label: 'Open' }, { value: 'all', label: 'All' }]} />
+      </div>
+      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No claims here">Claims come here when a partner without a distributor raises one, or a distributor passes one on.</Empty> : (
+        <>
+          <ul className="divide-y divide-line">
+            {r.data.items.map((c) => (
+              <ClaimCard
+                key={c.id}
+                c={c}
+                actions={
+                  edit && !c.with.id && ['raised', 'forwarded'].includes(c.state) ? (
+                    <div className="flex gap-1">
+                      <Button size="sm" variant="ghost" onClick={async () => { const x = await confirm({ title: `Reject claim ${c.number}?`, reason: { label: 'Reason (the partner sees it)', required: true }, confirm: 'Reject', danger: true }); if (x.ok && x.reason) act.mutate({ c, how: 'reject', note: x.reason }) }}>
+                        Reject
+                      </Button>
+                      {open && (
+                        <Button size="sm" onClick={async () => { if ((await confirm({ title: `Accept claim ${c.number}?`, body: 'It opens a warranty case on the warranty desk for the partner that raised it.', confirm: 'Accept' })).ok) act.mutate({ c, how: 'accept' }) }}>
+                          Accept
+                        </Button>
+                      )}
+                    </div>
+                  ) : edit && !c.with.id && c.state === 'accepted' ? (
+                    <Button size="sm" onClick={() => setResolving(c)}>
+                      Close
+                    </Button>
+                  ) : null
+                }
+              />
+            ))}
+          </ul>
+          <Pagination page={page} pages={Math.ceil(r.data.total / r.data.limit)} total={r.data.total} onPage={setPage} />
+        </>
+      )}
+      <ResolveDialog c={resolving} onOpenChange={(o) => !o && setResolving(null)} onDone={() => refresh(qc)} />
+    </Panel>
+  )
+}
+
+function ResolveDialog({ c, onOpenChange, onDone }: { c: ClaimV | null; onOpenChange: (o: boolean) => void; onDone: () => void }) {
+  const [outcome, setOutcome] = useState<'repaired' | 'replaced'>('repaired')
+  const [serial, setSerial] = useState('')
+  const [note, setNote] = useState('')
+  useEffect(() => {
+    if (c) {
+      setOutcome('repaired')
+      setSerial('')
+      setNote('')
+    }
+  }, [c])
+  const m = useMutation({
+    mutationFn: () => post(`/partners/claims/${c!.id}/resolve`, { outcome, ...(outcome === 'replaced' ? { replacementSerial: serial.trim() } : {}), note: note || undefined }),
+    onSuccess: () => {
+      toast.success('Claim closed; the partner is told')
+      onOpenChange(false)
+      onDone()
+    },
+    onError: fail,
+  })
+  return (
+    <Dialog
+      open={!!c}
+      onOpenChange={onOpenChange}
+      title={`Close claim ${c?.number || ''}`}
+      description={c ? `${c.name} · ${c.serial}` : undefined}
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={outcome === 'replaced' && serial.trim().length < 3} loading={m.isPending} onClick={() => m.mutate()}>
+            Close claim
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <Segmented label="Outcome" value={outcome} onChange={setOutcome} options={[{ value: 'repaired', label: 'Repaired' }, { value: 'replaced', label: 'Replaced' }]} />
+        {outcome === 'replaced' && (
+          <Field label="Serial number of the replacement" hint="It takes the old unit's place with the same holder and customer; its warranty follows the warranty rule">
+            <Input className="font-mono" value={serial} onChange={(e) => setSerial(e.target.value.toUpperCase())} maxLength={80} autoFocus />
+          </Field>
+        )}
+        <Field label="Note (the partner sees it)">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} />
+        </Field>
+      </div>
+    </Dialog>
+  )
+}
+
+// ------------------------------------------------------------------ serial search
+
+const UNIT_LABEL: Record<string, string> = { in_stock: 'In stock', in_transit: 'On the way', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Back with us' }
+
+function Serials() {
+  const [text, setText] = useState(() => new URLSearchParams(window.location.search).get('serial') || '')
+  const [code, setCode] = useState(text.trim().toUpperCase())
+  const q = useQuery({ queryKey: ['partners', 'serial', code], queryFn: () => get<StaffSerial>(`/partners/serials/${encodeURIComponent(code)}`), enabled: code.length >= 3, retry: false })
+  const s = q.data
+  return (
+    <div className="space-y-3">
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          setCode(text.trim().toUpperCase())
+        }}
+      >
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
+          <Input className="pl-9 font-mono" value={text} onChange={(e) => setText(e.target.value)} placeholder="Scan or type a serial number" aria-label="Serial number" autoFocus />
+        </div>
+        <Button type="submit" disabled={text.trim().length < 3}>
+          Search
+        </Button>
+      </form>
+      {!code ? (
+        <Empty title="Search a serial number">Its journey through the network, its warranty and claims, and what the inventory software has of it.</Empty>
+      ) : q.error ? (
+        <ErrorState error={q.error} />
+      ) : !s ? (
+        <SkeletonRows rows={6} />
+      ) : (
+        <>
+          {s.found ? (
+            <div className="grid gap-4 lg:grid-cols-3">
+              <Panel title={<span className="font-mono">{s.unit.serial}</span>}>
+                <p className="font-bold">{s.unit.name}</p>
+                <p className="text-xs text-dim">{[s.unit.brand, s.unit.category].filter(Boolean).join(' · ')}</p>
+                <dl className="mt-3 grid grid-cols-2 gap-3">
+                  <KV k="Status" v={UNIT_LABEL[s.unit.status] || s.unit.status} />
+                  <KV k="With" v={s.unit.owner || 'Us'} />
+                  {s.unit.to && <KV k="Going to" v={s.unit.to} />}
+                  {s.unit.customer && <KV k="Customer" v={[s.unit.customer.name, s.unit.customer.phone].filter(Boolean).join(' · ')} />}
+                  {s.unit.soldAt && <KV k="Sold" v={fmtDate(s.unit.soldAt)} />}
+                  {s.unit.replacedBy && <KV k="Replaced by" v={s.unit.replacedBy} />}
+                  {s.unit.replaces && <KV k="Replaces" v={s.unit.replaces} />}
+                </dl>
+                <p className="mt-3 flex items-center justify-between text-[13px]">
+                  <span className="text-dim">Warranty</span> <WarrantyBadge w={s.warranty} />
+                </p>
+                {s.claims.length > 0 && (
+                  <ul className="mt-3 divide-y divide-line border-t border-line">
+                    {s.claims.map((c) => (
+                      <li key={c.id} className="flex items-center justify-between py-2 text-[13px]">
+                        <span>
+                          <b>{c.number}</b> <span className="text-xs text-dim">{fmtDate(c.createdAt)}</span>
+                        </span>
+                        <ClaimBadge s={c.state} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
+              <Panel title="In the network" className="lg:col-span-2">
+                <Timeline events={s.events} />
+                {s.transfers.length > 0 && (
+                  <div className="mt-4">
+                    <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">Sales it was on</p>
+                    <Table
+                      min={520}
+                      head={
+                        <tr>
+                          <th className={th}>Bill</th>
+                          <th className={th}>From → to</th>
+                          <th className={th}>Date</th>
+                          <th className={`${th} text-right`}>Price</th>
+                        </tr>
+                      }
+                    >
+                      {s.transfers.map((t) => (
+                        <tr key={t.id} className="border-t border-line">
+                          <td className={th}>
+                            <b>{t.number}</b> <StateBadge s={t.state} />
+                          </td>
+                          <td className={th}>
+                            {t.seller} → {t.buyer}
+                          </td>
+                          <td className={`${th} text-dim`}>{fmtDate(t.date)}</td>
+                          <td className={`${th} text-right tabular-nums`}>{money(t.rate)}</td>
+                        </tr>
+                      ))}
+                    </Table>
+                  </div>
+                )}
+                {s.sale && (
+                  <p className="mt-3 text-[13px]">
+                    Sold to <b>{s.sale.customer.name}</b> on {fmtDate(s.sale.date)} ({s.sale.number})
+                  </p>
+                )}
+              </Panel>
+            </div>
+          ) : (
+            <Panel>
+              <p className="text-[13.5px] text-dim">
+                <b className="font-mono text-fg">{s.serial}</b> has not been through the partner network in MangoFlo.
+              </p>
+            </Panel>
+          )}
+          <div>
+            <p className="mb-2 mt-2 text-xs font-bold uppercase tracking-wider text-faint">In the inventory software (read only)</p>
+            {!s.inventory ? null : 'error' in s.inventory ? (
+              <Panel>
+                <p className="text-[13px] text-dim">The inventory software could not be read: {s.inventory.error}</p>
+              </Panel>
+            ) : (
+              <WarrantyResult r={s.inventory} />
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ warranty rules
+
+const SCOPE: Record<Policy['scope'], string> = { default: 'Company default', brand: 'Brand', category: 'Category', product: 'Product' }
+
+function Policies() {
+  const qc = useQueryClient()
+  const confirm = useConfirm()
+  const q = useQuery({ queryKey: ['partners', 'policies'], queryFn: () => get<{ default: Policy; items: Policy[]; canManage: boolean }>('/partners/policies') })
+  const [edit, setEdit] = useState<Policy | 'new' | null>(null)
+  const remove = useMutation({ mutationFn: (p: Policy) => del(`/partners/policies/${p.id}`), onSuccess: () => { toast.success('Removed'); qc.invalidateQueries({ queryKey: ['partners', 'policies'] }) }, onError: fail })
+  if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
+  if (!q.data) return <SkeletonRows />
+  const all = [q.data.default, ...q.data.items]
+  return (
+    <Panel
+      title="Warranty rules"
+      actions={
+        q.data.canManage && (
+          <Button size="sm" variant="secondary" onClick={() => setEdit('new')}>
+            <Plus className="h-4 w-4" /> A rule for a brand, category or product
+          </Button>
+        )
+      }
+    >
+      <p className="mb-3 text-[13px] text-dim">
+        A unit's warranty starts when the dealer sells it, or when the grace period after the dealer receives it ends, whichever is first (unless a rule says from the sale only). The most specific rule applies: product, then category, then brand, then the company default. Units already received keep the rule they were received under.
+      </p>
+      <Table
+        min={680}
+        head={
+          <tr>
+            <th className={th}>For</th>
+            <th className={`${th} text-right`}>Warranty</th>
+            <th className={`${th} text-right`}>Grace</th>
+            <th className={th}>Starts</th>
+            <th className={th}>Replacement gets</th>
+            <th className={th} />
+          </tr>
+        }
+      >
+        {all.map((p) => (
+          <tr key={p.id || 'default'} className="border-t border-line">
+            <td className={th}>
+              <b>{p.scope === 'default' ? 'Every product' : p.label}</b>
+              <span className="block text-xs text-faint">{SCOPE[p.scope]}{p.builtIn ? ' · built in' : ''}</span>
+            </td>
+            <td className={`${th} text-right tabular-nums`}>{p.months} months</td>
+            <td className={`${th} text-right tabular-nums`}>{p.startRule === 'sale_only' ? '—' : `${p.graceMonths} months`}</td>
+            <td className={th}>{p.startRule === 'sale_only' ? 'At the sale only' : 'Sale or grace end'}</td>
+            <td className={th}>{p.replacement === 'remaining' ? 'The rest of the old warranty' : 'A fresh warranty'}</td>
+            <td className={`${th} text-right`}>
+              {q.data!.canManage && (
+                <div className="flex justify-end gap-1">
+                  <Button size="sm" variant="ghost" onClick={() => setEdit(p)}>
+                    Edit
+                  </Button>
+                  {p.scope !== 'default' && p.id && (
+                    <Button size="icon" variant="ghost" aria-label={`Remove the rule for ${p.label}`} onClick={async () => { if ((await confirm({ title: `Remove the rule for ${p.label}?`, body: 'New units of it follow the next rule up. Units already received keep theirs.', confirm: 'Remove', danger: true })).ok) remove.mutate(p) }}>
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
+              )}
+            </td>
+          </tr>
+        ))}
+      </Table>
+      <PolicyDialog p={edit} onOpenChange={(o) => !o && setEdit(null)} />
+    </Panel>
+  )
+}
+
+function PolicyDialog({ p, onOpenChange }: { p: Policy | 'new' | null; onOpenChange: (o: boolean) => void }) {
+  const qc = useQueryClient()
+  const isNew = p === 'new'
+  const [v, setV] = useState({ scope: 'brand' as Policy['scope'], value: '', label: '', months: '24', graceMonths: '4', startRule: 'sale_or_grace' as Policy['startRule'], replacement: 'remaining' as Policy['replacement'] })
+  const [prod, setProd] = useState<{ id: string; name: string }[]>([])
+  useEffect(() => {
+    if (!p) return
+    if (p === 'new') setV({ scope: 'brand', value: '', label: '', months: '24', graceMonths: '4', startRule: 'sale_or_grace', replacement: 'remaining' })
+    else setV({ scope: p.scope, value: p.scope === 'product' ? p.value : p.label, label: p.label, months: String(p.months), graceMonths: String(p.graceMonths), startRule: p.startRule, replacement: p.replacement })
+  }, [p])
+  useEffect(() => {
+    if (!isNew || v.scope !== 'product' || v.label.trim().length < 2) return setProd([])
+    const t = setTimeout(() => void staffProducts(v.label.trim()).then((r) => setProd(r.map((x) => ({ id: x.id, name: x.name })))).catch(() => setProd([])), 250)
+    return () => clearTimeout(t)
+  }, [isNew, v.scope, v.label])
+  const m = useMutation({
+    mutationFn: () => put('/partners/policies', { scope: v.scope, ...(v.scope !== 'default' ? { value: v.value } : {}), months: Number(v.months), graceMonths: Number(v.graceMonths || 0), startRule: v.startRule, replacement: v.replacement }),
+    onSuccess: () => {
+      toast.success('Warranty rule saved. It applies to units received from now on.')
+      qc.invalidateQueries({ queryKey: ['partners', 'policies'] })
+      onOpenChange(false)
+    },
+    onError: fail,
+  })
+  const ok = Number(v.months) >= 1 && (v.scope === 'default' || v.value.trim())
+  return (
+    <Dialog
+      open={!!p}
+      onOpenChange={onOpenChange}
+      title={isNew ? 'New warranty rule' : `Warranty for ${p ? (p.scope === 'default' ? 'every product' : p.label) : ''}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button disabled={!ok} loading={m.isPending} onClick={() => m.mutate()}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="grid gap-4 sm:grid-cols-2">
+        {isNew && (
+          <Field label="For" className="sm:col-span-2">
+            <Segmented label="Scope" value={v.scope} onChange={(scope) => setV({ ...v, scope, value: '', label: '' })} options={[{ value: 'brand', label: 'A brand' }, { value: 'category', label: 'A category' }, { value: 'product', label: 'A product' }]} />
+          </Field>
+        )}
+        {isNew && v.scope !== 'product' && (
+          <Field label={v.scope === 'brand' ? 'Brand' : 'Category'} hint="As written on the products" className="sm:col-span-2">
+            <Input value={v.value} onChange={(e) => setV({ ...v, value: e.target.value })} maxLength={80} autoFocus />
+          </Field>
+        )}
+        {isNew && v.scope === 'product' && (
+          <Field label="Product" className="sm:col-span-2">
+            <Input value={v.label} onChange={(e) => setV({ ...v, label: e.target.value, value: '' })} placeholder="Search a product" autoFocus />
+            {!v.value && prod.length > 0 && (
+              <ul className="mt-1 max-h-48 divide-y divide-line overflow-y-auto rounded-xl border border-line">
+                {prod.map((x) => (
+                  <li key={x.id}>
+                    <button type="button" className="w-full px-3 py-2 text-left text-[13px] hover:bg-hover" onClick={() => setV({ ...v, value: x.id, label: x.name })}>
+                      {x.name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Field>
+        )}
+        <Field label="Warranty (months)">
+          <Input inputMode="numeric" value={v.months} onChange={(e) => setV({ ...v, months: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+        </Field>
+        <Field label="Grace period (months)" hint="After the dealer receives a unit">
+          <Input inputMode="numeric" value={v.graceMonths} disabled={v.startRule === 'sale_only'} onChange={(e) => setV({ ...v, graceMonths: e.target.value.replace(/[^0-9]/g, '').slice(0, 2) })} />
+        </Field>
+        <Field label="Starts">
+          <Select value={v.startRule} onChange={(e) => setV({ ...v, startRule: e.target.value as Policy['startRule'] })}>
+            <option value="sale_or_grace">At the sale, or when the grace period ends</option>
+            <option value="sale_only">At the sale only</option>
+          </Select>
+        </Field>
+        <Field label="A replacement unit gets">
+          <Select value={v.replacement} onChange={(e) => setV({ ...v, replacement: e.target.value as Policy['replacement'] })}>
+            <option value="remaining">The rest of the old warranty</option>
+            <option value="fresh">A fresh warranty</option>
+          </Select>
+        </Field>
+      </div>
+    </Dialog>
+  )
+}

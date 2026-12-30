@@ -13,6 +13,8 @@
  *                  its latency, as the capacity.
  * --email          the account to sign in as (default admin@demo.local); the password comes from
  *                  LOAD_PASSWORD and is never printed.
+ * --portal K       a partner portal instead: K is distributor, dealer or vendor. Signs in as
+ *                  K@demo.local (unless --email) and reads that portal's own pages.
  *
  * Only GET requests are sent: nothing is created or changed. It signs in once (the sign-in limit is
  * 30 in 15 minutes). The server's own limit is 600 requests a minute per address, except a server
@@ -24,8 +26,15 @@ const BASE = (args.url || 'http://localhost:4000').replace(/\/$/, '');
 const DURATION = Number(args.duration || 30) * 1000;
 const RATE = args.rate ? Number(args.rate) : null;
 const CONC = args.concurrency ? Number(args.concurrency) : null;
-const EMAIL = args.email || 'admin@demo.local';
-const PATHS = (args.paths ? args.paths.split(',') : [
+const TRADE = ['/portal/me', '/portal/trade/summary', '/portal/trade/reports', '/portal/trade/purchases?limit=20', '/portal/trade/orders?limit=20', '/portal/trade/returns?limit=20', '/portal/trade/stock', '/portal/trade/units?limit=20', '/portal/trade/payments?limit=20', '/portal/trade/claims?limit=20', '/portal/trade/bills?limit=20'];
+const PORTAL = {
+  distributor: [...TRADE, '/portal/trade/sales?limit=20', '/portal/trade/dealers'],
+  dealer: [...TRADE, '/portal/trade/retail?limit=20', '/portal/trade/suppliers'],
+  vendor: ['/portal/me', '/portal/vendor/summary', '/portal/vendor/orders?limit=20', '/portal/vendor/bills?limit=20', '/portal/vendor/payments?limit=20', '/portal/vendor/statement'],
+};
+if (args.portal && !PORTAL[args.portal]) { console.error(`--portal is one of ${Object.keys(PORTAL).join(', ')}.`); process.exit(2); }
+const EMAIL = args.email || (args.portal ? `${args.portal}@demo.local` : 'admin@demo.local');
+const PATHS = (args.paths ? args.paths.split(',') : args.portal ? PORTAL[args.portal] : [
   '/leads?limit=20',
   '/customers?limit=20',
   '/billing/docs?type=invoice&limit=20',

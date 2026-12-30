@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { BookOpen, Plus, ShieldCheck } from 'lucide-react'
+import { BookOpen, IndianRupee, Plus, ShieldCheck } from 'lucide-react'
 import { api, get, put, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
 import { toRupees } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
-import { Field, Input, Segmented } from '@/components/ui/form'
+import { Field, Input, Segmented, Select } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
 import { Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/dialog'
@@ -16,6 +16,7 @@ import { errMsg } from '../../shared'
 import { ExportButton, ImportButton, SearchBox, Stat, money, refreshBilling, rupeeInput, signedInput } from '../kit'
 import { CustomerForm } from '../../customers/CustomerForm'
 import { CustomerWindow } from '../party/PartyWindows'
+import { SpreadPayDialog } from '../SpreadPayDialog'
 import type { BillingCustomer, CreditProfile } from '../types'
 
 type Meta = Page<BillingCustomer>['meta'] & { receivable?: number }
@@ -29,6 +30,7 @@ export default function CustomersTab() {
   const [terms, setTerms] = useState<BillingCustomer | null>(null)
   const [open, setOpen] = useState<BillingCustomer | null>(null)
   const [adding, setAdding] = useState(false)
+  const [receive, setReceive] = useState<BillingCustomer | null>(null)
   // ?add=1 (Create new › Customer) opens the new-customer form once
   useEffect(() => {
     if (sp.get('add') !== '1') return
@@ -54,6 +56,18 @@ export default function CustomersTab() {
           <Link to={`/billing/ledger/customer/${c.id}`} onClick={(e) => e.stopPropagation()} className={buttonClass({ variant: 'ghost', size: 'sm' })}>
             <BookOpen className="h-4 w-4" /> Ledger
           </Link>
+          {can('payments.create') && c.balance > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={(e) => {
+                e.stopPropagation()
+                setReceive(c)
+              }}
+            >
+              <IndianRupee className="h-4 w-4" /> Receive
+            </Button>
+          )}
           {canTerms && (
             <Button
               size="sm"
@@ -116,6 +130,7 @@ export default function CustomersTab() {
         )}
       </Panel>
       <TermsDialog customer={terms} onOpenChange={(o) => !o && setTerms(null)} />
+      <SpreadPayDialog party={receive ? { kind: 'customer', id: receive.id, name: receive.name } : null} onOpenChange={(o) => !o && setReceive(null)} />
       {!terms && <CustomerWindow customer={open} onClose={() => setOpen(null)} onTerms={setTerms} />}
       <CustomerForm withTerms open={adding} onOpenChange={setAdding} onSaved={() => refreshBilling(qc)} />
     </div>
@@ -126,12 +141,16 @@ export default function CustomersTab() {
 export function TermsDialog({ customer, onOpenChange }: { customer: { id: string; name: string } | null; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['billing', 'profile', customer?.id], queryFn: () => get<CreditProfile>(`/billing/customers/${customer!.id}/profile`), enabled: !!customer })
-  const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '' })
+  const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '', blockOverdue: 'default' })
   useEffect(() => {
-    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '' })
+    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '', blockOverdue: q.data.blockOverdue == null ? 'default' : q.data.blockOverdue ? 'yes' : 'no' })
   }, [q.data])
   const m = useMutation({
-    mutationFn: () => put(`/billing/customers/${customer!.id}/profile`, { openingBalance: Number(v.openingBalance || 0), creditLimit: Number(v.creditLimit || 0), creditDays: Number(v.creditDays || 0) }),
+    mutationFn: () =>
+      put(`/billing/customers/${customer!.id}/profile`, {
+        openingBalance: Number(v.openingBalance || 0), creditLimit: Number(v.creditLimit || 0), creditDays: Number(v.creditDays || 0),
+        blockOverdue: v.blockOverdue === 'default' ? null : v.blockOverdue === 'yes',
+      }),
     onSuccess: () => {
       toast.success('Billing terms saved')
       refreshBilling(qc)
@@ -168,6 +187,13 @@ export function TermsDialog({ customer, onOpenChange }: { customer: { id: string
           </Field>
           <Field label="Opening balance (₹)" hint="Owed before you started billing here (negative = advance)" className="sm:col-span-2">
             <Input inputMode="decimal" value={v.openingBalance} onChange={(e) => setV({ ...v, openingBalance: signedInput(e.target.value) })} />
+          </Field>
+          <Field label="Overdue invoices" hint="Whether an overdue invoice stops new credit for this customer until it is paid or approved" className="sm:col-span-2">
+            <Select value={v.blockOverdue} onChange={(e) => setV({ ...v, blockOverdue: e.target.value })}>
+              <option value="default">As in billing settings</option>
+              <option value="yes">Stop new credit while an invoice is overdue</option>
+              <option value="no">Do not stop new credit</option>
+            </Select>
           </Field>
         </div>
       )}

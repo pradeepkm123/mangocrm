@@ -1,0 +1,114 @@
+import type { ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { ArrowLeft } from 'lucide-react'
+import { cn, inr } from '@/lib/utils'
+import { Badge, type Tone } from '@/components/ui/misc'
+
+/** The partner portal's small shared pieces. Money from the server is integer paise. */
+export const money = (p?: number | null) => (Number(p) < 0 ? `−${inr(-Number(p), { decimals: true })}` : inr(p, { decimals: true }))
+
+export type List<T> = { items: T[]; total: number; page: number; limit: number }
+
+export function Back({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <Link to={to} className="mb-3 mt-2 inline-flex items-center gap-1.5 text-[13px] font-bold text-dim hover:text-accent">
+      <ArrowLeft className="h-4 w-4" /> {children}
+    </Link>
+  )
+}
+
+export function Tile({ label, value, tone, sub, to }: { label: string; value: ReactNode; tone?: 'bad' | 'ok' | 'warn'; sub?: ReactNode; to?: string }) {
+  const body = (
+    <>
+      <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
+      <p className={cn('mt-1 text-[22px] font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
+      {sub && <p className="mt-0.5 truncate text-xs text-dim">{sub}</p>}
+    </>
+  )
+  const cls = 'block rounded-panel border border-card-line bg-surface px-4 py-3.5 shadow-panel'
+  return to ? (
+    <Link to={to} className={cn(cls, 'press hover:border-[color-mix(in_srgb,var(--accent)_40%,transparent)]')}>
+      {body}
+    </Link>
+  ) : (
+    <div className={cls}>{body}</div>
+  )
+}
+
+export const th = 'px-3 py-2'
+
+export function Table({ head, children, min = 560 }: { head: ReactNode; children: ReactNode; min?: number }) {
+  return (
+    <div className="overflow-x-auto rounded-xl border border-line">
+      <table className="w-full text-[13px]" style={{ minWidth: min }}>
+        <thead className="bg-s2 text-left text-xs font-bold text-dim">{head}</thead>
+        <tbody>{children}</tbody>
+      </table>
+    </div>
+  )
+}
+
+/** ?page= in the address, so Back returns to the same page of a list. */
+export function usePage() {
+  const [sp, setSp] = useSearchParams()
+  const page = Math.max(1, Number(sp.get('page')) || 1)
+  return {
+    page,
+    setPage: (p: number) =>
+      setSp((s) => {
+        s.set('page', String(p))
+        return s
+      }),
+  }
+}
+
+/** ?tab= in the address (with the page reset when it changes). */
+export function useTab<T extends string>(tabs: readonly T[], fallback: T) {
+  const [sp, setSp] = useSearchParams()
+  const asked = sp.get('tab') as T | null
+  const tab = asked && tabs.includes(asked) ? asked : fallback
+  return [tab, (t: T) => setSp(new URLSearchParams({ tab: t }), { replace: true })] as const
+}
+
+export const Row = ({ k, v }: { k: string; v: number }) => (
+  <div className="flex justify-between">
+    <dt className="text-dim">{k}</dt>
+    <dd className="tabular-nums">{money(v)}</dd>
+  </div>
+)
+
+const STATE: Record<string, [string, Tone]> = {
+  packed: ['Being packed', 'info'],
+  dispatched: ['On the way', 'warn'],
+  received: ['Received', 'ok'],
+  cancelled: ['Cancelled', 'neutral'],
+}
+export const StateBadge = ({ s }: { s: string }) => <Badge tone={STATE[s]?.[1] || 'neutral'}>{STATE[s]?.[0] || s}</Badge>
+
+const ORDER: Record<string, [string, Tone]> = { sent: ['Waiting', 'info'], fulfilled: ['Billed', 'ok'], declined: ['Declined', 'bad'], cancelled: ['Cancelled', 'neutral'] }
+export const TradeOrderBadge = ({ s }: { s: string }) => <Badge tone={ORDER[s]?.[1] || 'neutral'}>{ORDER[s]?.[0] || s}</Badge>
+
+const RETURN: Record<string, [string, Tone]> = { requested: ['Asked', 'info'], accepted: ['Accepted', 'ok'], declined: ['Declined', 'bad'] }
+export const ReturnBadge = ({ s }: { s: string }) => <Badge tone={RETURN[s]?.[1] || 'neutral'}>{RETURN[s]?.[0] || s}</Badge>
+
+const CLAIM: Record<string, [string, Tone]> = {
+  raised: ['Raised', 'info'],
+  forwarded: ['With the company', 'warn'],
+  accepted: ['In service', 'warn'],
+  resolved: ['Done', 'ok'],
+  rejected: ['Rejected', 'bad'],
+}
+export const ClaimBadge = ({ s }: { s: string }) => <Badge tone={CLAIM[s]?.[1] || 'neutral'}>{CLAIM[s]?.[0] || s}</Badge>
+
+export type Warranty = { state: 'none' | 'not_started' | 'grace' | 'active' | 'expired'; startedAt?: string; endsAt?: string; graceEndsAt?: string; startedBy?: string | null; months?: number | null }
+export function WarrantyBadge({ w }: { w: Warranty }) {
+  const d = (x?: string) => (x ? new Date(x).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
+  if (w.state === 'active') return <Badge tone="ok">Until {d(w.endsAt)}</Badge>
+  if (w.state === 'expired') return <Badge tone="bad">Ended {d(w.endsAt)}</Badge>
+  if (w.state === 'grace') return <Badge tone="info">Starts by {d(w.graceEndsAt)}</Badge>
+  if (w.state === 'not_started') return <Badge>Starts at sale</Badge>
+  return <Badge>No warranty</Badge>
+}
+
+/** Serial numbers typed or scanned one per line (or separated by commas/spaces), upper-cased. */
+export const serialsOf = (text: string) => [...new Set(text.split(/[\s,;]+/).map((s) => s.trim().toUpperCase()).filter(Boolean))]

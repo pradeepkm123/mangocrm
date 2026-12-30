@@ -7,10 +7,10 @@ import { Button } from '@/components/ui/button'
 import { Field, Input, Textarea, Checkbox } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
 import { errMsg } from '../shared'
-import { refreshBilling, signedInput } from './kit'
+import { refreshBilling, rupeeInput, signedInput } from './kit'
 import type { Vendor } from './types'
 
-const blank = { name: '', company: '', contactPerson: '', phone: '', email: '', gstin: '', address: '', city: '', state: '', openingBalance: '', notes: '', active: true }
+const blank = { name: '', company: '', contactPerson: '', phone: '', email: '', gstin: '', address: '', city: '', state: '', openingBalance: '', creditDays: '', creditLimit: '', notes: '', active: true }
 
 /** Create / edit a vendor (supplier). */
 export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Vendor | null; open: boolean; onOpenChange: (o: boolean) => void; onSaved?: (v: Vendor) => void }) {
@@ -33,6 +33,8 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
             city: vendor.city || '',
             state: vendor.state || '',
             openingBalance: vendor.openingBalance ? toRupees(vendor.openingBalance) : '',
+            creditDays: vendor.creditDays ? String(vendor.creditDays) : '',
+            creditLimit: vendor.creditLimit ? toRupees(vendor.creditLimit) : '',
             notes: vendor.notes || '',
             active: vendor.active,
           }
@@ -41,7 +43,7 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
   }, [open, vendor])
   const m = useMutation({
     mutationFn: () => {
-      const body = { ...v, openingBalance: v.openingBalance === '' ? 0 : Number(v.openingBalance) }
+      const body = { ...v, openingBalance: v.openingBalance === '' ? 0 : Number(v.openingBalance), creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0) }
       return vendor ? patch<Vendor>(`/billing/vendors/${vendor.id}`, body) : post<Vendor>('/billing/vendors', body)
     },
     onSuccess: (saved) => {
@@ -106,6 +108,12 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
         </Field>
         <Field label="Notes" error={errors.notes}>
           <Input value={v.notes} onChange={s('notes')} maxLength={2000} />
+        </Field>
+        <Field label="Credit days" error={errors.creditDays} hint="Days this vendor gives you to pay; fills a new bill's due date (0 = none)">
+          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+        </Field>
+        <Field label="Credit limit (₹)" error={errors.creditLimit} hint="How much this vendor lets you owe; shown in their portal (0 = not set)">
+          <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
         </Field>
         {vendor && (
           <Field className="sm:col-span-2">

@@ -45,7 +45,7 @@ export async function updateVendor(ctx, id, data) {
   const before = v.toObject();
   Object.assign(v, data);
   await v.save();
-  await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes: diff(before, v, ['name', 'gstin', 'state', 'phone', 'openingBalance', 'active']) });
+  await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes: diff(before, v, ['name', 'gstin', 'state', 'phone', 'openingBalance', 'creditDays', 'creditLimit', 'active']) });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'vendors' });
   return v;
 }
@@ -83,15 +83,16 @@ export async function listCustomers(ctx, q) {
 export async function getProfile(ctx, customerId) {
   const c = await findScoped(Customer, ctx, customerId);
   const p = await BillingProfile.findOne({ tenantId: ctx.tenantId, customerId: c._id });
-  return { customerId: String(c._id), openingBalance: p?.openingBalance || 0, creditLimit: p?.creditLimit || 0, creditDays: p?.creditDays || 0 };
+  return { customerId: String(c._id), openingBalance: p?.openingBalance || 0, creditLimit: p?.creditLimit || 0, creditDays: p?.creditDays || 0, blockOverdue: p?.blockOverdue ?? null };
 }
 
 export async function setProfile(ctx, customerId, data) {
   const c = await findScoped(Customer, ctx, customerId);
   const p = await BillingProfile.findOneAndUpdate({ tenantId: ctx.tenantId, customerId: c._id }, { $set: data }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
-  await audit(ctx, 'customer.credit', { entity: 'Customer', entityId: c._id, summary: `Updated billing terms of ${c.name} (limit ₹${((p.creditLimit || 0) / 100).toLocaleString('en-IN')}, ${p.creditDays || 0} days)` });
+  const rule = p.blockOverdue == null ? '' : p.blockOverdue ? ', overdue invoices stop new credit' : ', overdue invoices do not stop new credit';
+  await audit(ctx, 'customer.credit', { entity: 'Customer', entityId: c._id, summary: `Updated billing terms of ${c.name} (limit ₹${((p.creditLimit || 0) / 100).toLocaleString('en-IN')}, ${p.creditDays || 0} days${rule})` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
-  return { customerId: String(c._id), openingBalance: p.openingBalance, creditLimit: p.creditLimit, creditDays: p.creditDays };
+  return { customerId: String(c._id), openingBalance: p.openingBalance, creditLimit: p.creditLimit, creditDays: p.creditDays, blockOverdue: p.blockOverdue ?? null };
 }
 
 // ---------------- Ledgers ----------------

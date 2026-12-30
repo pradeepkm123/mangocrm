@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { BarChart3, Gauge, Landmark, Plus, Settings2, ShoppingCart, TrendingUp } from 'lucide-react'
+import { BarChart3, Gauge, Landmark, Network, Plus, Settings2, ShoppingCart, TrendingUp } from 'lucide-react'
 import { get } from '@/lib/api'
 import { DOC_TYPES, type DocType } from '@/lib/types'
 import { inrShort } from '@/lib/utils'
@@ -33,9 +33,11 @@ const CustomersTab = lazy(() => import('./tabs/CustomersTab'))
 const VendorsTab = lazy(() => import('./tabs/VendorsTab'))
 const ReportsTab = lazy(() => import('./tabs/ReportsTab'))
 const SettingsTab = lazy(() => import('./tabs/SettingsTab'))
+const PartnersTab = lazy(() => import('../partners/PartnersTab'))
 
-type TabKey = 'overview' | 'insights' | DocType | 'purchases' | 'buying' | 'expenses' | 'products' | 'inventory' | 'customers' | 'vendors' | 'reports' | 'settings'
-type TabDef = { key: TabKey; label: string; perm: string[]; color: string; count?: string; icon?: typeof Gauge }
+type TabKey = 'overview' | 'insights' | DocType | 'purchases' | 'buying' | 'expenses' | 'products' | 'inventory' | 'customers' | 'vendors' | 'partners' | 'reports' | 'settings'
+/** perm: every one is needed, or any one of them with `any` (the tab's own views check theirs). */
+type TabDef = { key: TabKey; label: string; perm: string[]; any?: boolean; color: string; count?: string; icon?: typeof Gauge }
 
 /** Tabs in the reference product's order; each one is shown only with its permission. */
 const TABS: TabDef[] = [
@@ -53,6 +55,7 @@ const TABS: TabDef[] = [
   { key: 'inventory', label: 'Inventory', perm: ['inventory.view'], color: '#0f8a6a', count: 'inventoryAlerts' },
   { key: 'customers', label: 'Customers', perm: ['customers.view'], color: '#2fa38a', count: 'customers' },
   { key: 'vendors', label: 'Vendors', perm: ['vendors.view'], color: '#7c5c2e', count: 'vendors' },
+  { key: 'partners', label: 'Partners', perm: ['customers.view', 'billing.view', 'warranty.view'], any: true, color: '#0e7490', icon: Network },
   { key: 'reports', label: 'Reports', perm: ['reports.view'], color: '#5b5bd6', icon: BarChart3 },
   { key: 'settings', label: 'Settings', perm: ['settings.manage'], color: '#64748b', icon: Settings2 },
 ]
@@ -60,7 +63,7 @@ const TABS: TabDef[] = [
 export default function BillingPage() {
   const [sp, setSp] = useSearchParams()
   const can = useCan()
-  const tabs = TABS.filter((t) => t.perm.every(can))
+  const tabs = TABS.filter((t) => (t.any ? t.perm.some(can) : t.perm.every(can)))
   const asked = sp.get('tab') as TabKey | null
   const tab = tabs.find((t) => t.key === asked)?.key || tabs[0]?.key || 'invoice'
   useEffect(() => {
@@ -125,6 +128,8 @@ export default function BillingPage() {
           <CustomersTab />
         ) : tab === 'vendors' ? (
           <VendorsTab />
+        ) : tab === 'partners' ? (
+          <PartnersTab />
         ) : tab === 'reports' ? (
           <ReportsTab />
         ) : (

@@ -372,4 +372,44 @@ describe('demo seed', () => {
       server.close();
     }
   }, 60_000);
+
+  it('has a vendor portal login that sees its own vendor only', async () => {
+    const login = await api.post('/api/v1/auth/login').send({ email: 'vendor@demo.local', password: r.password });
+    expect(login.status).toBe(200);
+    const v = { Authorization: `Bearer ${login.body.data.accessToken}` };
+    const me = (await api.get('/api/v1/auth/me').set(v)).body.data;
+    expect(me.partner.kind).toBe('vendor');
+    const bills = (await api.get('/api/v1/portal/vendor/bills').set(v)).body.data;
+    expect(bills.total).toBeGreaterThan(0);
+    const vendor = await M.Vendor.findOne({ tenantId, name: me.partner.name }).setOptions(X);
+    expect(bills.total).toBe(await count('Purchase', { vendorId: vendor._id, deletedAt: null }));
+    expect((await api.get('/api/v1/leads').set(v)).status).toBe(403);
+  });
+
+  it('has a distributor and a dealer trading through their portals, each seeing its own side only', async () => {
+    const login = async (email) => {
+      const res = await api.post('/api/v1/auth/login').send({ email, password: r.password });
+      expect(res.status, email).toBe(200);
+      return { Authorization: `Bearer ${res.body.data.accessToken}` };
+    };
+    const d = await login('distributor@demo.local');
+    const k = await login('dealer@demo.local');
+    const ds = (await api.get('/api/v1/portal/trade/summary').set(d)).body.data;
+    expect(ds).toMatchObject({ kind: 'distributor', ordersToMe: 1, claimsToMe: 0 });
+    expect(ds.stock.onHand).toBeGreaterThan(0);
+    expect(ds.company.owed).toBeGreaterThan(0);
+    expect(ds.receivables[0].balance).toBeGreaterThan(0);
+    const ks = (await api.get('/api/v1/portal/trade/summary').set(k)).body.data;
+    expect(ks).toMatchObject({ kind: 'dealer', incoming: 1, retail30: { n: 1 }, stock: { low: 1 } });
+    // The dealer's direct purchase from the company is not its distributor's to see.
+    const direct = (await api.get('/api/v1/portal/trade/purchases?seller=company').set(k)).body.data.items;
+    expect(direct).toHaveLength(1);
+    expect((await api.get(`/api/v1/portal/trade/transfers/${direct[0].id}`).set(d)).status).toBe(404);
+    // A claim passed on to the company, and a sold unit's warranty running from its sale.
+    expect((await api.get('/api/v1/partners/claims?side=to_me').set(auth)).body.data.total).toBe(1);
+    const serial = (await api.get('/api/v1/partners/serials/DMCB2-0002').set(auth)).body.data;
+    expect(serial).toMatchObject({ found: true, unit: { status: 'sold' }, warranty: { state: 'active', startedBy: 'sale' } });
+    expect(await count('WarrantyPolicy')).toBe(1);
+    expect(await count('TradeLink')).toBe(1);
+  });
 });

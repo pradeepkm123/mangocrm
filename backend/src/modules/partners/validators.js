@@ -1,0 +1,116 @@
+import { z } from 'zod';
+import { fields } from '../../validators/index.js';
+
+/**
+ * Inputs of the distributor and dealer network (phases 3 to 8). Money is typed in rupees and kept as
+ * paise; serial numbers are trimmed and upper-cased by the services.
+ */
+const { id, optId, str, optStr, ymd, rupees, optPhone, optEmail } = fields;
+
+const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'];
+const positiveRupees = rupees.refine((v) => v > 0, 'Amount must be greater than zero');
+const gstRate = z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate');
+const date = z.coerce.date();
+const serial = z.string().trim().min(3, 'A serial number has at least 3 characters').max(80);
+const page = {
+  page: z.coerce.number().int().min(1).max(10000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+};
+
+const line = z.object({
+  productId: id,
+  qty: z.coerce.number().int().min(1, 'Quantity is at least 1').max(10000),
+  rate: rupees.optional(),
+  gstRate: gstRate.optional(),
+  serials: z.array(serial).max(1000).optional(),
+  batch: optStr(60),
+});
+const lines = z.array(line).min(1, 'Add at least one item').max(100);
+
+export const V = {
+  idParam: z.object({ id }),
+  loginParam: z.object({ id, userId: id }),
+  productParam: z.object({ productId: id }),
+  serialParam: z.object({ serial: z.string().trim().min(3).max(80) }),
+  list: z.object({ ...page, state: optStr(30), q: optStr(100), side: z.enum(['mine', 'to_me']).optional() }),
+  network: z.object({ kind: z.enum(['distributor', 'dealer']).optional(), q: optStr(100) }),
+  candidates: z.object({ q: optStr(100) }),
+  addPartner: z.object({ customerId: id, kind: z.enum(['distributor', 'dealer']) }),
+  status: z.object({ status: z.enum(['active', 'disabled']) }),
+  login: z.object({ name: z.string().trim().min(2, 'Enter a name').max(100), email: fields.email, phone: optPhone }),
+  link: z.object({
+    distributorId: id, dealerId: id,
+    creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(),
+  }),
+  linkUpdate: z.object({
+    creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), active: z.boolean().optional(),
+  }),
+  terms: z.object({ creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional() }),
+
+  // Sales and their journey
+  transfers: z.object({ ...page, state: z.enum(['packed', 'dispatched', 'received', 'cancelled']).optional(), buyer: id.optional(), seller: z.union([id, z.literal('company')]).optional() }),
+  companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), note: optStr(500) }),
+  dealerSale: z.object({
+    buyerId: id, lines, orderId: id.optional(), date: date.optional(), note: optStr(500),
+    overrideCredit: z.boolean().optional(), overrideReason: optStr(300),
+  }),
+  dispatch: z.object({
+    courier: optStr(80), docket: optStr(60), challanNo: optStr(60), vehicle: optStr(30), note: optStr(300),
+    dispatchedAt: date.optional(), expectedAt: date.optional(),
+  }),
+  receive: z.object({ serials: z.array(serial).max(2000).optional() }),
+
+  // Orders and returns
+  order: z.object({
+    sellerId: id.optional(),
+    lines: z.array(z.object({ productId: id, qty: z.coerce.number().int().min(1).max(10000) })).min(1, 'Add at least one item').max(100),
+    note: optStr(500),
+  }),
+  decline: z.object({ note: str(300).min(2, 'Give the reason') }),
+  returnReq: z.object({
+    transferId: id,
+    lines: z.array(z.object({ productId: id, qty: z.coerce.number().int().min(1).max(10000), serials: z.array(serial).max(1000).optional() })).min(1).max(100),
+    reason: str(500).min(2, 'Give the reason'),
+  }),
+  decide: z.object({ accept: z.boolean(), note: optStr(300) }),
+
+  // Money between partners
+  payment: z.object({
+    buyerId: id, amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), date: date.optional(), note: optStr(500),
+    transferIds: z.array(id).max(100).optional(),
+  }),
+  statement: z.object({ with: z.union([id, z.literal('company')]).optional(), from: ymd.optional(), to: ymd.optional() }),
+  bills: z.object({ ...page, status: z.enum(['open']).optional() }),
+  pdf: z.object({ download: z.enum(['0', '1']).optional() }),
+  reports: z.object({ from: ymd.optional(), to: ymd.optional() }),
+
+  // Stock and catalogue
+  stock: z.object({ q: optStr(100), filter: z.enum(['low', 'in']).optional() }),
+  lowAt: z.object({ lowAt: z.coerce.number().int().min(0).max(100000) }),
+  catalog: z.object({ ...page, q: optStr(100) }),
+
+  // Retail
+  retail: z.object({
+    date: date.optional(),
+    customer: z.object({ name: z.string().trim().min(2, 'Enter the customer name').max(120), phone: optPhone, email: optEmail, address: optStr(300) }),
+    lines, paid: rupees.optional(), mode: z.enum(MODES).optional(), note: optStr(500),
+  }),
+  retailList: z.object({ ...page, q: optStr(100) }),
+
+  // Serials, warranty, claims
+  units: z.object({ ...page, q: optStr(80), status: z.enum(['in_stock', 'in_transit', 'sold', 'with_service', 'replaced', 'returned']).optional() }),
+  claim: z.object({ serial, problem: str(1000).min(5, 'Describe the problem'), customerName: optStr(120), customerPhone: optPhone }),
+  claims: z.object({ ...page, state: z.enum(['open', 'raised', 'forwarded', 'accepted', 'resolved', 'rejected']).optional(), side: z.enum(['mine', 'to_me']).optional() }),
+  claimNote: z.object({ note: optStr(300) }),
+  claimReject: z.object({ note: str(300).min(2, 'Give the reason') }),
+  claimAccept: z.object({ engineerId: optId }),
+  claimResolve: z.object({ outcome: z.enum(['repaired', 'replaced']), replacementSerial: z.string().trim().max(80).optional(), note: optStr(300) }),
+  policy: z.object({
+    scope: z.enum(['default', 'brand', 'category', 'product']),
+    value: z.string().trim().max(80).optional(),
+    months: z.coerce.number().int().min(1).max(120),
+    graceMonths: z.coerce.number().int().min(0).max(24),
+    startRule: z.enum(['sale_or_grace', 'sale_only']),
+    replacement: z.enum(['remaining', 'fresh']),
+  }),
+};

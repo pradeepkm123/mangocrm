@@ -18,6 +18,10 @@ const vendorSchema = new Schema({
   city: { type: String, trim: true, maxlength: 80 },
   state: { type: String, trim: true, maxlength: 80 },
   openingBalance: { type: Number, default: 0 }, // amount we owed the vendor before using the CRM (+ = payable)
+  // Credit the vendor gives us: a new bill is due this many days after its date (0: typed by hand),
+  // and the most we may owe them at once (paise, 0: no limit). Shown in their portal too.
+  creditDays: { type: Number, default: 0, min: 0, max: 365 },
+  creditLimit: { type: Number, default: 0, min: 0 },
   notes: { type: String, trim: true, maxlength: 2000 },
   active: { type: Boolean, default: true },
 }, { timestamps: true });
@@ -157,6 +161,8 @@ const billingProfileSchema = new Schema({
   openingBalance: { type: Number, default: 0 }, // receivable before using the CRM (+ = customer owes us)
   creditLimit: { type: Number, default: 0, min: 0 }, // 0 = no limit
   creditDays: { type: Number, default: 0, min: 0, max: 365 }, // 0 = use the organization default
+  // Overdue invoices stop new credit for this customer: true / false; null = the organization setting.
+  blockOverdue: { type: Boolean, default: null },
 }, { timestamps: true });
 applyCommon(billingProfileSchema, { soft: false });
 billingProfileSchema.index({ tenantId: 1, customerId: 1 }, { unique: true });

@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { applyCommon } from './plugins.js';
 import { PLANS, PERM_VERSION } from '../config/permissions.js';
 import { signedUrl } from '../utils/fileUrl.js';
+import { currentPartner } from '../utils/tenantContext.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -96,8 +97,24 @@ const userSchema = new Schema({
   // the nonce and the token's SHA-256 are stored, so the database alone cannot rebuild a working link.
   feedNonce: { type: String, select: false },
   feedTokenHash: { type: String, select: false },
+  // Set for a portal login of a vendor, distributor or dealer (modules/partners): not staff.
+  tradePartnerId: { type: ObjectId, ref: 'TradePartner', default: null, index: true },
 }, { timestamps: true });
 applyCommon(userSchema);
+// Portal logins are not staff: Team, people pickers, seat counts, payroll and everyone-with-a-permission
+// leave them out. A look-up by id or email (sign-in, links, populate) still finds them, as does a
+// filter on tradePartnerId or `.setOptions({ withPartners: true })`.
+const pinned = (v) => v !== undefined && v !== null && (typeof v !== 'object' || v._bsontype === 'ObjectId' || Array.isArray(v.$in));
+userSchema.pre(['find', 'findOne', 'countDocuments', 'updateMany', 'distinct'], function staffOnly() {
+  if (this.getOptions().withPartners || currentPartner()) return; // a partner is already held to their own record
+  const f = this.getFilter();
+  if ('tradePartnerId' in f || pinned(f._id) || pinned(f.email)) return;
+  this.and([{ tradePartnerId: null }]);
+});
+userSchema.pre('aggregate', function staffOnlyAgg() {
+  if (this.options?.withPartners || currentPartner()) return;
+  this.pipeline().splice(1, 0, { $match: { tradePartnerId: null } });
+});
 userSchema.index({ feedTokenHash: 1 }, { unique: true, partialFilterExpression: { feedTokenHash: { $type: 'string' } } });
 userSchema.index({ email: 1 }, { unique: true, partialFilterExpression: { deletedAt: null } });
 userSchema.index({ tenantId: 1, status: 1 });

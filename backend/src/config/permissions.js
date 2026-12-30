@@ -65,6 +65,12 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
 export const PERM_VERSION = 12;
+/**
+ * The hidden role every partner portal login has (modules/partners): no permission, never listed in
+ * Roles & features, never given to staff. A portal login's access comes from the partner guard, not
+ * from a role.
+ */
+export const PARTNER_ROLE = 'trade_partner';
 export const ROLE_ADDITIONS = {
   2: {
     sales_manager: [

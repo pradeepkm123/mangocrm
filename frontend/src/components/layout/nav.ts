@@ -100,6 +100,7 @@ export const navLabel = (n: NavItem, p: Profile | null) => (p && n.labelFor ? n.
 export const visibleNav = (p: Profile | null) => NAV.filter((n) => allowed(p, n) && (!n.when || (p !== null && n.when(p))))
 
 export const homePath = (p: Profile | null) => {
+  if (p?.partner) return '/portal' // a partner portal login
   const v = visibleNav(p)
   return (v.find((n) => n.to === '/dashboard') || v[0])?.to || '/profile'
 }

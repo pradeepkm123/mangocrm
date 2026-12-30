@@ -1,7 +1,8 @@
 import { requirePerm as P } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
-import { ApiError } from '../../utils/errors.js';
+import { ApiError, ok } from '../../utils/errors.js';
 import { billing as coreBilling } from '../../validators/index.js';
+import { receiveAcross, payAcross } from './spread.js';
 import { C } from './controller.js';
 import * as V from './validators.js';
 import { KINDS } from './csv.js';
@@ -59,6 +60,8 @@ export default {
     r.get('/billing/customers/:id/profile', P('billing.view'), C.profile);
     r.put('/billing/customers/:id/profile', P('customers.edit', 'billing.approve'), validate({ body: V.profile }), C.setProfile);
     r.get('/billing/ledger/customer/:id', P('billing.view'), validate({ query: V.range }), C.customerLedger);
+    // One payment from a customer over several open invoices (oldest due first, or the ones chosen).
+    r.post('/billing/customers/:id/receive', P('payments.create'), validate({ params: V.idParam, body: V.spread }), async (req, res) => ok(res, await receiveAcross(req.ctx, req.params.id, req.body), undefined, 201));
 
     // Vendors
     r.get('/billing/vendors', P('vendors.view'), validate({ query: V.listQuery }), C.vendors);
@@ -68,6 +71,8 @@ export default {
     r.patch('/billing/vendors/:id', P('vendors.edit'), validate({ body: V.vendor.update }), C.updateVendor);
     r.delete('/billing/vendors/:id', P('vendors.delete'), C.removeVendor);
     r.get('/billing/ledger/vendor/:id', P('vendors.view'), validate({ query: V.range }), C.vendorLedger);
+    // One payment to a vendor over several open bills.
+    r.post('/billing/vendors/:id/pay', P('purchases.edit'), validate({ params: V.idParam, body: V.spread }), async (req, res) => ok(res, await payAcross(req.ctx, req.params.id, req.body), undefined, 201));
 
     // Purchases and payments to vendors
     r.get('/billing/purchases', P('purchases.view'), validate({ query: V.purchaseListQuery }), C.purchases);

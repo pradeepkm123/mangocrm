@@ -23,7 +23,8 @@ export async function creditCheck(ctx, customerId, amount = 0, settings) {
   const overdueAmount = overdue.reduce((a, d) => a + due(d), 0);
   const limit = bal.creditLimit || 0;
   const overLimit = s.credit.enforceLimit !== false && limit > 0 && bal.balance + amount > limit;
-  const overdueBlock = !!s.credit.blockOverdue && overdue.length > 0;
+  // The customer's own rule when set (Billing → customer → credit terms), else the organization's.
+  const overdueBlock = (bal.blockOverdue ?? !!s.credit.blockOverdue) && overdue.length > 0;
   const [pending, approved] = await Promise.all([
     CreditApproval.findOne({ tenantId: ctx.tenantId, customerId: cid, status: 'pending' }).sort({ createdAt: -1 }),
     CreditApproval.findOne({ tenantId: ctx.tenantId, customerId: cid, status: 'approved', expiresAt: { $gt: new Date() } }).sort({ decidedAt: -1 }),

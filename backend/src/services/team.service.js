@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { User, Role, Tenant, Lead, Service, Task, Session } from '../models/index.js';
-import { PLANS, isAdminRole } from '../config/permissions.js';
+import { PLANS, PARTNER_ROLE, isAdminRole } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId, can } from '../middleware/auth.js';
 import { assertTenantUser, branchPeopleIds } from './helpers.js';
@@ -25,6 +25,7 @@ const memberFilter = (ctx) => (ctx.branchLocked ? { branchId: ctx.homeBranchId }
 
 /** The role a member may be given by the caller, or a 403 that says why not. */
 function assertAssignable(ctx, role) {
+  if (role.key === PARTNER_ROLE) throw ApiError.badRequest('Role not found'); // the partner portal's hidden role
   if (role.key === 'tenant_admin' && !isSuperAdmin(ctx)) throw ApiError.forbidden('Only the Super Admin can make someone a Super Admin');
   if (isAdminRole(role) && !isSuperAdmin(ctx)) throw ApiError.forbidden('Only the Super Admin can add or change an admin');
   if (ctx.branchLocked && role.scope === 'all') throw ApiError.forbidden('Pick a role that works within your branch');
@@ -34,6 +35,7 @@ function assertAssignable(ctx, role) {
 async function managedMember(ctx, id, { self = false } = {}) {
   const user = await User.findOne({ tenantId: ctx.tenantId, _id: assertId(id), ...memberFilter(ctx) });
   if (!user) throw ApiError.notFound('User not found');
+  if (user.tradePartnerId) throw ApiError.badRequest('This is a partner portal login: manage it on its vendor\'s page');
   if (self && String(user._id) === String(ctx.userId)) return user;
   if (!isSuperAdmin(ctx)) {
     const role = await Role.findOne({ tenantId: ctx.tenantId, _id: user.roleId }).select('key scope worksLike');

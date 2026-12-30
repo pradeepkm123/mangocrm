@@ -135,6 +135,11 @@ export async function login({ email, password }, meta) {
     await record(false, `tenant_${tenant?.status}`);
     throw ApiError.forbidden(tenant?.status === 'deletion_requested' ? 'This organization has been deleted' : 'Your organization is suspended');
   }
+  // A partner portal login: the company must not have switched the partner's portal access off.
+  if (user.tradePartnerId && !(await mongoose.models.TradePartner?.exists({ tenantId: user.tenantId, _id: user.tradePartnerId, status: 'active' }))) {
+    await record(false, 'partner_disabled');
+    throw ApiError.forbidden('Your portal access is switched off. Contact the company.');
+  }
 
   user.failedLogins = 0; user.lockedUntil = null; user.lastLoginAt = new Date();
   await user.save();
@@ -244,10 +249,13 @@ export async function changeEmail(ctx, user, { email, currentPassword }) {
   };
 }
 
-export async function createInvite(user) {
+export async function createInvite(user, { portalOf } = {}) {
   const token = await createOneTimeToken(user, 'invite', 72);
   const link = `${env.APP_URL}/accept-invite?token=${token}`;
-  const mail = await sendMail({ to: user.email, subject: 'You have been invited to the CRM', text: `You have been invited. Set your password: ${link}` });
+  // A portal login (portalOf = the company's name) is told what it is invited to.
+  const mail = portalOf
+    ? await sendMail({ to: user.email, subject: `Your partner portal login for ${portalOf}`, text: `${portalOf} has given you a login to its partner portal, where you can see your orders, bills, payments and statement. Set your password: ${link}` })
+    : await sendMail({ to: user.email, subject: 'You have been invited to the CRM', text: `You have been invited. Set your password: ${link}` });
   return { emailDelivered: mail.delivered, devInviteLink: mail.delivered ? undefined : devLink(`/accept-invite?token=${token}`) };
 }
 
@@ -261,6 +269,25 @@ export async function acceptInvite(token, password, meta) {
 }
 
 export async function profile(ctx) {
+  // A portal login sees its own account, the company's name and the partner it signs in for; nothing
+  // of the company's settings, plan or roles.
+  if (ctx.partner) {
+    const user = await User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId });
+    const p = ctx.partner;
+    return {
+      user: user.toJSON(),
+      tenant: { id: String(ctx.tenantId), name: ctx.tenantName },
+      partner: { id: String(p.id), kind: p.kind, name: p.name },
+      plans: false,
+      subscription: null,
+      role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: 'own', worksLike: null },
+      permissions: [],
+      features: [],
+      platformRole: null,
+      branchLocked: false,
+      aiCalls: false,
+    };
+  }
   const [user, tenant, cfg] = await Promise.all([
     User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId }),
     Tenant.findById(ctx.tenantId),

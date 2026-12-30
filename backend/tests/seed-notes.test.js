@@ -51,7 +51,9 @@ describe('demo data for notes, to-dos and roles', () => {
       const u = await User.findOne({ tenantId, _id: id }).select('roleId permGrants permRevokes');
       expect(effectivePermissions(roles.get(String(u.roleId)), u).has('tasks.view')).toBe(true);
     }
-  });
+    // The whole demo seed runs inside this test (seed.test.js runs it in a 120 s hook): ~25 s alone,
+    // more while the rest of the suite shares the machine.
+  }, 120_000);
 
   it('runs cleanly on its own against any organization (errors would surface here)', async () => {
     const org = await newOrg('SeedOwn');

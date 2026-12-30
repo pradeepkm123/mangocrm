@@ -38,6 +38,7 @@ const AuditPage = lazy(() => import('@/features/settings/AuditPage'))
 const CompaniesPage = lazy(() => import('@/features/platform/CompaniesPage'))
 const PublicServiceReport = lazy(() => import('@/features/services/PublicServiceReport'))
 const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').then((m) => ({ default: m.SubscriptionInvoice })))
+const PortalApp = lazy(() => import('@/features/portal/PortalApp'))
 
 const Spinner = () => (
   <div className="grid min-h-[50vh] place-items-center text-faint">
@@ -79,6 +80,22 @@ export default function App() {
   }, [restore])
   const reduceMotion = useUi((s) => s.reduceMotion)
   if (!ready) return <Spinner />
+  // A vendor's or dealer's portal login sees the partner portal and nothing of the staff app.
+  if (profile?.partner) {
+    return (
+      <MotionConfig reducedMotion={reduceMotion ? 'always' : 'user'}>
+        <Suspense fallback={<Spinner />}>
+          <Routes>
+            <Route path="/reset-password" element={<ResetPage />} />
+            <Route path="/accept-invite" element={<AcceptInvitePage />} />
+            <Route path="/verify-email" element={<VerifyEmailPage />} />
+            <Route path="/portal/*" element={<PortalApp />} />
+            <Route path="*" element={<Navigate to="/portal" replace />} />
+          </Routes>
+        </Suspense>
+      </MotionConfig>
+    )
+  }
 
   const guest = (el: ReactNode) => (profile ? <Navigate to={homePath(profile)} replace /> : el)
   const g = (perm: string | undefined, el: ReactNode, feature?: string) => (

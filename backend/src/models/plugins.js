@@ -1,11 +1,40 @@
 import mongoose from 'mongoose';
-import { currentTenantId, currentBranchId, creationBranchId, branchLocked } from '../utils/tenantContext.js';
+import { currentTenantId, currentBranchId, creationBranchId, branchLocked, currentPartner } from '../utils/tenantContext.js';
 import { ApiError } from '../utils/errors.js';
 
 const GUARDED_OPS = [
   'find', 'findOne', 'findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace',
   'countDocuments', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'replaceOne',
 ];
+const PARTNER_READS = ['find', 'findOne', 'countDocuments', 'distinct'];
+const PARTNER_WRITES = ['findOneAndUpdate', 'findOneAndDelete', 'findOneAndReplace', 'updateOne', 'updateMany', 'deleteOne', 'deleteMany', 'replaceOne'];
+
+/**
+ * What a trade partner's portal request may touch, by model name: { read(p) → filter, write?(p) → filter,
+ * save?(p, doc) → bool }. A model with no entry is refused outright in a partner request, so a new
+ * model is closed to partners until someone decides what of it they see (see modules/partners/scopes.js).
+ */
+const PARTNER_SCOPES = new Map();
+export function partnerScope(modelName, scope) { PARTNER_SCOPES.set(modelName, scope); }
+
+const refused = (model, op) => ApiError.forbidden(`Not available in the partner portal (${model}.${op})`);
+/** Fields that say whose a record is: a partner's update never changes them. */
+const OWNER_FIELDS = ['tenantId', 'sellerId', 'buyerId', 'partnerId', 'supplierId', 'dealerId', 'distributorId', 'ownerId', 'toId', 'customerId', 'vendorId', 'tradePartnerId', 'userId'];
+const ownerPath = (k) => OWNER_FIELDS.some((f) => k === f || k.startsWith(`${f}.`));
+function movesOwner(update) {
+  if (!update || typeof update !== 'object') return false;
+  if (Array.isArray(update)) return true; // an aggregation-pipeline update: not used in the portal
+  return Object.entries(update).some(([k, v]) => (k.startsWith('$') ? v && typeof v === 'object' && Object.keys(v).some(ownerPath) : ownerPath(k)));
+}
+/** The partner's filter for this model and kind of access, or a refusal. */
+function partnerFilter(model, op, kind) {
+  const p = currentPartner();
+  if (!p) return null;
+  const fn = PARTNER_SCOPES.get(model)?.[kind];
+  const f = typeof fn === 'function' ? fn(p) : null;
+  if (!f || typeof f !== 'object') throw refused(model, op);
+  return f;
+}
 
 /**
  * Tenant isolation plugin.
@@ -37,6 +66,37 @@ export function tenantPlugin(schema) {
     if (this.options?.crossTenant) return;
     const first = this.pipeline()[0];
     if (!first?.$match?.tenantId) throw new Error(`Tenant guard: ${this._model?.modelName} aggregate without leading tenantId $match`);
+  });
+
+  // Partner guard: in a trade partner's portal request every read is narrowed to the partner's own
+  // records and every write is refused unless the model allows it (PARTNER_SCOPES). No opt-out:
+  // crossTenant and allBranches do not widen it.
+  // $and, not where(): the query keeps its own conditions (an _id asked for stays asked for).
+  schema.pre(PARTNER_READS, function partnerRead() {
+    const f = partnerFilter(this.model.modelName, this.op, 'read');
+    if (f) this.and([f]);
+  });
+  schema.pre(PARTNER_WRITES, function partnerWrite() {
+    const f = partnerFilter(this.model.modelName, this.op, 'write');
+    if (!f) return;
+    this.and([f]);
+    // The filter holds the write to the partner's records; the update may not move a record to
+    // someone else either (save() checks the same through the model's `save` rule).
+    if (this.op === 'replaceOne' || this.op === 'findOneAndReplace') throw refused(this.model.modelName, this.op);
+    if (movesOwner(this.getUpdate())) throw refused(this.model.modelName, `${this.op} of who it belongs to`);
+  });
+  schema.pre('aggregate', function partnerAgg() {
+    const f = partnerFilter(this._model?.modelName, 'aggregate', 'read');
+    if (f) this.pipeline().splice(1, 0, { $match: f });
+  });
+  schema.pre('save', function partnerSave() {
+    const p = currentPartner();
+    if (!p) return;
+    const ok = PARTNER_SCOPES.get(this.constructor.modelName)?.save;
+    if (!(typeof ok === 'function' && ok(p, this))) throw refused(this.constructor.modelName, 'save');
+  });
+  schema.pre(['insertMany', 'bulkWrite'], function partnerBulk() {
+    if (currentPartner()) throw refused(this.modelName, 'bulk write');
   });
 }
 

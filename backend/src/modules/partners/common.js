@@ -1,0 +1,242 @@
+import { Product, User, nextSeq } from '../../models/index.js';
+import { ApiError } from '../../utils/errors.js';
+import { assertId } from '../../middleware/auth.js';
+import { asCompany } from '../../utils/tenantContext.js';
+import { fyLabel } from '../../services/billing.service.js';
+import { permissionFilter } from '../../services/access.service.js';
+import { notify } from '../../services/notification.service.js';
+import { TradePartner, StockBalance, SerialUnit, SerialEvent, TradeTransfer, WarrantyPolicy } from './model.js';
+
+/** Shared pieces of the partner network: lines and totals, numbers, stock, serials, warranty. */
+
+export const DAY = 864e5;
+export const addDays = (d, n) => new Date(new Date(d).getTime() + n * DAY);
+export const addMonths = (d, m) => {
+  const x = new Date(d);
+  x.setMonth(x.getMonth() + m);
+  return x;
+};
+export const normSerial = (s) => String(s || '').trim().toUpperCase();
+export const idOf = (x) => (x ? String(x._id || x) : null);
+export const sameId = (a, b) => a != null && b != null && String(a) === String(b);
+export const page = (q) => ({ skip: ((q.page || 1) - 1) * (q.limit || 25), limit: q.limit || 25 });
+
+/** The partner a portal request is from, of one of these kinds. */
+export function me(ctx, ...kinds) {
+  const p = ctx.partner;
+  if (!p) throw ApiError.forbidden('This is the partner portal: sign in with a partner login');
+  if (kinds.length && !kinds.includes(p.kind)) throw ApiError.forbidden('Not available for your account');
+  return p;
+}
+
+/** A partner's name and kind, read as the company (a partner may only read its own record). */
+export async function partnerBrief(tenantId, id) {
+  if (!id) return null;
+  return asCompany(() => TradePartner.findOne({ tenantId, _id: assertId(String(id)) }).select('kind name status customerId vendorId').lean());
+}
+export async function partnerNames(tenantId, ids) {
+  const list = [...new Set(ids.filter(Boolean).map(String))];
+  if (!list.length) return new Map();
+  const rows = await asCompany(() => TradePartner.find({ tenantId, _id: { $in: list.map(assertId) } }).select('name kind').lean());
+  return new Map(rows.map((r) => [String(r._id), r]));
+}
+
+/** The next number of a partner's own series (sales, orders, returns, retail bills, claims). */
+export async function seriesNumber(ctx, partnerId, kind, prefix, date = new Date()) {
+  const fy = fyLabel(date);
+  const seq = await nextSeq(ctx.tenantId, `p:${partnerId}:${kind}:${fy}`);
+  return `${prefix}/${fy}/${String(seq).padStart(4, '0')}`;
+}
+
+/**
+ * Lines of a sale, a return or a retail bill: products of the catalogue, at the rate given (or the
+ * catalogue price when `defaultRate`), GST at the product's rate unless given. One serial per unit,
+ * or none (goods without serials, such as cables, may carry a batch instead).
+ */
+export async function buildLines(ctx, raw, { defaultRate = false } = {}) {
+  const ids = [...new Set(raw.map((l) => String(l.productId)))];
+  const products = await Product.find({ tenantId: ctx.tenantId, _id: { $in: ids.map(assertId) } }).select('name hsn unit price gstRate brand category').lean();
+  if (products.length !== ids.length) throw ApiError.badRequest('One or more products were not found');
+  const byId = new Map(products.map((p) => [String(p._id), p]));
+  const seen = new Set();
+  const lines = raw.map((l) => {
+    const p = byId.get(String(l.productId));
+    const serials = [...new Set((l.serials || []).map(normSerial).filter(Boolean))];
+    for (const s of serials) {
+      if (seen.has(s)) throw ApiError.badRequest(`Serial ${s} is given twice`);
+      seen.add(s);
+    }
+    if (serials.length && serials.length !== l.qty) throw ApiError.badRequest(`${p.name}: the quantity is ${l.qty} but ${serials.length} serial number${serials.length === 1 ? ' is' : 's are'} given. Give one per unit, or none.`);
+    const rate = l.rate ?? (defaultRate ? p.price : undefined);
+    if (rate == null) throw ApiError.badRequest(`${p.name}: enter a price`);
+    const gstRate = l.gstRate ?? p.gstRate ?? 18;
+    const taxable = Math.round(l.qty * rate);
+    const tax = Math.round((taxable * gstRate) / 100);
+    return {
+      productId: p._id, name: p.name, hsn: p.hsn || '', unit: p.unit || 'Nos', qty: l.qty, rate, gstRate, taxable, tax, total: taxable + tax,
+      serials: serials.length ? serials : undefined, batch: l.batch || undefined,
+    };
+  });
+  return { lines, totals: totalsOf(lines), products: byId };
+}
+export const totalsOf = (lines) => lines.reduce((a, l) => ({ taxable: a.taxable + l.taxable, tax: a.tax + l.tax, grandTotal: a.grandTotal + l.total }), { taxable: 0, tax: 0, grandTotal: 0 });
+
+/** Quantity of each product over the lines. */
+const qtyBy = (lines) => {
+  const m = new Map();
+  for (const l of lines) m.set(String(l.productId), (m.get(String(l.productId)) || 0) + l.qty);
+  return m;
+};
+
+/** The partner has this much of each product free to sell (on hand, not already reserved by a sale). */
+export async function assertAvailable(ctx, partnerId, lines) {
+  const need = qtyBy(lines);
+  const rows = await StockBalance.find({ tenantId: ctx.tenantId, partnerId, productId: { $in: [...need.keys()].map(assertId) } }).lean();
+  for (const l of lines) {
+    const r = rows.find((x) => String(x.productId) === String(l.productId));
+    const free = r ? r.onHand - r.reserved : 0;
+    if (free < need.get(String(l.productId))) throw ApiError.badRequest(`${l.name}: only ${Math.max(0, free)} free in your stock`);
+  }
+}
+
+/** Every serial on the lines is a unit of that product in the partner's stock, not on another sale. */
+export async function assertOwnUnits(ctx, partnerId, lines, { exceptTransfer } = {}) {
+  const serials = lines.flatMap((l) => l.serials || []);
+  if (!serials.length) return;
+  const units = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: serials }, ownerId: partnerId, status: 'in_stock' }).select('serial productId').lean();
+  const have = new Map(units.map((u) => [u.serial, u]));
+  for (const l of lines) {
+    for (const s of l.serials || []) {
+      const u = have.get(s);
+      if (!u) throw ApiError.badRequest(`${s} is not in your stock`);
+      if (!sameId(u.productId, l.productId)) throw ApiError.badRequest(`${s} is not a unit of ${l.name}`);
+    }
+  }
+  const busy = await TradeTransfer.findOne({ tenantId: ctx.tenantId, sellerId: partnerId, state: 'packed', 'lines.serials': { $in: serials }, ...(exceptTransfer ? { _id: { $ne: exceptTransfer } } : {}) }).select('number').lean();
+  if (busy) throw ApiError.conflict(`Some of these serial numbers are already on your sale ${busy.number}`);
+}
+
+/**
+ * Changes a partner's stock of a product (made on first use). Called as the company for the other
+ * side of a sale. Atomic: nothing goes below zero, and taking stock (a sale's reservation, a retail
+ * bill, a return) needs that much free (on hand, not reserved), checked in the same update. Two
+ * requests at once cannot both take the last units: inside a transaction the second one is re-run
+ * against the first one's result and refused.
+ */
+export async function bumpStock(tenantId, partnerId, line, inc, session) {
+  const key = { tenantId, partnerId, productId: line.productId };
+  const guard = {};
+  for (const [k, v] of Object.entries(inc)) if (v < 0) guard[k] = { $gte: -v };
+  const take = (inc.reserved > 0 ? inc.reserved : 0) + (inc.onHand < 0 && !inc.reserved ? -inc.onHand : 0);
+  if (take) guard.$expr = { $gte: [{ $subtract: ['$onHand', '$reserved'] }, take] };
+  if (!Object.keys(guard).length) return StockBalance.updateOne(key, { $inc: inc, $setOnInsert: { name: line.name } }, { upsert: true, session });
+  const r = await StockBalance.updateOne({ ...key, ...guard }, { $inc: inc }, { session });
+  if (!r.matchedCount) throw ApiError.conflict(`${line.name}: not that much in stock any more. Refresh and try again.`);
+  return r;
+}
+export const bumpOtherStock = (tenantId, partnerId, line, inc, session) => asCompany(() => bumpStock(tenantId, partnerId, line, inc, session));
+
+/**
+ * Moves a record on from the state it was read in, inside the transaction, before anything else is
+ * written. Of two requests at once (a double click, a retry) only the first gets through; the
+ * second finds the record moved and is refused, so nothing is received, cancelled or credited twice.
+ */
+export async function moveState(Model, doc, from, to, session, also = {}) {
+  const r = await Model.updateOne({ ...also, tenantId: doc.tenantId, _id: doc._id, state: { $in: [].concat(from) } }, { $set: { state: to } }, { session });
+  if (!r.matchedCount) throw ApiError.conflict('This was changed a moment ago. Refresh to see it.');
+  doc.state = to;
+}
+
+/**
+ * Holds a sale's serial numbers for it, from packing to dispatch: each must be a unit of the
+ * partner's stock that no other sale or retail bill holds. Checked and set in one update.
+ */
+export async function holdUnits(ctx, partnerId, lines, transferId, session) {
+  const serials = lines.flatMap((l) => l.serials || []);
+  if (!serials.length) return;
+  const r = await SerialUnit.updateMany({ tenantId: ctx.tenantId, serial: { $in: serials }, ownerId: partnerId, status: 'in_stock', heldBy: null }, { $set: { heldBy: transferId } }, { session });
+  if (r.matchedCount !== serials.length) throw ApiError.conflict('Some of these serial numbers were just sold or put on another sale. Refresh and try again.');
+}
+export const releaseUnits = (ctx, transferId, session) => SerialUnit.updateMany({ tenantId: ctx.tenantId, heldBy: transferId }, { $set: { heldBy: null } }, { session });
+
+/** Adds events to units' histories (never edited afterwards). */
+export async function addEvents(events, session) {
+  if (!events.length) return;
+  await SerialEvent.create(events, { session, ordered: true });
+}
+
+// ---------------------------------------------------------------- warranty policy
+
+/** Decided with the Super Admin (30 December 2026): 2 years, Option A, a 4-month dealer grace period. */
+export const DEFAULT_POLICY = { months: 24, graceMonths: 4, startRule: 'sale_or_grace', replacement: 'remaining' };
+export const policyKey = (scope, value) => (scope === 'default' ? '' : scope === 'product' ? String(value) : String(value || '').trim().toLowerCase());
+
+/** The policy of a product: its own, else its category's, else its brand's, else the company default. Read as the company. */
+export function policyFor(tenantId, product) {
+  return asCompany(async () => {
+    const or = [{ scope: 'default', value: '' }];
+    if (product?._id) or.push({ scope: 'product', value: String(product._id) });
+    if (product?.category) or.push({ scope: 'category', value: policyKey('category', product.category) });
+    if (product?.brand) or.push({ scope: 'brand', value: policyKey('brand', product.brand) });
+    const list = await WarrantyPolicy.find({ tenantId, $or: or }).lean();
+    const pick = ['product', 'category', 'brand', 'default'].map((s) => list.find((x) => x.scope === s)).find(Boolean);
+    return pick
+      ? { policyId: pick._id, months: pick.months, graceMonths: pick.graceMonths, startRule: pick.startRule, replacement: pick.replacement }
+      : { policyId: null, ...DEFAULT_POLICY };
+  });
+}
+
+/** Gives a unit its policy and, for a dealer, its grace period from the day it is received. */
+export function setGrace(unit, policy, receivedAt, isDealer) {
+  if (unit.warranty?.startedAt) return;
+  unit.set('warranty', {
+    ...policy,
+    graceEndsAt: isDealer && policy.startRule === 'sale_or_grace' && policy.graceMonths > 0 ? addMonths(receivedAt, policy.graceMonths) : null,
+    startedAt: null, endsAt: null, startedBy: null,
+  });
+}
+
+/**
+ * Starts a unit's warranty, by Option A: at the sale to the end customer, or when the dealer's grace
+ * period ends, whichever is first. Returns how it started ('sale' / 'grace'), or null if it had already.
+ */
+export function startWarranty(unit, at, by) {
+  const w = unit.warranty || {};
+  if (w.startedAt) return null;
+  let start = at;
+  let how = by;
+  if (by === 'sale' && w.startRule === 'sale_or_grace' && w.graceEndsAt && w.graceEndsAt < at) {
+    start = w.graceEndsAt;
+    how = 'grace';
+  }
+  unit.set('warranty.startedAt', start);
+  unit.set('warranty.endsAt', addMonths(start, w.months || DEFAULT_POLICY.months));
+  unit.set('warranty.startedBy', how);
+  return how;
+}
+
+/** Where a unit's warranty stands today. */
+export function warrantyState(w, now = new Date()) {
+  if (!w) return { state: 'none' };
+  if (w.startedAt) return { state: w.endsAt && w.endsAt < now ? 'expired' : 'active', startedAt: w.startedAt, endsAt: w.endsAt, startedBy: w.startedBy || null, months: w.months };
+  if (w.graceEndsAt) return { state: 'grace', graceEndsAt: w.graceEndsAt, months: w.months };
+  return { state: 'not_started', months: w.months || null };
+}
+
+// ---------------------------------------------------------------- staff to tell
+
+/** Active staff with a permission (never portal logins). */
+export async function staffWith(tenantId, perm) {
+  return asCompany(async () => (await User.find({ tenantId, status: 'active', ...(await permissionFilter(tenantId, perm)) }).select('_id').lean()).map((u) => u._id));
+}
+export async function tellStaff(tenantId, perm, notice, { except } = {}) {
+  try {
+    const ids = await staffWith(tenantId, perm);
+    await asCompany(async () => {
+      for (const id of ids) if (!sameId(id, except)) await notify(tenantId, id, notice);
+    });
+    return ids.length;
+  } catch {
+    return 0;
+  }
+}

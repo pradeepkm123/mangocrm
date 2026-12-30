@@ -181,8 +181,32 @@ export async function runRule(rule, wf, { tenantId, event = null, now = new Date
       logger.error({ err, rule: rule.key }, 'rule notification failed');
     }
   }
+  // Partners' portal logins (distributors and dealers): their own wording and portal link, never the
+  // staff text, and only the logins the rule named for that finding. One notice per login per run.
+  const byLogin = new Map();
+  for (const { f, run } of claimed) {
+    const already = new Set((run.notified || []).map(String));
+    for (const m of [].concat(f.portal || [])) {
+      for (const u of new Set((m.tell || []).filter(Boolean).map(String))) {
+        if (already.has(u) || byUser.has(u)) continue;
+        if (!byLogin.has(u)) byLogin.set(u, []);
+        byLogin.get(u).push({ f, m });
+      }
+    }
+  }
+  for (const [u, list] of byLogin) {
+    try {
+      await notify(tenantId, u, list.length === 1
+        ? { type: 'portal.rule', title: short(list[0].m.title, 200), body: short(list[0].m.body, 600), link: list[0].m.link || rule.portalLink || '/portal' }
+        : { type: 'portal.rule', title: `${rule.portalLabel || rule.label}: ${list.length} to look at`, body: short(list.map((x) => x.m.title).slice(0, 4).join(' · ') + (list.length > 4 ? ` · and ${list.length - 4} more` : ''), 600), link: rule.portalLink || '/portal' });
+      for (const { f } of list) toldBy.set(f.key, [...(toldBy.get(f.key) || []), u]);
+    } catch (err) {
+      logger.error({ err, rule: rule.key }, 'rule portal notification failed');
+    }
+  }
+  const toldCount = byUser.size + byLogin.size;
   if (toldBy.size) {
-    await logAction(owner, { actor: 'rule', agent: rule.agent, skill: `rule.${rule.key}`, kind: 'told', title: `${rule.label}: told ${byUser.size === 1 ? '1 person' : `${byUser.size} people`}`, reason: reasonOf(rule, claimed.map((c) => c.f).filter((f) => toldBy.has(f.key))), records: claimed.flatMap((c) => c.f.records || []).slice(0, 20) });
+    await logAction(owner, { actor: 'rule', agent: rule.agent, skill: `rule.${rule.key}`, kind: 'told', title: `${rule.label}: told ${toldCount === 1 ? '1 person' : `${toldCount} people`}${byLogin.size ? ` (${byLogin.size} at partners)` : ''}`, reason: reasonOf(rule, claimed.map((c) => c.f).filter((f) => toldBy.has(f.key))), records: claimed.flatMap((c) => c.f.records || []).slice(0, 20) });
   }
 
   for (const { f, run } of claimed) {

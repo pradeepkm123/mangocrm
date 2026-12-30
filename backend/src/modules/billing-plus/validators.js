@@ -12,6 +12,7 @@ const gstRate = z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].incl
 const date = z.coerce.date();
 
 export const range = z.object({ from: ymd.optional(), to: ymd.optional() });
+export const idParam = z.object({ id });
 export const listQuery = z.object({
   q: optStr(100), status: optStr(30), from: ymd.optional(), to: ymd.optional(), vendorId: id.optional(), category: optStr(60),
   accountId: id.optional(), page: z.coerce.number().optional(), limit: z.coerce.number().optional(),
@@ -28,6 +29,7 @@ export const purchaseListQuery = listQuery.extend({
 const vendorBase = {
   name: str(140).min(1, 'Name is required'), company: optStr(140), contactPerson: optStr(100), phone: optPhone, email: optEmail, gstin,
   address: optStr(500), city: optStr(80), state: optStr(80), openingBalance: signedRupees.optional(), notes: optStr(2000), active: z.boolean().optional(),
+  creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(),
 };
 export const vendor = { create: z.object(vendorBase), update: z.object(vendorBase).partial() };
 
@@ -99,7 +101,9 @@ export const inventory = {
   bulk: z.object({ reason: str(300).min(2, 'Give a reason'), items: z.array(z.object({ productId: id, stock: z.coerce.number().min(0).max(1e7) })).min(1).max(500) }),
 };
 
-export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditDays: z.coerce.number().int().min(0).max(365).optional() });
+export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditDays: z.coerce.number().int().min(0).max(365).optional(), blockOverdue: z.boolean().nullable().optional() });
+/** One payment spread over several open invoices (or bills): the ones chosen in order, else oldest due first; the rest stays on account. */
+export const spread = z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), date: date.optional(), accountId: optId, note: optStr(500), docIds: z.array(id).max(100).optional() });
 export const credit = {
   check: z.object({ customerId: id, amount: z.coerce.number().min(0).max(1e10).optional() }),
   request: z.object({ customerId: id, amount: rupees.optional(), note: optStr(500) }),

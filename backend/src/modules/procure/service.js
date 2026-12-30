@@ -12,6 +12,7 @@ import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { withLease } from '../../jobs/lease.js';
+import { tellVendorOfOrder } from '../partners/service.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -193,6 +194,7 @@ export async function createOrder(ctx, input) {
   });
   await audit(ctx, 'purchase.order', { entity: 'PurchaseOrder', entityId: po._id, summary: `Ordered from ${v.name} (${num}, ₹${(po.totals.grandTotal / 100).toLocaleString('en-IN')})` });
   changed(ctx.tenantId);
+  await tellVendorOfOrder(ctx, po); // the vendor's partner portal logins, if it has any
   return orderView(ctx, po);
 }
 

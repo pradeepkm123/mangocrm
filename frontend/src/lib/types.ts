@@ -21,6 +21,8 @@ export type Profile = {
   branchLocked?: boolean
   /** AI calls switched on for the platform (AI_CALLS_ENABLED on the server). Off: no AI calls page. */
   aiCalls?: boolean
+  /** Set for a vendor's, distributor's or dealer's partner portal login: the app shows the portal only. */
+  partner?: { id: Id; kind: 'vendor' | 'distributor' | 'dealer'; name: string } | null
 }
 
 export type PlanState = {

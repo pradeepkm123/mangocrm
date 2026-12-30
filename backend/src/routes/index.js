@@ -64,6 +64,13 @@ for (const m of modules) m.publicRoutes?.(r);
 
 r.use(requireAuth); // ---- everything below needs a valid access token ----
 
+// A vendor's or dealer's portal login reaches the portal, its own account and its notifications;
+// every other route is closed to it, whatever the route's own checks say.
+const PARTNER_ROUTES = [/^\/portal(\/|$)/, /^\/auth\/(me|logout-all|change-password|sessions)\/?$/, /^\/notifications(\/|$)/];
+r.use((req, _res, next) => (!req.ctx?.tradePartnerId || PARTNER_ROUTES.some((re) => re.test(req.path))
+  ? next()
+  : next(ApiError.forbidden('Not available in the partner portal'))));
+
 // Plan gating for core modules (the reference's PLAN_MENU): leads, service desk, billing.
 r.use('/leads', requireFeature('leads'));
 r.use('/services', requireFeature('service'));

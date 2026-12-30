@@ -66,6 +66,13 @@ export default function PurchaseEditor() {
     return extraVendor && !l.some((v) => v.id === extraVendor.id) ? [extraVendor, ...l] : l
   }, [vendors.data, extraVendor])
   const vendor = vendorList.find((v) => v.id === vendorId) || (existing.data && existing.data.vendorId === vendorId ? ({ id: vendorId, ...existing.data.vendorSnapshot } as Vendor) : null)
+  // A new bill's pay-by date follows the vendor's credit days until it is typed in by hand.
+  const [dueTyped, setDueTyped] = useState(false)
+  const creditDays = vendor?.creditDays || 0
+  useEffect(() => {
+    if (editing || dueTyped || !date) return
+    setDue(creditDays > 0 ? ymd(new Date(new Date(`${date}T12:00:00+05:30`).getTime() + creditDays * 864e5)) : '')
+  }, [editing, dueTyped, date, creditDays])
   const autoInter = !!(vendor?.state && org?.state && vendor.state.trim().toLowerCase() !== org.state.trim().toLowerCase())
   const interState = interOverride ?? autoInter
   const items = rows.filter((r) => r.name.trim())
@@ -156,8 +163,8 @@ export default function PurchaseEditor() {
             <Field label="Bill date">
               <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
-            <Field label="Pay by">
-              <Input type="date" value={due} min={date} onChange={(e) => setDue(e.target.value)} />
+            <Field label="Pay by" hint={!editing && !dueTyped && creditDays > 0 ? `${creditDays} days credit from this vendor` : undefined}>
+              <Input type="date" value={due} min={date} onChange={(e) => { setDueTyped(true); setDue(e.target.value) }} />
             </Field>
             <Field className="col-span-2">
               <Checkbox checked={interState} onChange={(v) => setInterOverride(v)} label={<span>Inter-state purchase (IGST) <span className="text-xs text-faint">{interOverride === null ? '· auto from vendor state' : ''}</span></span>} />

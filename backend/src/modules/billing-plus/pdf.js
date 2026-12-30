@@ -68,9 +68,10 @@ export async function printData(ctx, id) {
 }
 
 /** Render a billing document (or a purchase) to a PDF buffer, honouring the print template. */
-export async function renderPdf(ctx, id, { template, kind = 'doc' } = {}) {
+export async function renderPdf(ctx, id, { template, kind = 'doc', hideNotes = false } = {}) {
   const Model = kind === 'purchase' ? Purchase : BillingDoc;
   const d = await findScoped(Model, ctx, id);
+  if (hideNotes) d.notes = undefined; // the vendor portal's copy: our own notes stay ours (never saved)
   const s = await getBillingSettings(ctx);
   const tenant = await Tenant.findById(ctx.tenantId);
   const org = { name: tenant.settings?.legalName || tenant.name, address: tenant.settings?.address, state: tenant.settings?.state, phone: tenant.settings?.phone, email: tenant.settings?.email, gstin: tenant.settings?.gstin };

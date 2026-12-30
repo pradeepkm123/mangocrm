@@ -108,7 +108,7 @@ export async function wipeCounts(ctx) {
     key: c.key,
     label: c.label,
     count: c.special === 'users'
-      ? await User.countDocuments({ tenantId: ctx.tenantId, roleId: { $nin: admins } })
+      ? await User.countDocuments({ tenantId: ctx.tenantId, roleId: { $nin: admins } }).setOptions({ withPartners: true })
       : (await Promise.all(c.models.map((n) => mongoose.models[n].countDocuments({ tenantId: ctx.tenantId }).setOptions({ withDeleted: true })))).reduce((a, b) => a + b, 0),
   })));
 }
@@ -124,7 +124,8 @@ export async function wipe(ctx, { what, password }) {
   for (const c of cats) {
     if (c.special === 'users') {
       const admins = await adminRoleIds(ctx.tenantId);
-      const staff = await User.find({ tenantId: ctx.tenantId, roleId: { $nin: admins } });
+      // Portal logins of vendors and dealers go with the staff accounts.
+      const staff = await User.find({ tenantId: ctx.tenantId, roleId: { $nin: admins } }).setOptions({ withPartners: true });
       for (const u of staff) await eraseUser(ctx, u);
       removed.users = staff.length;
       continue;

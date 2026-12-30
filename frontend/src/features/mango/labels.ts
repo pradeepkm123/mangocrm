@@ -57,6 +57,12 @@ export const RULE_LABEL: Record<string, string> = {
   blocked_task: 'Blocked to-do',
   target_risk: 'Target at risk',
   service_sla: 'Service response time',
+  vendor_bill_due: 'Supplier bill due',
+  late_purchase_order: 'Late purchase order',
+  partner_bill_due: 'Partner bill due',
+  partner_low_stock: 'Low stock at a partner',
+  warranty_grace_ending: 'Unsold stock: warranty about to start',
+  claim_delayed: 'Warranty claim waiting',
 }
 export const skillLabel = (id: string | null | undefined) => {
   if (!id) return ''

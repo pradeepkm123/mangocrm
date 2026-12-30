@@ -22,8 +22,10 @@ export function initSocket(httpServer) {
   });
   io.on('connection', (socket) => {
     const { tenantId, userId } = socket.data.ctx;
-    socket.join(`t:${tenantId}`);
     socket.join(`u:${userId}`);
+    // A vendor's or dealer's portal login hears only what is sent to them, never the company's own events.
+    if (socket.data.ctx.tradePartnerId) return;
+    socket.join(`t:${tenantId}`);
     if (socket.data.ctx.permissions?.has('settings.manage')) socket.join(`a:${tenantId}`);
     logger.debug({ userId: String(userId) }, 'socket connected');
   });

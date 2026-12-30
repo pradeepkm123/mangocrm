@@ -86,6 +86,9 @@ export type Vendor = {
   city?: string
   state?: string
   openingBalance?: number
+  /** The credit this vendor gives us: days to pay (sets a bill's due date) and the limit (paise). */
+  creditDays?: number
+  creditLimit?: number
   notes?: string
   active: boolean
   purchased?: number
@@ -200,7 +203,8 @@ export type BillingCustomer = {
   creditLimit: number
   creditDays: number
 }
-export type CreditProfile = { customerId: Id; openingBalance: number; creditLimit: number; creditDays: number }
+/** blockOverdue: null = as in billing settings; true/false = this customer's own rule. */
+export type CreditProfile = { customerId: Id; openingBalance: number; creditLimit: number; creditDays: number; blockOverdue?: boolean | null }
 
 export type CreditCheck = {
   customerId: Id

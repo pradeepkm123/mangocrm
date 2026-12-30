@@ -17,6 +17,7 @@ import { getBillingSettings, termsFor } from '../modules/billing-plus/settings.j
 import { creditDaysFor, enforceCredit, markApprovalUsed } from '../modules/billing-plus/credit.js';
 import { User } from '../models/core.js';
 import { branchMatch } from '../models/plugins.js';
+import { tellCustomerOfPayment } from '../modules/partners/notices.js';
 
 /** Run fn(session) in a MongoDB transaction. */
 export async function withTxn(fn) {
@@ -513,7 +514,9 @@ export async function createDoc(ctx, input, opts = {}) {
   const seq = await nextSeq(ctx.tenantId, seqKey(type, built.taxMode, fy));
   const number = docNumber(type, built.taxMode, fy, seq);
   const { issue: _issue, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, ...rest } = input;
-  const doc = await withTxn(async (session) => {
+  // opts.session: part of the caller's transaction (a partner transfer); the caller audits once it commits.
+  const run = (fn) => (opts.session ? fn(opts.session) : withTxn(fn));
+  const doc = await run(async (session) => {
     const [d] = await BillingDoc.create([{
       ...rest, ...built, date, dueDate, stockMode, customerId: built.customer._id, tenantId: ctx.tenantId, seq, number, createdBy: ctx.userId, status,
       againstDocId: against?._id, creditApprovalId: approval?._id, showSeal: input.showSeal ?? true,
@@ -524,6 +527,7 @@ export async function createDoc(ctx, input, opts = {}) {
     await markApprovalUsed(approval, d, session);
     return d;
   });
+  if (opts.session) return doc;
   await audit(ctx, 'billing.create', { entity: 'BillingDoc', entityId: doc._id, summary: `Created ${type.replace('_', ' ')} ${number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return doc;
@@ -738,6 +742,8 @@ export async function recordPayment(ctx, input) {
   }
   await audit(ctx, 'payment.create', { entity: 'Payment', entityId: payment._id, summary: `Received ₹${(payment.amount / 100).toLocaleString('en-IN')} (${payment.mode})` });
   emitEvent('payment.recorded', ctx, { paymentId: String(payment._id), docId: payment.docId ? String(payment.docId) : null, customerId: String(payment.customerId), amount: payment.amount });
+  // A distributor's or dealer's payment also shows in their partner portal.
+  if (!input.serviceId) await tellCustomerOfPayment(ctx, payment.customerId, payment.amount, input.docId ? (await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: payment.docId }).select('number').lean())?.number : null);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return payment;
 }

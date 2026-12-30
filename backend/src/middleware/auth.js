@@ -38,6 +38,7 @@ export async function contextForUser(user) {
   ]);
   if (!tenant) throw ApiError.unauthorized();
   if (tenant.status !== 'active' && user.platformRole !== 'superadmin') throw ApiError.forbidden(tenant.status === 'deletion_requested' ? 'This organization has been deleted' : 'Your organization is suspended');
+  if (user.tradePartnerId) return partnerContext(user, tenant, cfg);
 
   // Scope 'branch' (Admin staff, Sales admin): everyone whose home branch is mine, and only that branch.
   // Without a home branch there is no branch to hold, so the role falls back to the person's own records.
@@ -76,6 +77,37 @@ export async function contextForUser(user) {
 }
 
 /**
+ * A vendor's, distributor's or dealer's portal login: no staff permission at all (the role is not
+ * read), no branch, their own records only. The partner must still be active; switching it off
+ * signs every one of its logins out at the next request.
+ */
+async function partnerContext(user, tenant, cfg) {
+  const TradePartner = mongoose.models.TradePartner;
+  const tp = TradePartner && await TradePartner.findOne({ _id: user.tradePartnerId, tenantId: user.tenantId, status: 'active' }).lean();
+  if (!tp) throw ApiError.unauthorized('This portal account is not active');
+  return {
+    userId: user._id,
+    userName: user.name,
+    tenantId: user.tenantId,
+    tenantName: tenant.name,
+    plan: tenant.plan,
+    features: new Set(entitlement(tenant, cfg).modules),
+    roleId: user.roleId,
+    roleName: 'Partner portal',
+    roleKey: 'trade_partner',
+    roleWorksLike: null,
+    scope: 'own',
+    permissions: new Set(),
+    platformRole: null,
+    teamIds: [],
+    homeBranchId: null,
+    branchLocked: false,
+    tradePartnerId: tp._id,
+    partner: { id: tp._id, kind: tp.kind, name: tp.name, vendorId: tp.vendorId || null, customerId: tp.customerId || null, userId: user._id },
+  };
+}
+
+/**
  * The branch picked in the topbar switcher arrives as the X-Branch header. It is honoured only for
  * the Super Admin, and only if it is an active branch of their own tenant; anything else means "all branches".
  */
@@ -102,6 +134,8 @@ export async function requireAuth(req, _res, next) {
     const store = {
       tenantId: req.ctx.tenantId, branchId: req.ctx.branchId,
       createBranchId: req.ctx.branchId || req.ctx.homeBranchId, branchLocked: Boolean(req.ctx.branchLocked),
+      // A portal login: the partner guard holds every query to the partner's own records.
+      partner: req.ctx.partner || null,
     };
     tenantStore.run(store, () => next());
   } catch (e) { next(e); }

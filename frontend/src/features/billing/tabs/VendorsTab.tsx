@@ -15,6 +15,7 @@ import { errMsg } from '../../shared'
 import { ExportButton, ImportButton, SearchBox, Stat, money, refreshBilling } from '../kit'
 import { VendorForm } from '../VendorForm'
 import { VendorPayDialog } from '../VendorPayDialog'
+import { SpreadPayDialog } from '../SpreadPayDialog'
 import { VendorWindow } from '../party/PartyWindows'
 import type { Vendor } from '../types'
 
@@ -28,6 +29,8 @@ export default function VendorsTab() {
   const [f, setF] = useState({ q: '', status: 'active', page: 1 })
   const [edit, setEdit] = useState<Vendor | 'new' | null>(null)
   const [pay, setPay] = useState<Vendor | null>(null)
+  // A vendor with bills to pay: one payment over them (oldest first, or the ones ticked).
+  const [spread, setSpread] = useState<Vendor | null>(null)
   const [open, setOpen] = useState<Vendor | null>(null)
   const [sp, setSp] = useSearchParams()
   // ?add=1 (Create new › Vendor) opens the new-vendor form once
@@ -73,7 +76,7 @@ export default function VendorsTab() {
             <BookOpen className="h-4 w-4" /> Ledger
           </Link>
           {can('purchases.edit') && (
-            <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); setPay(v) }}>
+            <Button size="sm" variant="ghost" onClick={(e) => { e.stopPropagation(); if ((v.balance || 0) > 0) setSpread(v); else setPay(v) }}>
               <IndianRupee className="h-4 w-4" /> Pay
             </Button>
           )}
@@ -142,6 +145,7 @@ export default function VendorsTab() {
       <VendorForm vendor={edit === 'new' ? null : edit} open={edit !== null} onOpenChange={(o) => !o && setEdit(null)} />
       <VendorWindow vendor={open} onClose={() => setOpen(null)} />
       <VendorPayDialog open={!!pay} onOpenChange={(o) => !o && setPay(null)} vendorId={pay?.id} vendorName={pay?.name} />
+      <SpreadPayDialog party={spread ? { kind: 'vendor', id: spread.id, name: spread.name } : null} onOpenChange={(o) => !o && setSpread(null)} />
     </div>
   )
 }

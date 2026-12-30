@@ -1,0 +1,253 @@
+import { BillingDoc, Payment, Product } from '../../models/index.js';
+import { ApiError } from '../../utils/errors.js';
+import { assertId } from '../../middleware/auth.js';
+import { escapeRegex } from '../../utils/query.js';
+import { asCompany } from '../../utils/tenantContext.js';
+import { audit } from '../../services/audit.service.js';
+import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
+import { customerLedger } from '../billing-plus/parties.js';
+import { renderPdf } from '../billing-plus/pdf.js';
+import { TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, RetailSale, StockBalance, SerialUnit, WarrantyClaim } from './model.js';
+import { listTransfers, transferViews, tradeBalances, tradeStatement, linkCredit, paymentView } from './trade.js';
+import { me, page, partnerNames, sameId, DAY } from './common.js';
+
+/**
+ * What a distributor's or dealer's login sees (phase 4). Every query below also passes the partner
+ * guard (models/plugins.js + scopes.js), which holds it to the partner's own records whatever the
+ * filter says; each reply lists its fields. Money is paise.
+ */
+
+const due = (d) => Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0));
+
+/** The company's position with this partner (as its customer): owed, overdue, credit terms. */
+async function withCompany(ctx, p) {
+  if (!p.customerId) return null;
+  const [bal, late] = await Promise.all([customerBalances(ctx, [p.customerId]), overdueInvoices(ctx, p.customerId)]);
+  const b = bal.get(String(p.customerId)) || { balance: 0, billed: 0, received: 0, creditLimit: 0, creditDays: 0 };
+  return {
+    name: ctx.tenantName || 'The company', owed: b.balance, billed: b.billed, paid: b.received,
+    overdue: { count: late.length, amount: late.reduce((a, d) => a + due(d), 0) },
+    creditLimit: b.creditLimit || 0, creditDays: b.creditDays || 0,
+    available: b.creditLimit ? b.creditLimit - b.balance : null,
+  };
+}
+
+export async function tradeSummary(ctx) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const t = { tenantId: ctx.tenantId };
+  const [company, suppliers, receivables, stock, incoming, packed, ordersToMe, returnsToMe, claims, claimsToMe, recentBuys, recentSales, retailMonth, units] = await Promise.all([
+    withCompany(ctx, p),
+    tradeBalances(ctx, 'buyer', p.id),
+    p.kind === 'distributor' ? tradeBalances(ctx, 'seller', p.id) : [],
+    StockBalance.aggregate([{ $match: { ...t, partnerId: p.id } }, { $group: { _id: null, onHand: { $sum: '$onHand' }, reserved: { $sum: '$reserved' }, incoming: { $sum: '$incoming' }, low: { $sum: { $cond: [{ $and: [{ $gt: ['$lowAt', 0] }, { $lte: [{ $subtract: ['$onHand', '$reserved'] }, '$lowAt'] }] }, 1, 0] } } } }]),
+    TradeTransfer.countDocuments({ ...t, buyerId: p.id, state: 'dispatched' }),
+    p.kind === 'distributor' ? TradeTransfer.countDocuments({ ...t, sellerId: p.id, state: 'packed' }) : 0,
+    p.kind === 'distributor' ? TradeOrder.countDocuments({ ...t, sellerId: p.id, state: 'sent' }) : 0,
+    p.kind === 'distributor' ? ReturnNote.countDocuments({ ...t, sellerId: p.id, state: 'requested' }) : 0,
+    WarrantyClaim.countDocuments({ ...t, partnerId: p.id, state: { $in: ['raised', 'forwarded', 'accepted'] } }),
+    p.kind === 'distributor' ? WarrantyClaim.countDocuments({ ...t, withId: p.id, state: 'raised' }) : 0,
+    TradeTransfer.find({ ...t, buyerId: p.id }).sort({ date: -1 }).limit(5).lean(),
+    p.kind === 'distributor' ? TradeTransfer.find({ ...t, sellerId: p.id }).sort({ date: -1 }).limit(5).lean() : [],
+    p.kind === 'dealer' ? RetailSale.aggregate([{ $match: { ...t, dealerId: p.id, date: { $gte: new Date(Date.now() - 30 * DAY) } } }, { $group: { _id: null, total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]) : [],
+    SerialUnit.countDocuments({ ...t, ownerId: p.id, status: 'in_stock' }),
+  ]);
+  const s = stock[0] || { onHand: 0, reserved: 0, incoming: 0, low: 0 };
+  return {
+    kind: p.kind, company, suppliers, receivables,
+    owe: (company?.owed || 0) + suppliers.reduce((a, r) => a + r.balance, 0),
+    owed: receivables.reduce((a, r) => a + r.balance, 0),
+    overdueOwe: (company?.overdue.amount || 0) + suppliers.reduce((a, r) => a + r.overdue, 0),
+    overdueOwed: receivables.reduce((a, r) => a + r.overdue, 0),
+    stock: { onHand: s.onHand, available: s.onHand - s.reserved, incoming: s.incoming, low: s.low, units },
+    incoming, packed, ordersToMe, returnsToMe, openClaims: claims, claimsToMe,
+    retail30: retailMonth[0] ? { total: retailMonth[0].total, n: retailMonth[0].n } : { total: 0, n: 0 },
+    recentBuys: await transferViews(ctx, recentBuys),
+    recentSales: await transferViews(ctx, recentSales),
+  };
+}
+
+// ------------------------------------------------------------------ buying
+
+export const purchases = (ctx, q) => listTransfers(ctx, { buyerId: me(ctx, 'distributor', 'dealer').id, ...(q.seller === 'company' ? { sellerId: null } : q.seller ? { sellerId: assertId(q.seller) } : {}) }, q);
+export const sales = (ctx, q) => listTransfers(ctx, { sellerId: me(ctx, 'distributor').id, ...(q.buyer ? { buyerId: assertId(q.buyer) } : {}) }, q);
+
+/** The company's invoices and credit notes to this partner (issued ones), with what is left to pay. */
+export async function companyBills(ctx, q) {
+  const p = me(ctx, 'distributor', 'dealer');
+  if (!p.customerId) return { items: [], total: 0, page: 1, limit: 25 };
+  const f = { tenantId: ctx.tenantId, customerId: p.customerId, type: { $in: ['invoice', 'credit_note'] }, status: { $nin: ['Draft', 'Cancelled'] } };
+  if (q.status === 'open') f.status = { $in: ['Unpaid', 'Partially Paid'] };
+  const { skip, limit } = page(q);
+  const [rows, total] = await Promise.all([
+    BillingDoc.find(f).sort({ date: -1, seq: -1 }).skip(skip).limit(limit).select('type number date dueDate status totals amountPaid amountCredited').lean(),
+    BillingDoc.countDocuments(f),
+  ]);
+  const links = await TradeTransfer.find({ tenantId: ctx.tenantId, buyerId: p.id, invoiceId: { $in: rows.map((d) => d._id) } }).select('invoiceId').lean();
+  const tr = new Map(links.map((x) => [String(x.invoiceId), String(x._id)]));
+  const now = new Date();
+  return {
+    items: rows.map((d) => ({
+      id: String(d._id), type: d.type, number: d.number, date: d.date, dueDate: d.dueDate || null, status: d.status, total: d.totals?.grandTotal || 0,
+      paid: d.amountPaid || 0, credited: d.amountCredited || 0, balance: d.type === 'invoice' ? due(d) : 0,
+      overdue: d.type === 'invoice' && due(d) > 0 && d.dueDate && d.dueDate < now, transferId: tr.get(String(d._id)) || null,
+    })),
+    total, page: q.page || 1, limit,
+  };
+}
+
+/** The company's PDF of its own invoice to this partner, without the company's notes. */
+export async function companyBillPdf(ctx, id) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const d = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: assertId(id), customerId: p.customerId }).select('number').lean();
+  if (!d) throw ApiError.notFound('Bill not found');
+  const buf = await asCompany(() => renderPdf(ctx, String(d._id), { kind: 'doc', hideNotes: true }));
+  return { name: d.number, buf };
+}
+
+/** Statement with the company (its customer statement of this partner) or with one partner on the other side. */
+export async function statement(ctx, q) {
+  const p = me(ctx, 'distributor', 'dealer');
+  if (!q.with || q.with === 'company') {
+    if (!p.customerId) throw ApiError.notFound('No account with the company');
+    // The company's statement of this partner's own customer record (read as the company, for it only).
+    const s = await asCompany(() => customerLedger(ctx, String(p.customerId), q));
+    return { with: { id: 'company', name: ctx.tenantName }, opening: s.opening, rows: s.rows.map((r) => ({ date: r.date, kind: r.kind, ref: r.ref, note: r.note, debit: r.debit, credit: r.credit, balance: r.balance })), closing: s.closing, totals: s.totals, from: s.from, to: s.to };
+  }
+  const other = assertId(q.with);
+  const link = await TradeLink.findOne({ tenantId: ctx.tenantId, ...(p.kind === 'dealer' ? { dealerId: p.id, distributorId: other } : { distributorId: p.id, dealerId: other }) }).lean();
+  if (!link) throw ApiError.notFound('No account with this partner');
+  const [sellerId, buyerId] = p.kind === 'dealer' ? [other, p.id] : [p.id, other];
+  const s = await tradeStatement(ctx, sellerId, buyerId, q);
+  const names = await partnerNames(ctx.tenantId, [other]);
+  return { with: { id: String(other), name: names.get(String(other))?.name || '—' }, ...s };
+}
+
+// ------------------------------------------------------------------ stock and catalogue
+
+export async function stock(ctx, q) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const f = { tenantId: ctx.tenantId, partnerId: p.id };
+  if (q.q) f.name = new RegExp(escapeRegex(q.q), 'i');
+  if (q.filter === 'low') f.$expr = { $and: [{ $gt: ['$lowAt', 0] }, { $lte: [{ $subtract: ['$onHand', '$reserved'] }, '$lowAt'] }] };
+  if (q.filter === 'in') f.onHand = { $gt: 0 };
+  const rows = await StockBalance.find(f).sort({ name: 1 }).limit(500).lean();
+  const units = await SerialUnit.aggregate([{ $match: { tenantId: ctx.tenantId, ownerId: p.id, status: 'in_stock' } }, { $group: { _id: '$productId', n: { $sum: 1 } } }]);
+  const un = new Map(units.map((u) => [String(u._id), u.n]));
+  return {
+    items: rows.map((r) => ({
+      productId: String(r.productId), name: r.name || '', onHand: r.onHand, reserved: r.reserved, available: r.onHand - r.reserved, incoming: r.incoming, lowAt: r.lowAt,
+      low: r.lowAt > 0 && r.onHand - r.reserved <= r.lowAt, serials: un.get(String(r.productId)) || 0,
+    })),
+  };
+}
+
+export async function setLowAt(ctx, productId, { lowAt }) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const r = await StockBalance.findOneAndUpdate({ tenantId: ctx.tenantId, partnerId: p.id, productId: assertId(productId) }, { $set: { lowAt } }, { returnDocument: 'after' });
+  if (!r) throw ApiError.notFound('You have no stock of this product yet');
+  return { productId: String(r.productId), lowAt: r.lowAt };
+}
+
+/** The company's catalogue (names, HSN, the company's list price and GST; never costs), with this partner's stock. */
+export async function catalog(ctx, q) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const f = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
+  if (q.q) {
+    const rx = new RegExp(escapeRegex(q.q), 'i');
+    f.$or = [{ name: rx }, { sku: rx }, { brand: rx }, { category: rx }];
+  }
+  const { skip, limit } = page(q);
+  const [rows, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(skip).limit(limit).select('name sku hsn unit price gstRate brand category').lean(), Product.countDocuments(f)]);
+  const mine = await StockBalance.find({ tenantId: ctx.tenantId, partnerId: p.id, productId: { $in: rows.map((x) => x._id) } }).select('productId onHand reserved').lean();
+  const st = new Map(mine.map((m) => [String(m.productId), m.onHand - m.reserved]));
+  return {
+    items: rows.map((x) => ({ id: String(x._id), name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', available: st.get(String(x._id)) || 0 })),
+    total, page: q.page || 1, limit,
+  };
+}
+
+// ------------------------------------------------------------------ the other side
+
+/** A distributor's dealers, with the credit terms it gives each and where each stands. */
+export async function dealers(ctx) {
+  const p = me(ctx, 'distributor');
+  const links = await TradeLink.find({ tenantId: ctx.tenantId, distributorId: p.id }).lean();
+  const names = await partnerNames(ctx.tenantId, links.map((l) => l.dealerId));
+  const out = [];
+  for (const l of links) out.push({ id: String(l._id), dealer: { id: String(l.dealerId), name: names.get(String(l.dealerId))?.name || '—' }, active: l.active, creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, credit: await linkCredit(ctx, l) });
+  return { items: out };
+}
+
+export async function setDealerTerms(ctx, linkId, input) {
+  const p = me(ctx, 'distributor');
+  const l = await TradeLink.findOne({ tenantId: ctx.tenantId, _id: assertId(linkId), distributorId: p.id });
+  if (!l) throw ApiError.notFound('Dealer not found');
+  for (const k of ['creditDays', 'creditLimit', 'blockOverdue']) if (input[k] !== undefined) l[k] = input[k];
+  await l.save();
+  await audit(ctx, 'partner.terms', { entity: 'TradeLink', entityId: l._id, summary: `${p.name} set its dealer's credit: ${l.creditDays} days, limit ₹${(l.creditLimit / 100).toLocaleString('en-IN')}${l.blockOverdue ? ', overdue stops new credit' : ''}` });
+  return { id: String(l._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue };
+}
+
+/** A dealer's suppliers: the company, and each distributor that supplies it, with what it owes each. */
+export async function suppliers(ctx) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const company = await withCompany(ctx, p);
+  if (p.kind !== 'dealer') return { items: [{ id: 'company', name: ctx.tenantName, ...company }] };
+  const [links, bal] = await Promise.all([TradeLink.find({ tenantId: ctx.tenantId, dealerId: p.id, active: true }).lean(), tradeBalances(ctx, 'buyer', p.id)]);
+  const names = await partnerNames(ctx.tenantId, links.map((l) => l.distributorId));
+  return {
+    items: [
+      { id: 'company', name: ctx.tenantName, ...company },
+      ...links.map((l) => {
+        const b = bal.find((x) => sameId(x.partnerId, l.distributorId));
+        return { id: String(l.distributorId), name: names.get(String(l.distributorId))?.name || '—', owed: b?.balance || 0, billed: b?.billed || 0, overdue: { count: b?.overdueCount || 0, amount: b?.overdue || 0 }, creditLimit: l.creditLimit, creditDays: l.creditDays, available: l.creditLimit ? l.creditLimit - (b?.balance || 0) : null };
+      }),
+    ],
+  };
+}
+
+/** Payments: to and from partners on the other side, and to the company. */
+export async function payments(ctx, q) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const { skip, limit } = page(q);
+  const [trade, total, company] = await Promise.all([
+    TradePayment.find({ tenantId: ctx.tenantId, $or: [{ sellerId: p.id }, { buyerId: p.id }] }).sort({ paidAt: -1 }).skip(skip).limit(limit).lean(),
+    TradePayment.countDocuments({ tenantId: ctx.tenantId, $or: [{ sellerId: p.id }, { buyerId: p.id }] }),
+    p.customerId && (q.page || 1) === 1 ? Payment.find({ tenantId: ctx.tenantId, customerId: p.customerId }).sort({ receivedAt: -1 }).limit(25).populate({ path: 'docId', select: 'number' }).select('amount mode reference receivedAt docId').lean() : [],
+  ]);
+  const names = await partnerNames(ctx.tenantId, trade.flatMap((x) => [x.sellerId, x.buyerId]));
+  return {
+    trade: trade.map((x) => ({ ...paymentView(x), direction: sameId(x.sellerId, p.id) ? 'in' : 'out', other: names.get(String(sameId(x.sellerId, p.id) ? x.buyerId : x.sellerId))?.name || '—' })),
+    total, page: q.page || 1, limit,
+    company: company.map((x) => ({ id: String(x._id), amount: x.amount, mode: x.mode, reference: x.reference || '', paidAt: x.receivedAt, against: x.docId?.number || null })),
+  };
+}
+
+// ------------------------------------------------------------------ reports
+
+/** By month, for a period: what the partner bought and sold, and its best-selling products. */
+export async function reports(ctx, q) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const to = q.to ? new Date(new Date(`${q.to}T00:00:00+05:30`).getTime() + DAY) : new Date();
+  const from = q.from ? new Date(`${q.from}T00:00:00+05:30`) : new Date(to.getTime() - 180 * DAY);
+  const t = { tenantId: ctx.tenantId };
+  const month = (f) => ({ $dateToString: { format: '%Y-%m', date: f, timezone: 'Asia/Kolkata' } });
+  const sold = p.kind === 'dealer'
+    ? RetailSale.aggregate([{ $match: { ...t, dealerId: p.id, date: { $gte: from, $lt: to } } }, { $group: { _id: month('$date'), total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }])
+    : TradeTransfer.aggregate([{ $match: { ...t, sellerId: p.id, state: { $ne: 'cancelled' }, date: { $gte: from, $lt: to } } }, { $group: { _id: month('$date'), total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]);
+  const top = (p.kind === 'dealer' ? RetailSale : TradeTransfer).aggregate([
+    { $match: { ...t, ...(p.kind === 'dealer' ? { dealerId: p.id } : { sellerId: p.id, state: { $ne: 'cancelled' } }), date: { $gte: from, $lt: to } } },
+    { $unwind: '$lines' }, { $group: { _id: '$lines.productId', name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, total: { $sum: '$lines.total' } } }, { $sort: { total: -1 } }, { $limit: 10 },
+  ]);
+  const [bought, s, tp] = await Promise.all([
+    TradeTransfer.aggregate([{ $match: { ...t, buyerId: p.id, state: { $ne: 'cancelled' }, date: { $gte: from, $lt: to } } }, { $group: { _id: month('$date'), total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
+    sold, top,
+  ]);
+  const months = [...new Set([...bought, ...s].map((r) => r._id))].sort();
+  return {
+    from: from.toISOString().slice(0, 10), to: new Date(to.getTime() - DAY).toISOString().slice(0, 10),
+    months: months.map((m) => ({ month: m, bought: bought.find((r) => r._id === m)?.total || 0, sold: s.find((r) => r._id === m)?.total || 0, sales: s.find((r) => r._id === m)?.n || 0 })),
+    top: tp.map((r) => ({ productId: String(r._id), name: r.name, qty: r.qty, total: r.total })),
+    soldLabel: p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers',
+  };
+}

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Lead, Product, BillingDoc, Service, Task, Customer, User } from '../../models/index.js';
 import { can } from '../../middleware/auth.js';
 import { branchMatch } from '../../models/plugins.js';
@@ -8,9 +9,13 @@ import { approversFor } from '../assist/approvals.js';
 import { skillById } from '../assist/skills.js';
 import { inr, plural, shortDate } from '../assist/agents/common.js';
 import { onOrder, reorderQtyOf } from '../procure/service.js';
+import { PurchaseOrder } from '../procure/models.js';
+import { Purchase } from '../billing-plus/model.js';
 import { Objective } from '../objectives/models.js';
 import { progressOf } from '../objectives/measure.js';
 import { draftPlan, manages } from '../objectives/service.js';
+import { TradePartner, TradeTransfer, StockBalance, SerialUnit, WarrantyClaim } from '../partners/model.js';
+import { loginIds } from '../partners/notices.js';
 
 /**
  * Mango's workflow rules: when something happens (an event) or is found by the regular check (a
@@ -28,9 +33,11 @@ import { draftPlan, manages } from '../objectives/service.js';
  *   need(ctx)             what the person who switched it on must be allowed to see
  *   find(ctx, s, { event, now, today, people })  → findings, read as the person who switched it on
  *
- * A finding: { key, title, reason, link, records, tell: [userIds], branchId?, act?, quietIfDone? }.
+ * A finding: { key, title, reason, link, records, tell: [userIds], branchId?, act?, quietIfDone?, portal? }.
  * `act` is one item for the skill; the items of one run go to the skill together (one approval).
  * `quietIfDone`: the action itself tells the people, so they are not told twice.
+ * `portal`: messages for partners' portal logins, [{ tell: [userIds], title, body, link }], worded for
+ *   them (never the staff text); `rule.portalLink` / `rule.portalLabel` are used when several are grouped.
  */
 
 const DAY = 864e5;
@@ -442,7 +449,263 @@ export const RULES = [
       return out;
     },
   },
+  {
+    key: 'vendor_bill_due',
+    label: 'Supplier bill due',
+    about: 'A vendor’s bill still unpaid that falls due within the days set, or is already past its due date: the people who pay vendors are told (once a week per bill).',
+    agent: 'finance',
+    scan: true,
+    settings: { days: { label: 'Days before the due date', def: 3, min: 0, max: 30 } },
+    need: (c) => can(c, 'purchases.view'),
+    link: '/billing?tab=purchases',
+    async find(ctx, s, { now, people }) {
+      const bills = await Purchase.find({ tenantId: ctx.tenantId, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $ne: null, $lte: new Date(+now + s.days * DAY) } })
+        .sort({ dueDate: 1 }).limit(40).select('number billNo dueDate vendorSnapshot.name totals.grandTotal amountPaid branchId').lean();
+      const open = bills.map((b) => ({ b, balance: (b.totals?.grandTotal || 0) - (b.amountPaid || 0) })).filter((x) => x.balance > 0);
+      if (!open.length) return [];
+      const payers = await people((c) => can(c, 'purchases.edit') && can(c, 'purchases.view'));
+      const week = isoWeek(now);
+      return open.slice(0, 25).map(({ b, balance }) => {
+        const who = b.vendorSnapshot?.name || 'the vendor';
+        const late = b.dueDate < now;
+        const days = Math.floor(Math.abs(now - b.dueDate) / DAY);
+        return {
+          key: `vendor_bill:${b._id}:${week}`, link: `/billing/purchases/${b._id}`, branchId: id(b.branchId),
+          title: late ? `Overdue to ${who}: ${inr(balance)} on ${b.number}` : `Due ${shortDate(b.dueDate)}: ${inr(balance)} to ${who} (${b.number})`,
+          reason: late
+            ? `It was due on ${shortDate(b.dueDate)}${days ? `, ${plural(days, 'day')} ago` : ''}.${b.billNo ? ` Their bill ${b.billNo}.` : ''}`
+            : `It falls due ${days ? `in ${plural(days, 'day')}` : 'today'}.${b.billNo ? ` Their bill ${b.billNo}.` : ''}`,
+          records: [{ entity: 'Purchase', id: id(b), label: b.number }], tell: payers,
+        };
+      });
+    },
+  },
+  {
+    key: 'late_purchase_order',
+    label: 'Late purchase order',
+    about: 'A purchase order whose goods have not all come in the days set after its expected date: the person who made it and the buyers are told (once a week per order).',
+    agent: 'inventory',
+    scan: true,
+    settings: { days: { label: 'Days past the expected date', def: 1, min: 1, max: 30 } },
+    need: (c) => can(c, 'purchases.view'),
+    link: '/billing?tab=buying',
+    async find(ctx, s, { now, today, people }) {
+      const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - s.days * DAY).toISOString().slice(0, 10);
+      const orders = await PurchaseOrder.find({ tenantId: ctx.tenantId, status: { $in: ['open', 'partly_received'] }, expectedAt: { $ne: null, $lte: cutoff } })
+        .sort({ expectedAt: 1 }).limit(25).select('number expectedAt vendorSnapshot.name items createdBy branchId').lean();
+      if (!orders.length) return [];
+      const buyers = await people((c) => can(c, 'purchases.edit') && can(c, 'purchases.view'));
+      const live = await activeIds(ctx, orders.map((o) => o.createdBy));
+      const week = isoWeek(now);
+      return orders.map((o) => {
+        const left = o.items.filter((i) => (i.received || 0) < i.qty).length;
+        const late = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${o.expectedAt}T00:00:00Z`)) / DAY);
+        const maker = live.has(id(o.createdBy)) ? [id(o.createdBy)] : [];
+        return {
+          key: `late_po:${o._id}:${week}`, link: `/billing?tab=buying&po=${o._id}`, branchId: id(o.branchId),
+          title: `Late: ${o.number} from ${o.vendorSnapshot?.name || 'the vendor'}`,
+          reason: `It was expected on ${shortDate(o.expectedAt)}, ${plural(late, 'day')} ago; ${plural(left, 'line')} not fully received yet.`,
+          records: [{ entity: 'PurchaseOrder', id: id(o), label: o.number }], tell: [...new Set([...maker, ...buyers])],
+        };
+      });
+    },
+  },
+
+  // ---------------------------------------------------------------- the partner network (portal logins)
+  {
+    key: 'partner_bill_due',
+    label: 'Partner bill due',
+    portalLabel: 'Bills due',
+    about: 'A bill to a distributor or dealer still unpaid that falls due within the days set, or is past its due date: the partner’s portal logins are told (for a distributor’s bill to its dealer, both sides). Overdue company invoices also reach your own people through “Overdue payment”. Once a week per bill.',
+    agent: 'finance',
+    scan: true,
+    settings: { days: { label: 'Days before the due date', def: 3, min: 0, max: 30 } },
+    need: (c) => can(c, 'billing.view'),
+    link: '/billing?tab=partners',
+    portalLink: '/portal/money',
+    async find(ctx, s, { now }) {
+      const partners = await activePartners(ctx);
+      if (!partners.byId.size) return [];
+      const until = new Date(+now + s.days * DAY);
+      const [invoices, sales] = await Promise.all([
+        partners.byCustomer.size ? BillingDoc.find({ tenantId: ctx.tenantId, type: 'invoice', customerId: { $in: [...partners.byCustomer.keys()] }, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $ne: null, $lte: until } })
+          .sort({ dueDate: 1 }).limit(40).select('number dueDate customerId totals.grandTotal amountPaid amountCredited branchId').lean() : [],
+        TradeTransfer.find({ tenantId: ctx.tenantId, sellerId: { $ne: null }, state: { $ne: 'cancelled' }, dueDate: { $ne: null, $lte: until } })
+          .sort({ dueDate: 1 }).limit(40).select('number dueDate sellerId buyerId totals paid credited').lean(),
+      ]);
+      const logins = loginsCache(ctx);
+      const week = isoWeek(now);
+      const when = (due) => {
+        const days = Math.floor(Math.abs(now - due) / DAY);
+        return due < now ? `was due on ${shortDate(due)}${days ? `, ${plural(days, 'day')} ago` : ''}` : `falls due ${days ? `in ${plural(days, 'day')}` : 'today'} (${shortDate(due)})`;
+      };
+      const out = [];
+      for (const d of invoices) {
+        const balance = (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0);
+        const p = partners.byCustomer.get(String(d.customerId));
+        if (balance <= 0 || !p) continue;
+        const late = d.dueDate < now;
+        out.push({
+          due: d.dueDate, key: `partner_bill:${d._id}:${week}`, link: `/billing/${d._id}`, branchId: id(d.branchId),
+          title: `${late ? 'Overdue' : 'Due'} from ${p.name}: ${inr(balance)} on ${d.number}`,
+          reason: `The ${p.kind}’s invoice ${when(d.dueDate)}. Its portal logins were reminded.`,
+          records: [{ entity: 'BillingDoc', id: id(d), label: d.number }], tell: [],
+          portal: [{ tell: await logins(p._id), title: `${late ? 'Overdue' : 'Due soon'}: ${inr(balance)} on ${d.number}`, body: `Your bill ${d.number} from ${ctx.tenantName} ${when(d.dueDate)}.`, link: '/portal/money' }],
+        });
+      }
+      for (const t of sales) {
+        const balance = (t.totals?.grandTotal || 0) - (t.paid || 0) - (t.credited || 0);
+        const seller = partners.byId.get(String(t.sellerId));
+        const buyer = partners.byId.get(String(t.buyerId));
+        if (balance <= 0 || !seller || !buyer) continue;
+        const late = t.dueDate < now;
+        out.push({
+          due: t.dueDate, key: `partner_sale:${t._id}:${week}`, link: '/billing?tab=partners',
+          title: `${buyer.name} owes ${seller.name} ${inr(balance)} (${t.number})`,
+          reason: `The bill ${when(t.dueDate)}. Both partners were reminded.`,
+          records: [{ entity: 'TradeTransfer', id: id(t), label: t.number }], tell: [],
+          portal: [
+            { tell: await logins(buyer._id), title: `${late ? 'Overdue' : 'Due soon'} to ${seller.name}: ${inr(balance)} on ${t.number}`, body: `Your bill ${t.number} from ${seller.name} ${when(t.dueDate)}.`, link: '/portal/money' },
+            { tell: await logins(seller._id), title: `${late ? 'Overdue' : 'Due soon'} from ${buyer.name}: ${inr(balance)} on ${t.number}`, body: `Your bill ${t.number} to ${buyer.name} ${when(t.dueDate)}.`, link: '/portal/money' },
+          ],
+        });
+      }
+      return out.sort((a, b) => a.due - b.due).slice(0, 25);
+    },
+  },
+  {
+    key: 'partner_low_stock',
+    label: 'Low stock at a partner',
+    portalLabel: 'Low stock',
+    about: 'A distributor or dealer whose free stock of a product is at or below the low-stock level it set: its portal logins are told, and the people who send stock to partners (once a week per partner, again when another product runs low).',
+    agent: 'inventory',
+    scan: true,
+    settings: {},
+    need: (c) => can(c, 'billing.view'),
+    link: '/billing?tab=partners',
+    portalLink: '/portal/stock',
+    async find(ctx, _s, { now, people }) {
+      const rows = await StockBalance.find({ tenantId: ctx.tenantId, lowAt: { $gt: 0 }, $expr: { $lte: [{ $subtract: ['$onHand', '$reserved'] }, '$lowAt'] } })
+        .sort({ partnerId: 1, name: 1 }).limit(300).select('partnerId productId name onHand reserved lowAt').lean();
+      if (!rows.length) return [];
+      const partners = await activePartners(ctx);
+      const by = new Map();
+      for (const r of rows) if (partners.byId.has(String(r.partnerId))) by.set(String(r.partnerId), [...(by.get(String(r.partnerId)) || []), r]);
+      if (!by.size) return [];
+      const senders = await people((c) => can(c, 'billing.create') && can(c, 'billing.view'));
+      const logins = loginsCache(ctx);
+      const week = isoWeek(now);
+      const out = [];
+      for (const [pid, list] of by) {
+        const p = partners.byId.get(pid);
+        const items = list.map((r) => `${r.name || 'Product'}: ${Math.max(0, r.onHand - r.reserved)} free (low at ${r.lowAt})`);
+        const what = `${list[0].name || 'a product'}${list.length > 1 ? ` and ${plural(list.length - 1, 'more product')}` : ''}`;
+        out.push({
+          key: `partner_low:${pid}:${week}:${crypto.createHash('sha256').update(list.map((r) => String(r.productId)).sort().join(',')).digest('hex').slice(0, 12)}`,
+          link: '/billing?tab=partners', title: `${p.name} is low on ${what}`, reason: items.slice(0, 6).join('; '),
+          records: [{ entity: 'TradePartner', id: pid, label: p.name }], tell: senders,
+          portal: [{ tell: await logins(pid), title: `Low stock: ${what}`, body: `${items.slice(0, 6).join('; ')}. Order more from your supplier.`, link: '/portal/stock' }],
+        });
+      }
+      return out.slice(0, 25);
+    },
+  },
+  {
+    key: 'warranty_grace_ending',
+    label: 'Unsold stock: warranty about to start',
+    portalLabel: 'Warranty about to start',
+    about: 'Units in a dealer’s stock whose grace period ends within the days set: the warranty then starts unsold (Option A), so the dealer’s portal logins are told to sell them first (once a week per dealer).',
+    agent: 'service',
+    scan: true,
+    settings: { days: { label: 'Days before the grace period ends', def: 15, min: 1, max: 60 } },
+    need: (c) => can(c, 'warranty.view'),
+    link: '/billing?tab=partners&view=serials',
+    portalLink: '/portal/warranty',
+    async find(ctx, s, { now }) {
+      const units = await SerialUnit.find({ tenantId: ctx.tenantId, status: 'in_stock', 'warranty.startRule': 'sale_or_grace', 'warranty.startedAt': null, 'warranty.graceEndsAt': { $gt: now, $lte: new Date(+now + s.days * DAY) } })
+        .sort({ 'warranty.graceEndsAt': 1 }).limit(500).select('serial name ownerId warranty.graceEndsAt').lean();
+      if (!units.length) return [];
+      const partners = await activePartners(ctx);
+      const by = new Map();
+      for (const u of units) if (partners.byId.has(String(u.ownerId))) by.set(String(u.ownerId), [...(by.get(String(u.ownerId)) || []), u]);
+      const logins = loginsCache(ctx);
+      const week = isoWeek(now);
+      const out = [];
+      for (const [pid, list] of by) {
+        const p = partners.byId.get(pid);
+        const first = list[0].warranty.graceEndsAt;
+        const items = list.slice(0, 5).map((u) => `${u.serial} (${u.name || 'unit'}) on ${shortDate(u.warranty.graceEndsAt)}`).join(', ');
+        out.push({
+          key: `grace:${pid}:${week}`, link: '/billing?tab=partners&view=serials',
+          title: `${p.name}: warranty starts unsold on ${plural(list.length, 'unit')} from ${shortDate(first)}`,
+          reason: `${items}${list.length > 5 ? ` and ${list.length - 5} more` : ''}. The dealer was reminded.`,
+          records: [{ entity: 'TradePartner', id: pid, label: p.name }], tell: [],
+          portal: [{
+            tell: await logins(pid), title: `Warranty starts on ${plural(list.length, 'unsold unit')} from ${shortDate(first)}`,
+            body: `${items}${list.length > 5 ? ` and ${list.length - 5} more` : ''}. Sell them before then; otherwise their warranty runs from that day.`, link: '/portal/warranty',
+          }],
+        });
+      }
+      return out.slice(0, 25);
+    },
+  },
+  {
+    key: 'claim_delayed',
+    label: 'Warranty claim waiting',
+    portalLabel: 'Claims waiting',
+    about: 'A dealer’s warranty claim not moved on for the days set: whoever has it to decide is told, the people of the warranty desk or the distributor’s portal logins (once a week per claim).',
+    agent: 'service',
+    scan: true,
+    settings: { days: { label: 'Days without progress', def: 7, min: 1, max: 60 } },
+    need: (c) => can(c, 'warranty.view'),
+    link: '/billing?tab=partners&view=claims',
+    portalLink: '/portal/warranty?tab=claims',
+    async find(ctx, s, { now, people }) {
+      const claims = await WarrantyClaim.find({ tenantId: ctx.tenantId, state: { $in: ['raised', 'forwarded', 'accepted'] }, updatedAt: { $lte: new Date(+now - s.days * DAY) } })
+        .sort({ updatedAt: 1 }).limit(25).select('number serial name state withId partnerId updatedAt').lean();
+      if (!claims.length) return [];
+      const partners = await activePartners(ctx);
+      const desk = await people((c) => can(c, 'warranty.edit'));
+      const logins = loginsCache(ctx);
+      const week = isoWeek(now);
+      const out = [];
+      for (const c of claims) {
+        const raiser = partners.byId.get(String(c.partnerId))?.name || 'a partner';
+        const days = Math.floor((now - c.updatedAt) / DAY);
+        const what = `${c.name || 'Unit'} · ${c.serial}`;
+        const base = { key: `claim_delayed:${c._id}:${week}`, link: '/billing?tab=partners&view=claims', records: [{ entity: 'WarrantyClaim', id: id(c), label: c.number }] };
+        if (!c.withId) {
+          out.push({
+            ...base, title: `Claim ${c.number} from ${raiser}: ${plural(days, 'day')} without progress`,
+            reason: `${what}. ${c.state === 'accepted' ? 'It is with the warranty desk; close it when the unit is repaired or replaced.' : 'Accept it into the warranty desk or reject it.'}`, tell: desk,
+          });
+        } else if (partners.byId.has(String(c.withId))) {
+          out.push({
+            ...base, title: `Claim ${c.number} from ${raiser} waits on ${partners.byId.get(String(c.withId)).name}`, reason: `${what}: ${plural(days, 'day')} without a decision. The distributor was reminded.`, tell: [],
+            portal: [{ tell: await logins(c.withId), title: `Claim ${c.number} from ${raiser} is waiting`, body: `${what}: ${plural(days, 'day')} without a decision. Pass it to ${ctx.tenantName} or reject it.`, link: '/portal/warranty?tab=claims' }],
+          });
+        }
+      }
+      return out;
+    },
+  },
 ];
+
+/** Active distributors and dealers, by id and by their customer record. */
+async function activePartners(ctx) {
+  const list = await TradePartner.find({ tenantId: ctx.tenantId, kind: { $in: ['distributor', 'dealer'] }, status: 'active' }).select('name kind customerId').lean();
+  return { byId: new Map(list.map((p) => [String(p._id), p])), byCustomer: new Map(list.filter((p) => p.customerId).map((p) => [String(p.customerId), p])) };
+}
+
+/** A partner's active portal logins, looked up once per run. */
+function loginsCache(ctx) {
+  const m = new Map();
+  return async (pid) => {
+    const k = String(pid);
+    if (!m.has(k)) m.set(k, (await loginIds(ctx.tenantId, { _id: pid })).map(String));
+    return m.get(k);
+  };
+}
 
 const byKey = new Map(RULES.map((r) => [r.key, r]));
 export const ruleByKey = (k) => byKey.get(k);
