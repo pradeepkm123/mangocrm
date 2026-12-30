@@ -23,7 +23,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | D | Super Admin dashboard: network and customer figures | built and committed |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
-| G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history) |
+| G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history) and G2 (dashboard, aging) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
 
@@ -466,7 +466,7 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - A distributor-dealer link that has ended stays listed while the dealer still owes on it.
   - The history starts with the first change after G1: the first terms of a new link or customer are not a change. A change by hand whose history fails to save is still made (it is in the audit log) and the failure is logged.
 
-**G2: finance dashboard and aging** (10.1, 10.5, 10.8).
+**G2: finance dashboard and aging** (10.1, 10.5, 10.8) **(built).** Code: `backend/src/modules/finance/dashboard.js` and `aging.js`; screens: Finance & Credit › Dashboard and Aging (`frontend/src/features/finance/DashboardTab.tsx`, `AgingTab.tsx`); tests: `backend/tests/finance-aging.test.js` (4).
 - **Dashboard, for a period:**
   - What is owed to the company and what it owes, overdue on both sides, collections and payments made, and advances held either way.
   - Credit utilisation of the company's accounts given and taken, and settlements pending (payment checks waiting, vendor and partner notes to approve).
@@ -476,6 +476,13 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - Each row opens the party's statement, and the most overdue come first.
   - A row can be given to a person as a collection to-do. Reminders stay with Automation, and the page links there.
   - The list exports as CSV.
+- **Decisions made while building it:**
+  - The buckets count days past the due date; a bill with no due date ages from its date, as Billing › Insights does.
+  - Aging is by unpaid bill. The receivables and payables rows also give the ledger balance, which counts advances and the opening balance, so a party that paid on account shows both.
+  - "Owed to you" and "you owe" on the dashboard are the ledger balances (positive ones); advances held are the negative ones, either way.
+  - Credit used is of the accounts with a limit; accounts with none are counted apart.
+  - Bank reconciliation is the last statement uploaded: lines matched, credits not matched, and receipts other than cash in its dates that no line was matched to. It is shown to those who verify payments (`payments.verify`), as are the payment checks waiting.
+  - Each block follows the page it comes from: payables and money paid need `purchases.view`, vendor credit `vendors.view`.
 
 **G3: action centre** (2.2).
 - **One page of everything waiting on the company, from the sources the person may see:**

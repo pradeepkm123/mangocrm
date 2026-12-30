@@ -9,10 +9,17 @@ import { requirePartner } from '../partners/service.js';
 import './scopes.js';
 import './model.js';
 import * as C from './credit.js';
+import * as A from './aging.js';
+import { financeDashboard } from './dashboard.js';
 import * as V from './validators.js';
 
 const q = (req) => req.valid?.query || req.query;
 const created = (res, data) => ok(res, data, undefined, 201);
+const csvOut = (res, { name, body }) => {
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${name}.csv"`);
+  res.send('\uFEFF' + body);
+};
 const VIEW = P('billing.view');
 const APPROVE = P('billing.approve');
 const TRADE = requirePartner('distributor', 'dealer');
@@ -32,6 +39,11 @@ export default {
   paths: ['/finance', '/portal/finance'],
   routes(r) {
     // ---------------------------------------------------------------- staff
+    // G2: the dashboard and the aging by party (payables also need purchases.view).
+    r.get('/finance/dashboard', VIEW, validate({ query: V.dashboard }), async (req, res) => ok(res, await financeDashboard(req.ctx, q(req))));
+    r.get('/finance/aging', VIEW, validate({ query: V.aging }), async (req, res) => ok(res, await A.aging(req.ctx, q(req))));
+    r.get('/finance/aging/export', VIEW, validate({ query: V.aging }), async (req, res) => csvOut(res, await A.agingCsv(req.ctx, q(req))));
+    // G1: credit accounts, requests and their history.
     r.get('/finance/credit-accounts', VIEW, validate({ query: V.accounts }), async (req, res) => ok(res, await C.creditAccounts(req.ctx, q(req))));
     r.get('/finance/credit-history', VIEW, validate({ query: V.history }), async (req, res) => ok(res, await C.creditHistory(req.ctx, q(req))));
     r.get('/finance/credit-requests', VIEW, validate({ query: V.requests }), async (req, res) => ok(res, await C.listRequests(req.ctx, q(req))));

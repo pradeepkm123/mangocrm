@@ -84,3 +84,49 @@ export const REQ_STATE: Record<RequestState, [string, 'warn' | 'ok' | 'info' | '
   rejected: ['Rejected', 'bad'],
   withdrawn: ['Withdrawn', 'neutral'],
 }
+
+// ------------------------------------------------------------------ G2: aging and the dashboard
+
+export type AgingSide = 'receivable' | 'payable' | 'network'
+export type BucketKey = 'notDue' | 'd1_30' | 'd31_60' | 'd61_90' | 'd90'
+export type Bucket = { key: BucketKey; label: string }
+export type AgingRow = {
+  key: string
+  side: AgingSide
+  name: string
+  kind: string
+  customerId: string | null
+  vendorId: string | null
+  provider: { id: string; name: string } | null
+  bills: number
+  total: number
+  overdue: number
+  oldestDays: number
+  buckets: Record<BucketKey, number>
+  limit: number
+  /** Receivables and payables: the ledger balance (with advances and the opening balance). */
+  balance?: number
+  /** Receivables: open to-dos about the customer. */
+  todos?: number
+}
+export type AgingTotals = { parties: number; bills: number; total: number; overdue: number; overdueParties: number; buckets: Record<BucketKey, number> }
+export type AgingPage = { side: AgingSide; buckets: Bucket[]; items: AgingRow[]; total: number; page: number; limit: number; totals: AgingTotals }
+
+type Sum = { amount: number; n: number }
+export type AgeSummary = { total: number; overdue: number; bills: number; parties: number; overdueParties: number; buckets: (Bucket & { amount: number })[] }
+export type Use = { accounts: number; limited: number; limit: number; used: number; pct: number | null; over: number; near: number; noLimit: number }
+export type FinanceDashboard = {
+  period: { from: string; to: string }
+  receivable: { owed: number; aging: AgeSummary }
+  payable: { owed: number; aging: AgeSummary } | null
+  collected: Sum
+  paid: Sum | null
+  advances: { fromCustomers: number; toVendors: number | null }
+  credit: { given: Use; taken: Use | null; network: Use }
+  pending: { paymentChecks: Sum | null; vendorNotes: Sum | null; creditApprovals: number; creditRequests: number; networkRequests: number }
+  bank: {
+    statement: null | { id: string; name: string; uploadedAt: string; from: string | null; to: string | null; lines: number; linked: number; credits: number; unmatchedCredits: Sum }
+    notInStatement?: Sum
+  } | null
+  network: { owed: number; aging: AgeSummary; accounts: number }
+}

@@ -54,7 +54,7 @@ const pendingBrief = (r) => (r ? { id: String(r._id), number: r.number, date: r.
 // The accounts (staff)
 
 /** The company's credit to each distributor and dealer with a customer record. */
-async function companyAccounts(ctx) {
+export async function companyAccounts(ctx) {
   const t = { tenantId: ctx.tenantId };
   const partners = await TradePartner.find({ ...t, kind: { $in: ['distributor', 'dealer'] }, customerId: { $ne: null } }).select('kind name code status customerId').lean();
   if (!partners.length) return [];
@@ -91,7 +91,7 @@ async function companyAccounts(ctx) {
  * Each distributor's credit to its dealers: current links, and ended ones still owed on. The same
  * figures as the distributor's own (partners/trade.js linkCredit), for every link in two aggregates.
  */
-async function networkAccounts(ctx) {
+export async function networkAccounts(ctx) {
   const t = { tenantId: ctx.tenantId };
   const links = await TradeLink.find(t).select('distributorId dealerId active creditDays creditLimit blockOverdue').lean();
   if (!links.length) return [];
@@ -143,7 +143,7 @@ async function networkAccounts(ctx) {
  * used (the same figures as procure/credit.js creditOf, for every vendor at once). Vendors with no
  * limit, no days, nothing owed and no request are not credit accounts and are left out.
  */
-async function vendorAccounts(ctx) {
+export async function vendorAccounts(ctx) {
   const t = { tenantId: ctx.tenantId };
   const [vendors, bal, pending, portal] = await Promise.all([
     Vendor.find({ ...t, deletedAt: null }).select('name creditLimit creditDays').lean(),
