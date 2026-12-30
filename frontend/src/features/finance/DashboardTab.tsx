@@ -63,7 +63,7 @@ export default function DashboardTab() {
                 <UseRow label="Distributors to their dealers" u={d.credit.network} to="/finance?tab=accounts" />
               </div>
             </Panel>
-            <Panel title="Waiting to be settled">
+            <Panel title="Waiting to be settled" actions={<Link to="/actions" className="text-xs font-bold text-accent hover:underline">Action centre</Link>}>
               <ul className="grid gap-1">
                 {d.pending.paymentChecks && <Pending label="Payment checks" n={d.pending.paymentChecks.n} amount={d.pending.paymentChecks.amount} to="/billing?tab=checks" />}
                 {d.pending.vendorNotes && <Pending label="Vendor notes to approve" n={d.pending.vendorNotes.n} amount={d.pending.vendorNotes.amount} to="/billing?tab=vendors" />}

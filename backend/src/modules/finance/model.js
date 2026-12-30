@@ -85,3 +85,39 @@ creditChangeSchema.index({ tenantId: 1, linkId: 1, createdAt: -1 });
 creditChangeSchema.index({ tenantId: 1, vendorId: 1, createdAt: -1 });
 creditChangeSchema.index({ tenantId: 1, partnerId: 1, createdAt: -1 });
 export const CreditChange = model('CreditChange', creditChangeSchema);
+
+/**
+ * The action centre's own notes on an item waiting on the company (G3): who it is given to, its
+ * priority, a due date and remarks. The item itself stays where it is (a purchase request, a payment
+ * check…), and is waiting for as long as that record is; this only adds to it, one per record. A
+ * dealer registered by a distributor has no state of its own to leave the queue by, so it is marked
+ * reviewed here.
+ */
+export const ACTION_SOURCES = [
+  'purchase_request', 'vendor_quote', 'credit_request', 'credit_approval', 'dealer_registration', 'vendor_claim',
+  'partner_return', 'partner_order', 'overdue_invoice', 'gift_request', 'payment_check', 'warranty_claim', 'vendor_note',
+];
+export const PRIORITIES = ['urgent', 'high', 'normal', 'low'];
+const remarkSchema = new Schema({
+  text: { type: String, required: true, trim: true, maxlength: 500 },
+  byId: { type: ObjectId, ref: 'User' },
+  byName: String,
+  at: { type: Date, default: Date.now },
+}, { _id: false });
+const actionItemSchema = new Schema({
+  source: { type: String, enum: ACTION_SOURCES, required: true },
+  refId: { type: ObjectId, required: true }, // the record waiting
+  assigneeId: { type: ObjectId, ref: 'User', default: null },
+  assigneeName: String,
+  assignedAt: Date,
+  assignedByName: String,
+  priority: { type: String, enum: PRIORITIES, default: 'normal' },
+  due: { type: String, match: /^\d{4}-\d{2}-\d{2}$/, default: null },
+  remarks: { type: [remarkSchema], default: [] },
+  reviewedAt: { type: Date, default: null }, // dealer_registration only
+  reviewedByName: String,
+}, { timestamps: true });
+applyCommon(actionItemSchema, { soft: false });
+actionItemSchema.index({ tenantId: 1, source: 1, refId: 1 }, { unique: true });
+actionItemSchema.index({ tenantId: 1, assigneeId: 1, source: 1 });
+export const ActionItem = model('ActionItem', actionItemSchema);

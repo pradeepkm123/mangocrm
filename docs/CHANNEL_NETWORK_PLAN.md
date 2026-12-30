@@ -23,7 +23,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | D | Super Admin dashboard: network and customer figures | built and committed |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
-| G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history) and G2 (dashboard, aging) |
+| G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
 
@@ -484,7 +484,7 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - Bank reconciliation is the last statement uploaded: lines matched, credits not matched, and receipts other than cash in its dates that no line was matched to. It is shown to those who verify payments (`payments.verify`), as are the payment checks waiting.
   - Each block follows the page it comes from: payables and money paid need `purchases.view`, vendor credit `vendors.view`.
 
-**G3: action centre** (2.2).
+**G3: action centre** (2.2) **(built).** Code: `backend/src/modules/finance/actions.js` (the sources, the list, giving, deciding) and the ActionItem model in `model.js`; screens: Action centre (`frontend/src/features/actions/`, in the menu next to the dashboard, with a badge of the items given to you), linked from Finance & Credit › Dashboard; tests: `backend/tests/finance-actions.test.js` (5).
 - **One page of everything waiting on the company, from the sources the person may see:**
   - purchase requests and vendor quotations to decide;
   - credit increase requests and credit approvals;
@@ -494,6 +494,13 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - gift requests, payment checks, warranty claims, and vendor notes to approve.
 - **Each item:** can be assigned to a person, given a priority, a due date and remarks. Simple decisions (a credit request, a credit approval, a gift request, a payment check) can be approved or rejected there; the rest open their own page.
 - Counts by source show at the top; a person sees the items given to them.
+- **Decisions made while building it:**
+  - Each item is the record itself, waiting for as long as that record is (a purchase request pending, a payment check waiting or flagged, an invoice unpaid past its due date…). The centre only adds who it is given to, the priority, the due date and remarks, so nothing is copied and nothing goes stale: when the record is dealt with anywhere, it leaves the list.
+  - Each kind of item has the permission of its own page: to see it (`purchases.view`, `billing.view`, `customers.view`, `rewards.view`, `payments.verify`, `warranty.view`), and to act on it (give it to someone, set its priority and due date, decide it). Anyone who sees it may add a remark. A person who sees none of the kinds does not open the centre. Branch-filed records follow the branch open, as on their pages.
+  - It can be given only to a person of the company who can see that kind of item, and in its branch if they are held to one. They are told.
+  - Decided in the centre: a credit increase request (approve, approve part, reject), a credit approval, a purchase request, a gift request (approve or reject) and a payment check (verify or reject). These run the code of their own page, so the rules, notices and audit are the same; rejecting needs a reason. The rest (vendor quotations, claims, returns, partner orders, warranty claims, vendor notes, overdue invoices) open their own page, where the whole record is.
+  - A dealer a distributor registered has no approval state (phase A lets the distributor add it at once), so it waits here until someone marks it reviewed.
+  - Overdue invoices are those unpaid after their due date, one item per invoice. Each kind lists its oldest 200; the count is always the whole number, and the page says when a kind has more.
 
 ### Phases H–I
 

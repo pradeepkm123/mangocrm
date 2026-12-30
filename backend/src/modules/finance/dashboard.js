@@ -73,7 +73,7 @@ export async function financeDashboard(ctx, q = {}) {
     companyAccounts(ctx),
     see.vendors ? vendorAccounts(ctx) : null,
     networkAccounts(ctx),
-    see.verify ? PaymentCheck.aggregate([{ $match: { tenantId: ctx.tenantId, state: { $in: ['waiting', 'flagged'] } } }, group]) : null,
+    see.verify ? PaymentCheck.aggregate([{ $match: { tenantId: ctx.tenantId, kind: { $in: ['receipt', 'vendor'] }, state: { $in: ['waiting', 'flagged'] }, removedAt: null } }, group]) : null,
     see.purchases ? VendorNote.aggregate([{ $match: { tenantId: ctx.tenantId, status: 'pending' } }, group]) : null,
     CreditApproval.countDocuments({ tenantId: ctx.tenantId, status: 'pending' }),
     PartnerCreditRequest.countDocuments({ tenantId: ctx.tenantId, state: 'pending', providerId: null }),
