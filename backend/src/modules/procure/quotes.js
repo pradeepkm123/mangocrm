@@ -163,7 +163,7 @@ export async function acceptQuote(ctx, quoteId, input) {
   try {
     po = await createOrder(ctx, {
       vendorId: q.vendorId, requestIds: q.requestId ? [q.requestId] : [], quoteId: q._id,
-      items: lines.map((i) => ({ productId: i.productId || undefined, name: i.productId ? undefined : i.name, qty: i.available, unitPrice: i.unitPrice || 0, gstRate: i.gstRate ?? 18 })),
+      items: lines.map((i) => ({ productId: i.productId || undefined, name: i.productId ? undefined : i.name, qty: i.available, unitPrice: i.unitPrice || 0, gstRate: i.gstRate ?? 18, warrantyMonths: i.warrantyMonths ?? undefined })),
       terms: q.terms || 'credit', creditDays: q.terms === 'credit' ? q.creditDays ?? undefined : undefined,
       expectedAt: input.expectedAt || (q.deliveryDays != null ? addDays(today(), q.deliveryDays) : q.neededBy),
       notes: [`From quote ${q.number}`, input.notes].filter(Boolean).join('. '),

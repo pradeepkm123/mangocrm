@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { AlertTriangle, ArrowLeft, ChevronRight, Factory, IndianRupee, MapPin, Pencil, Phone, Plus, Trash2, Truck, Wrench } from 'lucide-react'
 import { del, get, patch, post } from '@/lib/api'
 import type { FileRef, Payment } from '@/lib/types'
-import { fmtDateTime, fmtYmd, inr, toRupees, ymd } from '@/lib/utils'
+import { fmtDate, fmtDateTime, fmtYmd, inr, toRupees, ymd } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
@@ -19,6 +19,19 @@ import { MATERIAL_LABEL, materialOf, WORK_LABEL, type WorkStatus } from './warra
 import { caseLabel, kindLabel, PAY_MODES } from './ops'
 import { ReceivedInto } from './AccountPick'
 import { BranchChip } from '../settings/Branches'
+import type { VendorCover } from '../partners/trade'
+
+/** Whether the vendor we bought the unit from still covers it: if so, it can go back to that vendor. */
+function VendorCoverText({ w }: { w: VendorCover }) {
+  const who = w.vendor ? ` (${w.vendor})` : ''
+  if (w.state === 'none') return <span className="text-dim">None set{who}</span>
+  return (
+    <span className="flex flex-wrap items-center gap-1.5">
+      <Badge tone={w.state === 'covered' || w.coveredWhenRaised ? 'ok' : 'neutral'}>{w.state === 'covered' ? `Until ${fmtDate(w.endsAt!)}` : `Ended ${fmtDate(w.endsAt!)}`}</Badge>
+      <span className="text-dim">{w.state === 'ended' && w.coveredWhenRaised ? `covered when the case was opened${who}` : who.trim()}</span>
+    </span>
+  )
+}
 
 type Leg = 'from_customer' | 'to_partner' | 'from_partner' | 'to_customer'
 const LEG: Record<Leg, string> = { from_customer: 'Received from customer', to_partner: 'Sent to vendor', from_partner: 'Back from vendor', to_customer: 'Sent to customer' }
@@ -46,6 +59,8 @@ type CaseDetail = CaseRow & {
   payments: Payment[]
   partnerPayments: { id: string; amount: number; mode: string; reference?: string; paidOn: string; byName?: string; note?: string; accountId?: { name: string } | null }[]
   money: { customerCharge: number; received: number; customerDue: number; partnerCharge: number; partnerPaid: number; partnerDue: number }
+  /** The vendor's warranty on the unit, when it was bought on a purchase order (null otherwise). */
+  vendorWarranty?: VendorCover | null
   next: string[]
   can: { edit: boolean; engineer: boolean; creator: boolean; delete: boolean; pay: boolean; convert: boolean; note: boolean; media: boolean; removeMedia: boolean }
 }
@@ -135,6 +150,7 @@ export default function WarrantyDetail() {
               <KV k="Brand / model" v={[c.brand, c.model].filter(Boolean).join(' ')} />
               <KV k="Serial no." v={c.serial} />
               <KV k="Purchased" v={c.purchaseDate ? fmtYmd(c.purchaseDate) : null} />
+              {c.vendorWarranty && <KV k="Vendor's warranty" v={<VendorCoverText w={c.vendorWarranty} />} />}
               <KV k="Accessories" v={c.accessories} />
               <div className="col-span-2 sm:col-span-3"><KV k="Note for the customer" v={c.customerNote && <span className="whitespace-pre-wrap">{c.customerNote}</span>} /></div>
             </dl>

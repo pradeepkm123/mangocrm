@@ -12,7 +12,7 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 | 4 | Goods receipt with inspection: serials scanned into MangoFlo, passed or damaged, quarantine, stock approved after inspection; camera scanning and CSV import | built: `procure/inspect.js`, Buying → Goods receipts, an order → Goods that arrived; `tests/procure-inspection.test.js` (2) |
 | 5 | Shortage and damage claims, returns and replacements, settled by replacement or debit note | built: `procure/claims.js`, Buying → Claims, a receipt → Claim from the vendor, the vendor portal's Claims; `tests/procure-claims.test.js` (3) |
 | 6 | Sending verified stock to distributors by serial; sales-through records for the vendor with the distributor and price kept back | built: `procure/sales.js`, `SalesThrough`, a vendor's window → Their goods, portal → Sales-through; `tests/procure-sales-through.test.js` (1) |
-| 7 | Each serial's whole life, vendor warranty, Warranty & Service link | not started |
+| 7 | Each serial's whole life, vendor warranty, Warranty & Service link | built: vendor warranty months, the unit's end date, the staff serial search from the vendor's order on, the vendor's warranty on claims and warranty cases |
 | 8 | Vendor portal dashboard and reports, staff reports, reminder rules, isolation and confidentiality tests, concurrency, load test, security review, demo data | not started |
 
 ## What already exists (code map, 30 December 2026)
@@ -164,6 +164,27 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 ### Phase 7: lifecycle and warranty
 - One serial's timeline: listed by the vendor, order confirmed, dispatched, received, verified, inspected, allocated, sold, warranty, service.
 - Vendor warranty months per vendor or quote line; a unit's vendor warranty end date; a warranty case shows whether the vendor's warranty still covers it.
+- **As built:**
+  - **The months:**
+    - A vendor has `warrantyMonths` (0 to 120, blank or null for none), on the vendor form.
+    - A quote line's months (the vendor's answer, phase 2) go onto the order line made when the quote is accepted.
+    - Staff can set a line's months on both purchase-order forms; the vendor's months are the placeholder.
+    - The order line's months win over the vendor's. A line's 0 means no warranty on that line.
+  - **The end date** (`SerialUnit.vendorWarranty`: months, endsAt): set when the unit is received, from the goods receipt's date, inside the receipt's transaction. A unit received for inspection has it too. Goods without serial numbers have none. A unit the vendor sends back as a claim's replacement takes its end date from the replacement's receipt.
+  - **A serial's life** (`backend/src/modules/procure/lifecycle.js`; `GET /partners/serials/:serial`, staff with `billing.view` or `warranty.view`):
+    - `source`: the vendor, its order (number, date, when the vendor confirmed it), the vendor's dispatch that listed the serial (carrier, tracking number, day), the goods receipt (number, day, who received it), the batch, the inspection (state, reason, who) and the vendor's warranty (covered, ended or none).
+    - Three steps worked out from the order and the dispatch (ordered, confirmed by the vendor, listed on the vendor's dispatch) are merged by time with the unit's own events: received, inspected, sent, sold, warranty, claims and replacements.
+    - The steps are not stored as `SerialEvent`s, so a partner's view of the serial (`GET /portal/trade/serials/:serial`) never has them. A test checks the dealer's reply has no vendor name, carrier, tracking number, batch, order or receipt number.
+    - The order and receipt link to Billing › Buying for staff with `purchases.view`.
+  - **The Warranty & Service link:**
+    - The staff view of a partner's warranty claim (`GET /partners/claims`), and the warranty desk's case (`GET /warranty/cases/:id`, found by the case's serial), have `vendorWarranty`: the vendor, covered / ended / none, the months, the end date, and whether it still ran on the day the claim or case was raised.
+    - It is shown on the claim card and on the case's Product panel, so staff know to send the unit back to the vendor under its warranty.
+    - Partners' claim views never have it (tested).
+  - **Tests:** `backend/tests/procure-vendor-warranty.test.js` (3):
+    - the months from a quote line, the vendor's months, a line's own months and 0, no months at all, null clearing the vendor's, and more than 120 refused;
+    - the serial search's source and steps in time order, an inspected unit with no vendor list, and the dealer's view with none of it;
+    - a claim and its warranty case, covered and then ended, and a case for a unit not bought on an order.
+    - `procure-inspection.test.js` now expects the vendor steps before the receipt in the staff search.
 
 ### Phase 8: dashboards, reports, rules, hardening
 - Vendor dashboard: requests waiting, orders, sales-through, claims, credit.

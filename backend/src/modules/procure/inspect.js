@@ -4,7 +4,7 @@ import { Product } from '../../models/index.js';
 import { Vendor } from '../billing-plus/model.js';
 import { syncRefStock } from '../billing-plus/stock-sync.js';
 import { SerialUnit } from '../partners/model.js';
-import { addEvents } from '../partners/common.js';
+import { addEvents, addMonths } from '../partners/common.js';
 import { DispatchSerial, GoodsReceipt, PurchaseOrder, VendorClaim } from './models.js';
 import { serialKey } from './dispatch.js';
 import { ApiError } from '../../utils/errors.js';
@@ -122,13 +122,21 @@ export async function saveSerials(ctx, { po, grn, items, plan, inspection, sessi
   const withSerials = items.filter((i) => i.serials.length);
   if (withSerials.length) {
     const ids = [...new Set(withSerials.map((i) => i.productId).filter(Boolean).map(String))];
-    const prods = ids.length ? await Product.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('brand category').session(session).lean() : [];
+    const [prods, vendor] = await Promise.all([
+      ids.length ? Product.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('brand category').session(session).lean() : [],
+      Vendor.findOne({ tenantId: ctx.tenantId, _id: po.vendorId }).select('warrantyMonths').session(session).lean(),
+    ]);
     const prod = new Map(prods.map((p) => [String(p._id), p]));
+    // The vendor's warranty (phase 7): the order line's months (from its quote), else the vendor's, from this receipt.
+    const warrantyOf = (i) => {
+      const months = po.items.find((x) => same(x._id, i.lineId))?.warrantyMonths ?? vendor?.warrantyMonths;
+      return months > 0 ? { months, endsAt: addMonths(grn.receivedAt, months) } : null;
+    };
     const fields = (i) => ({
       productId: i.productId || null, name: i.name, brand: prod.get(String(i.productId))?.brand, category: prod.get(String(i.productId))?.category,
       ownerId: null, toId: null, status: inspection ? 'inspection' : 'in_stock',
       vendorId: po.vendorId, orderId: po._id, receiptId: grn._id, batch: i.batch,
-      quality: inspection ? { state: 'pending' } : undefined, receivedAt: grn.receivedAt,
+      quality: inspection ? { state: 'pending' } : undefined, receivedAt: grn.receivedAt, vendorWarranty: warrantyOf(i),
     });
     const backIds = new Map((plan.back || []).map((u) => [u.serial, u._id]));
     const rows = withSerials.flatMap((i) => i.serials.filter((s) => !backIds.has(s)).map((s) => ({ tenantId: ctx.tenantId, serial: s, trail: [], ...fields(i) })));

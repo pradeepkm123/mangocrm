@@ -28,7 +28,7 @@ import { ClaimsView } from './Claims'
  */
 type Line = { productId?: string; name: string; unit?: string; qty: number; note?: string }
 type Req = { id: string; number: string; items: Line[]; reason?: string; neededBy?: string; status: 'pending' | 'approved' | 'rejected' | 'ordered' | 'cancelled'; source: 'person' | 'rule'; requestedBy?: string; requestedByName?: string; decidedByName?: string; decisionNote?: string; vendorId?: string; orderId?: string | null; createdAt: string }
-type OLine = { id: string; productId?: string; name: string; unit?: string; qty: number; unitPrice: number; gstRate: number; received: number; billed?: number }
+type OLine = { id: string; productId?: string; name: string; unit?: string; qty: number; unitPrice: number; gstRate: number; warrantyMonths?: number; received: number; billed?: number }
 type Terms = 'credit' | 'advance' | 'on_delivery'
 type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
 /** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
@@ -274,13 +274,13 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
   const [expectedAt, setExpectedAt] = useState('')
   const [terms, setTerms] = useState<Terms>('credit')
   const [days, setDays] = useState('')
-  const [lines, setLines] = useState<{ productId?: string; name: string; qty: number; price: string; gstRate: number }[]>([])
+  const [lines, setLines] = useState<{ productId?: string; name: string; qty: number; price: string; gstRate: number; warranty: string }[]>([])
   useEffect(() => {
-    if (from) { setVendorId(from.vendorId || ''); setExpectedAt(''); setTerms('credit'); setDays(''); setLines(from.items.map((i) => ({ productId: i.productId, name: i.name, qty: i.qty, price: '', gstRate: 18 }))) }
+    if (from) { setVendorId(from.vendorId || ''); setExpectedAt(''); setTerms('credit'); setDays(''); setLines(from.items.map((i) => ({ productId: i.productId, name: i.name, qty: i.qty, price: '', gstRate: 18, warranty: '' }))) }
   }, [from])
   const vendor = (vendors.data?.data || []).find((v) => v.id === vendorId)
   const m = useMutation({
-    mutationFn: () => post<Order>('/procure/orders', { vendorId, requestIds: [from!.id], terms, creditDays: terms === 'credit' && days !== '' ? Number(days) : undefined, expectedAt: expectedAt || undefined, items: lines.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name, qty: l.qty, unitPrice: Number(l.price || 0), gstRate: l.gstRate })) }),
+    mutationFn: () => post<Order>('/procure/orders', { vendorId, requestIds: [from!.id], terms, creditDays: terms === 'credit' && days !== '' ? Number(days) : undefined, expectedAt: expectedAt || undefined, items: lines.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name, qty: l.qty, unitPrice: Number(l.price || 0), gstRate: l.gstRate, warrantyMonths: l.warranty === '' ? undefined : Number(l.warranty) })) }),
     onSuccess: (o) => { toast.success(`${o.number} made`, { description: `${money(o.totals.grandTotal)} to ${o.vendorSnapshot?.name || 'the vendor'}` }); warnCredit(o); qc.invalidateQueries({ queryKey: ['procure'] }); onClose() },
     onError: errMsg,
   })
@@ -300,7 +300,7 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
           </Select>
         </Field>
         {lines.map((l, i) => (
-          <div key={i} className="grid grid-cols-[minmax(0,1fr)_72px_100px_76px] items-end gap-2">
+          <div key={i} className="grid grid-cols-[minmax(0,1fr)_64px_92px_68px_72px] items-end gap-2">
             <Field label={i === 0 ? 'Item' : undefined}><Input value={l.name} disabled aria-label={`Item ${i + 1}`} /></Field>
             <Field label={i === 0 ? 'Qty' : undefined}><Input type="number" min={0} value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: Number(e.target.value) } : x)))} aria-label={`Quantity of ${l.name}`} /></Field>
             <Field label={i === 0 ? 'Price ₹' : undefined}><Input inputMode="decimal" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value.replace(/[^0-9.]/g, '') } : x)))} aria-label={`Price of ${l.name}`} /></Field>
@@ -309,6 +309,7 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
                 {[0, 5, 12, 18, 28].map((g) => <option key={g} value={g}>{g}</option>)}
               </Select>
             </Field>
+            <Field label={i === 0 ? 'Warranty mo' : undefined}><Input inputMode="numeric" value={l.warranty} placeholder={vendor?.warrantyMonths != null ? String(vendor.warrantyMonths) : '—'} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, warranty: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) } : x)))} aria-label={`The vendor's warranty on ${l.name}, in months`} /></Field>
           </div>
         ))}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -321,6 +322,7 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
             <p className="self-end pb-2 text-[12.5px] text-dim">{terms === 'advance' ? 'Pay the full amount before the vendor dispatches: use Pay on the order.' : 'Pay the full amount when the goods arrive.'}</p>
           )}
         </div>
+        <p className="text-xs text-dim">Warranty: the vendor's warranty on each line, in months from the day the goods arrive. Leave it blank to use the vendor's {vendor?.warrantyMonths != null ? `${vendor.warrantyMonths} months` : '(none set)'}.</p>
         <Field label="Expected by (optional)"><Input type="date" value={expectedAt} onChange={(e) => setExpectedAt(e.target.value)} /></Field>
       </div>
     </Dialog>
@@ -371,7 +373,7 @@ function OrdersView({ focus }: { focus: string | null }) {
   )
 }
 
-type DraftLine = { productId?: string; name: string; unit?: string; qty: string; price: string; gstRate: number }
+type DraftLine = { productId?: string; name: string; unit?: string; qty: string; price: string; gstRate: number; warranty: string }
 
 /** A purchase order straight to a vendor: products, prices, when it is wanted and how it is paid. */
 function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () => void; onMade: (id: string) => void }) {
@@ -396,7 +398,7 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
   const m = useMutation({
     mutationFn: () => post<Order>('/procure/orders', {
       vendorId, terms, creditDays: terms === 'credit' && days !== '' ? Number(days) : undefined, expectedAt: expectedAt || undefined, notes: notes.trim() || undefined,
-      items: good.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name.trim(), qty: Number(l.qty), unitPrice: Number(l.price || 0), gstRate: l.gstRate })),
+      items: good.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name.trim(), qty: Number(l.qty), unitPrice: Number(l.price || 0), gstRate: l.gstRate, warrantyMonths: l.warranty === '' ? undefined : Number(l.warranty) })),
     }),
     onSuccess: (o) => { toast.success(`${o.number} sent to ${o.vendorSnapshot?.name || 'the vendor'}`, { description: `${money(o.totals.grandTotal)} with GST` }); warnCredit(o); qc.invalidateQueries({ queryKey: ['procure'] }); onMade(o.id) },
     onError: errMsg,
@@ -421,7 +423,7 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
         <div className="grid gap-2">
           <b className="text-[13px]">Items</b>
           {lines.map((l, i) => (
-            <div key={i} className="grid grid-cols-[minmax(0,1fr)_72px_100px_76px_36px] items-end gap-2">
+            <div key={i} className="grid grid-cols-[minmax(0,1fr)_64px_92px_68px_72px_36px] items-end gap-2">
               <Field label={i === 0 ? 'Item' : undefined}><Input value={l.name} disabled={Boolean(l.productId)} onChange={(e) => set(i, { name: e.target.value })} aria-label={`Item ${i + 1}`} /></Field>
               <Field label={i === 0 ? 'Qty' : undefined}><Input type="number" min={0} value={l.qty} onChange={(e) => set(i, { qty: e.target.value })} aria-label={`Quantity of ${l.name}`} /></Field>
               <Field label={i === 0 ? 'Price ₹' : undefined}><Input inputMode="decimal" value={l.price} onChange={(e) => set(i, { price: e.target.value.replace(/[^0-9.]/g, '') })} aria-label={`Price of ${l.name}`} /></Field>
@@ -430,15 +432,16 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
                   {[0, 5, 12, 18, 28].map((g) => <option key={g} value={g}>{g}</option>)}
                 </Select>
               </Field>
+              <Field label={i === 0 ? 'Warranty mo' : undefined}><Input inputMode="numeric" value={l.warranty} placeholder={vendor?.warrantyMonths != null ? String(vendor.warrantyMonths) : '—'} onChange={(e) => set(i, { warranty: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} aria-label={`The vendor's warranty on ${l.name}, in months`} /></Field>
               <Button size="icon" variant="ghost" aria-label={`Remove ${l.name}`} onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></Button>
             </div>
           ))}
           <ProductAdder
             bos={false}
-            onAdd={(p, qty) => setLines([...lines, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1', price: p.purchasePrice ? String(p.purchasePrice / 100) : '', gstRate: p.gstRate ?? 18 }])}
-            onAddText={(name, qty) => setLines([...lines, { name, qty: qty || '1', price: '', gstRate: 18 }])}
+            onAdd={(p, qty) => setLines([...lines, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1', price: p.purchasePrice ? String(p.purchasePrice / 100) : '', gstRate: p.gstRate ?? 18, warranty: '' }])}
+            onAddText={(name, qty) => setLines([...lines, { name, qty: qty || '1', price: '', gstRate: 18, warranty: '' }])}
           />
-          <p className="text-xs text-dim">Search a product so the goods go into its stock when they arrive. Typed text becomes a line with no product.</p>
+          <p className="text-xs text-dim">Search a product so the goods go into its stock when they arrive. Typed text becomes a line with no product. Warranty: the vendor's, in months from the day the goods arrive; blank uses the vendor's {vendor?.warrantyMonths != null ? `${vendor.warrantyMonths} months` : '(none set)'}.</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Payment">
@@ -600,7 +603,7 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
             <tbody>
               {d.items.map((i) => (
                 <tr key={i.id} className="border-t border-line">
-                  <td className="py-1.5">{i.name} <span className="text-dim">@ {money(i.unitPrice)}</span></td>
+                  <td className="py-1.5">{i.name} <span className="text-dim">@ {money(i.unitPrice)}{i.warrantyMonths != null ? ` · ${i.warrantyMonths} mo vendor warranty` : ''}</span></td>
                   <td className="py-1.5 text-right tabular-nums">{i.qty}</td>
                   {d.match && <td className="py-1.5 text-right tabular-nums">{sent.get(i.id) || 0}</td>}
                   <td className="py-1.5 text-right tabular-nums">{i.received}</td>

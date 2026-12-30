@@ -3700,7 +3700,7 @@
                 }
               }
             },
-            "description": "Requires permission: vendors.create\n\nOptional fields: company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, active, creditDays, creditLimit"
+            "description": "Requires permission: vendors.create\n\nOptional fields: company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, active, creditDays, creditLimit, warrantyMonths"
           }
         },
         {
@@ -3791,7 +3791,7 @@
                 }
               }
             },
-            "description": "Requires permission: vendors.edit\n\nOptional fields: name, company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, active, creditDays, creditLimit"
+            "description": "Requires permission: vendors.edit\n\nOptional fields: name, company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, active, creditDays, creditLimit, warrantyMonths"
           }
         },
         {

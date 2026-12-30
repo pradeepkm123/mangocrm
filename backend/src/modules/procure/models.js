@@ -54,6 +54,7 @@ const orderLine = new Schema({
   gstRate: { type: Number, default: 18, min: 0, max: 28 },
   received: { type: Number, default: 0, min: 0 },
   billed: { type: Number, default: 0, min: 0 },
+  warrantyMonths: { type: Number, min: 0, max: 120 }, // the vendor's warranty on this line (from its quote); else the vendor's
 }, { _id: true });
 
 /** One dispatch the vendor reported from its partner portal: how it is coming and when. */

@@ -32,6 +32,7 @@ const vendorBase = {
   name: str(140).min(1, 'Name is required'), company: optStr(140), contactPerson: optStr(100), phone: optPhone, email: optEmail, gstin,
   address: optStr(500), city: optStr(80), state: optStr(80), openingBalance: signedRupees.optional(), notes: optStr(2000), active: z.boolean().optional(),
   creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(),
+  warrantyMonths: z.coerce.number().int().min(0).max(120).nullable().optional(),
 };
 export const vendor = { create: z.object(vendorBase), update: z.object(vendorBase).partial() };
 

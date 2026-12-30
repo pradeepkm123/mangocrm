@@ -22,6 +22,9 @@ const vendorSchema = new Schema({
   // and the most we may owe them at once (paise, 0: no limit). Shown in their portal too.
   creditDays: { type: Number, default: 0, min: 0, max: 365 },
   creditLimit: { type: Number, default: 0, min: 0 },
+  // The warranty the vendor gives the company on its goods, in months (null: not set). A purchase order
+  // line's own months, from the vendor's quote, come first (docs/VENDOR_SCM_PLAN.md phase 7).
+  warrantyMonths: { type: Number, min: 0, max: 120, default: null },
   notes: { type: String, trim: true, maxlength: 2000 },
   active: { type: Boolean, default: true },
 }, { timestamps: true });

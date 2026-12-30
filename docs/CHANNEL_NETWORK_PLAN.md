@@ -21,7 +21,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | B | Payment proof and transaction checks on every payment | built and committed |
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
-| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection) and E2 (claims) built and committed; E3 (sales-through) built; E4 not started |
+| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection), E2 (claims) and E3 (sales-through) built and committed; E4 (a serial's life, vendor warranty) built |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | not started |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
@@ -35,13 +35,13 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 1.2 Privacy | The partner guard holds every portal query to the partner's own records; a dealer never sees its distributor's other dealers | Built in phase A (the supplier list, the add-dealer answers) |
 | 7.4 / 8.2 Dealer registration | Only the Super Admin adds partners | Built in phase A |
 | 3 Vendors | Vendors with logins, credit account, quotes, orders, dispatch with serials, payments | PAN, bank, brands, documents and status on the vendor; the detail tabs |
-| 4 Purchasing | Requests → quotes → orders → dispatch → receipt → bill | Lifecycle page |
+| 4 Purchasing | Requests → quotes → orders → dispatch → receipt → bill | A serial's life from the vendor's order built in phase E4; still missing: one lifecycle page per order |
 | 5 Warehouse | One company stock figure; partner stock by owner | Inspection on receipt and quarantine built in phase E1; still missing: warehouses with racks, transfers between warehouses, stock audits |
 | 6 Products | Catalogue, price list file, serial register from the first partner sale | Specs, images, barcode, reorder level, reward points; price lists by partner type and slab |
 | 9 Sales | Company → distributor / dealer sales, distributor → dealer, dealer → customer, all linked; dispatch and receipt with serial scans | Vendor sales-through built in phase E3; still missing: a downstream monitoring page |
 | 10 Finance | Credit per relationship, statements, spread payments, advances, vendor notes | One page of every credit account; increase requests from distributors and dealers; aging; finance dashboard |
-| 11 Returns | Returns between partners, warranty claims | Shortage and damage claims, replacement register |
-| 12 Warranty | Policies by model / category / brand, grace period, daily start job, claims | The brief's rule: start 4 months after the dealer's purchase, not moved by the retail sale |
+| 11 Returns | Returns between partners, warranty claims | Shortage and damage claims to vendors built in phase E2; still missing: one replacement register for partner and vendor claims |
+| 12 Warranty | Policies by model / category / brand, grace period, daily start job, claims | The vendor's warranty on received units built in phase E4; still missing: the brief's rule: start 4 months after the dealer's purchase, not moved by the retail sale |
 | 13 Rewards | — | All of it |
 | 14–16 Portals | Vendor, distributor and dealer portals | Rewards, coupons, gifts, targets, credit requests, add dealer |
 | 17 End customers | Public service report page | Warranty check, product registration, service request and tracking |
@@ -301,9 +301,17 @@ This is VENDOR_SCM_PLAN phases 4–7, built in four parts, each committed on its
   - Endpoints: `GET /portal/vendor/sales-through`, `GET /procure/vendors/:id/stock-flow`.
   - The vendor portal's bar on a phone now scrolls sideways: a vendor has nine pages.
   - Full details: VENDOR_SCM_PLAN phase 6 "As built".
-- **E4: a serial's whole life and the vendor's warranty.**
-  - The serial search shows the whole life of a unit: listed by the vendor, received, inspected, sent, sold, warranty and service.
-  - Vendor warranty months, per vendor or per quote line, give each received unit a vendor warranty end date. A warranty claim shows whether the vendor's warranty still covers the unit.
+- **E4: a serial's whole life and the vendor's warranty (built).** Code: `backend/src/modules/procure/lifecycle.js`, the end date set in `procure/inspect.js` saveSerials; screens: the vendor form and both purchase-order forms (warranty months), Partners › Serial search ("Bought from the vendor"), partner claims and the warranty desk's case page (the vendor's warranty); tests: `backend/tests/procure-vendor-warranty.test.js` (3).
+  - **The months:** a vendor has its warranty months (blank for none). A quote line's months go onto the order line made from it, and staff can set them on an order line by hand. A line's own months win, and 0 means none on that line.
+  - **The end date:** each unit received is given the vendor's warranty end date, counted from its goods receipt. Units without serial numbers have none.
+  - **The serial search (staff only)** shows the unit's whole life:
+    - first the vendor's steps: ordered, confirmed by the vendor, listed on the vendor's dispatch (carrier and tracking number);
+    - then received, inspected, sent, sold, the warranty and the claims;
+    - and a "Bought from the vendor" block: the vendor, its order, dispatch and receipt (linked for staff who can see purchases), the batch, the inspection and the vendor's warranty.
+  - **Worked out, not stored:** the vendor's steps come from the order and the dispatch each time. They are not stored as the unit's events, so distributors and dealers never see them, and a test checks the dealer's view has none of them.
+  - **Claims and cases:** a partner's warranty claim (staff view) and the warranty desk's case show whether the vendor's warranty covers the unit now, and whether it did on the day the claim was raised. Partners never see it.
+  - No new endpoints. `GET /partners/serials/:serial` gains `source`, the vendor steps are now in its `events`, and staff claims and `GET /warranty/cases/:id` gain `vendorWarranty`.
+  - Full details: VENDOR_SCM_PLAN phase 7 "As built".
 
 ### Phases F–I
 

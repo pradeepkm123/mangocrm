@@ -17,6 +17,7 @@ import { usersWithPerm, rupeesText } from './common.js';
 import { lookupGstin, stateOfGstin } from './gstin.js';
 import { engineers as engineersBoard } from './ops.service.js';
 import { AccountEntry, BillingAccount } from '../billing-plus/model.js';
+import { vendorCoverOf } from '../procure/lifecycle.js';
 
 const SCOPE = ['engineerId', 'createdBy'];
 const POP = [
@@ -169,12 +170,14 @@ export async function list(ctx, q) {
 export async function get(ctx, id) {
   const c = await loadCase(ctx, id);
   await c.populate(POP);
-  const [photos, voices, payments, partnerPayments, legPhotos] = await Promise.all([
+  const [photos, voices, payments, partnerPayments, legPhotos, vendorWarranty] = await Promise.all([
     loadFiles(ctx, c.photoIds),
     loadFiles(ctx, c.voiceIds),
     c.customerPaymentIds?.length ? Payment.find({ tenantId: ctx.tenantId, _id: { $in: c.customerPaymentIds } }).sort({ receivedAt: -1 }).populate({ path: 'receivedBy', select: 'name' }) : [],
     PartnerPayment.find({ tenantId: ctx.tenantId, caseId: c._id }).sort({ paidOn: -1 }).populate({ path: 'accountId', select: 'name kind' }),
     loadFiles(ctx, c.transport.map((t) => t.photoId).filter(Boolean)),
+    // The vendor's warranty on the unit, when it was bought on a purchase order (VENDOR_SCM_PLAN phase 7).
+    vendorCoverOf(ctx, c.serial, c.createdAt),
   ]);
   const legPhoto = new Map(legPhotos.map((f) => [String(f.id), f]));
   const json = c.toJSON();
@@ -184,7 +187,7 @@ export async function get(ctx, id) {
   const done = DONE_CASE_STATUSES.includes(c.status);
   return {
     ...json, transport: (json.transport || []).map((t) => ({ ...t, photo: (t.photoId && legPhoto.get(String(t.photoId))) || null })),
-    photos, voices, payments, partnerPayments, money: money(c, received, partnerPaid),
+    photos, voices, payments, partnerPayments, money: money(c, received, partnerPaid), vendorWarranty,
     overdue: c.status === 'With partner' && !!c.expectedBackOn && c.expectedBackOn < today(),
     next: edit ? CASE_FLOW[c.status] : [], job: jobOf(c), finalNote: finalNote(c),
     can: {

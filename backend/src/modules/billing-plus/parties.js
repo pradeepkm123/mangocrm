@@ -51,7 +51,7 @@ export async function updateVendor(ctx, id, data) {
   const before = v.toObject();
   Object.assign(v, data);
   await v.save();
-  await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes: diff(before, v, ['name', 'gstin', 'state', 'phone', 'openingBalance', 'creditDays', 'creditLimit', 'active']) });
+  await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes: diff(before, v, ['name', 'gstin', 'state', 'phone', 'openingBalance', 'creditDays', 'creditLimit', 'warrantyMonths', 'active']) });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'vendors' });
   return v;
 }

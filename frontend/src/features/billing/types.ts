@@ -89,6 +89,8 @@ export type Vendor = {
   /** The credit this vendor gives us: days to pay (sets a bill's due date) and the limit (paise). */
   creditDays?: number
   creditLimit?: number
+  /** The vendor's warranty to us on what it supplies, in months from the goods receipt (null = none set). */
+  warrantyMonths?: number | null
   notes?: string
   active: boolean
   purchased?: number

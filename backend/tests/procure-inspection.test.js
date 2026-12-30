@@ -150,7 +150,8 @@ describe('goods receipt with inspection: serials against the vendor list, stock 
     const mine = ok(await api.get(`${V}/portal/trade/serials/K-1`).set(D.auth));
     expect(mine.events.map((e) => e.kind)).toEqual(['sent']);
     const staff = ok(await api.get(`${V}/partners/serials/K-1`).set(org.auth));
-    expect(staff.events.map((e) => e.kind)).toEqual(['purchased', 'inspected', 'sent']);
+    // Staff also see the vendor's steps before it arrived (phase 7: worked out from the order, never sent to partners).
+    expect(staff.events.map((e) => e.kind)).toEqual(['ordered', 'vendor_confirmed', 'vendor_listed', 'purchased', 'inspected', 'sent']);
     expect((await send(['K-1'])).status).toBe(409); // out with the distributor now
   });
 

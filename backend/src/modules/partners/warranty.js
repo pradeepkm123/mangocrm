@@ -11,6 +11,8 @@ import { create as openCase } from '../serviceops/warranty.service.js';
 import { warranty as inventoryWarranty } from '../warehouse/service.js';
 import { TradePartner, TradeTransfer, RetailSale, SerialUnit, SerialEvent, WarrantyPolicy, WarrantyClaim } from './model.js';
 import { tellPartner } from './notices.js';
+import { Vendor } from '../billing-plus/model.js';
+import { vendorCover, vendorLife } from '../procure/lifecycle.js';
 import {
   DEFAULT_POLICY, policyKey, idOf, sameId, page, me, partnerNames, seriesNumber, addEvents, startWarranty, warrantyState, normSerial, tellStaff, addMonths, moveState,
 } from './common.js';
@@ -100,7 +102,11 @@ const unitStatus = (u, p) => {
   return 'passed_on';
 };
 
-/** Staff: one serial's whole life in MangoFlo, plus what the inventory software has of it (read only). */
+/**
+ * Staff: one serial's whole life in MangoFlo, plus what the inventory software has of it (read only).
+ * A unit bought on a purchase order starts with its vendor's steps (ordered, confirmed, listed on the
+ * vendor's dispatch: procure/lifecycle.js), and shows the vendor's warranty on it.
+ */
 export async function serialSearch(ctx, code) {
   const serial = normSerial(code);
   if (serial.length < 3) throw ApiError.badRequest('Type at least 3 characters of the serial number');
@@ -112,11 +118,12 @@ export async function serialSearch(ctx, code) {
     inventory = { error: err?.message || 'The inventory software could not be read' };
   }
   if (!u) return { serial, found: false, inventory };
-  const [events, transfers, sale, claims] = await Promise.all([
+  const [events, transfers, sale, claims, life] = await Promise.all([
     SerialEvent.find({ tenantId: ctx.tenantId, unitId: u._id }).sort({ at: 1, _id: 1 }).lean(),
     TradeTransfer.find({ tenantId: ctx.tenantId, 'lines.serials': serial }).sort({ date: 1 }).select('number date sellerId buyerId state invoiceId lines.rate lines.serials').lean(),
     u.retailSaleId ? RetailSale.findOne({ tenantId: ctx.tenantId, _id: u.retailSaleId }).select('number date customer totals').lean() : null,
     WarrantyClaim.find({ tenantId: ctx.tenantId, unitId: u._id }).sort({ createdAt: -1 }).select('number state outcome problem createdAt caseId').lean(),
+    vendorLife(ctx, u),
   ]);
   const names = await partnerNames(ctx.tenantId, [u.ownerId, u.toId, ...events.flatMap((e) => [e.partnerId, e.otherId]), ...transfers.flatMap((t) => [t.sellerId, t.buyerId])]);
   const nm = (id) => (id ? names.get(String(id))?.name || '—' : ctx.tenantName || 'The company');
@@ -124,7 +131,11 @@ export async function serialSearch(ctx, code) {
     serial, found: true,
     unit: { id: String(u._id), serial: u.serial, name: u.name, brand: u.brand || '', category: u.category || '', status: u.status, owner: u.ownerId ? nm(u.ownerId) : null, to: u.toId ? nm(u.toId) : null, customer: u.customer?.name ? u.customer : null, receivedAt: u.receivedAt || null, soldAt: u.soldAt || null, replacedBy: u.replacedBy || null, replaces: u.replaces || null },
     warranty: warrantyState(u.warranty),
-    events: events.map((e) => ({ at: e.at, kind: e.kind, by: e.partnerId ? nm(e.partnerId) : ctx.tenantName, other: e.otherId ? nm(e.otherId) : null, ref: e.ref?.number || '', note: e.note || '' })),
+    source: life.source,
+    events: [
+      ...life.steps.map((s) => ({ ...s, other: null })),
+      ...events.map((e) => ({ at: e.at, kind: e.kind, by: e.partnerId ? nm(e.partnerId) : ctx.tenantName, other: e.otherId ? nm(e.otherId) : null, ref: e.ref?.number || '', note: e.note || '' })),
+    ].sort((a, b) => new Date(a.at) - new Date(b.at)),
     transfers: transfers.map((t) => ({ id: String(t._id), number: t.number, date: t.date, state: t.state, seller: nm(t.sellerId), buyer: nm(t.buyerId), rate: t.lines.find((l) => (l.serials || []).includes(serial))?.rate || 0, invoiceId: idOf(t.invoiceId) })),
     sale: sale ? { id: String(sale._id), number: sale.number, date: sale.date, customer: sale.customer } : null,
     claims: claims.map((c) => ({ id: String(c._id), number: c.number, state: c.state, outcome: c.outcome, problem: c.problem, createdAt: c.createdAt, caseId: idOf(c.caseId) })),
@@ -172,6 +183,15 @@ const OPEN = ['raised', 'forwarded', 'accepted'];
 
 async function claimViews(ctx, list, { staff = false } = {}) {
   const names = await partnerNames(ctx.tenantId, list.flatMap((c) => [c.partnerId, c.supplierId, c.withId]));
+  // For staff: the vendor's warranty on units bought on a purchase order (procure/lifecycle.js).
+  const units = staff && list.length ? await SerialUnit.find({ tenantId: ctx.tenantId, _id: { $in: list.map((c) => c.unitId).filter(Boolean) }, vendorId: { $ne: null } }).select('vendorId vendorWarranty').lean() : [];
+  const vendors = units.length ? await Vendor.find({ tenantId: ctx.tenantId, _id: { $in: units.map((u) => u.vendorId) } }).select('name').lean() : [];
+  const unitOf = new Map(units.map((u) => [String(u._id), u]));
+  const vendorName = new Map(vendors.map((v) => [String(v._id), v.name]));
+  const vendorWarranty = (c) => {
+    const u = unitOf.get(String(c.unitId));
+    return u ? vendorCover(u, vendorName.get(String(u.vendorId)), c.createdAt) : null;
+  };
   const cases = list.some((c) => c.caseId) ? await asCompany(() => WarrantyCase.find({ tenantId: ctx.tenantId, _id: { $in: list.map((c) => c.caseId).filter(Boolean) } }).select('caseNo status').lean()) : [];
   const cs = new Map(cases.map((x) => [String(x._id), x]));
   const nm = (id) => (id ? names.get(String(id))?.name || '—' : ctx.tenantName || 'The company');
@@ -183,6 +203,7 @@ async function claimViews(ctx, list, { staff = false } = {}) {
     with: c.withId ? { id: String(c.withId), name: nm(c.withId) } : { id: null, name: ctx.tenantName || 'The company' },
     case: c.caseId ? { ...(staff ? { id: String(c.caseId) } : {}), no: cs.get(String(c.caseId))?.caseNo || null, status: cs.get(String(c.caseId))?.status || null } : null,
     history: (c.history || []).map((h) => ({ at: h.at, state: h.state, text: h.text, byName: h.byName })),
+    ...(staff ? { vendorWarranty: vendorWarranty(c) } : {}),
   }));
 }
 const claimView = async (ctx, c, o) => (await claimViews(ctx, [c.toObject ? c.toObject() : c], o))[0];

@@ -33,7 +33,13 @@ export type ClaimV = {
   customer: { name: string; phone: string } | null; createdAt: string; closedAt: string | null
   raisedBy: Ref; supplier: Ref | null; with: Ref; case: { id?: string; no: number | null; status: string | null } | null
   history: { at: string; state: string; text: string; byName: string }[]
+  /** Staff only: the vendor's warranty on a unit bought on a purchase order (null when it was not). */
+  vendorWarranty?: VendorCover | null
 }
+/** The vendor's warranty to the company on a unit, from its goods receipt (VENDOR_SCM_PLAN phase 7). */
+export type VendorWarranty = { state: 'covered' | 'ended' | 'none'; months: number | null; endsAt: string | null }
+/** On a claim or warranty case (staff only): the vendor's warranty, and whether it ran on the day it was raised. */
+export type VendorCover = VendorWarranty & { vendor: string; coveredWhenRaised: boolean }
 export type RetailV = {
   id: string; number: string; date: string; customer: { name: string; phone: string; email: string; address: string }
   total: number; taxable: number; tax: number; paid: number; mode: string; note: string; items: number

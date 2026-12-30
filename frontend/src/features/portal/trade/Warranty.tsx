@@ -27,6 +27,8 @@ export const EVENT: Record<string, string> = {
   // The company's own steps at a goods receipt (staff only: partners are never sent these).
   purchased: 'Received from the vendor', inspected: 'Passed inspection', quarantined: 'Damaged: in quarantine',
   vendor_claim: 'Damage claimed from the vendor', returned_to_vendor: 'Sent back to the vendor',
+  // Before the company held it (staff only, worked out from the purchase order: never stored as events).
+  ordered: 'Ordered from the vendor', vendor_confirmed: 'Order confirmed by the vendor', vendor_listed: 'Listed on the vendor\'s dispatch',
 }
 const STATUS: Record<string, string> = {
   in_your_stock: 'In your stock', sold_by_you: 'Sold by you', sending: 'Being sent by you', with_service: 'With the service desk', coming_to_you: 'On its way to you', passed_on: 'Passed on',
@@ -196,6 +198,21 @@ function ClaimDialog({ serial, onOpenChange, onDone }: { serial: PortalSerial | 
   )
 }
 
+/** Staff: whether the vendor's warranty covers a unit the partner is claiming on, so it can go back to the vendor. */
+function VendorWarrantyLine({ w }: { w: NonNullable<ClaimV['vendorWarranty']> }) {
+  const who = w.vendor || 'the vendor'
+  const text =
+    w.state === 'covered' ? `${who}'s warranty covers it until ${fmtDate(w.endsAt!)}`
+    : w.state === 'ended' ? `${who}'s warranty ended on ${fmtDate(w.endsAt!)}${w.coveredWhenRaised ? ', after this claim was raised' : ''}`
+    : `Bought from ${who}, with no vendor warranty set`
+  return (
+    <p className="mt-1 flex flex-wrap items-center gap-2 text-xs">
+      <Badge tone={w.state === 'covered' || w.coveredWhenRaised ? 'ok' : 'neutral'}>{w.state === 'covered' || w.coveredWhenRaised ? 'Vendor warranty' : 'No vendor warranty'}</Badge>
+      <span className="text-dim">{text}</span>
+    </p>
+  )
+}
+
 export function ClaimCard({ c, actions }: { c: ClaimV; actions?: React.ReactNode }) {
   const [open, setOpen] = useState(false)
   return (
@@ -218,6 +235,7 @@ export function ClaimCard({ c, actions }: { c: ClaimV; actions?: React.ReactNode
         {c.customer?.name ? ` for ${c.customer.name}${c.customer.phone ? ` (${c.customer.phone})` : ''}` : ''} · now with {c.with.name}
         {c.case?.no ? ` · service case #${c.case.no}${c.case.status ? ` (${c.case.status})` : ''}` : ''}
       </p>
+      {c.vendorWarranty && <VendorWarrantyLine w={c.vendorWarranty} />}
       {c.history.length > 0 && (
         <button type="button" className="mt-1 text-xs font-bold text-accent" onClick={() => setOpen(!open)}>
           {open ? 'Hide steps' : `${c.history.length} step${c.history.length === 1 ? '' : 's'}`}

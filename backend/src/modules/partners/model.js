@@ -295,6 +295,9 @@ const serialUnitSchema = new Schema({
   customer: { name: String, phone: String },
   receivedAt: Date, // by its current owner
   soldAt: Date, // to the end customer
+  // The vendor's warranty to the company (VENDOR_SCM_PLAN phase 7), for units received on a purchase
+  // order: the order line's months, else the vendor's, counted from the goods receipt.
+  vendorWarranty: { months: Number, endsAt: Date },
   warranty: {
     policyId: { type: ObjectId, ref: 'WarrantyPolicy', default: null },
     months: Number,

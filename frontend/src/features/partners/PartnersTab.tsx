@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowRightLeft, KeyRound, Link2, Mail, Plus, Power, Search, ShieldCheck, Trash2, Truck, UserPlus, X } from 'lucide-react'
@@ -21,7 +21,7 @@ import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
 import { OrderRows, ReturnRows } from '@/features/portal/trade/Buying'
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
 import { TransferRows } from '@/features/portal/trade/Overview'
-import { KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, type Balance, type ClaimV, type Credit, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
+import { KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, type Balance, type ClaimV, type Credit, type VendorWarranty, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
 
 /**
  * Billing › Partners (docs/PARTNER_NETWORK_PLAN.md, phases 3 to 8): the company's distributors and
@@ -69,11 +69,23 @@ type StaffSerial =
       serial: string; found: true; inventory: WarrantyCheck | { error: string } | null
       unit: { id: string; serial: string; name: string; brand: string; category: string; status: string; owner: string | null; to: string | null; customer: { name: string; phone: string } | null; receivedAt: string | null; soldAt: string | null; replacedBy: string | null; replaces: string | null }
       warranty: Warranty
+      source: VendorSource | null
       events: { at: string; kind: string; by: string; other: string | null; ref: string; note: string }[]
       transfers: { id: string; number: string; date: string; state: string; seller: string; buyer: string; rate: number; invoiceId: string | null }[]
       sale: { id: string; number: string; date: string; customer: { name: string; phone: string } } | null
       claims: { id: string; number: string; state: string; outcome: string | null; problem: string; createdAt: string; caseId: string | null }[]
     }
+
+/** Where a unit bought on a purchase order came from (procure/lifecycle.js; staff only). */
+type VendorSource = {
+  vendorId: string; vendor: string
+  order: { id: string; number: string; date: string; confirmedAt: string | null } | null
+  dispatch: { carrier: string; trackingNo: string; dispatchedOn: string | null; listedAt: string } | null
+  receipt: { id: string; number: string; receivedAt: string; receivedByName: string } | null
+  batch: string
+  inspection: { state: 'pending' | 'passed' | 'damaged'; reason: string; at: string | null; byName: string } | null
+  warranty: VendorWarranty
+}
 
 const VIEWS: { key: View; label: string; perms: string[] }[] = [
   { key: 'network', label: 'Partners', perms: ['customers.view', 'vendors.view'] },
@@ -1208,6 +1220,33 @@ function ResolveDialog({ c, onOpenChange, onDone }: { c: ClaimV | null; onOpenCh
 
 const UNIT_LABEL: Record<string, string> = { in_stock: 'In stock', in_transit: 'On the way', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Back with us', inspection: 'Waiting for inspection', quarantined: 'In quarantine', vendor_returned: 'Sent back to the vendor' }
 
+const INSPECTION: Record<string, string> = { pending: 'Waiting for inspection', passed: 'Passed', damaged: 'Damaged' }
+
+/** Staff: the vendor, order, dispatch and receipt a unit came on, and the vendor's warranty on it. */
+function VendorSourceBox({ x }: { x: VendorSource }) {
+  const can = useCan()
+  const link = can('purchases.view')
+  const w = x.warranty
+  return (
+    <section aria-label="Bought from the vendor" className="mt-3 border-t border-line pt-3">
+      <p className="mb-2 text-xs font-bold uppercase tracking-wider text-faint">Bought from the vendor</p>
+      <dl className="grid grid-cols-2 gap-3">
+        <KV k="Vendor" v={x.vendor || '—'} />
+        {x.order && <KV k="Order" v={<>{link ? <Link className="font-bold text-accent" to={`/billing?tab=buying&po=${x.order.id}`}>{x.order.number}</Link> : x.order.number} <span className="text-dim">{fmtDate(x.order.date)}</span></>} />}
+        {x.order?.confirmedAt && <KV k="Vendor confirmed" v={fmtDate(x.order.confirmedAt)} />}
+        {x.dispatch && <KV k="Dispatched" v={[x.dispatch.carrier, x.dispatch.trackingNo, x.dispatch.dispatchedOn && fmtDate(x.dispatch.dispatchedOn)].filter(Boolean).join(' · ')} />}
+        {x.receipt && <KV k="Received" v={<>{link ? <Link className="font-bold text-accent" to={`/billing?tab=buying&grn=${x.receipt.id}`}>{x.receipt.number}</Link> : x.receipt.number} <span className="text-dim">{fmtDate(x.receipt.receivedAt)}</span></>} />}
+        {x.batch && <KV k="Batch" v={x.batch} />}
+        {x.inspection && <KV k="Inspection" v={[INSPECTION[x.inspection.state] || x.inspection.state, x.inspection.reason, x.inspection.byName].filter(Boolean).join(' · ')} />}
+      </dl>
+      <p className="mt-3 flex items-center justify-between text-[13px]">
+        <span className="text-dim">Vendor's warranty</span>
+        {w.state === 'none' ? <Badge>None set</Badge> : <Badge tone={w.state === 'covered' ? 'ok' : 'neutral'}>{w.state === 'covered' ? `Until ${fmtDate(w.endsAt!)}` : `Ended ${fmtDate(w.endsAt!)}`}</Badge>}
+      </p>
+    </section>
+  )
+}
+
 function Serials() {
   const [text, setText] = useState(() => new URLSearchParams(window.location.search).get('serial') || '')
   const [code, setCode] = useState(text.trim().toUpperCase())
@@ -1255,6 +1294,7 @@ function Serials() {
                 <p className="mt-3 flex items-center justify-between text-[13px]">
                   <span className="text-dim">Warranty</span> <WarrantyBadge w={s.warranty} />
                 </p>
+                {s.source && <VendorSourceBox x={s.source} />}
                 {s.claims.length > 0 && (
                   <ul className="mt-3 divide-y divide-line border-t border-line">
                     {s.claims.map((c) => (

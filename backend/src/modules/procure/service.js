@@ -42,7 +42,7 @@ export const S = {
     requestIds: z.array(id).max(20).optional(),
     expectedAt: ymd.optional(),
     notes: z.string().trim().max(2000).optional(),
-    items: z.array(z.object({ productId: id.optional(), name: z.string().trim().min(1).max(200).optional(), qty, unitPrice: rupees, gstRate: z.coerce.number().min(0).max(28).optional() })).min(1).max(100),
+    items: z.array(z.object({ productId: id.optional(), name: z.string().trim().min(1).max(200).optional(), qty, unitPrice: rupees, gstRate: z.coerce.number().min(0).max(28).optional(), warrantyMonths: z.coerce.number().int().min(0).max(120).optional() })).min(1).max(100),
     // How it is paid: credit (within creditDays of the bill; the vendor's own credit days if not
     // given), advance (in full before dispatch) or on delivery (in full when it arrives).
     terms: z.enum(TERMS).optional(),
@@ -199,7 +199,7 @@ export async function createOrder(ctx, input) {
   if (notReady) throw ApiError.conflict(`${notReady.number} is ${notReady.status}; only approved requests are ordered`);
   const items = input.items.map((i) => {
     const p = i.productId ? prods.get(String(i.productId)) : null;
-    return { productId: p?._id, name: p?.name || i.name, hsn: p?.hsn, unit: p?.unit, qty: r2(i.qty), unitPrice: i.unitPrice, gstRate: i.gstRate ?? p?.gstRate ?? 18 };
+    return { productId: p?._id, name: p?.name || i.name, hsn: p?.hsn, unit: p?.unit, qty: r2(i.qty), unitPrice: i.unitPrice, gstRate: i.gstRate ?? p?.gstRate ?? 18, warrantyMonths: i.warrantyMonths ?? undefined };
   });
   if (items.some((i) => !i.name)) throw ApiError.badRequest('Each line needs a product or a name');
   const terms = input.terms || 'credit';
