@@ -12,7 +12,7 @@ import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/component
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { errMsg } from '../shared'
-import { PartnerPick, ProductsPick, todayIst, useDebounced, useRewardSettings } from './kit'
+import { PartnerPick, ProductScopeFields, ProductsPick, productScopeBody, productScopeReady, todayIst, useDebounced, useRewardSettings } from './kit'
 import { COUPON_STATE, COUPON_WHERE, COUPON_WHO, type Coupon, type CouponKind, type CouponUse, type CouponWhere, type CouponWho, type Scope } from './types'
 
 const LIMIT = 20
@@ -186,7 +186,7 @@ function CouponForm({ c, onClose }: { c: Coupon | null; onClose: () => void }) {
   }))
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }))
   const valueOk = f.kind === 'percent' ? Number(f.percent) >= 0.5 && Number(f.percent) <= 100 : f.kind === 'amount' ? Number(f.amount) > 0 : f.freeProduct.length === 1 && Number(f.freeQty) >= 1
-  const scopeOk = (f.scope !== 'product' || f.products.length > 0) && (!['brand', 'category'].includes(f.scope) || f.values.trim().length > 0)
+  const scopeOk = productScopeReady(f)
   const whoOk = (f.who !== 'dealers_of' || f.partner.length === 1) && (f.who !== 'partners' || f.partners.length > 0) && !(f.who === 'distributors' && f.where === 'distributors')
   const datesOk = !!f.from && !!f.to && f.from <= f.to && (!locked || f.to >= today)
   const codeOk = !!c || /^[A-Za-z0-9-]{3,30}$/.test(f.code)
@@ -203,9 +203,7 @@ function CouponForm({ c, onClose }: { c: Coupon | null; onClose: () => void }) {
             ...(f.kind === 'percent' ? { percent: Number(f.percent) } : f.kind === 'amount' ? { amount: Number(f.amount) } : { freeProductId: f.freeProduct[0]?.id, freeQty: Math.floor(Number(f.freeQty)) }),
             maxDiscount: f.kind !== 'amount' && Number(f.maxDiscount) > 0 ? Number(f.maxDiscount) : null,
             minValue: Number(f.minValue) || 0, minQty: Math.max(1, Math.floor(Number(f.minQty) || 1)), firstOnly: f.firstOnly,
-            scope: f.scope,
-            values: ['brand', 'category'].includes(f.scope) ? f.values.split(',').map((v) => v.trim()).filter(Boolean) : [],
-            productIds: f.scope === 'product' ? f.products.map((p) => p.id) : [],
+            ...productScopeBody(f),
             who: f.who, partnerId: f.who === 'dealers_of' ? f.partner[0]?.id : null, partnerIds: f.who === 'partners' ? f.partners.map((p) => p.id) : [],
             minTier: f.minTier || null, where: f.where, from: f.from, to: f.to, ...limits,
           }
@@ -250,15 +248,7 @@ function CouponForm({ c, onClose }: { c: Coupon | null; onClose: () => void }) {
             {!locked && <p className="-mt-1 text-xs text-dim">The seller adds this product to the bill; that many of its units come off at the bill's price.</p>}
           </>
         )}
-        <Field label="On">
-          <Segmented label="On" value={f.scope} onChange={(scope) => !locked && set({ scope })} options={[{ value: 'all', label: 'All products' }, { value: 'category', label: 'Category' }, { value: 'brand', label: 'Brand' }, { value: 'product', label: 'Chosen products' }].map((o) => ({ ...o, value: o.value as Scope, disabled: locked }))} />
-        </Field>
-        {(f.scope === 'category' || f.scope === 'brand') && (
-          <Field label={f.scope === 'brand' ? 'Brands' : 'Categories'} hint="Separate several with commas.">
-            <Input value={f.values} onChange={(e) => set({ values: e.target.value })} disabled={locked} placeholder={f.scope === 'brand' ? 'Lumen, Wirex' : 'Camera 4MP'} />
-          </Field>
-        )}
-        {f.scope === 'product' && <ProductsPick value={f.products} onChange={(products) => set({ products })} disabled={locked} />}
+        <ProductScopeFields f={f} set={set} disabled={locked} />
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Least purchase (₹, before GST)" className="w-52" hint="Empty: any value"><Input inputMode="decimal" value={f.minValue} onChange={(e) => set({ minValue: rupeeInput(e.target.value) })} disabled={locked} /></Field>
           <Field label="Least units of these products" className="w-52"><Input type="number" min={1} value={f.minQty} onChange={(e) => set({ minQty: e.target.value })} disabled={locked} /></Field>

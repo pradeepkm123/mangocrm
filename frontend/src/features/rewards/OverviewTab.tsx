@@ -51,6 +51,13 @@ export default function OverviewTab() {
           <span>{v.gifts.toDispatch} to dispatch</span>
         </Link>
       )}
+      {v && v.targets.open + v.targets.reached + v.targets.missed > 0 && (
+        <Link to="/rewards?tab=targets" className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-2xl border border-line bg-surface px-4 py-3 text-[13px] hover:bg-hover">
+          <b>Sales targets</b>
+          <span className="text-dim">{v.targets.open} open now</span>
+          <span className="text-dim">{v.targets.reached} reached and {v.targets.missed} missed, ending in the period</span>
+        </Link>
+      )}
       {v && (
         <div className="grid gap-4 lg:grid-cols-2">
           <Panel title="Now">

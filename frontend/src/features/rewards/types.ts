@@ -61,6 +61,7 @@ export type Overview = {
   now: { available: number; waiting: number; reserved: number; members: number }
   tiers: { key: string; name: string; min: number; members: number }[]
   gifts: GiftCounts
+  targets: { open: number; reached: number; missed: number }
 }
 
 export type PortalRewards = Account & {
@@ -153,3 +154,23 @@ export const COUPON_STATE: Record<CouponState | 'used', [string, 'ok' | 'info' |
 }
 export const COUPON_WHO: Record<CouponWho, string> = { all: 'Distributors and dealers', distributors: 'Distributors', dealers: 'Dealers', dealers_of: "One distributor's dealers", partners: 'Chosen partners' }
 export const COUPON_WHERE: Record<CouponWhere, string> = { company: 'Buying from the company', distributors: 'Buying from distributors', both: 'Buying from the company or distributors' }
+
+// ------------------------------------------------------------------ sales targets (phase F4)
+
+export type TargetBasis = 'purchases' | 'downstream' | 'end_customer'
+export type TargetState = 'upcoming' | 'active' | 'closing' | 'reached' | 'missed' | 'cancelled'
+/** A sales target with its progress: `goal`, `achieved`, `left` and `pending` in paise (value) or units (qty). */
+export type Target = {
+  id: string; name: string; description: string
+  partner: { id: string; name: string; kind: Stage | null }
+  basis: TargetBasis; measure: 'value' | 'qty'; scope: Scope; values: string[]; products: { id: string; name: string }[]
+  from: string; to: string; goal: number; points: number; state: TargetState
+  achieved: number; pending: number; pct: number; left: number; daysLeft: number | null
+  closedAt: string | null; cancelledAt: string | null; cancelledByName: string; cancelReason: string; createdAt: string; createdByName: string
+}
+export type PortalTarget = Omit<Target, 'partner' | 'createdByName' | 'cancelledByName'>
+
+export const TARGET_BASIS: Record<TargetBasis, string> = { purchases: 'Purchases', downstream: 'Sales to dealers', end_customer: 'Sales to end customers' }
+export const TARGET_STATE: Record<TargetState, [string, 'ok' | 'info' | 'neutral' | 'bad' | 'warn' | 'accent']> = {
+  upcoming: ['Upcoming', 'info'], active: ['Running', 'accent'], closing: ['Being closed', 'warn'], reached: ['Reached', 'ok'], missed: ['Missed', 'bad'], cancelled: ['Cancelled', 'neutral'],
+}

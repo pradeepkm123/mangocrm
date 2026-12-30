@@ -160,3 +160,32 @@ export function useDebounced(v: string, ms = 250) {
 
 /** Today in India, as YYYY-MM-DD (the server's day for campaigns). */
 export const todayIst = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10)
+
+/** Which products a coupon or a target counts: all, categories, brands or chosen products. */
+export type ProductScope = { scope: Scope; values: string; products: { id: string; name: string }[] }
+export function ProductScopeFields({ f, set, disabled }: { f: ProductScope; set: (p: Partial<ProductScope>) => void; disabled?: boolean }) {
+  return (
+    <>
+      <Field label="On">
+        <Segmented
+          label="On"
+          value={f.scope}
+          onChange={(scope) => !disabled && set({ scope })}
+          options={[{ value: 'all', label: 'All products' }, { value: 'category', label: 'Category' }, { value: 'brand', label: 'Brand' }, { value: 'product', label: 'Chosen products' }].map((o) => ({ ...o, value: o.value as Scope, disabled }))}
+        />
+      </Field>
+      {(f.scope === 'category' || f.scope === 'brand') && (
+        <Field label={f.scope === 'brand' ? 'Brands' : 'Categories'} hint="Separate several with commas.">
+          <Input value={f.values} onChange={(e) => set({ values: e.target.value })} disabled={disabled} placeholder={f.scope === 'brand' ? 'Lumen, Wirex' : 'Camera 4MP'} />
+        </Field>
+      )}
+      {f.scope === 'product' && <ProductsPick value={f.products} onChange={(products) => set({ products })} disabled={disabled} />}
+    </>
+  )
+}
+export const productScopeReady = (f: ProductScope) => (f.scope !== 'product' || f.products.length > 0) && (!['brand', 'category'].includes(f.scope) || f.values.trim().length > 0)
+export const productScopeBody = (f: ProductScope) => ({
+  scope: f.scope,
+  values: ['brand', 'category'].includes(f.scope) ? f.values.split(',').map((v) => v.trim()).filter(Boolean) : [],
+  productIds: f.scope === 'product' ? f.products.map((p) => p.id) : [],
+})

@@ -161,6 +161,7 @@ const rewardEntrySchema = new Schema({
     returnId: { type: ObjectId, ref: 'ReturnNote' },
     returnNumber: String,
     orderId: { type: ObjectId, ref: 'RewardOrder' }, // a gift request (its number is in `number`)
+    targetId: { type: ObjectId, ref: 'RewardTarget' }, // a sales target reached (phase F4)
   },
   rules: [{ _id: false, id: ObjectId, name: String }],
   campaigns: [{ _id: false, id: ObjectId, name: String }],
@@ -367,3 +368,43 @@ rewardCouponUseSchema.index({ tenantId: 1, transferId: 1 }, { unique: true });
 rewardCouponUseSchema.index({ tenantId: 1, couponId: 1, at: -1 });
 rewardCouponUseSchema.index({ tenantId: 1, partnerId: 1, at: -1 });
 export const RewardCouponUse = model('RewardCouponUse', rewardCouponUseSchema);
+
+// ------------------------------------------------------------------ sales targets (phase F4)
+
+export const TARGET_BASES = ['purchases', 'downstream', 'end_customer'];
+export const TARGET_STATES = ['open', 'reached', 'missed', 'cancelled'];
+
+/**
+ * A sales target (13.10) for one distributor or dealer over a period: what it buys in the network
+ * (`purchases`), a distributor's sales to its dealers (`downstream`), or sales to end customers (a
+ * dealer's own retail bills; for a distributor, its dealers' while they were its dealers), by value
+ * before GST (paise) or by units, optionally of some products. When the period ends it is reached
+ * (its bonus points given once, in the same transaction) or missed; `achieved` is the figure then.
+ */
+const rewardTargetSchema = new Schema({
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  description: { type: String, trim: true, maxlength: 1000 },
+  basis: { type: String, enum: TARGET_BASES, required: true },
+  measure: { type: String, enum: ['value', 'qty'], required: true },
+  scope: { type: String, enum: SCOPES, default: 'all' },
+  values: { type: [String], default: [] },
+  productIds: [{ type: ObjectId, ref: 'Product' }],
+  from: { ...ymd, required: true },
+  to: { ...ymd, required: true },
+  goal: { type: Number, required: true, min: 1 }, // paise (value) or units (qty)
+  points: { type: Number, required: true, min: 1 }, // the bonus when it is reached
+  state: { type: String, enum: TARGET_STATES, default: 'open' },
+  achieved: Number,
+  closedAt: Date,
+  entryId: { type: ObjectId, ref: 'RewardEntry', default: null },
+  cancelledAt: Date,
+  cancelledByName: String,
+  cancelReason: { type: String, trim: true, maxlength: 300 },
+  createdBy: { type: ObjectId, ref: 'User' },
+  createdByName: String,
+}, { timestamps: true });
+applyCommon(rewardTargetSchema, { soft: false });
+rewardTargetSchema.index({ tenantId: 1, partnerId: 1, to: -1 });
+rewardTargetSchema.index({ tenantId: 1, state: 1, to: 1 });
+export const RewardTarget = model('RewardTarget', rewardTargetSchema);

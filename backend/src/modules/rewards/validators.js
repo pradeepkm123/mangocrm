@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SCOPES, STAGES, ENTRY_KINDS, GIFT_REASONS, ORDER_STATES } from './model.js';
+import { SCOPES, STAGES, ENTRY_KINDS, GIFT_REASONS, ORDER_STATES, TARGET_BASES, TARGET_STATES } from './model.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A date as YYYY-MM-DD');
@@ -181,3 +181,26 @@ export const coupon = z.object({
 export const couponUpdate = z.object(couponShape).partial().refine(datesOk, datesMsg);
 export const coupons = z.object({ q: z.string().trim().max(40).optional(), state: z.enum(['active', 'upcoming', 'ended', 'all']).optional(), page, limit });
 export const couponUses = z.object({ page, limit });
+
+// ------------------------------------------------------------------ sales targets (phase F4)
+
+const targetShape = {
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(1000).optional(),
+  basis: z.enum(TARGET_BASES),
+  measure: z.enum(['value', 'qty']),
+  scope: z.enum(SCOPES),
+  values: z.array(z.string().trim().min(1).max(80)).max(50),
+  productIds: z.array(id).max(200),
+  from: ymd,
+  to: ymd,
+  // Rupees before GST for a value target, units for a units target (the service stores paise).
+  goal: z.coerce.number().positive('A goal above zero').max(1e9),
+  points: z.coerce.number().int().min(1).max(1e7),
+};
+export const target = z.object({
+  partnerIds: z.array(id).min(1, 'Choose the distributors or dealers').max(200),
+  ...withDefaults(targetShape, { scope: 'all', values: [], productIds: [] }),
+}).refine(scopeOk, scopeMsg).refine(datesOk, datesMsg);
+export const targetUpdate = z.object(targetShape).partial().refine(datesOk, datesMsg);
+export const targets = z.object({ state: z.enum([...TARGET_STATES, 'all']).optional(), partnerId: id.optional(), page, limit });

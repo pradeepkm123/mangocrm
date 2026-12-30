@@ -7,6 +7,7 @@ import './model.js';
 import * as S from './service.js';
 import * as G from './gifts.js';
 import * as C from './coupons.js';
+import * as T from './targets.js';
 import { V as PV } from '../partners/validators.js';
 import * as V from './validators.js';
 import { settle } from './engine.js';
@@ -22,7 +23,7 @@ const DIST = requirePartner('distributor');
 /**
  * Partner Rewards (docs/CHANNEL_NETWORK_PLAN.md phase F; the brief's section 13): points distributors
  * and dealers earn on what they buy in the network, campaigns, the points ledger and membership
- * tiers. The points are given at a sale's dispatch (partners/trade.js), taken back on returns
+ * tiers; gifts, coupons and sales targets. The points are given at a sale's dispatch (partners/trade.js), taken back on returns
  * (partners/orders.js) and counted when the sale is paid (the job below, and on reading the points).
  */
 export default {
@@ -66,6 +67,11 @@ export default {
     r.patch('/rewards/coupons/:id', MANAGE, validate({ params: V.idParam, body: V.couponUpdate }), async (req, res) => ok(res, await C.updateCoupon(req.ctx, req.params.id, req.body)));
     r.post('/rewards/coupons/:id/stop', MANAGE, validate({ params: V.idParam }), async (req, res) => ok(res, await C.stopCoupon(req.ctx, req.params.id)));
     r.get('/rewards/coupons/:id/uses', VIEW, validate({ params: V.idParam, query: V.couponUses }), async (req, res) => ok(res, await C.couponUses(req.ctx, req.params.id, q(req))));
+    // Sales targets (F4): one each for the partners chosen; closed when the period ends, the bonus given once.
+    r.get('/rewards/targets', VIEW, validate({ query: V.targets }), async (req, res) => ok(res, await T.listTargets(req.ctx, q(req))));
+    r.post('/rewards/targets', MANAGE, validate({ body: V.target }), async (req, res) => created(res, await T.createTargets(req.ctx, req.body)));
+    r.patch('/rewards/targets/:id', MANAGE, validate({ params: V.idParam, body: V.targetUpdate }), async (req, res) => ok(res, await T.updateTarget(req.ctx, req.params.id, req.body)));
+    r.post('/rewards/targets/:id/cancel', MANAGE, validate({ params: V.idParam, body: V.reason }), async (req, res) => ok(res, await T.cancelTarget(req.ctx, req.params.id, req.body)));
     r.post('/rewards/direct-gifts', MANAGE, validate({ body: V.direct }), async (req, res) => created(res, await G.createDirect(req.ctx, req.body)));
 
     // ---------------------------------------------------------------- the partner's portal
@@ -75,6 +81,7 @@ export default {
     r.post('/portal/rewards/gifts/:id/redeem', TRADE, validate({ params: V.idParam, body: V.redeem }), async (req, res) => created(res, await G.redeem(req.ctx, req.params.id, req.body)));
     r.get('/portal/rewards/orders', TRADE, validate({ query: V.portalOrders }), async (req, res) => ok(res, await G.portalOrders(req.ctx, q(req))));
     r.post('/portal/rewards/orders/:id/cancel', TRADE, validate({ params: V.idParam }), async (req, res) => ok(res, await G.portalCancel(req.ctx, req.params.id)));
+    r.get('/portal/rewards/targets', TRADE, async (req, res) => ok(res, await T.portalTargets(req.ctx)));
     r.get('/portal/rewards/coupons', TRADE, async (req, res) => ok(res, await C.portalCoupons(req.ctx)));
     r.post('/portal/rewards/coupons/check', DIST, validate({ body: PV.couponCheck }), async (req, res) => ok(res, await C.checkDealerSale(req.ctx, req.body)));
     r.post('/portal/rewards/coupons/:id/agree', DIST, validate({ params: V.idParam }), async (req, res) => ok(res, await C.agreeCoupon(req.ctx, req.params.id, true)));
@@ -82,8 +89,12 @@ export default {
     r.post('/portal/rewards/orders/:id/delivered', TRADE, validate({ params: V.idParam, body: V.note }), async (req, res) => ok(res, await G.portalDelivered(req.ctx, req.params.id, req.body)));
   },
   // Points waiting for payment count within minutes of it, wherever the payment was recorded.
-  jobs: [{ name: 'rewards.settle', everyMs: 10 * 60_000, run: ({ tenantId, now }) => settle({ tenantId, userName: 'MangoFlo' }, { now }) }],
-  // Points, gifts and coupons go with the partner network (the billing data) when the Super Admin deletes it;
+  jobs: [
+    { name: 'rewards.settle', everyMs: 10 * 60_000, run: ({ tenantId, now }) => settle({ tenantId, userName: 'MangoFlo' }, { now }) },
+    // Targets whose period ended are reached (their bonus given) or missed.
+    { name: 'rewards.targets', everyMs: 30 * 60_000, run: ({ tenantId, now }) => T.closeTargets({ tenantId, userName: 'MangoFlo' }, { now }) },
+  ],
+  // Points, gifts, coupons and targets go with the partner network (the billing data) when the Super Admin deletes it;
   // the programme's settings stay. Gift photos go with their gifts.
-  wipe: [{ key: 'billing', models: ['RewardRule', 'RewardCampaign', 'RewardAward', 'RewardEntry', 'RewardAccount', 'RewardGift', 'RewardGiftMove', 'RewardOrder', 'RewardCoupon', 'RewardCouponCount', 'RewardCouponUse'] }],
+  wipe: [{ key: 'billing', models: ['RewardRule', 'RewardCampaign', 'RewardAward', 'RewardEntry', 'RewardAccount', 'RewardGift', 'RewardGiftMove', 'RewardOrder', 'RewardCoupon', 'RewardCouponCount', 'RewardCouponUse', 'RewardTarget'] }],
 };

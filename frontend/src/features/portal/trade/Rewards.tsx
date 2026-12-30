@@ -8,15 +8,16 @@ import { pts, type Entry, type PortalRewards } from '@/features/rewards/types'
 import { Tile, usePage, useTab, type List } from '../ui'
 import { GiftShop, MyGiftOrders } from './RewardGifts'
 import { MyCoupons } from './RewardCoupons'
+import { MyTargets } from './RewardTargets'
 
 const LIMIT = 20
-const TABS = ['points', 'gifts', 'orders', 'coupons'] as const
+const TABS = ['points', 'gifts', 'orders', 'coupons', 'targets'] as const
 
 /**
  * The partner's rewards (docs/CHANNEL_NETWORK_PLAN.md phase F): points it can use and points still
  * waiting for payment, its tier and how far to the next, the campaigns open to it now, and every
  * points line with the products, serial numbers and campaigns behind it; the gifts it can ask for
- * with its points, and its gift orders (and the gifts the company sends it); its coupons.
+ * with its points, and its gift orders (and the gifts the company sends it); its coupons and sales targets.
  */
 export function TradeRewards() {
   const { page, setPage } = usePage()
@@ -44,10 +45,11 @@ export function TradeRewards() {
         <Tile label="Reserved" value={pts(v.reserved)} sub="For gifts you asked for" />
         <Tile label="Earned in all" value={pts(v.earned)} sub={`${pts(v.redeemed)} used · ${pts(v.takenBack)} taken back`} />
       </div>
-      <Segmented label="Rewards" className="mb-4" value={tab} onChange={setTab} options={[{ value: 'points', label: 'Points' }, { value: 'gifts', label: 'Gifts' }, { value: 'orders', label: 'My gift orders' }, { value: 'coupons', label: 'Coupons' }]} />
+      <Segmented label="Rewards" className="mb-4" value={tab} onChange={setTab} options={[{ value: 'points', label: 'Points' }, { value: 'gifts', label: 'Gifts' }, { value: 'orders', label: 'My gift orders' }, { value: 'coupons', label: 'Coupons' }, { value: 'targets', label: 'Targets' }]} />
       {tab === 'gifts' && <GiftShop onAsked={() => setTab('orders')} />}
       {tab === 'orders' && <MyGiftOrders />}
       {tab === 'coupons' && <MyCoupons />}
+      {tab === 'targets' && <MyTargets />}
       {tab === 'points' && (
         <>
           <div className="mb-4 grid gap-4 lg:grid-cols-2">

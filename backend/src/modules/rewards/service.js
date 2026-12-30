@@ -9,6 +9,7 @@ import { me, partnerNames } from '../partners/common.js';
 import { RewardSettings, RewardRule, RewardCampaign, RewardAward, RewardEntry, RewardAccount } from './model.js';
 import { accountView, adjust, campaignFor, campaignLive, dayOf, qualifyingOf, settingsOf, settleQuietly, tell } from './engine.js';
 import { giftCounts, memberAddress } from './gifts.js';
+import { targetCounts } from './targets.js';
 
 /**
  * Partner Rewards, staff and portal (docs/CHANNEL_NETWORK_PLAN.md phase F1): the settings and tiers,
@@ -311,7 +312,7 @@ export async function overview(ctx, q) {
   const today = dayOf();
   const from = q.from || `${today.slice(0, 8)}01`;
   const to = q.to || today;
-  const [byKind, totals, members, gifts] = await Promise.all([
+  const [byKind, totals, members, gifts, targets] = await Promise.all([
     RewardEntry.aggregate([
       { $match: { tenantId: t, at: { $gte: istStart(from), $lt: istEnd(to) } } },
       { $group: { _id: '$kind', in: { $sum: { $cond: [{ $gt: ['$points', 0] }, '$points', 0] } }, out: { $sum: { $cond: [{ $lt: ['$points', 0] }, '$points', 0] } } } },
@@ -319,6 +320,7 @@ export async function overview(ctx, q) {
     RewardAccount.aggregate([{ $match: { tenantId: t } }, { $group: { _id: null, available: { $sum: '$available' }, waiting: { $sum: '$waiting' }, reserved: { $sum: '$reserved' } } }]),
     listMembers(ctx, { limit: 100000 }),
     giftCounts(ctx.tenantId),
+    targetCounts(ctx.tenantId, { from, to }),
   ]);
   const k = (name, side) => byKind.find((x) => x._id === name)?.[side] || 0;
   const tiers = settingsView(s).tiers.map((x) => ({ key: x.key, name: x.name, min: x.min, members: members.items.filter((m) => m.tier.key === x.key).length }));
@@ -336,6 +338,8 @@ export async function overview(ctx, q) {
     tiers,
     // Gift orders waiting on the company: requests and direct gifts to decide, gifts to dispatch.
     gifts,
+    // Sales targets open now, and those reached and missed whose period ended in the period.
+    targets,
   };
 }
 

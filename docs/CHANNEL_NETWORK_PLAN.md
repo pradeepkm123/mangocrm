@@ -22,7 +22,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
-| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts) and F3 (coupons) built and committed; F4 planned (below) |
+| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
@@ -423,7 +423,15 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - A cancelled sale gives the use back.
 - **Portal:** My coupons: active, used, expired and coming. Each says whether it works with the company, the distributor, or both.
 
-**F4: sales targets** (13.10, 15.13).
+**F4: sales targets** (13.10, 15.13) **(built).** Code: `backend/src/modules/rewards/targets.js` (progress, closing, the job `rewards.targets`); screens: Partner Rewards › Targets (`frontend/src/features/rewards/TargetsTab.tsx`), the line on its Overview, and the portal's Rewards › Targets (`frontend/src/features/portal/trade/RewardTargets.tsx`); tests: `backend/tests/rewards-targets.test.js` (4).
+- **How it was built:**
+  - One target a partner; the form can give the same terms to several partners at once, one target each, and each is told.
+  - Progress is worked out when it is read. A sale counts once dispatched, on its value before GST after any coupon; one billed but still packed shows as pending; accepted returns come off. End-customer sales are a dealer's retail bills, and for a distributor its dealers' bills while each was linked to it.
+  - When the period ends (the job every 30 minutes, and before targets are read) it closes with that day's figure: reached gives its bonus points once, with a "target" ledger entry, in one transaction (two closing runs at once give it once); otherwise it is missed. The partner is told either way. Later sales do not change a closed target.
+  - The bonus is given even while the points programme is paused: it was promised for the period. It does not count towards the tier.
+  - Before it starts, a target's terms can change; once running, its name and description only. It can be cancelled with a reason, which the partner sees, and it then gives no bonus.
+  - Targets go with the billing data when the Super Admin deletes it.
+  - Endpoints: `GET|POST /rewards/targets`, `PATCH /rewards/targets/:id`, `POST /rewards/targets/:id/cancel`; portal `GET /portal/rewards/targets`. The overview gives `targets` (open now; reached and missed, ending in the period).
 - **A target:** for one distributor or dealer, over a period, measured on one of:
   - purchase value;
   - purchase quantity;
