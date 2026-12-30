@@ -21,7 +21,7 @@ import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
 import { OrderRows, ReturnRows } from '@/features/portal/trade/Buying'
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
 import { TransferRows } from '@/features/portal/trade/Overview'
-import { KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, type Balance, type ClaimV, type Credit, type VendorWarranty, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
+import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, useCouponCheck, type Balance, type ClaimV, type Credit, type VendorWarranty, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
 
 /**
  * Billing › Partners (docs/PARTNER_NETWORK_PLAN.md, phases 3 to 8): the company's distributors and
@@ -900,17 +900,22 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
   const [rows, setRows] = useState<Draft[]>([])
   const [due, setDue] = useState('')
   const [note, setNote] = useState('')
+  // A coupon (Partner Rewards): the one the buyer picked on its order comes filled in.
+  const coupon = useCouponCheck('/rewards/coupons/check', buyer, linesOut(rows), rows.length > 0 && !linesProblem(rows))
+  const { reset: resetCoupon } = coupon
   useEffect(() => {
     if (!open) return
     setBuyer(order?.buyer.id || '')
     setRows([])
     setDue('')
     setNote('')
+    resetCoupon(order?.couponCode || '')
     if (order) void draftsOfOrder(order).then(setRows)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, order])
-  const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows)
+  const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows) || coupon.problem
   const m = useMutation({
-    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(due ? { dueDate: isoOf(due) } : {}), note: note || undefined }),
+    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code }),
     onSuccess: (t) => {
       toast.success(`Invoice ${t.number} made for ${t.buyer.name}. Dispatch it from Stock sent when it is packed.`)
       refresh(qc)
@@ -931,7 +936,7 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
             Cancel
           </Button>
           <Button disabled={!!problem} loading={m.isPending} onClick={() => m.mutate()}>
-            Make invoice {rows.length ? money(draftTotal(rows)) : ''}
+            Make invoice {rows.length ? money(coupon.total ?? draftTotal(rows)) : ''}
           </Button>
         </>
       }
@@ -953,6 +958,7 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
           </Field>
         </div>
         <LinesEditor rows={rows} onChange={setRows} search={staffProducts} />
+        {rows.length > 0 && <CouponBox c={coupon} hint="A Partner Rewards coupon: its discount comes off the invoice lines before GST." />}
         <Field label="Note (on the invoice)">
           <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
         </Field>

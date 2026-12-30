@@ -119,6 +119,9 @@ const tradeLineSchema = new Schema({
   qty: { type: Number, required: true, min: 1 },
   rate: { type: Number, required: true, min: 0 }, // paise per unit, excl. GST
   gstRate: { type: Number, default: 18, min: 0, max: 28 },
+  // A coupon's discount on this line (paise, before GST; Partner Rewards F3): taxable = qty × rate − discount.
+  discount: { type: Number, default: undefined, min: 0 },
+  discountPct: { type: Number, default: undefined, min: 0, max: 100 },
   taxable: Number, tax: Number, total: Number,
   serials: { type: [String], default: undefined },
   batch: { type: String, maxlength: 60 }, // cables and other goods without serials
@@ -153,6 +156,8 @@ const tradeTransferSchema = new Schema({
   dueDate: Date,
   lines: { type: [tradeLineSchema], validate: [(v) => v.length > 0, 'At least one line is required'] },
   totals: { taxable: Number, tax: Number, grandTotal: Number },
+  // The coupon on it (Partner Rewards F3): its discount before GST, over the lines it applies to.
+  coupon: { couponId: { type: ObjectId, ref: 'RewardCoupon' }, code: String, name: String, discount: Number },
   paid: { type: Number, default: 0 },
   credited: { type: Number, default: 0 }, // accepted returns
   // packed: stock reserved at the seller · dispatched: on its way · received: in the buyer's stock.
@@ -181,6 +186,7 @@ const tradeOrderSchema = new Schema({
   sellerId: { type: ObjectId, ref: 'TradePartner', default: null },
   lines: [{ _id: false, productId: { type: ObjectId, ref: 'Product', required: true }, name: String, qty: { type: Number, min: 1, required: true } }],
   note: { type: String, trim: true, maxlength: 500 },
+  couponCode: { type: String, trim: true, uppercase: true, maxlength: 30 }, // the buyer picked it; the seller applies it on the sale
   state: { type: String, enum: ['sent', 'declined', 'fulfilled', 'cancelled'], default: 'sent' },
   transferId: { type: ObjectId, ref: 'TradeTransfer', default: null },
   decidedAt: Date,
@@ -225,7 +231,7 @@ const returnNoteSchema = new Schema({
   transferId: { type: ObjectId, ref: 'TradeTransfer', required: true },
   sellerId: { type: ObjectId, ref: 'TradePartner', default: null },
   buyerId: { type: ObjectId, ref: 'TradePartner', required: true },
-  lines: [{ _id: false, productId: { type: ObjectId, ref: 'Product' }, name: String, qty: Number, rate: Number, gstRate: Number, total: Number, serials: { type: [String], default: undefined } }],
+  lines: [{ _id: false, productId: { type: ObjectId, ref: 'Product' }, name: String, qty: Number, rate: Number, discountPct: Number, gstRate: Number, total: Number, serials: { type: [String], default: undefined } }],
   amount: { type: Number, default: 0 },
   reason: { type: String, trim: true, maxlength: 500 },
   state: { type: String, enum: ['requested', 'accepted', 'declined'], default: 'requested' },

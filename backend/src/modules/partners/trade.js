@@ -11,9 +11,10 @@ import { tellPartner, rs } from './notices.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
+import { couponFor, discountLines, giveBackCoupon, pctOf, useCoupon } from '../rewards/coupons.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
-  bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable,
+  bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable, totalsOf,
 } from './common.js';
 
 /**
@@ -66,7 +67,8 @@ export async function transferViews(ctx, list, { lines = false } = {}) {
       },
       buyerRef: t.buyerRef || '', note: t.note || '',
       creditOverride: t.creditOverride?.at ? { at: t.creditOverride.at, reason: t.creditOverride.reason || '' } : null,
-      ...(lines ? { lines: t.lines.map((l) => ({ productId: String(l.productId), name: l.name, hsn: l.hsn || '', unit: l.unit || '', qty: l.qty, rate: l.rate, gstRate: l.gstRate, taxable: l.taxable, tax: l.tax, total: l.total, serials: l.serials || [], batch: l.batch || '' })) } : {}),
+      coupon: t.coupon?.code ? { code: t.coupon.code, name: t.coupon.name || '', discount: t.coupon.discount || 0 } : null,
+      ...(lines ? { lines: t.lines.map((l) => ({ productId: String(l.productId), name: l.name, hsn: l.hsn || '', unit: l.unit || '', qty: l.qty, rate: l.rate, gstRate: l.gstRate, discount: l.discount || 0, taxable: l.taxable, tax: l.tax, total: l.total, serials: l.serials || [], batch: l.batch || '' })) } : {}),
     };
   });
 }
@@ -115,26 +117,35 @@ export async function sendFromCompany(ctx, input) {
     order = await TradeOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(input.orderId), buyerId: buyer._id, sellerId: null, state: 'sent' });
     if (!order) throw ApiError.badRequest('This order is not open any more');
   }
+  // A coupon (Partner Rewards F3): the one given, or the one the buyer picked on its order ('' for none).
+  const code = input.couponCode !== undefined ? input.couponCode : order?.couponCode;
+  const applied = code ? await couponFor(ctx, { code, buyerId: buyer._id, sellerId: null, lines }) : null;
+  const pct = lines.map((l, i) => (applied?.perLine[i] ? pctOf(applied.perLine[i], Math.round(l.qty * l.rate)) : 0));
+  const notes = [input.note, applied && `Coupon ${applied.coupon.code} (${applied.coupon.name}): ${applied.offer}, before GST`].filter(Boolean).join('\n') || undefined;
   const { doc, t } = await withTxn(async (session) => {
     if (order) await moveState(TradeOrder, order, 'sent', 'fulfilled', session); // an order is sent once
     const d = await createDoc(ctx, {
-      type: 'invoice', customerId: String(buyer.customerId), saveAs: 'final', dueDate: input.dueDate, notes: input.note,
+      type: 'invoice', customerId: String(buyer.customerId), saveAs: 'final', dueDate: input.dueDate, notes,
       reference: order ? `Order ${order.number} from ${buyer.name}` : `Stock sent to ${buyer.name}`,
-      items: lines.map((l) => ({
-        productId: String(l.productId), name: l.name, hsn: l.hsn, unit: l.unit, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate,
+      items: lines.map((l, i) => ({
+        productId: String(l.productId), name: l.name, hsn: l.hsn, unit: l.unit, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, ...(pct[i] ? { discountPct: pct[i] } : {}),
         description: [l.serials?.length ? `Serial no: ${l.serials.join(', ')}` : '', l.batch ? `Batch ${l.batch}` : ''].filter(Boolean).join('\n') || undefined,
       })),
     }, { creditCheck: true, session });
     const tl = lines.map((l, i) => {
       const it = d.items[i];
-      return { ...l, taxable: it.taxable, tax: (it.cgst || 0) + (it.sgst || 0) + (it.igst || 0), total: it.total };
+      return { ...l, taxable: it.taxable, tax: (it.cgst || 0) + (it.sgst || 0) + (it.igst || 0), total: it.total, ...(it.discount ? { discount: it.discount, discountPct: pct[i] } : {}) };
     });
+    // The invoice's own discount on each line is the coupon's (a paisa either way from the percentage).
+    const discount = tl.reduce((a, l) => a + (l.discount || 0), 0);
     const [x] = await TradeTransfer.create([{
       tenantId: ctx.tenantId, key: `inv:${d._id}`, number: d.number, sellerId: null, buyerId: buyer._id, invoiceId: d._id, orderId: order?._id || null,
       date: d.date, dueDate: d.dueDate, lines: tl,
       totals: { taxable: d.totals.taxable, tax: (d.totals.cgst || 0) + (d.totals.sgst || 0) + (d.totals.igst || 0), grandTotal: d.totals.grandTotal },
+      ...(applied ? { coupon: { couponId: applied.coupon._id, code: applied.coupon.code, name: applied.coupon.name, discount } } : {}),
       note: input.note, createdBy: ctx.userId,
     }], { session });
+    if (applied) await useCoupon(ctx, applied, x, discount, session);
     if (order) { order.transferId = x._id; order.decidedAt = new Date(); await order.save({ session }); }
     return { doc: d, t: x };
   });
@@ -176,13 +187,20 @@ export async function sellToDealer(ctx, input) {
   if (!link) throw ApiError.badRequest('This dealer is not one of yours');
   const dealer = await partnerBrief(ctx.tenantId, link.dealerId);
   if (!dealer || dealer.status !== 'active') throw ApiError.conflict('This dealer is switched off');
-  const { lines, totals } = await buildLines(ctx, input.lines);
+  let { lines, totals } = await buildLines(ctx, input.lines);
   await assertAvailable(ctx, p.id, lines);
   await assertOwnUnits(ctx, p.id, lines);
   let order = null;
   if (input.orderId) {
     order = await TradeOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(input.orderId), buyerId: link.dealerId, sellerId: p.id, state: 'sent' });
     if (!order) throw ApiError.badRequest('This order is not open any more');
+  }
+  // A coupon (Partner Rewards F3), only one this distributor has agreed to: its discount lowers the lines' value before GST.
+  const code = input.couponCode !== undefined ? input.couponCode : order?.couponCode;
+  const applied = code ? await couponFor(ctx, { code, buyerId: link.dealerId, sellerId: p.id, lines }) : null;
+  if (applied) {
+    lines = discountLines(lines, applied.perLine);
+    totals = totalsOf(lines);
   }
   const date = input.date || new Date();
   const number = await seriesNumber(ctx, p.id, 'sale', 'S', date);
@@ -198,7 +216,9 @@ export async function sellToDealer(ctx, input) {
       tenantId: ctx.tenantId, key: `p:${p.id}:sale:${number}`, number, sellerId: p.id, buyerId: link.dealerId, orderId: order?._id || null,
       date, dueDate: addDays(date, link.creditDays || 0), lines, totals, note: input.note, createdBy: ctx.userId,
       ...(credit.blocked ? { creditOverride: { by: ctx.userId, at: new Date(), reason: input.overrideReason || credit.why } } : {}),
+      ...(applied ? { coupon: { couponId: applied.coupon._id, code: applied.coupon.code, name: applied.coupon.name, discount: applied.discount } } : {}),
     }], { session });
+    if (applied) await useCoupon(ctx, applied, x, applied.discount, session);
     for (const l of lines) await bumpStock(ctx.tenantId, p.id, l, { reserved: l.qty }, session);
     await holdUnits(ctx, p.id, lines, x._id, session);
     if (order) { order.transferId = x._id; order.decidedAt = new Date(); await order.save({ session }); }
@@ -340,6 +360,7 @@ export async function cancelTransfer(ctx, id) {
   }
   await withTxn(async (session) => {
     await moveState(TradeTransfer, t, 'packed', 'cancelled', session); // cancelled once
+    await giveBackCoupon(ctx, t, session); // its coupon's use comes back
     if (p) for (const l of t.lines) await bumpStock(ctx.tenantId, p.id, l, { reserved: -l.qty }, session);
     if (p) await releaseUnits(ctx, t._id, session);
     if (t.orderId) await TradeOrder.updateOne({ tenantId: ctx.tenantId, _id: t.orderId, state: 'fulfilled' }, { $set: { state: 'sent', transferId: null } }, { session });

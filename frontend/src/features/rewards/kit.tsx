@@ -63,8 +63,8 @@ export function ScopeFields({ f, set, disabled }: { f: ScopeForm; set: (p: Parti
   )
 }
 
-/** Choose several products by name or SKU. */
-function ProductsPick({ value, onChange, disabled }: { value: { id: string; name: string }[]; onChange: (v: { id: string; name: string }[]) => void; disabled?: boolean }) {
+/** Choose several products (or, `single`, one) by name or SKU. */
+export function ProductsPick({ value, onChange, disabled, single, label = 'Chosen products' }: { value: { id: string; name: string }[]; onChange: (v: { id: string; name: string }[]) => void; disabled?: boolean; single?: boolean; label?: string }) {
   const [q, setQ] = useState('')
   const dq = useDebounced(q)
   const found = useQuery({
@@ -74,8 +74,9 @@ function ProductsPick({ value, onChange, disabled }: { value: { id: string; name
     staleTime: 30_000,
   })
   const list = (found.data?.data || []).filter((p) => !value.some((v) => v.id === p.id))
+  const full = single && value.length > 0
   return (
-    <Field label="Chosen products">
+    <Field label={label}>
       {value.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-1.5">
           {value.map((p) => (
@@ -86,8 +87,8 @@ function ProductsPick({ value, onChange, disabled }: { value: { id: string; name
           ))}
         </div>
       )}
-      {!disabled && <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a product by name or SKU" aria-label="Search a product" />}
-      {dq && !disabled && (
+      {!disabled && !full && <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search a product by name or SKU" aria-label={`${label}: search a product`} />}
+      {dq && !disabled && !full && (
         <ul className="mt-1.5 max-h-48 overflow-y-auto rounded-xl border border-line">
           {found.isFetching && !list.length && <li className="px-3 py-2 text-xs text-faint">Searching…</li>}
           {!found.isFetching && !list.length && <li className="px-3 py-2 text-xs text-faint">{found.error ? (found.error as Error).message : 'No other product matches'}</li>}

@@ -291,3 +291,79 @@ rewardOrderSchema.index({ tenantId: 1, number: 1 }, { unique: true });
 rewardOrderSchema.index({ tenantId: 1, partnerId: 1, createdAt: -1 });
 rewardOrderSchema.index({ tenantId: 1, state: 1, kind: 1 });
 export const RewardOrder = model('RewardOrder', rewardOrderSchema);
+
+// ------------------------------------------------------------------ coupons (phase F3)
+
+/**
+ * A coupon (13.8): a percentage off, a fixed amount off, or free units of a product, on a sale inside
+ * the network. Conditions: the sale's value before GST, the units of the products it is for, a first
+ * purchase from that seller only. Who may use it: partner kinds, chosen partners, the dealers of one
+ * distributor, a lowest tier. Where: with the company, with distributors, or both; a distributor's
+ * sales take it only once that distributor has agreed to it (`agreed`). `used` counts the sales it is
+ * on (given back when a sale is cancelled); per partner in RewardCouponCount.
+ */
+const rewardCouponSchema = new Schema({
+  code: { type: String, required: true, uppercase: true, trim: true, maxlength: 30 },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+  description: { type: String, trim: true, maxlength: 1000 },
+  kind: { type: String, enum: ['percent', 'amount', 'free'], required: true },
+  percent: { type: Number, min: 0.5, max: 100 },
+  amount: { type: Number, min: 1 }, // paise
+  freeProductId: { type: ObjectId, ref: 'Product', default: null },
+  freeQty: { type: Number, min: 1 },
+  maxDiscount: { type: Number, min: 1, default: null }, // paise
+  minValue: { type: Number, default: 0, min: 0 }, // paise, the sale's value before GST
+  minQty: { type: Number, default: 1, min: 1 }, // units of the products it is for
+  firstOnly: { type: Boolean, default: false },
+  scope: { type: String, enum: SCOPES, default: 'all' },
+  values: { type: [String], default: [] },
+  productIds: [{ type: ObjectId, ref: 'Product' }],
+  who: { type: String, enum: ['all', 'distributors', 'dealers', 'dealers_of', 'partners'], default: 'all' },
+  partnerId: { type: ObjectId, ref: 'TradePartner', default: null }, // the distributor, for dealers_of
+  partnerIds: [{ type: ObjectId, ref: 'TradePartner' }],
+  minTier: { type: String, default: null },
+  where: { type: String, enum: ['company', 'distributors', 'both'], default: 'company' },
+  agreed: [{ _id: false, partnerId: { type: ObjectId, ref: 'TradePartner' }, at: Date, byName: String }],
+  from: { ...ymd, required: true },
+  to: { ...ymd, required: true },
+  limitTotal: { type: Number, min: 1, default: null },
+  limitPerPartner: { type: Number, min: 1, default: null },
+  used: { type: Number, default: 0, min: 0 },
+  stoppedAt: Date,
+  stoppedByName: String,
+  createdBy: { type: ObjectId, ref: 'User' },
+  createdByName: String,
+}, { timestamps: true });
+applyCommon(rewardCouponSchema, { soft: false });
+rewardCouponSchema.index({ tenantId: 1, code: 1 }, { unique: true });
+rewardCouponSchema.index({ tenantId: 1, to: -1 });
+export const RewardCoupon = model('RewardCoupon', rewardCouponSchema);
+
+/** How many sales of one buyer a coupon is on: changed only with $inc in the sale's transaction. */
+const rewardCouponCountSchema = new Schema({
+  couponId: { type: ObjectId, ref: 'RewardCoupon', required: true },
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  used: { type: Number, default: 0, min: 0 },
+}, { timestamps: true });
+applyCommon(rewardCouponCountSchema, { soft: false });
+rewardCouponCountSchema.index({ tenantId: 1, couponId: 1, partnerId: 1 }, { unique: true });
+export const RewardCouponCount = model('RewardCouponCount', rewardCouponCountSchema);
+
+/** One use of a coupon: the sale it is on (one coupon a sale) and the discount it gave. */
+const rewardCouponUseSchema = new Schema({
+  couponId: { type: ObjectId, ref: 'RewardCoupon', required: true },
+  code: String,
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true }, // the buyer
+  sellerId: { type: ObjectId, ref: 'TradePartner', default: null },
+  transferId: { type: ObjectId, ref: 'TradeTransfer', required: true },
+  number: String,
+  discount: { type: Number, required: true, min: 0 }, // paise, before GST
+  state: { type: String, enum: ['used', 'given_back'], default: 'used' },
+  at: { type: Date, default: Date.now },
+  givenBackAt: Date,
+}, { timestamps: true });
+applyCommon(rewardCouponUseSchema, { soft: false });
+rewardCouponUseSchema.index({ tenantId: 1, transferId: 1 }, { unique: true });
+rewardCouponUseSchema.index({ tenantId: 1, couponId: 1, at: -1 });
+rewardCouponUseSchema.index({ tenantId: 1, partnerId: 1, at: -1 });
+export const RewardCouponUse = model('RewardCouponUse', rewardCouponUseSchema);

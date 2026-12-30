@@ -11,7 +11,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
-import { LinesEditor, draftOf, draftTotal, linesOut, linesProblem, portalCatalog, type Credit, type Draft, type OrderV, type RetailV, type Transfer } from '@/features/partners/trade'
+import { CouponBox, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, portalCatalog, useCouponCheck, type Credit, type Draft, type OrderV, type RetailV, type Transfer } from '@/features/partners/trade'
 import { Back, Row, Table, WarrantyBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
 import { MyReturns, OrderRows } from './Buying'
@@ -140,6 +140,9 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
   const [blocked, setBlocked] = useState<string | null>(null)
   const [override, setOverride] = useState(false)
   const [reason, setReason] = useState('')
+  // A coupon the company made, once you agreed to it (Rewards › Coupons); the dealer's order may carry one.
+  const coupon = useCouponCheck('/portal/rewards/coupons/check', buyer, linesOut(rows), rows.length > 0 && !linesProblem(rows))
+  const { reset: resetCoupon } = coupon
   useEffect(() => {
     if (!open) return
     setBuyer(order?.buyer.id || '')
@@ -148,15 +151,17 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
     setBlocked(null)
     setOverride(false)
     setReason('')
+    resetCoupon(order?.couponCode || '')
     if (order) void draftsOfOrder(order).then(setRows)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, order])
   const active = (dealers.data?.items || []).filter((d) => d.active)
   const link = active.find((d) => d.dealer.id === buyer)
-  const problem = !buyer ? 'Choose the dealer' : linesProblem(rows, { stock: true })
+  const problem = !buyer ? 'Choose the dealer' : linesProblem(rows, { stock: true }) || coupon.problem
   const m = useMutation({
     mutationFn: () =>
       post<Transfer>('/portal/trade/sales', {
-        buyerId: buyer, lines: linesOut(rows), note: note || undefined, ...(order ? { orderId: order.id } : {}),
+        buyerId: buyer, lines: linesOut(rows), note: note || undefined, ...(order ? { orderId: order.id } : {}), couponCode: coupon.code,
         ...(override ? { overrideCredit: true, overrideReason: reason || undefined } : {}),
       }),
     onSuccess: (t) => {
@@ -179,7 +184,7 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
             Cancel
           </Button>
           <Button disabled={!!problem || (!!blocked && !override)} loading={m.isPending} onClick={() => m.mutate()}>
-            Bill {rows.length ? money(draftTotal(rows)) : ''}
+            Bill {rows.length ? money(coupon.total ?? draftTotal(rows)) : ''}
           </Button>
         </>
       }
@@ -197,6 +202,7 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
         </Field>
         {link && <CreditNote c={link.credit} />}
         <LinesEditor rows={rows} onChange={(r) => { setRows(r); setBlocked(null) }} search={portalCatalog} stock />
+        {rows.length > 0 && <CouponBox c={coupon} hint="A company coupon you agreed to in Rewards › Coupons: its discount comes off the bill before GST." />}
         <Field label="Note (optional)">
           <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
         </Field>

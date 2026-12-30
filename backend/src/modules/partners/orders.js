@@ -8,6 +8,7 @@ import { asCompany } from '../../utils/tenantContext.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, ReturnNote, SerialUnit } from './model.js';
 import { tellPartner, rs } from './notices.js';
 import { ensureAccount, onReturn as rewardsOnReturn, tell as tellRewards } from '../rewards/engine.js';
+import { checkForOrder } from '../rewards/coupons.js';
 import { idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, assertAvailable, bumpStock, bumpOtherStock, addEvents, tellStaff, moveState } from './common.js';
 
 /**
@@ -27,6 +28,7 @@ async function orderViews(ctx, list) {
     lines: o.lines.map((l) => ({ productId: String(l.productId), name: l.name, qty: l.qty })),
     items: o.lines.reduce((a, l) => a + l.qty, 0),
     transferId: idOf(o.transferId),
+    couponCode: o.couponCode || '',
   }));
 }
 
@@ -45,9 +47,12 @@ export async function createOrder(ctx, input) {
   const products = await Product.find({ tenantId: ctx.tenantId, _id: { $in: ids.map(assertId) } }).select('name').lean();
   if (products.length !== ids.length) throw ApiError.badRequest('One or more products were not found');
   const name = new Map(products.map((x) => [String(x._id), x.name]));
+  // A coupon the buyer picked (Partner Rewards F3): it must be one it may use with this supplier; the
+  // supplier applies it on the sale, where the prices give its discount.
+  const couponCode = input.couponCode ? await checkForOrder(ctx, input.couponCode, p.id, seller?._id || null) : undefined;
   const number = await seriesNumber(ctx, p.id, 'order', 'PO');
   const o = await TradeOrder.create({
-    tenantId: ctx.tenantId, number, buyerId: p.id, sellerId: seller?._id || null, note: input.note, createdBy: ctx.userId,
+    tenantId: ctx.tenantId, number, buyerId: p.id, sellerId: seller?._id || null, note: input.note, couponCode, createdBy: ctx.userId,
     lines: input.lines.map((l) => ({ productId: assertId(l.productId), name: name.get(l.productId), qty: l.qty })),
   });
   const items = o.lines.reduce((a, l) => a + l.qty, 0);
@@ -163,8 +168,12 @@ function returnLines(t, before, input) {
       if (used.has(s)) throw ApiError.badRequest(`${s} is already on a return`);
     }
     if ((sold.serials || []).length && !serials.length) throw ApiError.badRequest(`${sold.name}: give the serial numbers of the units you return`);
-    const total = Math.round(l.qty * sold.rate * (1 + sold.gstRate / 100));
-    return { productId: sold.productId, name: sold.name, qty: l.qty, rate: sold.rate, gstRate: sold.gstRate, total, serials: serials.length ? serials : undefined };
+    // At the sale's price, with its coupon discount on the line (the same percentage as on the sale).
+    const pct = sold.discountPct || 0;
+    const gross = Math.round(l.qty * sold.rate);
+    const taxable = gross - Math.round((gross * pct) / 100);
+    const total = taxable + Math.round((taxable * sold.gstRate) / 100);
+    return { productId: sold.productId, name: sold.name, qty: l.qty, rate: sold.rate, ...(pct ? { discountPct: pct } : {}), gstRate: sold.gstRate, total, serials: serials.length ? serials : undefined };
   });
 }
 
@@ -227,7 +236,7 @@ export async function decideReturn(ctx, id, { accept, note }) {
       } else if (t.invoiceId) {
         const cn = await createDoc(ctx, {
           type: 'credit_note', customerId: String(buyer.customerId), againstDocId: String(t.invoiceId), issue: true, notes: `Return ${r.number} from ${buyer.name}${r.reason ? `: ${r.reason}` : ''}`,
-          items: r.lines.map((l) => ({ productId: String(l.productId), name: l.name, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, description: l.serials?.length ? `Serial no: ${l.serials.join(', ')}` : undefined })),
+          items: r.lines.map((l) => ({ productId: String(l.productId), name: l.name, qty: l.qty, unitPrice: l.rate, ...(l.discountPct ? { discountPct: l.discountPct } : {}), gstRate: l.gstRate, description: l.serials?.length ? `Serial no: ${l.serials.join(', ')}` : undefined })),
         }, { session });
         r.creditNoteId = cn._id;
       }

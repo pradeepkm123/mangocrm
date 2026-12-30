@@ -110,3 +110,46 @@ export type PortalCatalogue = { enabled: boolean; available: number; tier: { key
 export const REASON_LABEL: Record<GiftReason, string> = { festival: 'Festival', welcome: 'Welcome kit', achievement: 'Achievement', appreciation: 'Appreciation', anniversary: 'Anniversary', other: 'Other' }
 export const ORDER_LABEL: Record<OrderState, string> = { requested: 'Waiting for approval', approved: 'Approved', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' }
 export const ORDER_TONE: Record<OrderState, 'warn' | 'info' | 'accent' | 'ok' | 'bad' | 'neutral'> = { requested: 'warn', approved: 'info', dispatched: 'accent', delivered: 'ok', rejected: 'bad', cancelled: 'neutral' }
+
+// ------------------------------------------------------------------ coupons (phase F3)
+
+export type CouponKind = 'percent' | 'amount' | 'free'
+export type CouponWho = 'all' | 'distributors' | 'dealers' | 'dealers_of' | 'partners'
+export type CouponWhere = 'company' | 'distributors' | 'both'
+export type CouponState = 'active' | 'upcoming' | 'ended' | 'used_up' | 'stopped'
+type Named = { id: string; name: string }
+
+/** A coupon as staff see it. Money in paise. */
+export type Coupon = {
+  id: string; code: string; name: string; description: string; kind: CouponKind
+  percent: number | null; amount: number | null; freeProduct: Named | null; freeQty: number | null
+  maxDiscount: number | null; minValue: number; minQty: number; firstOnly: boolean
+  scope: Scope; values: string[]; products: Named[]
+  who: CouponWho; partner: Named | null; partners: Named[]; minTier: string | null
+  where: CouponWhere; agreed: (Named & { at: string })[]
+  from: string; to: string; limitTotal: number | null; limitPerPartner: number | null; used: number
+  state: CouponState; stoppedAt: string | null; stoppedByName: string; createdAt: string; createdByName: string
+  offer: string; given: { discount: number; partners: number }
+}
+export type CouponUse = { id: string; at: string; number: string; transferId: string; discount: number; state: 'used' | 'given_back'; givenBackAt: string | null; buyer: Named; seller: { id: string | null; name: string } }
+
+/** A coupon as a distributor or dealer sees it: where it works for it, and how often it used it. */
+export type PortalCoupon = {
+  id: string; code: string; name: string; description: string; offer: string; on: string
+  minValue: number; minQty: number; firstOnly: boolean; from: string; to: string
+  state: CouponState | 'used'; usedByMe: number; limitPerPartner: number | null; lockedTo: string | null
+  withCompany: boolean; withDistributor: string | null; distributorPending: boolean
+}
+export type PortalCoupons = {
+  kind: Stage
+  coupons: PortalCoupon[]
+  uses: { id: string; code: string; number: string; transferId: string; discount: number; state: 'used' | 'given_back'; at: string; seller: string }[]
+  /** A distributor's: coupons its dealers can use on its bills once it agrees. */
+  toAgree?: { id: string; code: string; name: string; description: string; offer: string; on: string; who: CouponWho; from: string; to: string; agreed: boolean; agreedAt: string | null }[]
+}
+
+export const COUPON_STATE: Record<CouponState | 'used', [string, 'ok' | 'info' | 'neutral' | 'bad' | 'warn']> = {
+  active: ['Running', 'ok'], upcoming: ['Upcoming', 'info'], ended: ['Ended', 'neutral'], used_up: ['Used up', 'neutral'], stopped: ['Stopped', 'bad'], used: ['Used', 'neutral'],
+}
+export const COUPON_WHO: Record<CouponWho, string> = { all: 'Distributors and dealers', distributors: 'Distributors', dealers: 'Dealers', dealers_of: "One distributor's dealers", partners: 'Chosen partners' }
+export const COUPON_WHERE: Record<CouponWhere, string> = { company: 'Buying from the company', distributors: 'Buying from distributors', both: 'Buying from the company or distributors' }

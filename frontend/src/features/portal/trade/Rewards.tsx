@@ -7,15 +7,16 @@ import { Ledger, TierProgress } from '@/features/rewards/ledger'
 import { pts, type Entry, type PortalRewards } from '@/features/rewards/types'
 import { Tile, usePage, useTab, type List } from '../ui'
 import { GiftShop, MyGiftOrders } from './RewardGifts'
+import { MyCoupons } from './RewardCoupons'
 
 const LIMIT = 20
-const TABS = ['points', 'gifts', 'orders'] as const
+const TABS = ['points', 'gifts', 'orders', 'coupons'] as const
 
 /**
  * The partner's rewards (docs/CHANNEL_NETWORK_PLAN.md phase F): points it can use and points still
  * waiting for payment, its tier and how far to the next, the campaigns open to it now, and every
  * points line with the products, serial numbers and campaigns behind it; the gifts it can ask for
- * with its points, and its gift orders (and the gifts the company sends it).
+ * with its points, and its gift orders (and the gifts the company sends it); its coupons.
  */
 export function TradeRewards() {
   const { page, setPage } = usePage()
@@ -30,8 +31,9 @@ export function TradeRewards() {
   const header = <PageHeader kicker="Partner portal" title="Rewards" subtitle="Points on what you buy in the network. Use them on gifts once they are available." />
   if (r.error) return <div className="page-in">{header}<ErrorState error={r.error} onRetry={() => r.refetch()} /></div>
   if (!v) return <div className="page-in">{header}<SkeletonRows /></div>
+  // Coupons work without the points programme: they show even before it starts.
   if (!v.enabled && !v.earned && !v.waiting && !v.available)
-    return <div className="page-in">{header}<Empty title="No rewards programme yet">The company has not started a rewards programme. When it does, your points show here.</Empty></div>
+    return <div className="page-in">{header}<Empty title="No points programme yet">The company has not started a points programme. When it does, your points show here.</Empty><div className="mt-4"><MyCoupons /></div></div>
   return (
     <div className="page-in">
       {header}
@@ -42,9 +44,10 @@ export function TradeRewards() {
         <Tile label="Reserved" value={pts(v.reserved)} sub="For gifts you asked for" />
         <Tile label="Earned in all" value={pts(v.earned)} sub={`${pts(v.redeemed)} used · ${pts(v.takenBack)} taken back`} />
       </div>
-      <Segmented label="Rewards" className="mb-4" value={tab} onChange={setTab} options={[{ value: 'points', label: 'Points' }, { value: 'gifts', label: 'Gifts' }, { value: 'orders', label: 'My gift orders' }]} />
+      <Segmented label="Rewards" className="mb-4" value={tab} onChange={setTab} options={[{ value: 'points', label: 'Points' }, { value: 'gifts', label: 'Gifts' }, { value: 'orders', label: 'My gift orders' }, { value: 'coupons', label: 'Coupons' }]} />
       {tab === 'gifts' && <GiftShop onAsked={() => setTab('orders')} />}
       {tab === 'orders' && <MyGiftOrders />}
+      {tab === 'coupons' && <MyCoupons />}
       {tab === 'points' && (
         <>
           <div className="mb-4 grid gap-4 lg:grid-cols-2">

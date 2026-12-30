@@ -15,6 +15,7 @@ import { LinesEditor, linesOut, linesProblem, portalCatalog, type Draft, type Or
 import { ReturnBadge, Table, TradeOrderBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
 import { DealerRequests } from './DealerAdd'
+import { usePortalCoupons } from './RewardCoupons'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 const TABS = ['purchases', 'orders', 'returns', 'bills', 'suppliers'] as const
@@ -162,6 +163,7 @@ export function OrderRows({ list, actions, who }: { list: OrderV[]; actions?: (o
           <td className={th}>{who === 'seller' ? o.seller.name : o.buyer.name}</td>
           <td className={th}>
             <span className="text-[12.5px]">{o.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')}</span>
+            {o.couponCode && <span className="mt-0.5 block text-xs font-semibold text-accent">Coupon {o.couponCode}</span>}
             {o.note && <span className="block text-xs text-dim">“{o.note}”</span>}
             {o.decidedNote && <span className="block text-xs font-semibold text-bad">{o.decidedNote}</span>}
           </td>
@@ -222,18 +224,26 @@ function NewOrderDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
   const [seller, setSeller] = useState('company')
   const [rows, setRows] = useState<Draft[]>([])
   const [note, setNote] = useState('')
+  const [coupon, setCoupon] = useState('')
+  // Coupons it may use (Partner Rewards): with the company, or with its distributor once that agreed.
+  const mine = usePortalCoupons(open)
   useEffect(() => {
     if (open) {
       setSeller('company')
       setRows([])
       setNote('')
+      setCoupon('')
     }
   }, [open])
+  const usable = (mine.data?.coupons || []).filter((c) => c.state === 'active' && !c.lockedTo && (seller === 'company' ? c.withCompany : !!c.withDistributor))
+  useEffect(() => {
+    if (coupon && !usable.some((c) => c.code === coupon)) setCoupon('')
+  }, [seller, coupon, usable])
   // The company and the one assigned distributor (one it bought from before can only be paid).
   const orderable = (sup.data?.items || []).filter((x) => x.id === 'company' || x.assigned !== false)
   const problem = linesProblem(rows, { rates: false, serials: false })
   const m = useMutation({
-    mutationFn: () => post<OrderV>('/portal/trade/orders', { ...(seller !== 'company' ? { sellerId: seller } : {}), lines: linesOut(rows, { rates: false, serials: false }), note: note || undefined }),
+    mutationFn: () => post<OrderV>('/portal/trade/orders', { ...(seller !== 'company' ? { sellerId: seller } : {}), lines: linesOut(rows, { rates: false, serials: false }), note: note || undefined, ...(coupon ? { couponCode: coupon } : {}) }),
     onSuccess: (o) => {
       toast.success(`Order ${o.number} sent to ${o.seller.name}`)
       qc.invalidateQueries({ queryKey: ['portal', 'trade'] })
@@ -272,6 +282,18 @@ function NewOrderDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
           </Field>
         )}
         <LinesEditor rows={rows} onChange={setRows} search={portalCatalog} rates={false} serials={false} />
+        {usable.length > 0 && (
+          <Field label="Coupon (optional)" hint="Your supplier applies it on the bill, where the prices give its discount (before GST).">
+            <Select value={coupon} onChange={(e) => setCoupon(e.target.value)}>
+              <option value="">No coupon</option>
+              {usable.map((c) => (
+                <option key={c.id} value={c.code}>
+                  {c.code} · {c.offer}{c.minValue ? ` · on ${money(c.minValue)}+` : ''}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        )}
         <Field label="Note (optional)">
           <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder="When you need it, delivery address, anything else" />
         </Field>

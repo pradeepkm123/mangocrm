@@ -26,6 +26,8 @@ const line = z.object({
   batch: optStr(60),
 });
 const lines = z.array(line).min(1, 'Add at least one item').max(100);
+// A coupon on a sale or an order (Partner Rewards F3); '' on a sale: none, even if the order had one.
+const couponCode = z.string().trim().toUpperCase().max(30).optional();
 
 const gstin = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined));
 const pincode = z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('').transform(() => undefined));
@@ -72,10 +74,11 @@ export const V = {
 
   // Sales and their journey
   transfers: z.object({ ...page, state: z.enum(['packed', 'dispatched', 'received', 'cancelled']).optional(), buyer: id.optional(), seller: z.union([id, z.literal('company')]).optional() }),
-  companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), note: optStr(500) }),
+  companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), note: optStr(500), couponCode }),
+  couponCheck: z.object({ code: z.string().trim().toUpperCase().min(3).max(30), buyerId: id, lines }),
   dealerSale: z.object({
     buyerId: id, lines, orderId: id.optional(), date: date.optional(), note: optStr(500),
-    overrideCredit: z.boolean().optional(), overrideReason: optStr(300),
+    overrideCredit: z.boolean().optional(), overrideReason: optStr(300), couponCode,
   }),
   dispatch: z.object({
     courier: optStr(80), docket: optStr(60), challanNo: optStr(60), vehicle: optStr(30), note: optStr(300),
@@ -88,6 +91,7 @@ export const V = {
     sellerId: id.optional(),
     lines: z.array(z.object({ productId: id, qty: z.coerce.number().int().min(1).max(10000) })).min(1, 'Add at least one item').max(100),
     note: optStr(500),
+    couponCode,
   }),
   decline: z.object({ note: str(300).min(2, 'Give the reason') }),
   returnReq: z.object({

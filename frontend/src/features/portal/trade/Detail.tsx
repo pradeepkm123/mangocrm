@@ -193,6 +193,7 @@ function ReturnDialog({ t, open, onOpenChange, onDone }: { t: TransferView; open
 /** The body of a sale: what was sent, the shipment, the money and returns. Used by the portal and staff. */
 export function TransferBody({ t }: { t: TransferView }) {
   const sh = t.shipment
+  const discounted = t.lines.some((l) => l.discount > 0)
   return (
     <>
       <div className="grid gap-4 lg:grid-cols-3">
@@ -205,10 +206,16 @@ export function TransferBody({ t }: { t: TransferView }) {
             {t.invoice && <KV k="Company invoice" v={`${t.invoice.number} · ${t.invoice.status}`} />}
             {t.note && <KV k="Note" v={t.note} />}
           </dl>
+          {t.coupon && (
+            <p className="mt-3 rounded-lg bg-[color-mix(in_srgb,var(--accent)_10%,transparent)] px-3 py-2 text-xs">
+              Coupon <b className="font-mono">{t.coupon.code}</b>{t.coupon.name ? ` (${t.coupon.name})` : ''}: <b className="tabular-nums">{money(t.coupon.discount)}</b> off before GST
+            </p>
+          )}
           {t.creditOverride && <p className="mt-3 rounded-lg bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] px-3 py-2 text-xs font-semibold text-warn">Sold beyond the credit terms on {fmtDate(t.creditOverride.at)}: {t.creditOverride.reason}</p>}
         </Panel>
         <Panel title="Amounts">
           <dl className="space-y-1.5 text-[13.5px]">
+            {t.coupon && <Row k={`Coupon ${t.coupon.code}`} v={-t.coupon.discount} />}
             <Row k="Taxable value" v={t.taxable} />
             <Row k="GST" v={t.tax} />
             <div className="flex justify-between border-t border-line pt-2 text-base font-extrabold">
@@ -256,6 +263,7 @@ export function TransferBody({ t }: { t: TransferView }) {
               <th className={th}>Item</th>
               <th className={`${th} text-right`}>Qty</th>
               <th className={`${th} text-right`}>Rate</th>
+              {discounted && <th className={`${th} text-right`}>Discount</th>}
               <th className={`${th} text-right`}>GST</th>
               <th className={`${th} text-right`}>Amount</th>
             </tr>
@@ -272,6 +280,7 @@ export function TransferBody({ t }: { t: TransferView }) {
                 {l.qty} {l.unit}
               </td>
               <td className={`${th} text-right tabular-nums`}>{money(l.rate)}</td>
+              {discounted && <td className={`${th} text-right tabular-nums`}>{l.discount ? `− ${money(l.discount)}` : ''}</td>}
               <td className={`${th} text-right tabular-nums`}>{l.gstRate}%</td>
               <td className={`${th} text-right font-semibold tabular-nums`}>{money(l.total)}</td>
             </tr>

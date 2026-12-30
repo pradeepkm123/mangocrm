@@ -136,3 +136,48 @@ export const note = z.object({ note: z.string().trim().max(300).optional() });
 export const reason = z.object({ reason: z.string().trim().min(3, 'Say why').max(300) });
 export const dispatch = z.object({ carrier: z.string().trim().max(80).optional(), tracking: z.string().trim().max(80).optional(), note: z.string().trim().max(300).optional() });
 export const portalOrders = z.object({ page, limit });
+
+// ------------------------------------------------------------------ coupons (phase F3)
+
+const rupees = (max) => z.coerce.number().min(0.01).max(max).transform((v) => Math.round(v * 100));
+const couponShape = {
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(1000).optional(),
+  kind: z.enum(['percent', 'amount', 'free']),
+  percent: z.coerce.number().min(0.5).max(100).optional(),
+  amount: rupees(1e8).optional(), // rupees in, paise stored
+  freeProductId: id.nullable().optional(),
+  freeQty: z.coerce.number().int().min(1).max(1e4).optional(),
+  maxDiscount: rupees(1e8).nullable().optional(),
+  minValue: z.coerce.number().min(0).max(1e9).transform((v) => Math.round(v * 100)),
+  minQty: z.coerce.number().int().min(1).max(1e6),
+  firstOnly: z.boolean(),
+  scope: z.enum(SCOPES),
+  values: z.array(z.string().trim().min(1).max(80)).max(50),
+  productIds: z.array(id).max(200),
+  who: z.enum(['all', 'distributors', 'dealers', 'dealers_of', 'partners']),
+  partnerId: id.nullable().optional(),
+  partnerIds: z.array(id).max(500),
+  minTier: z.string().trim().max(40).nullable().optional(),
+  where: z.enum(['company', 'distributors', 'both']),
+  from: ymd,
+  to: ymd,
+  limitTotal: z.coerce.number().int().min(1).max(1e7).nullable().optional(),
+  limitPerPartner: z.coerce.number().int().min(1).max(1e5).nullable().optional(),
+};
+const couponDefaults = { minValue: 0, minQty: 1, firstOnly: false, scope: 'all', values: [], productIds: [], who: 'all', partnerIds: [], where: 'company' };
+export const coupon = z.object({
+  code: z.string().trim().regex(/^[A-Za-z0-9-]{3,30}$/, 'A code of 3 to 30 letters, digits or dashes').transform((s) => s.toUpperCase()),
+  ...withDefaults(couponShape, couponDefaults),
+})
+  .refine((v) => v.kind !== 'percent' || v.percent != null, { message: 'The percentage off', path: ['percent'] })
+  .refine((v) => v.kind !== 'amount' || v.amount != null, { message: 'The amount off', path: ['amount'] })
+  .refine((v) => v.kind !== 'free' || (v.freeProductId && v.freeQty), { message: 'The free product and how many', path: ['freeProductId'] })
+  .refine((v) => v.who !== 'dealers_of' || v.partnerId, { message: 'Choose the distributor', path: ['partnerId'] })
+  .refine((v) => v.who !== 'partners' || v.partnerIds.length > 0, { message: 'Choose the partners', path: ['partnerIds'] })
+  .refine((v) => v.who !== 'distributors' || v.where !== 'distributors', { message: 'Distributors buy from the company only', path: ['where'] })
+  .refine(scopeOk, scopeMsg)
+  .refine(datesOk, datesMsg);
+export const couponUpdate = z.object(couponShape).partial().refine(datesOk, datesMsg);
+export const coupons = z.object({ q: z.string().trim().max(40).optional(), state: z.enum(['active', 'upcoming', 'ended', 'all']).optional(), page, limit });
+export const couponUses = z.object({ page, limit });

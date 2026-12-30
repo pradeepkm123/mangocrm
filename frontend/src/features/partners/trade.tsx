@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Search, Trash2 } from 'lucide-react'
-import { api, get, qs } from '@/lib/api'
+import { Search, TicketPercent, Trash2 } from 'lucide-react'
+import { api, get, post, qs } from '@/lib/api'
 import type { Page, Product } from '@/lib/types'
 import { cn, toRupees } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/form'
+import { errMsg } from '@/features/shared'
 import { money, serialsOf, type Warranty } from '@/features/portal/ui'
 
 /**
@@ -15,18 +16,20 @@ import { money, serialsOf, type Warranty } from '@/features/portal/ui'
 
 export type Ref = { id: string | null; name: string }
 export type Shipment = { courier: string; docket: string; challanNo: string; vehicle: string; note: string; dispatchedAt: string | null; expectedAt: string | null; receivedAt: string | null }
-export type Line = { productId: string; name: string; hsn: string; unit: string; qty: number; rate: number; gstRate: number; taxable: number; tax: number; total: number; serials: string[]; batch: string }
+/** `discount`: a coupon's, off the line's value before GST (Partner Rewards F3). */
+export type Line = { productId: string; name: string; hsn: string; unit: string; qty: number; rate: number; gstRate: number; discount: number; taxable: number; tax: number; total: number; serials: string[]; batch: string }
 export type Transfer = {
   id: string; number: string; date: string; dueDate: string | null; state: 'packed' | 'dispatched' | 'received' | 'cancelled'
   seller: Ref; buyer: Ref & { kind: string | null }; invoice: { id: string; number: string; status: string } | null; orderId: string | null
   total: number; taxable: number; tax: number; paid: number; credited: number; balance: number; overdue: boolean; items: number
   shipment: Shipment; buyerRef: string; note: string; creditOverride: { at: string; reason: string } | null; lines?: Line[]
+  coupon: { code: string; name: string; discount: number } | null
 }
 export type TransferView = Transfer & { lines: Line[]; returns: { id: string; number: string; state: string; amount: number; createdAt: string }[]; mine: { seller: boolean; buyer: boolean } }
-export type OrderV = { id: string; number: string; state: string; createdAt: string; note: string; decidedNote: string; decidedAt: string | null; buyer: Ref & { kind: string | null }; seller: Ref; lines: { productId: string; name: string; qty: number }[]; items: number; transferId: string | null }
+export type OrderV = { id: string; number: string; state: string; createdAt: string; note: string; decidedNote: string; decidedAt: string | null; buyer: Ref & { kind: string | null }; seller: Ref; lines: { productId: string; name: string; qty: number }[]; items: number; transferId: string | null; couponCode: string }
 export type ReturnV = {
   id: string; number: string; state: string; amount: number; reason: string; createdAt: string; decidedAt: string | null; decidedNote: string
-  transfer: { id: string; number: string }; buyer: Ref; seller: Ref; lines: { productId: string | null; name: string; qty: number; rate: number; gstRate: number; total: number; serials: string[] }[]; hasCreditNote: boolean
+  transfer: { id: string; number: string }; buyer: Ref; seller: Ref; lines: { productId: string | null; name: string; qty: number; rate: number; discountPct?: number; gstRate: number; total: number; serials: string[] }[]; hasCreditNote: boolean
 }
 export type ClaimV = {
   id: string; number: string; serial: string; name: string; state: string; outcome: string | null; replacementSerial: string; problem: string
@@ -194,6 +197,93 @@ export function LinesEditor({ rows, onChange, search, rates = true, serials = tr
         <p className="flex items-center justify-end gap-2 pt-1 text-[13.5px]">
           <span className="text-dim">Total with GST</span> <b className="tabular-nums">{money(total)}</b>
         </p>
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ a coupon on a sale (Partner Rewards F3)
+
+/** What a coupon gives on the lines being billed: the server works it out (POST …/coupons/check). */
+export type CouponCheck = {
+  code: string; name: string; offer: string; discount: number
+  lines: { productId: string; name: string; discount: number; taxable: number; total: number }[]
+  totals: { taxable: number; grandTotal: number; before: number }
+}
+
+/**
+ * A coupon on a sale being prepared: the code typed, the one applied, and its discount on the lines
+ * as they are now (checked again, after a pause, when they change). `problem` blocks the sale while
+ * the applied coupon is being checked or does not apply; `code` is what the sale sends ('' for none).
+ */
+export function useCouponCheck(path: string, buyerId: string, lines: ReturnType<typeof linesOut>, ready: boolean) {
+  const [text, setText] = useState('')
+  const [code, setCode] = useState('')
+  const body = JSON.stringify({ buyerId, lines })
+  const [deb, setDeb] = useState(body)
+  useEffect(() => {
+    const t = setTimeout(() => setDeb(body), 400)
+    return () => clearTimeout(t)
+  }, [body])
+  const q = useQuery({
+    queryKey: ['coupon-check', path, code, deb],
+    queryFn: () => post<CouponCheck>(path, { code, ...JSON.parse(deb) }),
+    enabled: Boolean(code && buyerId && ready && deb === body),
+    retry: false,
+    staleTime: 30_000,
+  })
+  const current = deb === body && !q.isFetching
+  const problem = !code ? '' : !buyerId || !ready ? '' : q.error && current ? `Coupon ${code}: ${errMsg(q.error)}` : !current || !q.data ? 'Checking the coupon…' : ''
+  return {
+    text, setText, code, check: q, problem,
+    apply: () => setCode(text.trim().toUpperCase()),
+    reset: (c = '') => { setText(c); setCode(c) },
+    /** The sale's total with the coupon, once checked for these lines. */
+    total: code && current && q.data && !q.error ? q.data.totals.grandTotal : null,
+  }
+}
+
+export function CouponBox({ c, hint }: { c: ReturnType<typeof useCouponCheck>; hint?: string }) {
+  const applied = !!c.code
+  const d = c.check.data
+  const ok = applied && d && !c.check.error && !c.problem
+  return (
+    <div className="rounded-xl border border-line p-3">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="min-w-40 flex-1 text-xs font-bold text-dim">
+          Coupon (optional)
+          <div className="relative">
+            <TicketPercent className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
+            <Input
+              className="pl-9 font-mono uppercase"
+              value={c.text}
+              disabled={applied}
+              maxLength={30}
+              onChange={(e) => c.setText(e.target.value.replace(/[^A-Za-z0-9-]/g, ''))}
+              onKeyDown={(e) => { if (e.key === 'Enter' && c.text.trim().length >= 3) { e.preventDefault(); c.apply() } }}
+              placeholder="Coupon code"
+              aria-label="Coupon code"
+            />
+          </div>
+        </label>
+        {applied ? (
+          <Button variant="secondary" onClick={() => c.reset('')}>
+            Remove
+          </Button>
+        ) : (
+          <Button variant="secondary" disabled={c.text.trim().length < 3} onClick={c.apply}>
+            Apply
+          </Button>
+        )}
+      </div>
+      {ok ? (
+        <p className="mt-2 text-xs text-ok">
+          <b>{d.code}</b> · {d.offer}: <b className="tabular-nums">{money(d.discount)}</b> off before GST. Total {money(d.totals.before)} → <b className="tabular-nums">{money(d.totals.grandTotal)}</b>
+        </p>
+      ) : applied && c.problem ? (
+        <p className={cn('mt-2 text-xs', c.problem.startsWith('Checking') ? 'text-dim' : 'font-semibold text-bad')}>{c.problem}{!c.problem.startsWith('Checking') && ' Remove it to bill without one.'}</p>
+      ) : (
+        hint && <p className="mt-2 text-xs text-dim">{hint}</p>
       )}
     </div>
   )

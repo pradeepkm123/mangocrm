@@ -22,7 +22,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
-| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | F1 (points, campaigns, ledger, tiers) and F2 (gifts, redemptions, direct gifts) built and committed; F3–F4 planned (below) |
+| F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts) and F3 (coupons) built and committed; F4 planned (below) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
@@ -398,7 +398,20 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
 - **Notices:** a redemption waiting goes to staff with `rewards.approve`; a dispatch goes to the partner. The Super Admin dashboard gets "Gift requests waiting", which phase D left out.
 - **Portal:** the catalogue, with the points still needed for each gift, and My gift orders.
 
-**F3: coupons** (13.8, 16.2, 16.12).
+**F3: coupons** (13.8, 16.2, 16.12) **(built).** Code: `backend/src/modules/rewards/coupons.js`, the discount applied in `partners/trade.js` (sendFromCompany, sellToDealer, cancelTransfer) and carried by orders and returns in `partners/orders.js`; screens: Partner Rewards › Coupons (`frontend/src/features/rewards/CouponsTab.tsx`), the coupon box on Send stock (staff) and on a distributor's New sale (`CouponBox` in `frontend/src/features/partners/trade.tsx`), the coupon on a portal order (`Buying.tsx`), the portal's Rewards › Coupons (`frontend/src/features/portal/trade/RewardCoupons.tsx`), and the coupon and line discounts on a sale (`Detail.tsx`); tests: `backend/tests/rewards-coupons.test.js` (6).
+- **How it was built:**
+  - The server works out the discount, from the lines as billed; the forms ask it (`POST /rewards/coupons/check` for staff, `/portal/rewards/coupons/check` for a distributor, its own dealers only) and show the new total before the sale is made.
+  - A percentage or an amount is spread over the lines it is for by their value (the parts add up exactly); a maximum discount holds it. Free units need the free product's line on the sale, so serial numbers are handled as usual; that many units come off at the bill's price.
+  - On the company's sale the discount is the invoice line's own discount percentage (four decimals), so the invoice, its GST and the books carry it; the sale keeps the invoice's figures (a paisa either way from the coupon's). On a distributor's bill the line's value before GST is lowered and GST worked out on it.
+  - Points (F1) are given on the value after the discount, as they are on the line's value before GST.
+  - The use is counted with conditional updates in the sale's transaction: two sales at once for the last use, or for a partner's last one, cannot both have it. A sale cancelled before dispatch gives the use back.
+  - A first-purchase coupon counts the buyer's sales from that seller that were not cancelled.
+  - An order keeps the coupon its buyer picked (checked when the order is sent); the sale that fills the order applies it, unless the seller removes it.
+  - A return is credited at the sale's discounted price: the return note keeps the line's discount percentage, and the company's credit note carries it.
+  - Once running, a coupon's name, description, end date and limits can change; before it starts, everything but its code.
+  - Coupons, their counts and uses go with the billing data when the Super Admin deletes it.
+  - Not handled: an invoice cancelled from Billing itself (not by cancelling the sale) does not give the coupon's use back.
+  - Endpoints: `GET|POST /rewards/coupons`, `PATCH /rewards/coupons/:id`, `POST /rewards/coupons/:id/stop`, `GET /rewards/coupons/:id/uses`, `POST /rewards/coupons/check`; portal `GET /portal/rewards/coupons`, `POST /portal/rewards/coupons/check`, `POST /portal/rewards/coupons/:id/agree|withdraw`; `couponCode` on `POST /partners/transfers`, `POST /portal/trade/sales` and `POST /portal/trade/orders`.
 - **A coupon:** a code and name; a percentage off, a fixed amount off, or free units of a product.
 - **Its conditions:** a minimum order value, a minimum quantity (bulk), first purchase only, and chosen products, brands or categories. It has a maximum discount, from and to dates, and usage limits in all and per partner.
 - **Who may use it:** partner kinds, chosen partners, the dealers of one distributor, or a lowest tier.
