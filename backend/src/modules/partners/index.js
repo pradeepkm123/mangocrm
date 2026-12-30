@@ -18,6 +18,7 @@ import { range as rangeQuery } from '../../validators/index.js';
 import * as Q from '../procure/quotes.js';
 import * as C from '../procure/credit.js';
 import * as D from '../procure/dispatch.js';
+import * as CL from '../procure/claims.js';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import env from '../../config/env.js';
@@ -134,6 +135,10 @@ export default {
     r.get('/portal/vendor/quotes/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await Q.vendorQuote(req.ctx, req.params.id)));
     r.post('/portal/vendor/quotes/:id/answer', VENDOR, validate({ params: VS.idParam, body: Q.QS.answer }), async (req, res) => ok(res, await Q.answerQuote(req.ctx, req.params.id, req.body)));
     r.post('/portal/vendor/quotes/:id/decline', VENDOR, validate({ params: VS.idParam, body: Q.QS.decline }), async (req, res) => ok(res, await Q.declineQuote(req.ctx, req.params.id, req.body)));
+    // Shortage and damage claims from the company: the vendor acknowledges or disputes each.
+    r.get('/portal/vendor/claims', VENDOR, validate({ query: CL.CL.list }), async (req, res) => ok(res, await CL.portalClaims(req.ctx, q(req))));
+    r.get('/portal/vendor/claims/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await CL.portalClaim(req.ctx, req.params.id)));
+    r.post('/portal/vendor/claims/:id/answer', VENDOR, validate({ params: VS.idParam, body: CL.CL.answer }), async (req, res) => ok(res, await CL.answerClaim(req.ctx, req.params.id, req.body)));
     // The credit it gives the company: its account, the company's requests for more (it decides them) and the notes.
     r.get('/portal/vendor/credit', VENDOR, async (req, res) => ok(res, await C.portalCredit(req.ctx)));
     r.post('/portal/vendor/credit-requests/:id/decide', VENDOR, validate({ params: VS.idParam, body: C.CS.decide }), async (req, res) => ok(res, await C.decideCreditRequest(req.ctx, req.params.id, req.body)));

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Product, User } from '../../models/index.js';
 import { Vendor, Purchase } from '../billing-plus/model.js';
-import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, DispatchSerial } from './models.js';
+import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, DispatchSerial, VendorClaim } from './models.js';
 import { nextSeq } from '../../models/core.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, contextForUser, assertId } from '../../middleware/auth.js';
@@ -355,7 +355,19 @@ export async function payOrder(ctx, poId, input) {
  * until it passes (inspectReceipt).
  */
 export async function receive(ctx, poId, input) {
+  const out = await receiveGoods(ctx, poId, input);
+  return orderView(ctx, out.po);
+}
+
+/**
+ * The receipt itself; returns the order and the receipt. A claim's replacement (procure/claims.js)
+ * passes `claim`: the receipt is linked to it, and `inTxn(grn, items, session)` runs inside the same
+ * transaction. A damage claim's replacement comes in free: it does not count against the order's
+ * quantity again (the damaged goods were received and billed already), so it is never billed twice.
+ */
+export async function receiveGoods(ctx, poId, input, { claim = null, inTxn = null } = {}) {
   const inspection = Boolean(input.inspection);
+  const free = claim?.kind === 'damage';
   const out = await withTxn(async (session) => {
     const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) }).session(session);
     if (!po) throw ApiError.notFound('Purchase order not found');
@@ -365,9 +377,11 @@ export async function receive(ctx, poId, input) {
     for (const r of input.items) {
       const line = byLine.get(String(r.lineId));
       if (!line) throw ApiError.badRequest('That line is not on this order');
-      const left = r2(line.qty - line.received);
-      if (r.qty > left + 1e-9) throw ApiError.badRequest(`Only ${left} ${line.unit || ''} of ${line.name} are still to come`.replace(/\s+of/, ' of'));
-      line.received = r2(line.received + r.qty);
+      if (!free) {
+        const left = r2(line.qty - line.received);
+        if (r.qty > left + 1e-9) throw ApiError.badRequest(`Only ${left} ${line.unit || ''} of ${line.name} are still to come`.replace(/\s+of/, ' of'));
+        line.received = r2(line.received + r.qty);
+      }
       // A line given twice is one line of the receipt (as before, the quantities add up).
       const had = items.find((x) => same(x.lineId, line._id));
       if (had) { had.qty = r2(had.qty + r.qty); had.serials.push(...serialsOf(r)); had.batch = had.batch || r.batch || undefined; continue; }
@@ -379,11 +393,13 @@ export async function receive(ctx, poId, input) {
       tenantId: ctx.tenantId, number: num, seq, orderId: po._id, vendorId: po.vendorId, receivedAt: input.receivedAt || new Date(),
       items: items.map((i) => ({ ...i, serials: i.serials.length ? i.serials : undefined, ...(inspection ? { passed: 0, damaged: 0 } : {}) })),
       receivedBy: ctx.userId, receivedByName: ctx.userName, challanNo: input.challanNo, note: input.note, branchId: po.branchId,
-      inspection, state: inspection ? 'inspecting' : 'done', shipmentId: plan.shipment?._id || null,
+      claimId: claim?._id || null, inspection, state: inspection ? 'inspecting' : 'done', shipmentId: plan.shipment?._id || null,
       missing: plan.missing.length ? plan.missing.map((x) => x.serial) : undefined,
       unexpected: plan.unexpected.length ? plan.unexpected : undefined,
     }], { session });
     await saveSerials(ctx, { po, grn, items, plan, inspection, session });
+    if (inTxn) await inTxn(grn, items, session);
+    else if (plan.late.length) await lateOnClaims(ctx, grn, plan.late.map((x) => x.serial), session);
     if (!inspection) {
       const want = new Map();
       const costs = new Map();
@@ -404,10 +420,32 @@ export async function receive(ctx, poId, input) {
   const scanned = out.grn.items.reduce((a, i) => a + (i.serials?.length || 0), 0);
   await audit(ctx, 'purchase.receive', {
     entity: 'PurchaseOrder', entityId: out.po._id,
-    summary: `Received goods on ${out.po.number} (${out.grn.number})${scanned ? `, ${scanned} serial number${scanned === 1 ? '' : 's'}` : ''}${inspection ? ', for inspection' : ''}${out.grn.missing?.length ? `, ${out.grn.missing.length} missing` : ''}`,
+    summary: `Received ${claim ? `the replacement for ${claim.number}` : 'goods'} on ${out.po.number} (${out.grn.number})${scanned ? `, ${scanned} serial number${scanned === 1 ? '' : 's'}` : ''}${inspection ? ', for inspection' : ''}${out.grn.missing?.length ? `, ${out.grn.missing.length} missing` : ''}`,
   });
   changed(ctx.tenantId);
-  return orderView(ctx, out.po);
+  return out;
+}
+
+/**
+ * Serials claimed as missing (procure/claims.js) that turn up on an ordinary receipt count as their
+ * shortage claim's replacement, so a claim does not stay open for goods that came.
+ */
+async function lateOnClaims(ctx, grn, serials, session) {
+  const claims = await VendorClaim.find({ tenantId: ctx.tenantId, orderId: grn.orderId, kind: 'shortage', state: { $in: ['open', 'acknowledged', 'disputed'] }, 'lines.serials': { $in: serials } }).session(session);
+  for (const c of claims) {
+    let came = 0;
+    for (const l of c.lines) {
+      const n = (l.serials || []).filter((s) => serials.includes(s)).length;
+      if (!n) continue;
+      l.replaced = Math.min(l.qty, r2((l.replaced || 0) + n));
+      came += n;
+    }
+    c.receiptIds.push(grn._id);
+    const done = c.lines.every((l) => (l.replaced || 0) >= l.qty - 1e-9);
+    c.history.push({ by: 'company', byName: ctx.userName, action: done ? 'settled: the goods came' : 'some of the goods came', note: `${grn.number}: ${came} of the missing serial number${came === 1 ? '' : 's'}` });
+    if (done) c.set({ state: 'settled', settledBy: 'replacement', settledAt: new Date() });
+    await c.save({ session });
+  }
 }
 
 /**

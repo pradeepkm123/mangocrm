@@ -50,6 +50,8 @@ partnerScope('VendorInvoice', { read: vendorRows, save: (p, doc) => doc.isNew &&
 // shown to it by the server (asCompany) after checking the order is its own.
 partnerScope('FileObject', { read: (p) => ({ ownerId: p.userId }), save: (p, doc) => doc.isNew && same(doc.ownerId, p.userId) && /^portal\./.test(doc.purpose || '') });
 partnerScope('GoodsReceipt', { read: vendorRows });
+// Shortage and damage claims on its goods: it acknowledges or disputes them (updates only, by the server's filter).
+partnerScope('VendorClaim', { read: vendorRows, write: vendorRows });
 partnerScope('Purchase', { read: vendorRows });
 partnerScope('VendorPayment', { read: vendorRows });
 

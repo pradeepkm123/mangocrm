@@ -10,7 +10,7 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 | 2 | Vendor credit account: overview, limit increase requests the vendor decides, limit alerts, debit and credit notes with approval, using an advance on later bills | built: `procure/credit.js`, `CreditLimitRequest`, `VendorNote`, the Credit section of a vendor's window, portal → Credit; `tests/procure-vendor-credit.test.js` (3) |
 | 3 | Dispatch documents: the vendor's invoice (file), the expected serial numbers, duplicate checks, invoice against order against receipt | built: `procure/dispatch.js`, `DispatchSerial`, `VendorInvoice`, portal → an order → Dispatch, Buying → an order; `tests/procure-vendor-dispatch.test.js` (2) |
 | 4 | Goods receipt with inspection: serials scanned into MangoFlo, passed or damaged, quarantine, stock approved after inspection; camera scanning and CSV import | built: `procure/inspect.js`, Buying → Goods receipts, an order → Goods that arrived; `tests/procure-inspection.test.js` (2) |
-| 5 | Shortage and damage claims, returns and replacements, settled by replacement or debit note | not started |
+| 5 | Shortage and damage claims, returns and replacements, settled by replacement or debit note | built: `procure/claims.js`, Buying → Claims, a receipt → Claim from the vendor, the vendor portal's Claims; `tests/procure-claims.test.js` (3) |
 | 6 | Sending verified stock to distributors by serial; sales-through records for the vendor with the distributor and price kept back | not started |
 | 7 | Each serial's whole life, vendor warranty, Warranty & Service link | not started |
 | 8 | Vendor portal dashboard and reports, staff reports, reminder rules, isolation and confidentiality tests, concurrency, load test, security review, demo data | not started |
@@ -114,6 +114,35 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 - After a receipt, missing goods make a shortage report and damaged goods a damage claim, sent to the vendor with the serials and photos.
 - The vendor acknowledges and settles by replacement (a replacement dispatch, received against the claim) or by a debit note. Returning damaged goods to the vendor is recorded.
 - The claim closes when it is settled. Every step is in its history.
+- **As built:**
+  - **Raising** (`POST /procure/claims`, needs `purchases.edit`), from a goods receipt (its window: "Claim from the vendor"):
+    - *Shortage by serial:* serials on the receipt's missing list (listed by the vendor and not scanned).
+    - *Shortage by quantity:* for goods without serials, when the receipt named the vendor's dispatch: up to what the dispatch said, less what came and what is claimed already.
+    - *Damage by serial:* units of the receipt in quarantine.
+    - *Damage by quantity:* for goods without serials, up to what was marked damaged at inspection, less what is claimed already.
+    - A unit or quantity is claimed once (claims withdrawn do not count). This is checked inside the claim's transaction, which touches the receipt first, so two claims raised at once cannot claim the same goods.
+    - Its value is the quantity at the order's price, with the order's GST. A claim number is `VC/<year>/<n>`.
+    - Photos: the inspection's photos of the claimed units and quantities go with it, and more can be added (images uploaded for `grn.photo`).
+    - Damaged units get a "Damage claimed from the vendor" step in their history. The vendor is told in its portal.
+  - **The vendor** (`/portal/vendor/claims`, `/portal/vendor/claims/:id`, `POST /portal/vendor/claims/:id/answer`):
+    - It sees its own claims only (partner scope `VendorClaim`: its vendor id), with the photos. It is not told the names of the company's staff.
+    - It agrees, or disputes with the reason, and may change its answer until the claim is settled. Staff with `purchases.edit` are told.
+  - **Settling:**
+    - *Replacement* (`POST /procure/claims/:id/replacement`, needs `purchases.create` or `inventory.adjust`): a goods receipt against the claim, with serials and inspection like any receipt.
+      - A shortage's replacement is goods still to come on the order: it counts as received and is billed with the order.
+      - A damage claim's replacement comes in free: the damaged goods were received and billed already, so it does not count on the order again and is never billed twice.
+      - A unit sent back to the vendor may come back as its own replacement: its record in the register is reused.
+      - The claim is settled when every line is replaced. A serial claimed missing that turns up on an ordinary receipt counts as its replacement too.
+    - *Debit note* (`POST /procure/claims/:id/debit-note`, needs `purchases.edit`; damage only):
+      - The claim's value, or an amount agreed. It is set against the order's bill when the bill is large enough, otherwise held on account with the vendor.
+      - It settles the claim when it is approved: at once for the Super Admin, else when the Super Admin approves it.
+      - While it waits, no replacement is received and the claim cannot be withdrawn. Cancelling the note opens the claim again.
+    - *Not coming* (`POST /procure/claims/:id/short`; shortage only): settled with what was agreed. Bills are made from what arrived, so these goods were never billed.
+    - A shortage is never settled by a debit note, for the same reason.
+  - **Sent back** (`POST /procure/claims/:id/return`, needs `purchases.edit` or `inventory.adjust`; damage only): how and the tracking number. The quarantined units become "sent back to the vendor" and can never be sent to a partner. Each gets the step in its history.
+  - **Withdrawn** (`POST /procure/claims/:id/cancel`, with the reason): only while no debit note, replacement or return is on it.
+  - **Reading:** `GET /procure/claims` (open, settled or all) and `GET /procure/claims/:id` need `purchases.view`. A receipt's window shows its claims, and a replacement links to its claim.
+  - Every step is in the claim's history. Partners (distributors and dealers) never see a claim or its steps.
 
 ### Phase 6: allocation and sales-through
 - Sending stock to a distributor checks each serial is in the company's stock and passed inspection.

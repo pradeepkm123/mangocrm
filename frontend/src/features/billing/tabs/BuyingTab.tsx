@@ -19,6 +19,7 @@ import { AskQuotesDialog, QuotesView } from './QuotesView'
 import { ShipmentDocs, type Shipment } from '@/features/portal/dispatch'
 import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../../payproof/ProofFields'
 import { ReceiptsView, ReceiveForm } from './Receipts'
+import { ClaimsView } from './Claims'
 
 /**
  * Buying: what to reorder, purchase requests (asked → approved → ordered), and purchase orders with
@@ -68,9 +69,9 @@ const termsText = (t: Terms, days: number) => (t === 'advance' ? 'Advance: paid 
 const showVendor = (o: Order) => o.vendorState === 'declined' || o.vendorState === 'dispatched' || o.status === 'open' || o.status === 'partly_received'
 const lineText = (items: Line[]) => items.map((i) => `${i.qty} ${i.unit || ''} ${i.name}`.replace(/\s+/g, ' ')).join(', ')
 
-type View = 'reorder' | 'requests' | 'quotes' | 'orders' | 'receipts'
-/** The view a link asks for (?po=, ?pr=, ?rfq=, ?grn=, ?view=quotes or ?view=receipts), if any. */
-const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') ? 'orders' : sp.get('grn') || sp.get('view') === 'receipts' ? 'receipts' : sp.get('rfq') || sp.get('view') === 'quotes' ? 'quotes' : sp.get('pr') ? 'requests' : null)
+type View = 'reorder' | 'requests' | 'quotes' | 'orders' | 'receipts' | 'claims'
+/** The view a link asks for (?po=, ?pr=, ?rfq=, ?grn=, ?claim=, ?view=quotes, receipts or claims), if any. */
+const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') ? 'orders' : sp.get('claim') || sp.get('view') === 'claims' ? 'claims' : sp.get('grn') || sp.get('view') === 'receipts' ? 'receipts' : sp.get('rfq') || sp.get('view') === 'quotes' ? 'quotes' : sp.get('pr') ? 'requests' : null)
 
 export default function BuyingTab() {
   const can = useCan()
@@ -92,9 +93,10 @@ export default function BuyingTab() {
           { value: 'quotes', label: 'Quotes', disabled: !can('purchases.view') },
           { value: 'orders', label: 'Purchase orders', disabled: !can('purchases.view') },
           { value: 'receipts', label: 'Goods receipts', disabled: !can('purchases.view') && !can('inventory.view') },
+          { value: 'claims', label: 'Claims', disabled: !can('purchases.view') },
         ]}
       />
-      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : view === 'quotes' ? <QuotesView focus={sp.get('rfq')} /> : view === 'receipts' ? <ReceiptsView focus={sp.get('grn')} /> : <OrdersView focus={sp.get('po')} />}
+      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : view === 'quotes' ? <QuotesView focus={sp.get('rfq')} /> : view === 'receipts' ? <ReceiptsView focus={sp.get('grn')} /> : view === 'claims' ? <ClaimsView focus={sp.get('claim')} /> : <OrdersView focus={sp.get('po')} />}
     </div>
   )
 }

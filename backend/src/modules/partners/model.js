@@ -274,7 +274,8 @@ const serialUnitSchema = new Schema({
   trail: [{ type: ObjectId, ref: 'TradePartner' }],
   // inspection and quarantined: with the company after a goods receipt (procure/inspect.js), not
   // passed yet or damaged; neither can be sent or sold. in_stock with no owner: in the company's stock.
-  status: { type: String, enum: ['in_transit', 'in_stock', 'sold', 'with_service', 'replaced', 'returned', 'inspection', 'quarantined'], default: 'in_transit' },
+  // vendor_returned: a damaged unit sent back to its vendor on a claim (procure/claims.js).
+  status: { type: String, enum: ['in_transit', 'in_stock', 'sold', 'with_service', 'replaced', 'returned', 'inspection', 'quarantined', 'vendor_returned'], default: 'in_transit' },
   // Where the company bought it, for units received on a purchase order (phase 4).
   vendorId: { type: ObjectId, ref: 'Vendor', default: null },
   orderId: { type: ObjectId, ref: 'PurchaseOrder', default: null },
@@ -324,9 +325,9 @@ const serialEventSchema = new Schema({
   unitId: { type: ObjectId, ref: 'SerialUnit', required: true },
   serial: { type: String, required: true },
   at: { type: Date, default: Date.now },
-  // purchased, inspected and quarantined: the company's own steps after a goods receipt (procure/inspect.js),
-  // with no partner on either side, so no partner ever sees them.
-  kind: { type: String, enum: ['sent', 'received', 'sold', 'returned', 'warranty_started', 'warranty_auto', 'claim', 'claim_closed', 'replaced', 'purchased', 'inspected', 'quarantined'], required: true },
+  // purchased, inspected, quarantined, vendor_claim and returned_to_vendor: the company's own steps with
+  // its vendor (procure/inspect.js, claims.js), with no partner on either side, so no partner ever sees them.
+  kind: { type: String, enum: ['sent', 'received', 'sold', 'returned', 'warranty_started', 'warranty_auto', 'claim', 'claim_closed', 'replaced', 'purchased', 'inspected', 'quarantined', 'vendor_claim', 'returned_to_vendor'], required: true },
   partnerId: { type: ObjectId, ref: 'TradePartner', default: null },
   otherId: { type: ObjectId, ref: 'TradePartner', default: null },
   ref: { kind: String, id: ObjectId, number: String },

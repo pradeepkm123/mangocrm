@@ -156,6 +156,7 @@ const goodsReceiptSchema = new Schema({
   inspectedAt: Date, // when the last of it was decided
   inspectedByName: String,
   inspections: { type: [inspectionStep], default: undefined },
+  claimId: { type: ObjectId, ref: 'VendorClaim', default: null }, // a replacement for this shortage or damage claim (phase 5)
 }, { timestamps: true });
 applyCommon(goodsReceiptSchema);
 goodsReceiptSchema.plugin(branchPlugin);
@@ -332,3 +333,66 @@ vendorNoteSchema.index({ tenantId: 1, number: 1 }, { unique: true });
 vendorNoteSchema.index({ tenantId: 1, vendorId: 1, date: -1 });
 vendorNoteSchema.index({ tenantId: 1, status: 1, createdAt: -1 });
 export const VendorNote = model('VendorNote', vendorNoteSchema);
+
+/**
+ * A shortage or damage claim to a vendor (docs/VENDOR_SCM_PLAN.md, phase 5), raised from a goods
+ * receipt: serials the vendor listed that did not come, or a quantity short; units in quarantine,
+ * or a damaged quantity, with photos. The vendor acknowledges or disputes it in its portal. It is
+ * settled by a replacement (received against the claim), a debit note (settled when approved), or,
+ * for a shortage, by the goods not coming (bills are made from what arrived, so they were never
+ * billed). Returning damaged goods to the vendor is recorded on it. Every step is in its history.
+ */
+const claimLine = new Schema({
+  lineId: { type: ObjectId, required: true }, // the order line
+  productId: { type: ObjectId, ref: 'Product', default: null },
+  name: { type: String, required: true, maxlength: 200 },
+  qty: { type: Number, required: true, min: 0.001 },
+  serials: { type: [String], default: undefined },
+  unitPrice: { type: Number, default: 0 }, // paise, the order's
+  gstRate: { type: Number, default: 18 },
+  replaced: { type: Number, default: 0 }, // received against the claim so far
+  returned: { type: Number, default: 0 }, // damaged goods sent back to the vendor
+}, { _id: false });
+
+const claimEvent = new Schema({
+  at: { type: Date, default: Date.now },
+  by: { type: String, enum: ['company', 'vendor'], default: 'company' },
+  byName: String,
+  action: { type: String, required: true, maxlength: 60 },
+  note: { type: String, maxlength: 500 },
+}, { _id: false });
+
+const vendorClaimSchema = new Schema({
+  number: { type: String, required: true },
+  seq: { type: Number, required: true },
+  kind: { type: String, enum: ['shortage', 'damage'], required: true },
+  vendorId: { type: ObjectId, ref: 'Vendor', required: true },
+  orderId: { type: ObjectId, ref: 'PurchaseOrder', required: true },
+  receiptId: { type: ObjectId, ref: 'GoodsReceipt', required: true },
+  lines: { type: [claimLine], validate: [(v) => v.length > 0, 'At least one line is required'] },
+  amount: { type: Number, default: 0 }, // paise with GST, at the order's prices
+  note: { type: String, trim: true, maxlength: 1000 },
+  fileIds: { type: [{ type: ObjectId, ref: 'FileObject' }], default: [] },
+  // open → acknowledged or disputed (the vendor) → settled; or cancelled by the company.
+  state: { type: String, enum: ['open', 'acknowledged', 'disputed', 'settled', 'cancelled'], default: 'open' },
+  answer: { type: String, enum: ['acknowledged', 'disputed', null], default: null }, // the vendor's, kept when settled
+  vendorNote: { type: String, trim: true, maxlength: 500 },
+  answeredAt: Date,
+  // How it was settled: replacement (received against it), debit_note (approved), short (not coming, not billed).
+  settledBy: { type: String, enum: ['replacement', 'debit_note', 'short', null], default: null },
+  noteId: { type: ObjectId, ref: 'VendorNote', default: null }, // the debit note, while waiting for approval and after
+  receiptIds: [{ type: ObjectId, ref: 'GoodsReceipt' }], // the replacements
+  returnedAt: Date, // damaged goods sent back to the vendor
+  returnInfo: { carrier: String, trackingNo: String, note: String },
+  settledAt: Date,
+  history: { type: [claimEvent], default: [] },
+  createdBy: { type: ObjectId, ref: 'User' },
+  createdByName: String,
+}, { timestamps: true });
+applyCommon(vendorClaimSchema);
+vendorClaimSchema.plugin(branchPlugin);
+vendorClaimSchema.index({ tenantId: 1, number: 1 }, { unique: true });
+vendorClaimSchema.index({ tenantId: 1, vendorId: 1, createdAt: -1 });
+vendorClaimSchema.index({ tenantId: 1, state: 1, createdAt: -1 });
+vendorClaimSchema.index({ tenantId: 1, receiptId: 1 });
+export const VendorClaim = model('VendorClaim', vendorClaimSchema);

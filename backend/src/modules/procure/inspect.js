@@ -5,7 +5,7 @@ import { Vendor } from '../billing-plus/model.js';
 import { syncRefStock } from '../billing-plus/stock-sync.js';
 import { SerialUnit } from '../partners/model.js';
 import { addEvents } from '../partners/common.js';
-import { DispatchSerial, GoodsReceipt, PurchaseOrder } from './models.js';
+import { DispatchSerial, GoodsReceipt, PurchaseOrder, VendorClaim } from './models.js';
 import { serialKey } from './dispatch.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
@@ -83,13 +83,16 @@ export async function checkSerials(ctx, po, input, items, session) {
   if (all.length > 5000) throw ApiError.badRequest('Up to 5,000 serial numbers in one receipt: receive the rest on another');
   const t = { tenantId: ctx.tenantId };
   const [held, live, late, listedLines] = all.length ? await Promise.all([
-    SerialUnit.find({ ...t, serial: { $in: all } }).select('serial').session(session).lean(),
+    SerialUnit.find({ ...t, serial: { $in: all } }).select('serial status vendorId').session(session).lean(),
     DispatchSerial.find({ ...t, serial: { $in: all }, live: true }).select('serial orderId lineId status').session(session).lean(),
     // Marked missing on an earlier receipt of this order, and here now after all.
     DispatchSerial.find({ ...t, orderId: po._id, serial: { $in: all }, status: 'missing' }).select('serial lineId').session(session).lean(),
     DispatchSerial.distinct('lineId', { ...t, orderId: po._id }).session(session),
   ]) : [[], [], [], []];
-  if (held.length) throw ApiError.conflict(`Already in the serial register: ${list(held.map((x) => x.serial))}`);
+  // A unit sent back to this vendor on a claim may come back (repaired, or as its replacement): its record is reused.
+  const back = held.filter((u) => u.status === 'vendor_returned' && same(u.vendorId, po.vendorId));
+  const taken = held.filter((u) => !back.includes(u));
+  if (taken.length) throw ApiError.conflict(`Already in the serial register: ${list(taken.map((x) => x.serial))}`);
   const elsewhere = live.filter((x) => !same(x.orderId, po._id));
   if (elsewhere.length) {
     const orders = await PurchaseOrder.find({ ...t, _id: { $in: elsewhere.map((x) => x.orderId) } }).select('number').session(session).lean();
@@ -111,7 +114,7 @@ export async function checkSerials(ctx, po, input, items, session) {
   const missing = shipment
     ? await DispatchSerial.find({ ...t, orderId: po._id, shipmentId: shipment._id, status: 'expected' }).select('serial').session(session).lean().then((rows) => rows.filter((r) => !where.has(r.serial)))
     : [];
-  return { shipment, matched, late: late.filter((x) => !liveSet.has(x.serial)), missing, unexpected };
+  return { shipment, matched, late: late.filter((x) => !liveSet.has(x.serial)), missing, unexpected, back };
 }
 
 /** Writes the receipt's units, their first event and the vendor's list's answers (inside the receipt's transaction). */
@@ -121,19 +124,30 @@ export async function saveSerials(ctx, { po, grn, items, plan, inspection, sessi
     const ids = [...new Set(withSerials.map((i) => i.productId).filter(Boolean).map(String))];
     const prods = ids.length ? await Product.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('brand category').session(session).lean() : [];
     const prod = new Map(prods.map((p) => [String(p._id), p]));
-    const rows = withSerials.flatMap((i) => i.serials.map((s) => ({
-      tenantId: ctx.tenantId, serial: s, productId: i.productId || null, name: i.name,
-      brand: prod.get(String(i.productId))?.brand, category: prod.get(String(i.productId))?.category,
-      ownerId: null, toId: null, trail: [], status: inspection ? 'inspection' : 'in_stock',
+    const fields = (i) => ({
+      productId: i.productId || null, name: i.name, brand: prod.get(String(i.productId))?.brand, category: prod.get(String(i.productId))?.category,
+      ownerId: null, toId: null, status: inspection ? 'inspection' : 'in_stock',
       vendorId: po.vendorId, orderId: po._id, receiptId: grn._id, batch: i.batch,
       quality: inspection ? { state: 'pending' } : undefined, receivedAt: grn.receivedAt,
-    })));
-    let units;
+    });
+    const backIds = new Map((plan.back || []).map((u) => [u.serial, u._id]));
+    const rows = withSerials.flatMap((i) => i.serials.filter((s) => !backIds.has(s)).map((s) => ({ tenantId: ctx.tenantId, serial: s, trail: [], ...fields(i) })));
+    let units = [];
     try {
-      units = await SerialUnit.create(rows, { session, ordered: true });
+      if (rows.length) units = await SerialUnit.create(rows, { session, ordered: true });
     } catch (e) {
       if (e?.code === 11000) throw ApiError.conflict('One of these serial numbers was received a moment ago: check them and save again');
       throw e;
+    }
+    // Back from the vendor: the same unit, held by the company again (only if it is still the vendor's).
+    for (const i of withSerials) {
+      for (const s of i.serials.filter((x) => backIds.has(x))) {
+        const { quality, ...rest } = fields(i);
+        const update = quality ? { $set: { ...rest, quality } } : { $set: rest, $unset: { quality: 1 } };
+        const r = await SerialUnit.updateOne({ tenantId: ctx.tenantId, _id: backIds.get(s), status: 'vendor_returned' }, update, { session });
+        if (!r.modifiedCount) throw ApiError.conflict(`${s} changed a moment ago: check it and save again`);
+        units.push({ _id: backIds.get(s), serial: s });
+      }
     }
     const batchOf = new Map(withSerials.flatMap((i) => i.serials.map((s) => [s, i.batch])));
     await addEvents(units.map((u) => ({
@@ -328,14 +342,25 @@ export async function listReceipts(ctx, q = {}) {
   return { items: rows.map((r) => receiptRow(r, { order: n.order.get(String(r.orderId)), vendor: n.vendor.get(String(r.vendorId)), serialCounts: size.get(String(r._id)) || [] })), total, page: q.page || 1, limit, waiting };
 }
 
-/** One receipt with each unit's serial and result, what was missing or unexpected, the photos and its steps. */
+/**
+ * One receipt with each unit's serial and result, what was missing or unexpected, the photos and its
+ * steps; the claims raised on it (procure/claims.js), the claim it is the replacement for, what the
+ * vendor's dispatch said of each order line (when it was chosen) and which line each missing serial is.
+ */
 export async function getReceipt(ctx, grnId) {
   const r = await GoodsReceipt.findOne({ tenantId: ctx.tenantId, _id: assertId(String(grnId)) }).lean();
   if (!r) throw ApiError.notFound('Goods receipt not found');
-  const [n, units] = await Promise.all([
+  const [n, units, claims, po, gone] = await Promise.all([
     namesFor(ctx, [r]),
     SerialUnit.find({ tenantId: ctx.tenantId, receiptId: r._id }).select('serial status quality batch ownerId').lean(),
+    VendorClaim.find({ tenantId: ctx.tenantId, receiptId: r._id, state: { $ne: 'cancelled' } }).select('number kind state lines.lineId lines.qty lines.serials').sort({ createdAt: 1 }).lean(),
+    r.shipmentId || r.missing?.length ? PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: r.orderId }).select('items._id items.name shipments._id shipments.lines').lean() : null,
+    r.missing?.length ? DispatchSerial.find({ tenantId: ctx.tenantId, orderId: r.orderId, serial: { $in: r.missing } }).select('serial lineId').lean() : [],
   ]);
+  const lineName = (id) => po?.items.find((x) => same(x._id, id))?.name || '';
+  const sent = (r.shipmentId && (po?.shipments || []).find((x) => same(x._id, r.shipmentId))?.lines) || [];
+  const goneBy = new Map();
+  for (const x of gone) goneBy.set(String(x.lineId), [...(goneBy.get(String(x.lineId)) || []), x.serial]);
   const unit = new Map(units.map((u) => [u.serial, u]));
   const fileIds = [...new Set([...r.items.flatMap((i) => i.fileIds || []), ...units.flatMap((u) => u.quality?.fileIds || [])].map(String))].map((x) => new mongoose.Types.ObjectId(x));
   const files = await loadFiles(ctx, fileIds);
@@ -345,8 +370,11 @@ export async function getReceipt(ctx, grnId) {
   const row = receiptRow(r, { order, vendor: n.vendor.get(String(r.vendorId)) });
   return {
     ...row,
-    shipmentId: r.shipmentId ? String(r.shipmentId) : null,
+    shipmentId: r.shipmentId ? String(r.shipmentId) : null, claimId: r.claimId ? String(r.claimId) : null,
+    claims: claims.map((c) => ({ id: String(c._id), number: c.number, kind: c.kind, state: c.state, lines: c.lines.map((l) => ({ lineId: String(l.lineId), qty: l.qty, serials: l.serials || [] })) })),
     missingSerials: r.missing || [], unexpectedSerials: r.unexpected || [],
+    dispatch: sent.map((l) => ({ lineId: String(l.lineId), name: lineName(l.lineId), qty: l.qty, serialCount: l.serialCount || 0 })),
+    missingByLine: [...goneBy].map(([lineId, serials]) => ({ lineId, name: lineName(lineId), serials })),
     inspections: (r.inspections || []).map((s) => ({ at: s.at, byName: s.byName || '', passed: s.passed || 0, damaged: s.damaged || 0, note: s.note || '' })),
     items: row.items.map((it, k) => {
       const i = r.items[k];

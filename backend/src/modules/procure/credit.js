@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Vendor, Purchase, VendorPayment } from '../billing-plus/model.js';
-import { PurchaseOrder, CreditLimitRequest, VendorNote } from './models.js';
+import { PurchaseOrder, CreditLimitRequest, VendorNote, VendorClaim } from './models.js';
 import { TradePartner } from '../partners/model.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId } from '../../middleware/auth.js';
@@ -313,6 +313,14 @@ async function approve(ctx, noteId, { self = false } = {}) {
     );
     if (!doc) throw ApiError.conflict('This note is not waiting for approval');
     await settle(ctx, doc, session);
+    // A debit note for a shortage or damage claim settles the claim (procure/claims.js).
+    if (doc.claimId) {
+      await VendorClaim.updateOne(
+        { tenantId: ctx.tenantId, _id: doc.claimId, noteId: doc._id, state: { $in: ['open', 'acknowledged', 'disputed'] } },
+        { $set: { state: 'settled', settledBy: 'debit_note', settledAt: new Date() }, $push: { history: { by: 'company', byName: ctx.userName, action: 'settled by debit note', note: `${doc.number} approved` } } },
+        { session },
+      );
+    }
     return doc;
   });
   await tellPartner(ctx.tenantId, { vendorId: n.vendorId }, {
@@ -327,9 +335,11 @@ async function approve(ctx, noteId, { self = false } = {}) {
 
 /**
  * Records a debit or credit note. Someone with settings.manage approves it; the Super Admin's own note
- * is approved as it is made (recorded as such).
+ * is approved as it is made (recorded as such). `claim` and `noteId`: a debit note for a damage claim
+ * (procure/claims.js), which has already put `noteId` on the claim, so its approval (here, for the
+ * Super Admin) settles the claim.
  */
-export async function createNote(ctx, input) {
+export async function createNote(ctx, input, { claim = null, noteId = null } = {}) {
   const v = await vendorOf(ctx, input.vendorId);
   let bill = null;
   if (input.purchaseId) {
@@ -347,8 +357,9 @@ export async function createNote(ctx, input) {
   }
   const { seq, number: num } = await number(ctx.tenantId, input.kind === 'debit_note' ? 'DN' : 'VCN');
   const n = await VendorNote.create({
+    ...(noteId ? { _id: noteId } : {}),
     tenantId: ctx.tenantId, number: num, seq, kind: input.kind, vendorId: v._id, vendorSnapshot: { name: v.name, gstin: v.gstin },
-    purchaseId: bill?._id || null, orderId: bill?.orderId || null, date: input.date ? new Date(`${input.date}T12:00:00+05:30`) : new Date(),
+    purchaseId: bill?._id || null, orderId: bill?.orderId || claim?.orderId || null, claimId: claim?._id || null, date: input.date ? new Date(`${input.date}T12:00:00+05:30`) : new Date(),
     reason: input.reason, vendorRef: input.vendorRef, taxable: input.taxable, gstRate: input.gstRate, tax, amount: total,
     history: [{ action: 'created', byName: ctx.userName, at: new Date(), note: input.reason }],
     createdBy: ctx.userId, createdByName: ctx.userName,
@@ -397,6 +408,16 @@ export async function cancelNote(ctx, noteId, { note }) {
       { session },
     );
     if (!done.modifiedCount) throw ApiError.conflict('This note changed a moment ago: open it again');
+    // Its claim is not settled by it any more: back to the vendor's answer (or open).
+    if (n.claimId) {
+      const c = await VendorClaim.findOne({ tenantId: ctx.tenantId, _id: n.claimId, noteId: n._id }).session(session);
+      if (c) {
+        const settledByIt = c.state === 'settled' && c.settledBy === 'debit_note';
+        c.set({ noteId: null, ...(settledByIt ? { state: c.answer || 'open', settledBy: null, settledAt: null } : {}) });
+        c.history.push({ by: 'company', byName: ctx.userName, action: 'debit note cancelled', note: `${n.number}: ${note}` });
+        await c.save({ session });
+      }
+    }
     if (n.status !== 'approved') return;
     // Its rows (split onto several bills, perhaps) come off again.
     const rows = await VendorPayment.find({ tenantId: ctx.tenantId, noteId: n._id }).session(session);

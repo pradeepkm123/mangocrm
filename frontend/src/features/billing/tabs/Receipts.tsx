@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Camera, ClipboardCheck, FileUp, ImagePlus, PackageCheck, PackageOpen, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Camera, ClipboardCheck, FileUp, ImagePlus, PackageCheck, PackageOpen, PackageX, X } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
 import { uploadPhoto } from '@/lib/files'
 import type { FileRef } from '@/lib/types'
@@ -24,7 +25,7 @@ import { xlsxToCsv } from '../xlsx'
  * each unit passes; damaged units go to quarantine with the reason and photos.
  */
 
-type FileLink = { id: string; name: string; mime: string; url: string }
+export type FileLink = { id: string; name: string; mime: string; url: string }
 type Result = 'pending' | 'passed' | 'damaged'
 type RowItem = { lineId: string; productId: string | null; name: string; qty: number; batch: string; serialCount: number; passed: number | null; damaged: number | null }
 type ReceiptRow = {
@@ -33,8 +34,14 @@ type ReceiptRow = {
   qty: number; passed: number | null; damaged: number | null; pending: number; missing: number; unexpected: number; items: RowItem[]
 }
 type Unit = { serial: string; status: string | null; result: Result | null; reason: string; files: FileLink[]; at: string | null; byName: string; withUs: boolean }
+/** A claim raised on a receipt (backend procure/claims.js): what of it is claimed already. */
+export type ClaimKind = 'shortage' | 'damage'
+type ReceiptClaim = { id: string; number: string; kind: ClaimKind; state: string; lines: { lineId: string; qty: number; serials: string[] }[] }
 type Receipt = Omit<ReceiptRow, 'items'> & {
   shipmentId: string | null; missingSerials: string[]; unexpectedSerials: string[]
+  claimId: string | null; claims: ReceiptClaim[]
+  dispatch: { lineId: string; name: string; qty: number; serialCount: number }[]
+  missingByLine: { lineId: string; name: string; serials: string[] }[]
   inspections: { at: string; byName: string; passed: number; damaged: number; note: string }[]
   items: (RowItem & { reason: string; files: FileLink[]; units: Unit[] })[]
 }
@@ -43,8 +50,8 @@ type ReceiptPage = { items: ReceiptRow[]; total: number; page: number; limit: nu
 /** Serials as the server matches them: capitals, no spaces; one per line (or comma, semicolon, tab). */
 export const scanList = (text: string) => text.split(/[\r\n,;\t]+/).map((s) => s.trim().toUpperCase().replace(/\s+/g, '')).filter(Boolean)
 const unique = (xs: string[]) => [...new Set(xs)]
-const few = (xs: string[], n = 8) => `${xs.slice(0, n).join(', ')}${xs.length > n ? ` and ${xs.length - n} more` : ''}`
-const num = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+export const few = (xs: string[], n = 8) => `${xs.slice(0, n).join(', ')}${xs.length > n ? ` and ${xs.length - n} more` : ''}`
+export const num = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 
 /** The first column of a CSV, Excel (.xlsx) or text file, without a "Serial" heading. */
 async function readList(file: File) {
@@ -111,7 +118,7 @@ function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClo
 }
 
 /** Serial numbers for one line or one decision: scanned, typed, pasted, from a file or the camera. */
-function SerialBox({ value, onChange, label, hint }: { value: string; onChange: (v: string) => void; label: string; hint?: string }) {
+export function SerialBox({ value, onChange, label, hint }: { value: string; onChange: (v: string) => void; label: string; hint?: string }) {
   const file = useRef<HTMLInputElement>(null)
   const [camera, setCamera] = useState(false)
   const latest = useRef(value)
@@ -346,7 +353,7 @@ export function ReceiptsView({ focus }: { focus: string | null }) {
   )
 }
 
-function Files({ files }: { files: FileLink[] }) {
+export function Files({ files }: { files: FileLink[] }) {
   if (!files.length) return null
   return (
     <span className="flex flex-wrap gap-2">
@@ -362,6 +369,10 @@ function ReceiptSheet({ id, onClose }: { id: string | null; onClose: () => void 
   const q = useQuery({ queryKey: ['procure', 'receipt', id], queryFn: () => get<Receipt>(`/procure/receipts/${id}`), enabled: Boolean(id) })
   const r = q.data
   const mayInspect = ['purchases.create', 'inventory.adjust'].some(can)
+  const [raising, setRaising] = useState(false)
+  useEffect(() => setRaising(false), [id])
+  const claimable = r ? claimOptions(r) : null
+  const mayClaim = can('purchases.edit') && claimable && (claimable.shortage.length > 0 || claimable.damage.length > 0)
   return (
     <Dialog
       open={Boolean(id)}
@@ -379,6 +390,19 @@ function ReceiptSheet({ id, onClose }: { id: string | null; onClose: () => void 
           </div>
           {r.missingSerials.length > 0 && <p className="rounded-xl bg-bad/10 px-3 py-2 text-[12.5px] text-bad">Listed by the vendor and not in the goods ({r.missingSerials.length}): <span className="font-mono">{few(r.missingSerials, 20)}</span></p>}
           {r.unexpectedSerials.length > 0 && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[12.5px] text-warn">In the goods and not on the vendor’s list ({r.unexpectedSerials.length}): <span className="font-mono">{few(r.unexpectedSerials, 20)}</span></p>}
+          {(r.claimId || r.claims.length > 0 || mayClaim) && (
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              {r.claimId && <Link className="font-semibold text-accent hover:underline" to={`/billing?tab=buying&claim=${r.claimId}`} onClick={onClose}>The replacement for a claim</Link>}
+              {r.claims.map((c) => (
+                <Link key={c.id} className="inline-flex items-center gap-1 rounded-lg bg-s2 px-2 py-1 font-semibold hover:text-accent" to={`/billing?tab=buying&claim=${c.id}`} onClick={onClose}>
+                  {c.number} <span className="font-normal text-dim">{c.kind === 'damage' ? 'damage' : 'shortage'} · {c.state === 'settled' ? 'settled' : 'open'}</span>
+                </Link>
+              ))}
+              <span className="flex-1" />
+              {mayClaim && !raising && <Button size="sm" variant="secondary" onClick={() => setRaising(true)}><PackageX className="h-4 w-4" /> Claim from the vendor</Button>}
+            </div>
+          )}
+          {raising && claimable && <RaiseClaim r={r} options={claimable} onClose={() => setRaising(false)} onDone={() => { setRaising(false); qc.invalidateQueries({ queryKey: ['procure'] }) }} />}
           {r.items.map((i) => (
             <section key={i.lineId} aria-label={i.name} className="grid gap-2 rounded-[18px] border border-card-line p-3">
               <div className="flex flex-wrap items-center gap-2 text-[13px]">
@@ -523,6 +547,134 @@ function InspectForm({ r, onDone }: { r: Receipt; onDone: () => void }) {
       >
         <ClipboardCheck className="h-4 w-4" /> Record inspection
       </Button>
+    </section>
+  )
+}
+
+// ------------------------------------------------------------------ claims to the vendor
+
+type ClaimOption = { lineId: string; name: string; serials: string[]; left: number }
+type ClaimOptions = Record<ClaimKind, ClaimOption[]>
+
+/**
+ * What of a receipt can still be claimed, as the server checks it (procure/claims.js): a shortage of
+ * the serials the vendor listed and that did not come, or less than its dispatch said of goods without
+ * serials; damage of the units in quarantine, or a damaged quantity of goods without serials.
+ */
+function claimOptions(r: Receipt): ClaimOptions {
+  const live = r.claims.filter((c) => c.state !== 'cancelled')
+  const claimed = (kind: ClaimKind) => new Set(live.filter((c) => c.kind === kind).flatMap((c) => c.lines.flatMap((l) => l.serials)))
+  const qtyClaimed = (kind: ClaimKind, lineId: string) => live.filter((c) => c.kind === kind).flatMap((c) => c.lines).filter((l) => l.lineId === lineId && !l.serials.length).reduce((a, l) => a + l.qty, 0)
+  const round = (n: number) => Math.round(n * 1000) / 1000
+  const shortSerials = claimed('shortage')
+  const damagedSerials = claimed('damage')
+  const shortage: ClaimOption[] = [
+    ...r.missingByLine.map((m) => ({ lineId: m.lineId, name: m.name, serials: m.serials.filter((s) => !shortSerials.has(s)), left: 0 })).filter((o) => o.serials.length),
+    ...r.dispatch.filter((d) => !d.serialCount).map((d) => ({ lineId: d.lineId, name: d.name, serials: [], left: round(d.qty - (r.items.find((i) => i.lineId === d.lineId)?.qty || 0) - qtyClaimed('shortage', d.lineId)) })).filter((o) => o.left > 0),
+  ]
+  const damage: ClaimOption[] = [
+    ...r.items.map((i) => ({ lineId: i.lineId, name: i.name, serials: i.units.filter((u) => u.status === 'quarantined' && !damagedSerials.has(u.serial)).map((u) => u.serial), left: 0 })).filter((o) => o.serials.length),
+    ...(r.inspection ? r.items.filter((i) => !i.serialCount).map((i) => ({ lineId: i.lineId, name: i.name, serials: [], left: round((i.damaged || 0) - qtyClaimed('damage', i.lineId)) })).filter((o) => o.left > 0) : []),
+  ]
+  return { shortage, damage }
+}
+
+/** Raises a shortage or damage claim on this receipt: the vendor sees it in its portal and answers it. */
+function RaiseClaim({ r, options, onClose, onDone }: { r: Receipt; options: ClaimOptions; onClose: () => void; onDone: () => void }) {
+  const [kind, setKind] = useState<ClaimKind>(options.damage.length && !options.shortage.length ? 'damage' : 'shortage')
+  const [picked, setPicked] = useState<Record<string, boolean>>({})
+  const [qty, setQty] = useState<Record<string, string>>({})
+  const [note, setNote] = useState('')
+  const [photos, setPhotos] = useState<FileRef[]>([])
+  const [uploading, setUploading] = useState(false)
+  const photo = useRef<HTMLInputElement>(null)
+  const list = options[kind]
+  // Every serial and the whole quantity unless taken off.
+  const on = (s: string) => picked[`${kind}:${s}`] !== false
+  const lines = list.map((o) => (o.serials.length
+    ? { o, serials: o.serials.filter(on), qty: o.serials.filter(on).length }
+    : { o, serials: [] as string[], qty: Number(qty[`${kind}:${o.lineId}`] ?? o.left) }))
+  const send = lines.filter((l) => l.qty > 0)
+  const over = lines.filter((l) => !l.o.serials.length && l.qty > l.o.left + 1e-9)
+  const m = useMutation({
+    mutationFn: () => post<{ number: string }>('/procure/claims', {
+      receiptId: r.id, kind, note: note.trim() || undefined, fileIds: photos.length ? photos.map((p) => p.id) : undefined,
+      lines: send.map((l) => (l.serials.length ? { lineId: l.o.lineId, serials: l.serials } : { lineId: l.o.lineId, qty: l.qty })),
+    }),
+    onSuccess: (c) => { toast.success(`Claim ${c.number} raised: the vendor is told`); onDone() },
+    onError: errMsg,
+  })
+  const addPhotos = async (files: FileList | null) => {
+    if (!files?.length) return
+    setUploading(true)
+    try {
+      const up: FileRef[] = []
+      for (const f of Array.from(files).slice(0, 10 - photos.length)) up.push(await uploadPhoto(f, 'grn.photo'))
+      setPhotos((p) => [...p, ...up])
+    } catch (e) {
+      errMsg(e)
+    } finally {
+      setUploading(false)
+    }
+  }
+  return (
+    <section aria-label="Claim from the vendor" className="grid gap-3 rounded-[18px] border border-accent/40 p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="text-[13.5px]">Claim from the vendor</b>
+        <span className="flex-1" />
+        <Segmented
+          label="What is claimed"
+          value={kind}
+          onChange={setKind}
+          options={[
+            { value: 'shortage', label: 'Did not come', disabled: !options.shortage.length },
+            { value: 'damage', label: 'Damaged', disabled: !options.damage.length },
+          ]}
+        />
+      </div>
+      <p className="text-xs text-dim">
+        {kind === 'shortage'
+          ? 'Goods the vendor sent word of that did not arrive. They are not billed: settle it when the vendor sends them, or as not coming.'
+          : 'Goods that failed inspection. Settle it by the vendor’s replacement or a debit note, and record sending the goods back.'}
+      </p>
+      {list.map((o) => (
+        <div key={`${o.lineId}:${o.serials.length ? 's' : 'q'}`} className="grid gap-1.5 border-t border-line pt-2 first:border-0 first:pt-0">
+          {o.serials.length ? (
+            <>
+              <span className="text-[13px]">{o.name} <span className="text-dim">({o.serials.filter(on).length} of {o.serials.length})</span></span>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {o.serials.map((s) => (
+                  <Checkbox key={s} checked={on(s)} onChange={(v) => setPicked({ ...picked, [`${kind}:${s}`]: v })} label={<span className="font-mono text-[12.5px]">{s}</span>} />
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="grid grid-cols-[minmax(0,1fr)_96px] items-center gap-2">
+              <span className="text-[13px]">{o.name} <span className="text-dim">(up to {num(o.left)})</span></span>
+              <Input type="number" min={0} max={o.left} step="any" value={qty[`${kind}:${o.lineId}`] ?? String(o.left)} onChange={(e) => setQty({ ...qty, [`${kind}:${o.lineId}`]: e.target.value })} aria-label={`${kind === 'damage' ? 'Damaged' : 'Short'} of ${o.name}`} />
+            </div>
+          )}
+        </div>
+      ))}
+      <Field label="Note to the vendor (optional)"><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} /></Field>
+      {kind === 'damage' && (
+        <div className="flex flex-wrap items-center gap-2">
+          <input ref={photo} type="file" accept="image/*" capture="environment" multiple className="hidden" onChange={(e) => { addPhotos(e.target.files); e.target.value = '' }} />
+          <Button size="sm" variant="ghost" loading={uploading} disabled={photos.length >= 10} onClick={() => photo.current?.click()}><ImagePlus className="h-4 w-4" /> More photos</Button>
+          <span className="text-xs text-dim">The inspection’s photos go with it.</span>
+          {photos.map((p) => (
+            <span key={p.id} className="inline-flex items-center gap-1 rounded-lg bg-s2 px-2 py-1 text-xs">
+              {p.name}
+              <button type="button" aria-label={`Remove ${p.name}`} onClick={() => setPhotos(photos.filter((x) => x.id !== p.id))}><X className="h-3.5 w-3.5" /></button>
+            </span>
+          ))}
+        </div>
+      )}
+      {over.length > 0 && <p className="text-[12.5px] text-bad">More than can be claimed: {over.map((l) => l.o.name).join(', ')}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={!send.length || over.length > 0 || uploading} loading={m.isPending} onClick={() => m.mutate()}><PackageX className="h-4 w-4" /> Raise the claim</Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
+      </div>
     </section>
   )
 }

@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Boxes, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, Receipt, ShieldCheck, ShoppingCart, Store, Sun, UserCog, Wallet } from 'lucide-react'
+import { Boxes, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, UserCog, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -19,6 +19,7 @@ import { BrandMark, Wordmark } from '@/components/layout/Brand'
 import { PortalHome, PortalOrders, PortalOrder, PortalBills, PortalBill, PortalPayments, PortalStatement, PortalAccount } from './pages'
 import { PortalQuote, PortalQuotes } from './quotes'
 import { PortalCredit } from './credit'
+import { PortalClaim, PortalClaims } from './claims'
 
 const TradeHome = lazy(() => import('./trade/Overview').then((m) => ({ default: m.TradeHome })))
 const TradeBuying = lazy(() => import('./trade/Buying').then((m) => ({ default: m.TradeBuying })))
@@ -39,6 +40,7 @@ const VENDOR_NAV: NavItem[] = [
   { to: '/portal', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/portal/requests', label: 'Requests', icon: FileQuestion },
   { to: '/portal/orders', label: 'Orders', icon: ClipboardList },
+  { to: '/portal/claims', label: 'Claims', icon: PackageX },
   { to: '/portal/bills', label: 'Bills', icon: Receipt },
   { to: '/portal/payments', label: 'Payments', icon: Wallet },
   { to: '/portal/credit', label: 'Credit', icon: Gauge },
@@ -226,6 +228,8 @@ export default function PortalApp() {
                       <Route path="requests/:id" element={<PortalQuote />} />
                       <Route path="orders" element={<PortalOrders />} />
                       <Route path="orders/:id" element={<PortalOrder />} />
+                      <Route path="claims" element={<PortalClaims />} />
+                      <Route path="claims/:id" element={<PortalClaim />} />
                       <Route path="bills" element={<PortalBills />} />
                       <Route path="bills/:id" element={<PortalBill />} />
                       <Route path="payments" element={<PortalPayments />} />

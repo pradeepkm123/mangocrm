@@ -5,6 +5,7 @@ import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, d
 import { QS, acceptQuote, askQuotes, closeQuote, getQuote, listQuotes, sendRequestToVendor } from './quotes.js';
 import { IS, getReceipt, inspectReceipt, listReceipts } from './inspect.js';
 import { CS, applyCreditToBills, approveNote, cancelNote, createNote, getNote, listNotes, raiseCreditRequest, vendorCredit, withdrawCreditRequest } from './credit.js';
+import { CL, cancelClaim, closeShort, getClaim, listClaims, raiseClaim, receiveReplacement, returnToVendor, settleByNote } from './claims.js';
 
 const anyOf = (...perms) => {
   const mw = (req, _res, next) => (perms.some((p) => req.ctx?.permissions.has(p)) ? next() : next(ApiError.forbidden(`Missing permission: one of ${perms.join(', ')}`)));
@@ -45,6 +46,16 @@ export default {
     r.get('/procure/receipts', anyOf('purchases.view', 'inventory.view'), validate({ query: IS.list }), async (req, res) => ok(res, await listReceipts(req.ctx, req.valid.query)));
     r.get('/procure/receipts/:id', anyOf('purchases.view', 'inventory.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getReceipt(req.ctx, req.params.id)));
     r.post('/procure/receipts/:id/inspect', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: IS.inspect }), async (req, res) => ok(res, await inspectReceipt(req.ctx, req.params.id, req.body)));
+    // Shortage and damage claims to the vendor, raised from a receipt and settled by a replacement
+    // (received like any goods), a debit note (damage), or as not coming (a shortage: never billed).
+    r.get('/procure/claims', P('purchases.view'), validate({ query: CL.list }), async (req, res) => ok(res, await listClaims(req.ctx, req.valid.query)));
+    r.post('/procure/claims', P('purchases.edit'), validate({ body: CL.raise }), async (req, res) => ok(res, await raiseClaim(req.ctx, req.body), undefined, 201));
+    r.get('/procure/claims/:id', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getClaim(req.ctx, req.params.id)));
+    r.post('/procure/claims/:id/replacement', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: CL.replacement }), async (req, res) => ok(res, await receiveReplacement(req.ctx, req.params.id, req.body)));
+    r.post('/procure/claims/:id/debit-note', P('purchases.edit'), validate({ params: S.idParam, body: CL.debitNote }), async (req, res) => ok(res, await settleByNote(req.ctx, req.params.id, req.body)));
+    r.post('/procure/claims/:id/short', P('purchases.edit'), validate({ params: S.idParam, body: CL.short }), async (req, res) => ok(res, await closeShort(req.ctx, req.params.id, req.body)));
+    r.post('/procure/claims/:id/return', anyOf('purchases.edit', 'inventory.adjust'), validate({ params: S.idParam, body: CL.returned }), async (req, res) => ok(res, await returnToVendor(req.ctx, req.params.id, req.body)));
+    r.post('/procure/claims/:id/cancel', P('purchases.edit'), validate({ params: S.idParam, body: CL.cancel }), async (req, res) => ok(res, await cancelClaim(req.ctx, req.params.id, req.body)));
     // Money against the order (advance, on delivery, or towards its bills), as Vendors › Pay needs purchases.edit.
     r.post('/procure/orders/:id/pay', P('purchases.edit'), validate({ params: S.idParam, body: S.pay }), async (req, res) => ok(res, await payOrder(req.ctx, req.params.id, req.body), undefined, 201));
 

@@ -21,7 +21,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | B | Payment proof and transaction checks on every payment | built and committed |
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
-| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection) built and committed; E2–E4 not started |
+| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection) built and committed; E2 (claims) built; E3–E4 not started |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | not started |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
@@ -271,15 +271,29 @@ This is VENDOR_SCM_PLAN phases 4–7, built in four parts, each committed on its
     - two inspections of one unit at once;
     - who may read and who may inspect.
   - Full details: VENDOR_SCM_PLAN phase 4 "As built".
-- **E2: shortage and damage claims (next).**
+- **E2: shortage and damage claims (built).** Code: `backend/src/modules/procure/claims.js`; screens: `frontend/src/features/billing/tabs/Claims.tsx` (Billing › Buying › Claims), "Claim from the vendor" in a receipt's window (`Receipts.tsx`), and the vendor portal's Claims (`frontend/src/features/portal/claims.tsx`); tests: `backend/tests/procure-claims.test.js` (3).
   - From a receipt, staff raise a claim to the vendor:
-    - a shortage: the missing serials, or a quantity;
-    - damage: the quarantined units, or a damaged quantity, with the photos.
-  - The vendor sees its claims in the portal and acknowledges them. Staff settle a claim by either:
-    - a replacement: a receipt against the claim, inspected like any other;
-    - a debit note: the existing vendor note, settled when it is approved.
-  - Returning damaged units to the vendor is recorded. They leave quarantine and are never sent to a partner.
-  - Every step is in the claim's history and the units'. One claim per unit at a time.
+    - a shortage: the missing serials, or less than the vendor's dispatch said of goods without serials;
+    - damage: the quarantined units, or a damaged quantity, with the inspection's photos.
+  - One claim per unit or quantity, checked so that two claims raised at once cannot claim the same goods.
+  - The vendor sees its own claims in the portal, with the photos, and agrees or disputes with the reason. Staff are told.
+  - Staff settle a claim by:
+    - a replacement: a receipt against the claim, inspected like any other. A damage claim's replacement comes in free and is never billed twice. A serial claimed missing that turns up on an ordinary receipt counts too.
+    - a debit note (damage only): the existing vendor note, against the order's bill. It settles the claim when it is approved; cancelling it opens the claim again.
+    - not coming (shortage only): bills are made from what arrived, so these goods were never billed.
+  - Sending damaged units back to the vendor is recorded: they leave quarantine and are never sent to a partner. A unit sent back may come back as its own replacement.
+  - Every step is in the claim's history and the units'. Distributors and dealers never see a claim.
+  - Endpoints: `GET/POST /procure/claims`, `GET /procure/claims/:id`, `POST /procure/claims/:id/replacement`, `/debit-note`, `/short`, `/return`, `/cancel`; `GET /portal/vendor/claims`, `GET /portal/vendor/claims/:id`, `POST /portal/vendor/claims/:id/answer`. `GET /procure/receipts/:id` now also gives the receipt's claims, what the vendor's dispatch said of each line and which line each missing serial is.
+  - Tests:
+    - the refusals: not missing, more than the dispatch said, no quantity, damage on a receipt not inspected, units not in quarantine, more than was damaged, claimed twice, and who may raise and read;
+    - the vendor's portal: its own claims only, a dispute needing a reason, changing its answer, staff told, no staff names;
+    - a replacement in part, then the last serial arriving on an ordinary receipt and settling the claim;
+    - not coming, with the bill for what came only;
+    - a claim withdrawn and raised again, and two claims raised at once;
+    - a debit note waiting for approval that blocks the replacement and the withdrawal, its approval settling the claim and the bill, its cancellation opening the claim again, and the Super Admin's own note approved at once;
+    - damaged units sent back and refused when sending to a distributor;
+    - a unit sent back coming back as the free replacement, through inspection into stock, with nothing more to bill.
+  - Full details: VENDOR_SCM_PLAN phase 5 "As built".
 - **E3: sales-through for vendors.**
   - When the company dispatches a unit it received on a purchase order, a sales-through record is made for that vendor: product, quantity, serials, batch, date and status.
   - The vendor's portal lists them. The buyer, its details, the price and the margin are never in the reply (VENDOR_SCM_PLAN decision 6), and a test checks it.

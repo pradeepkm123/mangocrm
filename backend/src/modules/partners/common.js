@@ -171,10 +171,12 @@ export function notSendable(units) {
   const names = (list) => `${list.slice(0, 5).map((u) => u.serial).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
   const waiting = units.filter((u) => u.ownerId == null && u.status === 'inspection');
   const held = units.filter((u) => u.ownerId == null && u.status === 'quarantined');
-  const out = units.filter((u) => !waiting.includes(u) && !held.includes(u));
+  const back = units.filter((u) => u.ownerId == null && u.status === 'vendor_returned');
+  const out = units.filter((u) => !waiting.includes(u) && !held.includes(u) && !back.includes(u));
   return [
     waiting.length && `Waiting for inspection: ${names(waiting)}`,
     held.length && `Failed inspection and in quarantine: ${names(held)}`,
+    back.length && `Sent back to the vendor: ${names(back)}`,
     out.length && `Already sent out: ${names(out)}`,
   ].filter(Boolean).join('. ');
 }
