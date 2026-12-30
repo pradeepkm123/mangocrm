@@ -13,7 +13,8 @@ const OPEN = { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } };
 const DUE = { $max: [0, { $subtract: [{ $subtract: ['$totals.grandTotal', '$amountPaid'] }, { $ifNull: ['$amountCredited', 0] }] }] };
 const byMonth = (field) => ({ $dateToString: { format: '%Y-%m', date: field, timezone: 'Asia/Kolkata' } });
 
-async function monthly(ctx, keys, { sales = true, received = true, purchases = false, expenses = false } = {}) {
+/** Month by month (IST): sales less credit notes, money received, purchases and expenses. Also the dashboard's network trend. */
+export async function monthly(ctx, keys, { sales = true, received = true, purchases = false, expenses = false } = {}) {
   const from = istStart(`${keys[0]}-01`);
   const t = { tenantId: ctx.tenantId, deletedAt: null };
   // Sales and money received follow the viewed branch; purchases and expenses have no branch.

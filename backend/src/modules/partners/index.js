@@ -13,6 +13,8 @@ import * as PT from './portal.js';
 import * as DL from './dealers.js';
 import { V } from './validators.js';
 import { seed } from './seed.js';
+import { networkDashboard } from './dashboard.js';
+import { range as rangeQuery } from '../../validators/index.js';
 import * as Q from '../procure/quotes.js';
 import * as C from '../procure/credit.js';
 import * as D from '../procure/dispatch.js';
@@ -57,6 +59,10 @@ export default {
   feature: 'billing',
   paths: ['/partners', '/portal'],
   routes(r) {
+    // ---------------------------------------------------------------- staff: the dashboard's network figures (CHANNEL_NETWORK_PLAN phase D)
+    r.get('/partners/dashboard', P('dashboard.view'), ANY('customers.view', 'vendors.view', 'billing.view', 'purchases.view', 'inventory.view', 'warranty.view', 'payments.verify'), validate({ query: rangeQuery }),
+      async (req, res) => ok(res, await networkDashboard(req.ctx, q(req))));
+
     // ---------------------------------------------------------------- staff: vendors' portal access (phase 1)
     r.get('/partners/vendors', P('vendors.view'), validate({ query: VS.vendors }), async (req, res) => ok(res, await S.listVendorPartners(req.ctx, q(req))));
     r.get('/partners/vendor/:vendorId', P('vendors.view'), validate({ params: VS.vendorParam }), async (req, res) => ok(res, await S.vendorAccess(req.ctx, req.params.vendorId)));

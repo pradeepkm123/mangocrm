@@ -20,7 +20,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | A | Corrected hierarchy: one distributor per dealer, reassignment by the Super Admin only, a distributor adds its own dealers, the dealer sees only its two suppliers | built and committed |
 | B | Payment proof and transaction checks on every payment | built and committed |
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
-| D | Super Admin dashboard: network and customer figures | not started |
+| D | Super Admin dashboard: network and customer figures | built and committed |
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | not started |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | not started |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
@@ -207,10 +207,43 @@ Code: `backend/src/modules/outreach/` (new: `model.js`, `contacts.js`, `channels
   - `outreach.manage`: channels, the consent rule, limits and automations.
   - The Super Admin has all four. Admin staff and Sales admins get `outreach.followup`.
 
-### Phase D: dashboard
-- **Network figures:** sales, purchases, vendor payables, partner receivables, vendor / distributor / dealer counts, units in stock, pending warranty claims, pending gift requests, and a monthly purchase vs sales chart.
-- **Customer figures:** customers, groups, campaigns this month, delivery and replies.
-- Each figure opens its page.
+### Phase D: dashboard (built)
+
+Code: `backend/src/modules/partners/dashboard.js`; screens: `frontend/src/features/dashboard/network.tsx` (with `kpi.tsx`, the figure tile shared with the rest of the dashboard); tests: `backend/tests/network-dashboard.test.js`.
+
+- **Endpoint:** `GET /partners/dashboard?range=…` (the dashboard's own range: this month, last month, custom and the rest). It needs `dashboard.view` and at least one of the permissions below.
+- **The whole company only:** partners, their sales and their stock have no branch. So the figures are worked out only while **All branches** is open. With one branch open, or for a person held to one branch, the answer is `allBranches: false` and the page says to choose All branches. Nobody held to a branch sees the other branches' money through it.
+- **Each part needs the permission of the page it opens.** The API leaves out a part the person may not see:
+  - **Partners** (`customers.view` for distributors and dealers, `vendors.view` for vendors): active and switched-off counts, new in the period, dealers without a distributor, dealers added by distributors.
+  - **Sales** (`billing.view`):
+    - sold to the network in the period, split between distributors and dealers;
+    - distributors' sales to dealers, and dealers' retail sales (amount, sales, units);
+    - what waits: partner orders, returns to decide, sales packed and on the way.
+  - **Receivables** (`billing.view`):
+    - what distributors and dealers owe the company: their customer balances, the same as Billing;
+    - overdue invoices;
+    - what dealers owe their distributors, less advances, and how much of it is overdue. A sale with no due date is never overdue.
+  - **Purchases** (`purchases.view`): billed in the period, what is owed to vendors, overdue bills, and open purchase orders: waiting for the vendor and dispatched. An older order with no vendor side counts as waiting.
+  - **Stock:** the company's own units (`inventory.view`); the units held by distributors and dealers, on the way, and in inspection or quarantine (`customers.view`).
+  - **Warranty claims** (`warranty.view`): open, with the company or with distributors, the oldest in days, raised and closed in the period.
+  - **Payments to check** (`payments.verify`): waiting and flagged checks on receipts and vendor payments (phase B).
+  - **Sales against purchases** (`billing.view`, purchases with `purchases.view`): month by month for the last 12 months. The figures are the same as Billing › Overview: invoices less credit notes, and vendor bills.
+- **Every figure is counted from the records** when the page asks; none is stored or typed in.
+- **Customer figures:** the Customer CRM's overview for this month (`outreach.view`): customers and how many agreed to offers, campaigns and saved groups, messages sent (with WhatsApp delivered), replies, and follow-ups due and late.
+- **Each figure opens its page:** Partners (network, sales, orders, returns, claims), Billing (purchases, buying, inventory, checks) and Customer CRM (campaigns, follow-ups).
+- **Gift requests** are left out until phase F, because rewards do not exist yet. Nothing is shown in their place.
+- **Tests** (`network-dashboard.test.js`, 2):
+  - every part against records made for it:
+    - sales to distributors and dealers, sales between partners, a retail sale;
+    - an advance between a dealer and its distributor;
+    - a sale with a future due date and one with none;
+    - invoices and a UPI receipt;
+    - bills and an open purchase order;
+    - the company's and partners' stock, units on the way and in quarantine;
+    - claims with the company and with a distributor;
+    - a payment to check;
+    - the 12-month trend;
+  - one branch open, a branch admin, a finance user seeing receivables, purchases and checks, and a technician and a distributor login refused.
 
 ### Phases E–I
 

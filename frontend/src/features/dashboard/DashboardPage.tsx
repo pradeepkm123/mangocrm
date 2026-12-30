@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Landmark, IndianRupee, PhoneCall, Receipt, Target, TrendingUp, Trophy, Truck, Wallet } from 'lucide-react'
@@ -14,6 +14,8 @@ import { allowed } from '@/components/layout/nav'
 import { useLeadSheet } from '../leads/sheet-store'
 import { useTicketSheet } from '../services/sheet-store'
 import { AttendanceToday } from './attendance-today'
+import { Kpi } from './kpi'
+import { CustomerCrmFigures, NetworkFigures } from './network'
 import { ServiceDesk } from './service-desk'
 import { AssignmentsPanel, NextMeeting, NotificationsPanel, PromoCard, QuickActions, RingCard, TodayTasks, WeekCalendar, WelcomeBanner } from './widgets'
 import { greeting, guideMeta, summarySentence, useGuide } from '../guide/data'
@@ -58,25 +60,6 @@ function MoneyPosition() {
   ].filter(Boolean)
   if (!tiles.length) return null
   return <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Money position">{tiles}</div>
-}
-
-function Kpi({ icon, label, value, sub, tone = 'accent', to }: { icon: ReactNode; label: string; value: ReactNode; sub?: ReactNode; tone?: 'accent' | 'ok' | 'bad' | 'warn' | 'info'; to?: string }) {
-  const navigate = useNavigate()
-  const toneCls = { accent: 'bg-tint text-accent', ok: 'bg-ok-d text-ok', bad: 'bg-bad-d text-bad', warn: 'bg-warn-d text-warn', info: 'bg-info-d text-info' }[tone]
-  return (
-    <button
-      type="button"
-      onClick={() => to && navigate(to)}
-      className={cn('rounded-[22px] border border-card-line bg-surface p-4 text-left shadow-panel transition md:p-5', to ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-pop' : 'cursor-default')}
-    >
-      <div className="flex items-center gap-2.5">
-        <span className={cn('grid h-10 w-10 place-items-center rounded-2xl', toneCls)}>{icon}</span>
-        <span className="text-[12px] font-bold text-dim">{label}</span>
-      </div>
-      <div className="mt-2.5 text-[26px] font-extrabold leading-none tracking-tight">{value}</div>
-      {sub && <div className="mt-1.5 text-xs text-faint">{sub}</div>}
-    </button>
-  )
 }
 
 const monthLabel = (m: string) => new Date(`${m}-15T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' })
@@ -302,6 +285,10 @@ export default function DashboardPage() {
           </div>
         </>
       )}
+
+      {/* The Super Admin's network and customer figures (docs/CHANNEL_NETWORK_PLAN.md phase D), each with its page's permission. */}
+      <NetworkFigures params={params} rangeLabel={rangeLabel || 'this month'} />
+      <CustomerCrmFigures />
     </div>
   )
 }
