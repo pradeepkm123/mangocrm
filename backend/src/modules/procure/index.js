@@ -3,6 +3,7 @@ import { requirePerm as P } from '../../middleware/auth.js';
 import { ApiError, ok } from '../../utils/errors.js';
 import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, decideRequest, getOrder, listOrders, listRequests, payOrder, receive, reorderList } from './service.js';
 import { QS, acceptQuote, askQuotes, closeQuote, getQuote, listQuotes, sendRequestToVendor } from './quotes.js';
+import { IS, getReceipt, inspectReceipt, listReceipts } from './inspect.js';
 import { CS, applyCreditToBills, approveNote, cancelNote, createNote, getNote, listNotes, raiseCreditRequest, vendorCredit, withdrawCreditRequest } from './credit.js';
 
 const anyOf = (...perms) => {
@@ -14,8 +15,8 @@ const ASK = anyOf('purchases.create', 'materials.use', 'inventory.adjust');
 
 /**
  * Buying: purchase requests (anyone who uses or keeps stock asks; a buyer approves), purchase
- * orders to vendors, goods receipts that bring the stock in, and the vendor's bill made from the
- * order (an ordinary purchase in Billing). Also the reorder list: products at their low-stock level
+ * orders to vendors, goods receipts that bring the stock in (with serials scanned, and inspection
+ * before stock when chosen), and the vendor's bill made from the order (an ordinary purchase in Billing). Also the reorder list: products at their low-stock level
  * with what is already on order.
  */
 export default {
@@ -40,6 +41,10 @@ export default {
     r.post('/procure/orders/:id/cancel', P('purchases.edit'), validate({ params: S.idParam }), async (req, res) => ok(res, await cancelOrder(req.ctx, req.params.id)));
     r.post('/procure/orders/:id/receive', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: S.receive }), async (req, res) => ok(res, await receive(req.ctx, req.params.id, req.body)));
     r.post('/procure/orders/:id/bill', P('purchases.create'), validate({ params: S.idParam, body: S.bill }), async (req, res) => ok(res, await billOrder(req.ctx, req.params.id, req.body), undefined, 201));
+    // Goods receipts: those waiting for inspection, one receipt's units, and passing or marking damaged.
+    r.get('/procure/receipts', anyOf('purchases.view', 'inventory.view'), validate({ query: IS.list }), async (req, res) => ok(res, await listReceipts(req.ctx, req.valid.query)));
+    r.get('/procure/receipts/:id', anyOf('purchases.view', 'inventory.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getReceipt(req.ctx, req.params.id)));
+    r.post('/procure/receipts/:id/inspect', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: IS.inspect }), async (req, res) => ok(res, await inspectReceipt(req.ctx, req.params.id, req.body)));
     // Money against the order (advance, on delivery, or towards its bills), as Vendors › Pay needs purchases.edit.
     r.post('/procure/orders/:id/pay', P('purchases.edit'), validate({ params: S.idParam, body: S.pay }), async (req, res) => ok(res, await payOrder(req.ctx, req.params.id, req.body), undefined, 201));
 

@@ -159,6 +159,26 @@ export async function holdUnits(ctx, partnerId, lines, transferId, session) {
 }
 export const releaseUnits = (ctx, transferId, session) => SerialUnit.updateMany({ tenantId: ctx.tenantId, heldBy: transferId }, { $set: { heldBy: null } }, { session });
 
+/**
+ * A unit the company holds and may send into the network: in its stock (received on a purchase order
+ * and passed, or received without inspection) or returned to it by a partner. Units waiting for
+ * inspection or in quarantine stay where they are.
+ */
+export const atCompany = (u) => u.ownerId == null && ['in_stock', 'returned'].includes(u.status);
+
+/** Why these units cannot be sent by the company, in one sentence per reason. */
+export function notSendable(units) {
+  const names = (list) => `${list.slice(0, 5).map((u) => u.serial).join(', ')}${list.length > 5 ? ` and ${list.length - 5} more` : ''}`;
+  const waiting = units.filter((u) => u.ownerId == null && u.status === 'inspection');
+  const held = units.filter((u) => u.ownerId == null && u.status === 'quarantined');
+  const out = units.filter((u) => !waiting.includes(u) && !held.includes(u));
+  return [
+    waiting.length && `Waiting for inspection: ${names(waiting)}`,
+    held.length && `Failed inspection and in quarantine: ${names(held)}`,
+    out.length && `Already sent out: ${names(out)}`,
+  ].filter(Boolean).join('. ');
+}
+
 /** Adds events to units' histories (never edited afterwards). */
 export async function addEvents(events, session) {
   if (!events.length) return;

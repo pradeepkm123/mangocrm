@@ -21,7 +21,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | B | Payment proof and transaction checks on every payment | built and committed |
 | C | Customer CRM: one customer list across the network, groups, SMS / WhatsApp / email campaigns, follow-ups, announcements, festivals and invitations, templates, schedules, replies, history, analytics, preferences, channel set-up | built and committed |
 | D | Super Admin dashboard: network and customer figures | built and committed |
-| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | not started |
+| E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | E1 (inspection) built and committed; E2–E4 not started |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | not started |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | not started |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; the reports centre; warehouses with racks, transfers and stock audits | not started |
@@ -36,7 +36,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 7.4 / 8.2 Dealer registration | Only the Super Admin adds partners | Built in phase A |
 | 3 Vendors | Vendors with logins, credit account, quotes, orders, dispatch with serials, payments | PAN, bank, brands, documents and status on the vendor; the detail tabs |
 | 4 Purchasing | Requests → quotes → orders → dispatch → receipt → bill | Lifecycle page |
-| 5 Warehouse | One company stock figure; partner stock by owner | Inspection on receipt, quarantine, warehouses with racks, transfers between warehouses, stock audits |
+| 5 Warehouse | One company stock figure; partner stock by owner | Inspection on receipt and quarantine built in phase E1; still missing: warehouses with racks, transfers between warehouses, stock audits |
 | 6 Products | Catalogue, price list file, serial register from the first partner sale | Specs, images, barcode, reorder level, reward points; price lists by partner type and slab |
 | 9 Sales | Company → distributor / dealer sales, distributor → dealer, dealer → customer, all linked; dispatch and receipt with serial scans | Downstream monitoring page; vendor sales-through |
 | 10 Finance | Credit per relationship, statements, spread payments, advances, vendor notes | One page of every credit account; increase requests from distributors and dealers; aging; finance dashboard |
@@ -245,9 +245,52 @@ Code: `backend/src/modules/partners/dashboard.js`; screens: `frontend/src/featur
     - the 12-month trend;
   - one branch open, a branch admin, a finance user seeing receivables, purchases and checks, and a technician and a distributor login refused.
 
-### Phases E–I
+### Phase E: goods from vendors, from the receipt to the end customer
 
-These follow VENDOR_SCM_PLAN phases 4–8 (E) and the brief's sections 13, 10, 6.3, 9.5, 18, 5 and 17–20. Each phase is planned in detail here when it starts.
+This is VENDOR_SCM_PLAN phases 4–7, built in four parts, each committed on its own.
+
+- **E1: goods receipt with inspection (built).** Code: `backend/src/modules/procure/inspect.js`; screens: `frontend/src/features/billing/tabs/Receipts.tsx` (Billing › Buying › Goods receipts, and Goods that arrived on an order); tests: `backend/tests/procure-inspection.test.js` (2).
+  - Serials are scanned at the receipt (scanner, typing, pasting, a CSV / Excel / text file, or the phone's camera where the browser reads barcodes) and compared with the vendor's dispatch list: missing and unexpected serials are named.
+  - Each serial becomes a unit in the serial register, held by the company, with its vendor, order, receipt and batch.
+  - With inspection nothing goes into stock until it passes. Damaged goods go to quarantine with the reason and photos. Inspection is done in steps; the receipt is done when nothing is left.
+  - The company sends only units it holds in stock or that were returned to it. A unit waiting for inspection or in quarantine is refused, and the reason is named.
+  - Partners never see the receipt or inspection steps of a unit.
+  - Endpoints: `POST /procure/orders/:id/receive` (serials, batch, dispatch, inspection added), `GET /procure/receipts`, `GET /procure/receipts/:id`, `POST /procure/receipts/:id/inspect`.
+  - Tests:
+    - every refusal before anything is saved: serials twice, the wrong count, already in the register, listed on another order or another line, a dispatch of another order;
+    - missing and unexpected serials, and the vendor's list updated;
+    - no stock until it passes;
+    - inspection in two steps, by serial and by quantity: a reason needed, photos only, a unit decided once, no more than is left;
+    - stock equal to what passed;
+    - quarantine;
+    - a unit waiting or in quarantine refused when sending, and a passed one sent;
+    - the distributor seeing only its own event;
+    - a plain receipt into stock at once;
+    - a missing serial arriving later;
+    - an order with no vendor list;
+    - two inspections of one unit at once;
+    - who may read and who may inspect.
+  - Full details: VENDOR_SCM_PLAN phase 4 "As built".
+- **E2: shortage and damage claims (next).**
+  - From a receipt, staff raise a claim to the vendor:
+    - a shortage: the missing serials, or a quantity;
+    - damage: the quarantined units, or a damaged quantity, with the photos.
+  - The vendor sees its claims in the portal and acknowledges them. Staff settle a claim by either:
+    - a replacement: a receipt against the claim, inspected like any other;
+    - a debit note: the existing vendor note, settled when it is approved.
+  - Returning damaged units to the vendor is recorded. They leave quarantine and are never sent to a partner.
+  - Every step is in the claim's history and the units'. One claim per unit at a time.
+- **E3: sales-through for vendors.**
+  - When the company dispatches a unit it received on a purchase order, a sales-through record is made for that vendor: product, quantity, serials, batch, date and status.
+  - The vendor's portal lists them. The buyer, its details, the price and the margin are never in the reply (VENDOR_SCM_PLAN decision 6), and a test checks it.
+  - Staff see per vendor and product how the received stock was passed, quarantined, sent and sold.
+- **E4: a serial's whole life and the vendor's warranty.**
+  - The serial search shows the whole life of a unit: listed by the vendor, received, inspected, sent, sold, warranty and service.
+  - Vendor warranty months, per vendor or per quote line, give each received unit a vendor warranty end date. A warranty claim shows whether the vendor's warranty still covers the unit.
+
+### Phases F–I
+
+These follow the brief's sections 13, 10, 6.3, 9.5, 18, 5 and 17–20, and VENDOR_SCM_PLAN phase 8. Each phase is planned in detail here when it starts.
 
 ## Rules every phase keeps
 

@@ -120,6 +120,16 @@ const receiptLine = new Schema({
   passed: { type: Number, min: 0 },
   damaged: { type: Number, min: 0 },
   reason: { type: String, trim: true, maxlength: 300 }, // why quantities were damaged (no serials)
+  fileIds: { type: [{ type: ObjectId, ref: 'FileObject' }], default: undefined }, // photos of the damaged quantity
+}, { _id: false });
+
+/** One step of an inspection: who decided how much, and when. */
+const inspectionStep = new Schema({
+  at: { type: Date, default: Date.now },
+  byName: String,
+  passed: Number,
+  damaged: Number,
+  note: { type: String, trim: true, maxlength: 500 },
 }, { _id: false });
 
 /**
@@ -143,8 +153,9 @@ const goodsReceiptSchema = new Schema({
   shipmentId: { type: ObjectId, default: null }, // the vendor's dispatch it is, when chosen
   missing: { type: [String], default: undefined }, // serials the vendor listed that were not in the goods
   unexpected: { type: [String], default: undefined }, // serials scanned that the vendor had not listed
-  inspectedAt: Date,
+  inspectedAt: Date, // when the last of it was decided
   inspectedByName: String,
+  inspections: { type: [inspectionStep], default: undefined },
 }, { timestamps: true });
 applyCommon(goodsReceiptSchema);
 goodsReceiptSchema.plugin(branchPlugin);

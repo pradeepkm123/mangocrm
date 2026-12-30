@@ -11,7 +11,7 @@ import { tellPartner, rs } from './notices.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
-  bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits,
+  bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable,
 } from './common.js';
 
 /**
@@ -151,8 +151,17 @@ export async function sendFromCompany(ctx, input) {
 async function assertCompanyUnits(ctx, lines, { exceptTransfer } = {}) {
   const serials = lines.flatMap((l) => l.serials || []);
   if (!serials.length) return;
-  const out = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: serials }, $nor: [{ ownerId: null, status: 'returned' }] }).select('serial').lean();
-  if (out.length) throw ApiError.conflict(`Already sent out: ${out.map((u) => u.serial).slice(0, 5).join(', ')}`);
+  // Units the company holds (in its stock, passed if inspected, or returned to it), or ones new to the
+  // register; never one waiting for inspection, in quarantine, or out with a partner.
+  const units = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: serials } }).select('serial ownerId status').lean();
+  const blocked = units.filter((u) => !atCompany(u));
+  if (blocked.length) throw ApiError.conflict(notSendable(blocked));
+  // A serial typed with a space is in the register without it (goods receipts take spaces out).
+  const spaced = serials.filter((s) => /\s/.test(s));
+  if (spaced.length) {
+    const bare = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: spaced.map((s) => s.replace(/\s+/g, '')) } }).select('serial').lean();
+    if (bare.length) throw ApiError.badRequest(`Type these serial numbers without spaces: ${bare.map((u) => u.serial).slice(0, 5).join(', ')}`);
+  }
   const busy = await TradeTransfer.findOne({ tenantId: ctx.tenantId, sellerId: null, state: 'packed', 'lines.serials': { $in: serials }, ...(exceptTransfer ? { _id: { $ne: exceptTransfer } } : {}) }).select('number').lean();
   if (busy) throw ApiError.conflict(`Some of these serial numbers are already on ${busy.number}`);
 }
@@ -233,8 +242,9 @@ export async function dispatchTransfer(ctx, id, input) {
       for (const s of l.serials || []) {
         let u = await SerialUnit.findOne({ tenantId: ctx.tenantId, serial: s, ...(p ? { ownerId: p.id, status: 'in_stock', heldBy: { $in: [t._id, null] } } : {}) }).session(session);
         if (p && !u) throw ApiError.conflict(`${s} is no longer in your stock`);
-        // The company sends a unit new to the network, or one returned to it; never one out with a partner.
-        if (!p && u && !(u.ownerId == null && u.status === 'returned')) throw ApiError.conflict(`${s} is already out with a partner`);
+        // The company sends a unit new to the register, one in its stock or one returned to it; never one
+        // waiting for inspection, in quarantine, or out with a partner.
+        if (!p && u && !atCompany(u)) throw ApiError.conflict(notSendable([u]));
         if (!u) u = new SerialUnit({ tenantId: ctx.tenantId, serial: s, trail: [] });
         const x = prod.get(String(l.productId));
         u.set({ productId: l.productId, name: l.name, brand: x?.brand || u.brand, category: x?.category || u.category, toId: t.buyerId, status: 'in_transit', transferId: t._id, heldBy: null });

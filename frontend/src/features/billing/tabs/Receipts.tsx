@@ -1,0 +1,528 @@
+import { useEffect, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { Camera, ClipboardCheck, FileUp, ImagePlus, PackageCheck, PackageOpen, X } from 'lucide-react'
+import { get, post, qs } from '@/lib/api'
+import { uploadPhoto } from '@/lib/files'
+import type { FileRef } from '@/lib/types'
+import { fmtDate } from '@/lib/utils'
+import { useCan } from '@/store/auth'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
+import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
+import { Badge, Empty, ErrorState, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
+import type { Shipment } from '@/features/portal/dispatch'
+import { errMsg } from '../../shared'
+import { refreshBilling } from '../kit'
+import { xlsxToCsv } from '../xlsx'
+
+/**
+ * Goods receipts with serial numbers and inspection (backend procure/inspect.js; VENDOR_SCM_PLAN
+ * phase 4). Receiving: the serials that arrived are scanned (a handheld scanner types one per line),
+ * typed, pasted, read from a CSV, Excel or text file, or read by the phone's camera where the browser
+ * can, and compared with the vendor's dispatch list. With inspection nothing goes into stock until
+ * each unit passes; damaged units go to quarantine with the reason and photos.
+ */
+
+type FileLink = { id: string; name: string; mime: string; url: string }
+type Result = 'pending' | 'passed' | 'damaged'
+type RowItem = { lineId: string; productId: string | null; name: string; qty: number; batch: string; serialCount: number; passed: number | null; damaged: number | null }
+type ReceiptRow = {
+  id: string; number: string; orderId: string; orderNumber: string; vendor: string; receivedAt: string; receivedByName: string; challanNo: string; note: string
+  inspection: boolean; state: 'inspecting' | 'done'; inspectedAt: string | null; inspectedByName: string
+  qty: number; passed: number | null; damaged: number | null; pending: number; missing: number; unexpected: number; items: RowItem[]
+}
+type Unit = { serial: string; status: string | null; result: Result | null; reason: string; files: FileLink[]; at: string | null; byName: string; withUs: boolean }
+type Receipt = Omit<ReceiptRow, 'items'> & {
+  shipmentId: string | null; missingSerials: string[]; unexpectedSerials: string[]
+  inspections: { at: string; byName: string; passed: number; damaged: number; note: string }[]
+  items: (RowItem & { reason: string; files: FileLink[]; units: Unit[] })[]
+}
+type ReceiptPage = { items: ReceiptRow[]; total: number; page: number; limit: number; waiting: number }
+
+/** Serials as the server matches them: capitals, no spaces; one per line (or comma, semicolon, tab). */
+export const scanList = (text: string) => text.split(/[\r\n,;\t]+/).map((s) => s.trim().toUpperCase().replace(/\s+/g, '')).filter(Boolean)
+const unique = (xs: string[]) => [...new Set(xs)]
+const few = (xs: string[], n = 8) => `${xs.slice(0, n).join(', ')}${xs.length > n ? ` and ${xs.length - n} more` : ''}`
+const num = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+
+/** The first column of a CSV, Excel (.xlsx) or text file, without a "Serial" heading. */
+async function readList(file: File) {
+  const text = /\.xlsx$/i.test(file.name) ? await xlsxToCsv(file) : await file.text()
+  return scanList(text.split(/\r?\n/).map((row) => row.split(/[,;\t]/)[0].replace(/^"|"$/g, '')).join('\n')).filter((s) => !/^SERIAL/.test(s))
+}
+
+// ------------------------------------------------------------------ camera scanning
+
+type Detector = { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> }
+const detectorClass = () => (window as unknown as { BarcodeDetector?: new () => Detector }).BarcodeDetector
+/** The browser reads barcodes from the camera itself (Chrome on Android, for one): no app to install. */
+const cameraScans = () => typeof window !== 'undefined' && Boolean(detectorClass()) && Boolean(navigator.mediaDevices?.getUserMedia)
+
+/** The back camera, reading each new barcode it sees into the list until stopped. */
+function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
+  const video = useRef<HTMLVideoElement>(null)
+  const latest = useRef(onCode)
+  latest.current = onCode
+  const [error, setError] = useState('')
+  const [last, setLast] = useState('')
+  useEffect(() => {
+    let stream: MediaStream | null = null
+    let timer = 0
+    let stopped = false
+    const seen = new Set<string>()
+    ;(async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+        if (stopped || !video.current) return
+        video.current.srcObject = stream
+        await video.current.play()
+        const Ctor = detectorClass()
+        if (!Ctor) return
+        const detector = new Ctor()
+        const tick = async () => {
+          if (stopped || !video.current) return
+          try {
+            for (const c of await detector.detect(video.current)) {
+              const s = c.rawValue.trim().toUpperCase().replace(/\s+/g, '')
+              if (s && !seen.has(s)) { seen.add(s); setLast(s); latest.current(s) }
+            }
+          } catch {
+            // a frame it could not read: the next one is tried
+          }
+          timer = window.setTimeout(tick, 250)
+        }
+        tick()
+      } catch (e) {
+        setError(e instanceof Error && e.name === 'NotAllowedError' ? 'Allow the camera for this site to scan with it.' : 'The camera could not be opened.')
+      }
+    })()
+    return () => { stopped = true; window.clearTimeout(timer); stream?.getTracks().forEach((t) => t.stop()) }
+  }, [])
+  return (
+    <div className="grid gap-2 rounded-xl border border-line p-2">
+      {error ? <p className="text-[12.5px] text-bad">{error}</p> : <video ref={video} className="aspect-video w-full rounded-lg bg-black object-cover" muted playsInline aria-label="Camera" />}
+      <div className="flex items-center gap-2 text-[12.5px]">
+        <span className="min-w-0 flex-1 truncate text-dim">{last ? <>Read <b className="font-mono text-fg">{last}</b></> : 'Hold a barcode in front of the camera.'}</span>
+        <Button size="sm" variant="secondary" onClick={onClose}>Stop</Button>
+      </div>
+    </div>
+  )
+}
+
+/** Serial numbers for one line or one decision: scanned, typed, pasted, from a file or the camera. */
+function SerialBox({ value, onChange, label, hint }: { value: string; onChange: (v: string) => void; label: string; hint?: string }) {
+  const file = useRef<HTMLInputElement>(null)
+  const [camera, setCamera] = useState(false)
+  const latest = useRef(value)
+  latest.current = value
+  const list = scanList(value)
+  const twice = list.length - unique(list).length
+  const add = (codes: string[]) => {
+    const have = new Set(scanList(latest.current))
+    const fresh = codes.filter((c) => !have.has(c))
+    if (fresh.length) onChange([latest.current.trim(), ...fresh].filter(Boolean).join('\n'))
+  }
+  return (
+    <div className="grid gap-1.5">
+      <Field label={label} hint={twice ? `${twice} typed twice: counted once` : hint}>
+        <Textarea value={value} onChange={(e) => onChange(e.target.value)} rows={3} className="font-mono text-[12.5px]" placeholder="One per line: scan, type or paste" spellCheck={false} />
+      </Field>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-dim">{unique(list).length} serial number{unique(list).length === 1 ? '' : 's'}</span>
+        <span className="flex-1" />
+        <input
+          ref={file}
+          type="file"
+          accept=".csv,.txt,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          className="hidden"
+          onChange={async (e) => {
+            const f = e.target.files?.[0]
+            e.target.value = ''
+            if (!f) return
+            try {
+              const found = await readList(f)
+              if (!found.length) toast.error('No serial numbers in that file: put them in the first column')
+              else add(found)
+            } catch {
+              toast.error('That file could not be read: use CSV, Excel (.xlsx) or a text file')
+            }
+          }}
+        />
+        <Button size="sm" variant="ghost" onClick={() => file.current?.click()}><FileUp className="h-4 w-4" /> From a file</Button>
+        {cameraScans() && !camera && <Button size="sm" variant="ghost" onClick={() => setCamera(true)}><Camera className="h-4 w-4" /> Camera</Button>}
+      </div>
+      {camera && <CameraScan onCode={(c) => add([c])} onClose={() => setCamera(false)} />}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ receiving
+
+export type ReceiveOrder = { id: string; number: string; items: { id: string; name: string; unit?: string; qty: number; received: number }[]; shipments: Shipment[] }
+
+/**
+ * What arrived on an order: the quantity per line, optionally its serials and batch, the vendor's
+ * dispatch it came with (the serials are compared with its list), and whether it is inspected first.
+ */
+export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (msg: string) => void }) {
+  const toCome = order.items.filter((i) => i.received < i.qty)
+  const withList = order.shipments.filter((s) => s.lines.some((l) => l.serials.length))
+  const [shipmentId, setShipmentId] = useState('')
+  const [qty, setQty] = useState<Record<string, string>>({})
+  const [serials, setSerials] = useState<Record<string, string>>({})
+  const [batch, setBatch] = useState<Record<string, string>>({})
+  const [open, setOpen] = useState<Record<string, boolean>>({})
+  const [inspection, setInspection] = useState(false)
+  const [challanNo, setChallanNo] = useState('')
+  const ship = order.shipments.find((s) => s.id === shipmentId)
+  const lines = toCome.map((i) => ({ i, left: Math.round((i.qty - i.received) * 1000) / 1000, list: unique(scanList(serials[i.id] || '')), n: Number(qty[i.id] || 0) }))
+  // What the vendor listed for a line on any of its dispatches (not received yet): a scanned serial
+  // not among them is unexpected. Lines the vendor listed nothing for are not compared.
+  const listedFor = (lineId: string) => order.shipments.flatMap((s) => s.lines.filter((l) => l.lineId === lineId).flatMap((l) => l.serials.filter((x) => x.status === 'expected' || x.status === 'missing').map((x) => x.serial)))
+  const hasList = (lineId: string) => order.shipments.some((s) => s.lines.some((l) => l.lineId === lineId && l.serials.length))
+  const scanned = new Set(lines.flatMap((x) => x.list))
+  const missing = ship ? ship.lines.flatMap((l) => l.serials.filter((x) => x.status === 'expected').map((x) => x.serial)).filter((s) => !scanned.has(s)) : []
+  const unexpected = lines.flatMap((x) => (hasList(x.i.id) ? x.list.filter((s) => !listedFor(x.i.id).includes(s)) : []))
+  const wrong = lines.filter((x) => x.list.length > 0 && x.list.length !== x.n)
+  const over = lines.filter((x) => x.n > x.left + 1e-9)
+  const pick = (id: string) => {
+    setShipmentId(id)
+    const s = order.shipments.find((x) => x.id === id)
+    if (!s) return
+    // The dispatch's quantities, and a serial box for each line it listed serials on.
+    const q = { ...qty }
+    const o = { ...open }
+    for (const l of s.lines) {
+      const line = lines.find((x) => x.i.id === l.lineId)
+      if (!line) continue
+      q[l.lineId] = String(Math.min(l.qty, line.left))
+      if (l.serials.length) o[l.lineId] = true
+    }
+    setQty(q)
+    setOpen(o)
+  }
+  const receive = useMutation({
+    mutationFn: () => post<{ receipts?: { number: string }[] }>(`/procure/orders/${order.id}/receive`, {
+      items: lines.filter((x) => x.n > 0).map((x) => ({ lineId: x.i.id, qty: x.n, serials: x.list.length ? x.list : undefined, batch: batch[x.i.id]?.trim() || undefined })),
+      challanNo: challanNo.trim() || undefined,
+      inspection: inspection || undefined,
+      shipmentId: shipmentId || undefined,
+    }),
+    onSuccess: (r) => onDone(`${inspection ? 'Received for inspection' : 'Goods received'}: ${r.receipts?.at(-1)?.number || ''}`),
+    onError: errMsg,
+  })
+  if (!toCome.length) return null
+  return (
+    <section aria-label="Receive goods" className="grid gap-3 rounded-[18px] border border-card-line p-3">
+      <b className="text-[13.5px]">Goods that arrived</b>
+      {withList.length > 0 && (
+        <Field label="The vendor’s dispatch they came with" hint={ship ? 'Serials it listed that you do not scan are counted missing.' : 'Choose it to check the serials against its list.'}>
+          <Select value={shipmentId} onChange={(e) => pick(e.target.value)}>
+            <option value="">Not chosen</option>
+            {order.shipments.map((s) => (
+              <option key={s.id} value={s.id}>
+                {[s.carrier, s.trackingNo && `tracking ${s.trackingNo}`, s.dispatchedOn && fmtDate(s.dispatchedOn)].filter(Boolean).join(' · ')}
+                {s.lines.length ? ` · ${s.lines.reduce((a, l) => a + l.serials.length, 0)} serials` : ''}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      {lines.map(({ i, left, list, n }) => (
+        <div key={i.id} className="grid gap-2 border-t border-line pt-2 first:border-0 first:pt-0">
+          <div className="grid grid-cols-[minmax(0,1fr)_96px] items-center gap-2">
+            <span className="text-[13px]">
+              {i.name} <span className="text-dim">({num(left)} to come)</span>
+              {!open[i.id] && <button type="button" className="ml-2 text-xs font-semibold text-accent hover:underline" onClick={() => setOpen({ ...open, [i.id]: true })}>Serial numbers</button>}
+            </span>
+            <Input type="number" min={0} max={left} value={qty[i.id] ?? ''} onChange={(e) => setQty({ ...qty, [i.id]: e.target.value })} aria-label={`Received of ${i.name}`} />
+          </div>
+          {open[i.id] && (
+            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px]">
+              <SerialBox
+                label={`Serials of ${i.name}`}
+                value={serials[i.id] || ''}
+                onChange={(v) => {
+                  setSerials({ ...serials, [i.id]: v })
+                  const c = unique(scanList(v)).length
+                  if (c) setQty((q) => ({ ...q, [i.id]: String(c) }))
+                }}
+                hint={list.length && list.length !== n ? `${n} received but ${list.length} serials: one per unit` : undefined}
+              />
+              <Field label="Batch or lot"><Input value={batch[i.id] || ''} onChange={(e) => setBatch({ ...batch, [i.id]: e.target.value })} maxLength={60} /></Field>
+            </div>
+          )}
+        </div>
+      ))}
+      {(missing.length > 0 || unexpected.length > 0) && (
+        <div className="grid gap-1 rounded-xl bg-warn/10 px-3 py-2 text-[12.5px] text-warn">
+          {missing.length > 0 && <p>Listed by the vendor and not scanned ({missing.length}): <span className="font-mono">{few(missing)}</span>. They are counted missing.</p>}
+          {unexpected.length > 0 && <p>Not on the vendor’s list ({unexpected.length}): <span className="font-mono">{few(unexpected)}</span>.</p>}
+        </div>
+      )}
+      <Input value={challanNo} onChange={(e) => setChallanNo(e.target.value)} placeholder="Vendor’s delivery note no. (optional)" aria-label="Vendor’s delivery note number" />
+      <Checkbox checked={inspection} onChange={setInspection} label="Inspect before it goes into stock" />
+      {inspection && <p className="-mt-1 text-xs text-dim">Nothing goes into stock until it passes. Damaged goods go to quarantine. Inspect it from Goods receipts.</p>}
+      <Button
+        size="sm"
+        className="w-fit"
+        disabled={!lines.some((x) => x.n > 0) || wrong.length > 0 || over.length > 0}
+        loading={receive.isPending}
+        onClick={() => receive.mutate()}
+      >
+        {inspection ? <ClipboardCheck className="h-4 w-4" /> : <PackageCheck className="h-4 w-4" />} {inspection ? 'Receive for inspection' : 'Receive into stock'}
+      </Button>
+    </section>
+  )
+}
+
+// ------------------------------------------------------------------ the receipts
+
+const STATE: Record<string, [string, Tone]> = { inspecting: ['Being inspected', 'warn'], inspected: ['Inspected', 'ok'], received: ['Received', 'info'] }
+const stateOf = (r: Pick<ReceiptRow, 'inspection' | 'state'>) => STATE[r.state === 'inspecting' ? 'inspecting' : r.inspection ? 'inspected' : 'received']
+const RESULT: Record<Result, [string, Tone]> = { pending: ['Waiting', 'warn'], passed: ['Passed', 'ok'], damaged: ['Damaged', 'bad'] }
+
+/** Goods receipts: those waiting for inspection first, or all of them. */
+export function ReceiptsView({ focus }: { focus: string | null }) {
+  const [state, setState] = useState<'inspecting' | 'all'>('inspecting')
+  const [page, setPage] = useState(1)
+  const [open, setOpen] = useState<string | null>(focus)
+  useEffect(() => { if (focus) setOpen(focus) }, [focus])
+  const q = useQuery({ queryKey: ['procure', 'receipts', state, page], queryFn: () => get<ReceiptPage>(`/procure/receipts${qs({ state: state === 'all' ? undefined : state, page })}`) })
+  const d = q.data
+  return (
+    <Panel
+      title="Goods receipts"
+      pad={false}
+      actions={
+        <Segmented
+          label="Which receipts"
+          value={state}
+          onChange={(v) => { setState(v); setPage(1) }}
+          options={[{ value: 'inspecting', label: `Waiting for inspection${d?.waiting ? ` (${d.waiting})` : ''}` }, { value: 'all', label: 'All' }]}
+        />
+      }
+    >
+      {q.error ? <div className="p-5"><ErrorState error={q.error} onRetry={q.refetch} /></div> : !d ? <div className="p-5"><SkeletonRows rows={4} /></div> : d.items.length ? (
+        <>
+          <ul className="divide-y divide-line" aria-label="Goods receipts">
+            {d.items.map((r) => {
+              const [label, tone] = stateOf(r)
+              return (
+                <li key={r.id}>
+                  <button type="button" onClick={() => setOpen(r.id)} className="flex w-full flex-wrap items-center gap-3 px-5 py-3 text-left hover:bg-hover" aria-label={`Open ${r.number}`}>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-2">
+                        <b className="text-[14px]">{r.number}</b>
+                        <Badge tone={tone}>{label}</Badge>
+                        {r.missing > 0 && <Badge tone="bad">{r.missing} missing</Badge>}
+                        {r.unexpected > 0 && <Badge tone="warn">{r.unexpected} not listed</Badge>}
+                      </span>
+                      <span className="block text-[12.5px] text-dim">
+                        {[r.vendor, r.orderNumber, `${fmtDate(r.receivedAt)}${r.receivedByName ? ` by ${r.receivedByName}` : ''}`, r.items.map((i) => `${num(i.qty)} ${i.name}`).join(', ')].filter(Boolean).join(' · ')}
+                      </span>
+                    </span>
+                    {r.inspection && (
+                      <span className="text-right text-[12.5px]">
+                        <b className="block tabular-nums">{r.state === 'inspecting' ? `${num(r.pending)} to inspect` : `${num(r.passed || 0)} passed`}</b>
+                        {(r.damaged || 0) > 0 && <span className="block text-bad">{num(r.damaged || 0)} damaged</span>}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+          <div className="px-5 pb-4"><Pagination page={d.page} pages={Math.max(1, Math.ceil(d.total / d.limit))} total={d.total} onPage={setPage} /></div>
+        </>
+      ) : (
+        <Empty title={state === 'inspecting' ? 'Nothing waiting for inspection' : 'No goods received yet'} icon={<PackageOpen className="h-6 w-6" />}>
+          {state === 'inspecting' ? 'Goods received with “Inspect before it goes into stock” wait here until each unit is passed or marked damaged.' : 'Goods are received on a purchase order.'}
+        </Empty>
+      )}
+      <ReceiptSheet id={open} onClose={() => setOpen(null)} />
+    </Panel>
+  )
+}
+
+function Files({ files }: { files: FileLink[] }) {
+  if (!files.length) return null
+  return (
+    <span className="flex flex-wrap gap-2">
+      {files.map((f) => <a key={f.id} href={f.url} target="_blank" rel="noreferrer" className="text-xs font-semibold text-accent hover:underline">{f.name}</a>)}
+    </span>
+  )
+}
+
+/** One receipt: what came, each unit's result, what the vendor's list did not agree with, and inspecting it. */
+function ReceiptSheet({ id, onClose }: { id: string | null; onClose: () => void }) {
+  const can = useCan()
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['procure', 'receipt', id], queryFn: () => get<Receipt>(`/procure/receipts/${id}`), enabled: Boolean(id) })
+  const r = q.data
+  const mayInspect = ['purchases.create', 'inventory.adjust'].some(can)
+  return (
+    <Dialog
+      open={Boolean(id)}
+      onOpenChange={(x) => !x && onClose()}
+      className="max-w-2xl"
+      title={r ? `${r.number} · ${r.vendor}` : 'Goods receipt'}
+      description={r ? [r.orderNumber, `received ${fmtDate(r.receivedAt)}${r.receivedByName ? ` by ${r.receivedByName}` : ''}`, r.challanNo && `delivery note ${r.challanNo}`].filter(Boolean).join(' · ') : undefined}
+      footer={<Button variant="secondary" onClick={onClose}>Close</Button>}
+    >
+      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !r ? <SkeletonRows rows={4} /> : (
+        <div className="grid gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={stateOf(r)[1]}>{stateOf(r)[0]}</Badge>
+            {r.inspection && <span className="text-[12.5px] text-dim">{num(r.passed || 0)} passed · {num(r.damaged || 0)} damaged · {num(r.pending)} to inspect{r.inspectedAt ? ` · done ${fmtDate(r.inspectedAt)}${r.inspectedByName ? ` by ${r.inspectedByName}` : ''}` : ''}</span>}
+          </div>
+          {r.missingSerials.length > 0 && <p className="rounded-xl bg-bad/10 px-3 py-2 text-[12.5px] text-bad">Listed by the vendor and not in the goods ({r.missingSerials.length}): <span className="font-mono">{few(r.missingSerials, 20)}</span></p>}
+          {r.unexpectedSerials.length > 0 && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[12.5px] text-warn">In the goods and not on the vendor’s list ({r.unexpectedSerials.length}): <span className="font-mono">{few(r.unexpectedSerials, 20)}</span></p>}
+          {r.items.map((i) => (
+            <section key={i.lineId} aria-label={i.name} className="grid gap-2 rounded-[18px] border border-card-line p-3">
+              <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                <b>{i.name}</b>
+                <span className="text-dim">{num(i.qty)} received{i.batch ? ` · batch ${i.batch}` : ''}{i.serialCount ? ` · ${i.serialCount} serials` : ''}</span>
+                <span className="flex-1" />
+                {i.passed !== null && <span className="tabular-nums">{num(i.passed)} passed{i.damaged ? <> · <span className="text-bad">{num(i.damaged)} damaged</span></> : null}</span>}
+              </div>
+              {i.reason && <p className="text-[12.5px] text-bad">Damage: {i.reason}</p>}
+              <Files files={i.files} />
+              {i.units.length > 0 && (
+                <ul className="grid max-h-60 gap-1 overflow-y-auto sm:grid-cols-2" aria-label={`Serials of ${i.name}`}>
+                  {i.units.map((u) => (
+                    <li key={u.serial} className="flex flex-wrap items-center gap-2 rounded-lg bg-s2 px-2 py-1 text-[12.5px]">
+                      <span className="font-mono">{u.serial}</span>
+                      {u.result && <Badge tone={RESULT[u.result][1]}>{RESULT[u.result][0]}</Badge>}
+                      {!u.withUs && <span className="text-xs text-faint">sent on</span>}
+                      {u.reason && <span className="w-full text-xs text-bad">{u.reason}</span>}
+                      <Files files={u.files} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ))}
+          {r.state === 'inspecting' && mayInspect && (
+            <InspectForm key={r.inspections.length} r={r} onDone={() => { qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }} />
+          )}
+          {r.inspections.length > 0 && (
+            <div>
+              <p className="mb-1 text-xs font-bold uppercase tracking-wider text-faint">Inspection</p>
+              <ul className="grid gap-1 text-[12.5px]">
+                {r.inspections.map((s, k) => (
+                  <li key={k}>{fmtDate(s.at)}{s.byName ? ` · ${s.byName}` : ''}: {num(s.passed)} passed{s.damaged ? `, ${num(s.damaged)} damaged` : ''}{s.note ? ` · ${s.note}` : ''}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
+/**
+ * One step of the inspection: units passed and damaged (by serial), quantities for goods without
+ * serials, the reason for the damage and its photos. What is decided here stays decided.
+ */
+function InspectForm({ r, onDone }: { r: Receipt; onDone: () => void }) {
+  const waiting = r.items.flatMap((i) => i.units.filter((u) => u.result === 'pending').map((u) => u.serial))
+  const qtyLines = r.items.filter((i) => !i.serialCount && i.qty - (i.passed || 0) - (i.damaged || 0) > 1e-9)
+  const [passed, setPassed] = useState('')
+  const [damaged, setDamaged] = useState('')
+  const [lines, setLines] = useState<Record<string, { passed: string; damaged: string; reason: string }>>({})
+  const [reason, setReason] = useState('')
+  const [photos, setPhotos] = useState<FileRef[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [note, setNote] = useState('')
+  const photo = useRef<HTMLInputElement>(null)
+  const ok = unique(scanList(passed))
+  const bad = unique(scanList(damaged))
+  const both = ok.filter((s) => bad.includes(s))
+  const stranger = [...ok, ...bad].filter((s) => !waiting.includes(s))
+  const line = (id: string) => lines[id] || { passed: '', damaged: '', reason: '' }
+  const setLine = (id: string, patch: Partial<{ passed: string; damaged: string; reason: string }>) => setLines({ ...lines, [id]: { ...line(id), ...patch } })
+  const qtyOut = qtyLines.map((i) => ({ i, p: Number(line(i.lineId).passed || 0), d: Number(line(i.lineId).damaged || 0), why: line(i.lineId).reason.trim() }))
+  const tooMany = qtyOut.filter((x) => x.p + x.d > x.i.qty - (x.i.passed || 0) - (x.i.damaged || 0) + 1e-9)
+  const needsReason = (bad.length > 0 || qtyOut.some((x) => x.d > 0 && !x.why)) && !reason.trim()
+  const anything = ok.length + bad.length > 0 || qtyOut.some((x) => x.p > 0 || x.d > 0)
+  const m = useMutation({
+    mutationFn: () => post<Receipt>(`/procure/receipts/${r.id}/inspect`, {
+      units: [...ok.map((serial) => ({ serial, result: 'passed' })), ...bad.map((serial) => ({ serial, result: 'damaged' }))],
+      lines: qtyOut.filter((x) => x.p > 0 || x.d > 0).map((x) => ({ lineId: x.i.lineId, passed: x.p || undefined, damaged: x.d || undefined, reason: x.why || undefined })),
+      reason: reason.trim() || undefined,
+      fileIds: photos.length ? photos.map((p) => p.id) : undefined,
+      note: note.trim() || undefined,
+    }),
+    onSuccess: (x) => { toast.success(x.state === 'done' ? `${x.number} inspected: ${num(x.passed || 0)} passed, ${num(x.damaged || 0)} damaged` : 'Inspection recorded'); onDone() },
+    onError: errMsg,
+  })
+  const addPhotos = async (files: FileList | null) => {
+    if (!files?.length) return
+    setUploading(true)
+    try {
+      const up: FileRef[] = []
+      for (const f of Array.from(files).slice(0, 10 - photos.length)) up.push(await uploadPhoto(f, 'grn.photo'))
+      setPhotos((p) => [...p, ...up])
+    } catch (e) {
+      errMsg(e)
+    } finally {
+      setUploading(false)
+    }
+  }
+  return (
+    <section aria-label="Inspect" className="grid gap-3 rounded-[18px] border border-accent/40 p-3">
+      <b className="text-[13.5px]">Inspect</b>
+      {waiting.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-1">
+            <SerialBox label="Passed" value={passed} onChange={setPassed} hint={`${waiting.length} waiting`} />
+            <Button size="sm" variant="ghost" className="w-fit" onClick={() => setPassed(waiting.filter((s) => !bad.includes(s)).join('\n'))}>All waiting, except damaged</Button>
+          </div>
+          <SerialBox label="Damaged" value={damaged} onChange={setDamaged} hint="These go to quarantine" />
+        </div>
+      )}
+      {qtyLines.map((i) => (
+        <div key={i.lineId} className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_88px_88px]">
+          <span className="self-center text-[13px]">{i.name} <span className="text-dim">({num(i.qty - (i.passed || 0) - (i.damaged || 0))} to inspect)</span></span>
+          <Field label="Passed"><Input type="number" min={0} value={line(i.lineId).passed} onChange={(e) => setLine(i.lineId, { passed: e.target.value })} /></Field>
+          <Field label="Damaged"><Input type="number" min={0} value={line(i.lineId).damaged} onChange={(e) => setLine(i.lineId, { damaged: e.target.value })} /></Field>
+          {Number(line(i.lineId).damaged || 0) > 0 && <Field label={`What is wrong with the damaged ${i.name}`} className="sm:col-span-3"><Input value={line(i.lineId).reason} onChange={(e) => setLine(i.lineId, { reason: e.target.value })} maxLength={300} /></Field>}
+        </div>
+      ))}
+      {(bad.length > 0 || qtyOut.some((x) => x.d > 0)) && (
+        <>
+          <Field label="What is wrong" hint={bad.length ? 'For the damaged units above' : 'For damage without its own reason'}>
+            <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} placeholder="Cracked casing, wet carton, missing parts…" />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2">
+            <input ref={photo} type="file" accept="image/*" capture="environment" multiple className="hidden" onChange={(e) => { addPhotos(e.target.files); e.target.value = '' }} />
+            <Button size="sm" variant="secondary" loading={uploading} disabled={photos.length >= 10} onClick={() => photo.current?.click()}><ImagePlus className="h-4 w-4" /> Photos of the damage</Button>
+            {photos.map((p) => (
+              <span key={p.id} className="inline-flex items-center gap-1 rounded-lg bg-s2 px-2 py-1 text-xs">
+                {p.name}
+                <button type="button" aria-label={`Remove ${p.name}`} onClick={() => setPhotos(photos.filter((x) => x.id !== p.id))}><X className="h-3.5 w-3.5" /></button>
+              </span>
+            ))}
+          </div>
+        </>
+      )}
+      <Field label="Note (optional)"><Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} /></Field>
+      {both.length > 0 && <p className="text-[12.5px] text-bad">In both lists: <span className="font-mono">{few(both)}</span></p>}
+      {stranger.length > 0 && <p className="text-[12.5px] text-bad">Not waiting on this receipt: <span className="font-mono">{few(stranger)}</span></p>}
+      {tooMany.length > 0 && <p className="text-[12.5px] text-bad">More than is left to inspect: {tooMany.map((x) => x.i.name).join(', ')}</p>}
+      {needsReason && <p className="text-[12.5px] text-warn">Say what is wrong with the damaged goods.</p>}
+      <Button
+        size="sm"
+        className="w-fit"
+        disabled={!anything || both.length > 0 || stranger.length > 0 || tooMany.length > 0 || needsReason || uploading}
+        loading={m.isPending}
+        onClick={() => m.mutate()}
+      >
+        <ClipboardCheck className="h-4 w-4" /> Record inspection
+      </Button>
+    </section>
+  )
+}

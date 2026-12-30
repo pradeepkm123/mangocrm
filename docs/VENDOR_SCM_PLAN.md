@@ -9,7 +9,7 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 | 1 | Requests for quotation to vendors; vendor quotes; accepting a quote makes the order | built: `procure/quotes.js`, `VendorQuote`, Buying → Quotes, portal → Requests; `tests/procure-vendor-quotes.test.js` (3) |
 | 2 | Vendor credit account: overview, limit increase requests the vendor decides, limit alerts, debit and credit notes with approval, using an advance on later bills | built: `procure/credit.js`, `CreditLimitRequest`, `VendorNote`, the Credit section of a vendor's window, portal → Credit; `tests/procure-vendor-credit.test.js` (3) |
 | 3 | Dispatch documents: the vendor's invoice (file), the expected serial numbers, duplicate checks, invoice against order against receipt | built: `procure/dispatch.js`, `DispatchSerial`, `VendorInvoice`, portal → an order → Dispatch, Buying → an order; `tests/procure-vendor-dispatch.test.js` (2) |
-| 4 | Goods receipt with inspection: serials scanned into MangoFlo, passed or damaged, quarantine, stock approved after inspection; camera scanning and CSV import | not started |
+| 4 | Goods receipt with inspection: serials scanned into MangoFlo, passed or damaged, quarantine, stock approved after inspection; camera scanning and CSV import | built: `procure/inspect.js`, Buying → Goods receipts, an order → Goods that arrived; `tests/procure-inspection.test.js` (2) |
 | 5 | Shortage and damage claims, returns and replacements, settled by replacement or debit note | not started |
 | 6 | Sending verified stock to distributors by serial; sales-through records for the vendor with the distributor and price kept back | not started |
 | 7 | Each serial's whole life, vendor warranty, Warranty & Service link | not started |
@@ -75,6 +75,40 @@ The brief "MangoFlo – Advanced Vendor, Credit & Serial Number Management" (30 
 - **Inspect:** each unit or quantity is passed or marked damaged (reason, photos). Damaged goods go to quarantine.
 - **Approve stock:** only passed goods are added to stock. Units waiting for inspection and quarantined units cannot be sent or sold.
 - The simple receipt without inspection keeps working as today.
+- **As built:**
+  - **Receiving** (`POST /procure/orders/:id/receive`, the same route as before). Each line may now carry:
+    - its serials, one per unit, up to 2,000 a line and 5,000 a receipt;
+    - its batch or lot.
+  - The receipt may also name the vendor's dispatch the goods came with, and ask for inspection. A receipt with none of these works as before.
+  - **How serials are read:** typed, from a handheld scanner (one per line), pasted, from a CSV, Excel (.xlsx) or text file (the first column), or with the phone's camera. The camera button shows only where the browser reads barcodes itself (Chrome on Android, for one); nothing is installed.
+  - **How serials are compared:** in capitals, with spaces taken out, as on the vendor's list. Refused, with the serials named:
+    - scanned twice;
+    - a different count from the quantity;
+    - already in the serial register;
+    - listed by the vendor on another order (receive them on that order);
+    - listed for another line of this order.
+  - **Missing and unexpected:**
+    - With the dispatch chosen, what it listed and was not scanned is **missing**. Its listing is freed, and the receipt keeps the list.
+    - A missing serial that turns up on a later receipt of the order is received after all, and is taken off the first receipt's missing list.
+    - A scanned serial on a line the vendor listed serials for, but not on its list, is **unexpected**. On a line it listed nothing for, nothing is compared.
+  - **Units:** each serial becomes a unit in the serial register, held by the company. It records the vendor, the order, the receipt and the batch, and its history starts with "Received from the vendor". This is decision 1.
+  - **Stock:**
+    - *Without inspection:* everything goes into stock at once, as before, and the units are in stock.
+    - *With inspection:* nothing goes into stock, and the units wait for inspection.
+    - What arrived counts as received on the order either way, so the vendor's bill is for all of it. Damage is settled by a claim (phase 5).
+  - **Inspecting** (`POST /procure/receipts/:id/inspect`). It is done in steps, and what is decided stays decided:
+    - Units with serials are passed or marked damaged, by serial. Goods without serials are passed or damaged by quantity.
+    - Damage needs a reason, and can carry up to 10 photos (images only, uploaded for `grn.photo`).
+    - Passed goods go into stock at the order's price. The receipt's stock moves always equal what has passed, product by product.
+    - Damaged units go to quarantine, with the reason, the photos, and who decided and when.
+    - The receipt is done when nothing is left. Each step is in the receipt's history and each unit's.
+    - Two inspections at once decide a unit once; the other is told it was decided a moment ago.
+  - **Who:**
+    - Receiving and inspecting need `purchases.create` or `inventory.adjust`, as receiving did.
+    - Reading receipts (`GET /procure/receipts?state=inspecting`, `GET /procure/receipts/:id`) needs `purchases.view` or `inventory.view`.
+  - **Sending:** the company sends a unit it holds: in its stock, or returned to it by a partner. A unit waiting for inspection or in quarantine is refused, and the reason is named.
+  - **Partners:** the receipt and inspection steps have no partner on either side, so no distributor or dealer ever sees them. Staff see the whole history in the serial search.
+  - **Not built:** releasing a quarantined unit after repair. Phase 5 settles damaged units with the vendor.
 
 ### Phase 5: shortage and damage claims
 - After a receipt, missing goods make a shortage report and damaged goods a damage claim, sent to the vendor with the serials and photos.

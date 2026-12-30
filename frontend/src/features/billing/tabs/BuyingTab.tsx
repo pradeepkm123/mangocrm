@@ -18,6 +18,7 @@ import type { Vendor } from '../types'
 import { AskQuotesDialog, QuotesView } from './QuotesView'
 import { ShipmentDocs, type Shipment } from '@/features/portal/dispatch'
 import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../../payproof/ProofFields'
+import { ReceiptsView, ReceiveForm } from './Receipts'
 
 /**
  * Buying: what to reorder, purchase requests (asked → approved → ordered), and purchase orders with
@@ -39,7 +40,7 @@ type Match = {
 type OpenInvoice = { id: string; number: string; date: string | null; amount: number | null }
 type Order = {
   id: string; number: string; date: string; expectedAt?: string; vendorId: string; vendorSnapshot?: { name?: string }; items: OLine[]; status: 'open' | 'partly_received' | 'received' | 'billed' | 'cancelled'
-  totals: { taxable: number; tax: number; grandTotal: number }; requests?: { id: string; number: string; status: string }[]; receipts?: { id: string; number: string; receivedAt: string; receivedByName?: string; challanNo?: string }[]; bills?: { id: string; number: string; status: string; grandTotal: number; balance: number }[]
+  totals: { taxable: number; tax: number; grandTotal: number }; requests?: { id: string; number: string; status: string }[]; receipts?: { id: string; number: string; receivedAt: string; receivedByName?: string; challanNo?: string; inspection?: boolean; state?: 'inspecting' | 'done'; missing?: number; unexpected?: number }[]; bills?: { id: string; number: string; status: string; grandTotal: number; balance: number }[]
   terms: Terms; creditDays: number; vendorState: VendorState; vendorNote: string; acceptedAt: string | null; declinedAt: string | null; shipments: Shipment[]; money?: OrderMoney
   /** Null until the vendor lists what it sends or gives an invoice. */
   match?: Match | null
@@ -67,9 +68,9 @@ const termsText = (t: Terms, days: number) => (t === 'advance' ? 'Advance: paid 
 const showVendor = (o: Order) => o.vendorState === 'declined' || o.vendorState === 'dispatched' || o.status === 'open' || o.status === 'partly_received'
 const lineText = (items: Line[]) => items.map((i) => `${i.qty} ${i.unit || ''} ${i.name}`.replace(/\s+/g, ' ')).join(', ')
 
-type View = 'reorder' | 'requests' | 'quotes' | 'orders'
-/** The view a link asks for (?po=, ?pr=, ?rfq= or ?view=quotes from a notification), if any. */
-const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') ? 'orders' : sp.get('rfq') || sp.get('view') === 'quotes' ? 'quotes' : sp.get('pr') ? 'requests' : null)
+type View = 'reorder' | 'requests' | 'quotes' | 'orders' | 'receipts'
+/** The view a link asks for (?po=, ?pr=, ?rfq=, ?grn=, ?view=quotes or ?view=receipts), if any. */
+const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') ? 'orders' : sp.get('grn') || sp.get('view') === 'receipts' ? 'receipts' : sp.get('rfq') || sp.get('view') === 'quotes' ? 'quotes' : sp.get('pr') ? 'requests' : null)
 
 export default function BuyingTab() {
   const can = useCan()
@@ -90,9 +91,10 @@ export default function BuyingTab() {
           { value: 'requests', label: 'Purchase requests' },
           { value: 'quotes', label: 'Quotes', disabled: !can('purchases.view') },
           { value: 'orders', label: 'Purchase orders', disabled: !can('purchases.view') },
+          { value: 'receipts', label: 'Goods receipts', disabled: !can('purchases.view') && !can('inventory.view') },
         ]}
       />
-      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : view === 'quotes' ? <QuotesView focus={sp.get('rfq')} /> : <OrdersView focus={sp.get('po')} />}
+      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : view === 'quotes' ? <QuotesView focus={sp.get('rfq')} /> : view === 'receipts' ? <ReceiptsView focus={sp.get('grn')} /> : <OrdersView focus={sp.get('po')} />}
     </div>
   )
 }
@@ -569,17 +571,10 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
   const can = useCan()
   const qc = useQueryClient()
   const o = useQuery({ queryKey: ['procure', 'order', id], queryFn: () => get<Order>(`/procure/orders/${id}`), enabled: Boolean(id) })
-  const [qty, setQty] = useState<Record<string, string>>({})
-  const [challanNo, setChallanNo] = useState('')
   /** Null until typed: the bill starts from the vendor's invoice on the order, if it gave one. */
   const [billNo, setBillNo] = useState<string | null>(null)
-  useEffect(() => { setQty({}); setChallanNo(''); setBillNo(null) }, [id])
-  const done = (msg: string) => { toast.success(msg); setQty({}); qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }
-  const receive = useMutation({
-    mutationFn: () => post<Order>(`/procure/orders/${id}/receive`, { items: Object.entries(qty).filter(([, v]) => Number(v) > 0).map(([lineId, v]) => ({ lineId, qty: Number(v) })), challanNo: challanNo.trim() || undefined }),
-    onSuccess: (r) => done(`Goods received: ${r.receipts?.at(-1)?.number || ''}`),
-    onError: errMsg,
-  })
+  useEffect(() => { setBillNo(null) }, [id])
+  const done = (msg: string) => { toast.success(msg); qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }
   const d = o.data
   const billNoNow = billNo ?? d?.openInvoices?.[0]?.number ?? ''
   const key = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '')
@@ -613,7 +608,19 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
             </tbody>
           </table>
           <p className="text-[12.5px] text-dim">
-            {[d.requests?.length && `From ${d.requests.map((r) => r.number).join(', ')}`, d.receipts?.length && `Received: ${d.receipts.map((r) => `${r.number} (${fmtDate(r.receivedAt)}${r.challanNo ? `, challan ${r.challanNo}` : ''})`).join(', ')}`].filter(Boolean).join(' · ') || 'Nothing received yet.'}
+            {d.requests?.length ? <>From {d.requests.map((r) => r.number).join(', ')}{d.receipts?.length ? ' · ' : ''}</> : null}
+            {d.receipts?.length ? (
+              <>
+                Received:{' '}
+                {d.receipts.map((r, k) => (
+                  <span key={r.id}>
+                    {k > 0 && ', '}
+                    <Link className="font-bold text-accent hover:underline" to={`/billing?tab=buying&grn=${r.id}`}>{r.number}</Link>
+                    {' '}({[fmtDate(r.receivedAt), r.challanNo && `challan ${r.challanNo}`, r.state === 'inspecting' && 'being inspected', r.missing && `${r.missing} missing`, r.unexpected && `${r.unexpected} not on the vendor’s list`].filter(Boolean).join(', ')})
+                  </span>
+                ))}
+              </>
+            ) : !d.requests?.length ? 'Nothing received yet.' : null}
           </p>
           {d.bills?.length ? (
             <p className="text-[13px]">Bills: {d.bills.map((b, k) => <span key={b.id}>{k > 0 && ', '}<Link className="font-bold text-accent hover:underline" to={`/billing/purchases/${b.id}`}>{b.number}</Link> ({money(b.grandTotal)}{b.balance ? `, ${money(b.balance)} to pay` : ', paid'})</span>)}</p>
@@ -622,17 +629,8 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
           {d.match && <OrderMatch m={d.match} />}
           <OrderPay d={d} onPaid={() => { qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }} />
           {d.status !== 'cancelled' && toCome.length > 0 && ['purchases.create', 'inventory.adjust'].some(can) && (
-            <section aria-label="Receive goods" className="grid gap-2 rounded-[18px] border border-card-line p-3">
-              <b className="text-[13.5px]">Goods that arrived</b>
-              {toCome.map((i) => (
-                <div key={i.id} className="grid grid-cols-[minmax(0,1fr)_96px] items-center gap-2">
-                  <span className="text-[13px]">{i.name} <span className="text-dim">({i.qty - i.received} to come)</span></span>
-                  <Input type="number" min={0} max={i.qty - i.received} value={qty[i.id] ?? ''} onChange={(e) => setQty({ ...qty, [i.id]: e.target.value })} aria-label={`Received of ${i.name}`} />
-                </div>
-              ))}
-              <Input value={challanNo} onChange={(e) => setChallanNo(e.target.value)} placeholder="Vendor’s delivery note no. (optional)" aria-label="Vendor’s delivery note number" />
-              <Button size="sm" className="w-fit" disabled={!Object.values(qty).some((v) => Number(v) > 0)} loading={receive.isPending} onClick={() => receive.mutate()}><PackageCheck className="h-4 w-4" /> Receive into stock</Button>
-            </section>
+            // A fresh form after each receipt (its quantities, serials and choices start empty again).
+            <ReceiveForm key={d.receipts?.length || 0} order={d} onDone={done} />
           )}
           {toBill && can('purchases.create') && (
             <section aria-label="Vendor bill" className="grid gap-1.5">

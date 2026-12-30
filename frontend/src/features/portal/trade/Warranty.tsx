@@ -24,6 +24,8 @@ type PortalSerial = {
 export const EVENT: Record<string, string> = {
   sent: 'Sent', received: 'Received', sold: 'Sold', returned: 'Returned', warranty_started: 'Warranty started', warranty_auto: 'Warranty started (grace ended)',
   claim: 'Warranty claim', claim_closed: 'Claim closed', replaced: 'Replaced',
+  // The company's own steps at a goods receipt (staff only: partners are never sent these).
+  purchased: 'Received from the vendor', inspected: 'Passed inspection', quarantined: 'Damaged: in quarantine',
 }
 const STATUS: Record<string, string> = {
   in_your_stock: 'In your stock', sold_by_you: 'Sold by you', sending: 'Being sent by you', with_service: 'With the service desk', coming_to_you: 'On its way to you', passed_on: 'Passed on',

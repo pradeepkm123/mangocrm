@@ -17,6 +17,7 @@ import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
 import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder } from './payments.js';
 import { billNoTaken, linkBillToInvoice, matchOf, shipmentDocs } from './dispatch.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
+import { checkSerials, receiveLine, receiveWhole, saveSerials, serialsOf } from './inspect.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -57,10 +58,13 @@ export const S = {
     proofFileIds: z.array(id).max(5).optional(), // proof of payment (modules/payproof)
   }),
   receive: z.object({
-    items: z.array(z.object({ lineId: id, qty })).min(1).max(100),
+    // Per line, optionally: the serials scanned (one per unit) and the batch (procure/inspect.js).
+    items: z.array(z.object({ lineId: id, qty, ...receiveLine })).min(1).max(100),
     challanNo: z.string().trim().max(60).optional(),
     note: z.string().trim().max(500).optional(),
     receivedAt: z.coerce.date().optional(),
+    // With inspection nothing goes into stock until it passes; shipmentId: the vendor's dispatch it is.
+    ...receiveWhole,
   }),
   bill: z.object({ billNo: z.string().trim().max(60).optional(), date: z.coerce.date().optional(), dueDate: z.coerce.date().optional() }),
   list: z.object({ status: z.string().max(30).optional(), mine: z.enum(['1', 'true']).optional() }),
@@ -254,7 +258,7 @@ export async function orderView(ctx, po) {
   const [{ bills, billed }, reqs, receipts, money, docs, invoices] = await Promise.all([
     billedOf(ctx, doc),
     doc.requestIds?.length ? PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: doc.requestIds } }).select('number status requestedByName').lean() : [],
-    doc.receiptIds?.length ? GoodsReceipt.find({ tenantId: ctx.tenantId, _id: { $in: doc.receiptIds } }).sort({ receivedAt: 1 }).select('number receivedAt receivedByName challanNo items').lean() : [],
+    doc.receiptIds?.length ? GoodsReceipt.find({ tenantId: ctx.tenantId, _id: { $in: doc.receiptIds } }).sort({ receivedAt: 1 }).select('number receivedAt receivedByName challanNo inspection state missing unexpected items.lineId items.name items.qty items.passed items.damaged items.batch').lean() : [],
     moneyOf(ctx.tenantId, doc),
     shipmentDocs(ctx, [doc]),
     VendorInvoice.find({ tenantId: ctx.tenantId, orderId: doc._id }).lean(),
@@ -270,7 +274,11 @@ export async function orderView(ctx, po) {
     money,
     items: doc.items.map((i) => ({ ...i, id: String(i._id), _id: undefined, billed: billed.get(String(i._id)) || 0 })),
     requests: reqs.map((r) => ({ id: String(r._id), number: r.number, status: r.status, requestedByName: r.requestedByName })),
-    receipts: receipts.map((r) => ({ id: String(r._id), number: r.number, receivedAt: r.receivedAt, receivedByName: r.receivedByName, challanNo: r.challanNo, items: r.items })),
+    receipts: receipts.map((r) => ({
+      id: String(r._id), number: r.number, receivedAt: r.receivedAt, receivedByName: r.receivedByName, challanNo: r.challanNo,
+      inspection: Boolean(r.inspection), state: r.state || 'done', missing: (r.missing || []).length, unexpected: (r.unexpected || []).length,
+      items: r.items.map((i) => ({ lineId: String(i.lineId), name: i.name, qty: i.qty, batch: i.batch || '', passed: r.inspection ? i.passed || 0 : null, damaged: r.inspection ? i.damaged || 0 : null })),
+    })),
     bills: bills.map((b) => ({ id: String(b._id), number: b.number, status: b.status, grandTotal: b.totals?.grandTotal || 0, balance: Math.max(0, (b.totals?.grandTotal || 0) - (b.amountPaid || 0)) })),
   };
 }
@@ -340,10 +348,14 @@ export async function payOrder(ctx, poId, input) {
 // Goods receipts and the vendor's bill
 
 /**
- * Goods that arrived on an order. Each line can bring in at most what is still to come; stock-kept
- * products go into stock at the order's price (one stock move per product, linked to the receipt).
+ * Goods that arrived on an order. Each line can bring in at most what is still to come. Serials
+ * scanned become units in the serial register, checked against the vendor's dispatch list
+ * (procure/inspect.js). Without inspection, stock-kept products go into stock at once at the order's
+ * price (one stock move per product, linked to the receipt). With inspection, nothing goes into stock
+ * until it passes (inspectReceipt).
  */
 export async function receive(ctx, poId, input) {
+  const inspection = Boolean(input.inspection);
   const out = await withTxn(async (session) => {
     const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) }).session(session);
     if (!po) throw ApiError.notFound('Purchase order not found');
@@ -356,29 +368,44 @@ export async function receive(ctx, poId, input) {
       const left = r2(line.qty - line.received);
       if (r.qty > left + 1e-9) throw ApiError.badRequest(`Only ${left} ${line.unit || ''} of ${line.name} are still to come`.replace(/\s+of/, ' of'));
       line.received = r2(line.received + r.qty);
-      items.push({ lineId: line._id, productId: line.productId, name: line.name, qty: r2(r.qty) });
+      // A line given twice is one line of the receipt (as before, the quantities add up).
+      const had = items.find((x) => same(x.lineId, line._id));
+      if (had) { had.qty = r2(had.qty + r.qty); had.serials.push(...serialsOf(r)); had.batch = had.batch || r.batch || undefined; continue; }
+      items.push({ lineId: line._id, productId: line.productId, name: line.name, qty: r2(r.qty), serials: serialsOf(r), batch: r.batch || undefined });
     }
+    const plan = await checkSerials(ctx, po, input, items, session);
     const { seq, number: num } = await number(ctx.tenantId, 'GRN', input.receivedAt || new Date());
     const [grn] = await GoodsReceipt.create([{
-      tenantId: ctx.tenantId, number: num, seq, orderId: po._id, vendorId: po.vendorId, items, receivedAt: input.receivedAt || new Date(),
+      tenantId: ctx.tenantId, number: num, seq, orderId: po._id, vendorId: po.vendorId, receivedAt: input.receivedAt || new Date(),
+      items: items.map((i) => ({ ...i, serials: i.serials.length ? i.serials : undefined, ...(inspection ? { passed: 0, damaged: 0 } : {}) })),
       receivedBy: ctx.userId, receivedByName: ctx.userName, challanNo: input.challanNo, note: input.note, branchId: po.branchId,
+      inspection, state: inspection ? 'inspecting' : 'done', shipmentId: plan.shipment?._id || null,
+      missing: plan.missing.length ? plan.missing.map((x) => x.serial) : undefined,
+      unexpected: plan.unexpected.length ? plan.unexpected : undefined,
     }], { session });
-    const want = new Map();
-    const costs = new Map();
-    for (const i of items) {
-      if (!i.productId) continue;
-      const k = String(i.productId);
-      want.set(k, (want.get(k) || 0) + i.qty);
-      costs.set(k, byLine.get(String(i.lineId)).unitPrice);
+    await saveSerials(ctx, { po, grn, items, plan, inspection, session });
+    if (!inspection) {
+      const want = new Map();
+      const costs = new Map();
+      for (const i of items) {
+        if (!i.productId) continue;
+        const k = String(i.productId);
+        want.set(k, (want.get(k) || 0) + i.qty);
+        costs.set(k, byLine.get(String(i.lineId)).unitPrice);
+      }
+      await syncRefStock(ctx, { ref: { kind: 'GoodsReceipt', id: grn._id, label: `${num} (${po.number})` }, kind: 'purchase', want, unitCosts: costs, note: `Goods received on ${po.number}`, session });
     }
-    await syncRefStock(ctx, { ref: { kind: 'GoodsReceipt', id: grn._id, label: `${num} (${po.number})` }, kind: 'purchase', want, unitCosts: costs, note: `Goods received on ${po.number}`, session });
     po.receiptIds.push(grn._id);
     const { billed } = await billedOf(ctx, po);
     po.status = statusOf(po, billed);
     await po.save({ session });
     return { po, grn };
   });
-  await audit(ctx, 'purchase.receive', { entity: 'PurchaseOrder', entityId: out.po._id, summary: `Received goods on ${out.po.number} (${out.grn.number})` });
+  const scanned = out.grn.items.reduce((a, i) => a + (i.serials?.length || 0), 0);
+  await audit(ctx, 'purchase.receive', {
+    entity: 'PurchaseOrder', entityId: out.po._id,
+    summary: `Received goods on ${out.po.number} (${out.grn.number})${scanned ? `, ${scanned} serial number${scanned === 1 ? '' : 's'}` : ''}${inspection ? ', for inspection' : ''}${out.grn.missing?.length ? `, ${out.grn.missing.length} missing` : ''}`,
+  });
   changed(ctx.tenantId);
   return orderView(ctx, out.po);
 }

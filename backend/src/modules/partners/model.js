@@ -258,9 +258,10 @@ retailSaleSchema.index({ tenantId: 1, dealerId: 1, 'customer.phone': 1 });
 export const RetailSale = model('RetailSale', retailSaleSchema);
 
 /**
- * One serialised unit, from the day the company sends it into the network. Its earlier life (the
- * vendor, the warehouse's scans) stays in the inventory software, read only (decision 3). `trail`
- * lists every partner that has held it, so each sees it, only through its own events.
+ * One serialised unit. A unit bought on a purchase order starts at its goods receipt, scanned in
+ * (procure/inspect.js; VENDOR_SCM_PLAN decision 1). Any other unit starts the day the company sends
+ * it into the network, and its earlier life stays in the inventory software, read only (decision 3).
+ * `trail` lists every partner that has held it, so each sees it, only through its own events.
  */
 const serialUnitSchema = new Schema({
   serial: { type: String, required: true, trim: true, uppercase: true, maxlength: 80 },
@@ -323,7 +324,9 @@ const serialEventSchema = new Schema({
   unitId: { type: ObjectId, ref: 'SerialUnit', required: true },
   serial: { type: String, required: true },
   at: { type: Date, default: Date.now },
-  kind: { type: String, enum: ['sent', 'received', 'sold', 'returned', 'warranty_started', 'warranty_auto', 'claim', 'claim_closed', 'replaced'], required: true },
+  // purchased, inspected and quarantined: the company's own steps after a goods receipt (procure/inspect.js),
+  // with no partner on either side, so no partner ever sees them.
+  kind: { type: String, enum: ['sent', 'received', 'sold', 'returned', 'warranty_started', 'warranty_auto', 'claim', 'claim_closed', 'replaced', 'purchased', 'inspected', 'quarantined'], required: true },
   partnerId: { type: ObjectId, ref: 'TradePartner', default: null },
   otherId: { type: ObjectId, ref: 'TradePartner', default: null },
   ref: { kind: String, id: ObjectId, number: String },

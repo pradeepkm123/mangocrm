@@ -1206,7 +1206,7 @@ function ResolveDialog({ c, onOpenChange, onDone }: { c: ClaimV | null; onOpenCh
 
 // ------------------------------------------------------------------ serial search
 
-const UNIT_LABEL: Record<string, string> = { in_stock: 'In stock', in_transit: 'On the way', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Back with us' }
+const UNIT_LABEL: Record<string, string> = { in_stock: 'In stock', in_transit: 'On the way', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Back with us', inspection: 'Waiting for inspection', quarantined: 'In quarantine' }
 
 function Serials() {
   const [text, setText] = useState(() => new URLSearchParams(window.location.search).get('serial') || '')
