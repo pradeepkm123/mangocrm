@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -30,7 +30,8 @@ import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, line
  * changes who is in the network, its logins and the warranty rules (the server enforces all of it).
  */
 const fail = (e: unknown) => toast.error((e as Error).message)
-type View = 'network' | 'sales' | 'orders' | 'returns' | 'claims' | 'serials' | 'warranty'
+const Downstream = lazy(() => import('./Downstream'))
+type View = 'network' | 'sales' | 'downstream' | 'orders' | 'returns' | 'claims' | 'serials' | 'warranty'
 
 type Ref = { id: string; name: string }
 type Partner = {
@@ -90,6 +91,7 @@ type VendorSource = {
 const VIEWS: { key: View; label: string; perms: string[] }[] = [
   { key: 'network', label: 'Partners', perms: ['customers.view', 'vendors.view'] },
   { key: 'sales', label: 'Stock sent', perms: ['billing.view'] },
+  { key: 'downstream', label: 'Downstream sales', perms: ['billing.view'] },
   { key: 'orders', label: 'Orders', perms: ['billing.view'] },
   { key: 'returns', label: 'Returns', perms: ['billing.view'] },
   { key: 'claims', label: 'Claims', perms: ['warranty.view'] },
@@ -121,7 +123,7 @@ export default function PartnersTab() {
           </Button>
         )}
       </div>
-      {view === 'network' ? <Network /> : view === 'sales' ? <StockSent /> : view === 'orders' ? <Orders onSend={(order) => setSend({ order })} /> : view === 'returns' ? <Returns /> : view === 'claims' ? <Claims /> : view === 'serials' ? <Serials /> : <Policies />}
+      {view === 'network' ? <Network /> : view === 'sales' ? <StockSent /> : view === 'downstream' ? <Suspense fallback={<SkeletonRows rows={8} />}><Downstream /></Suspense> : view === 'orders' ? <Orders onSend={(order) => setSend({ order })} /> : view === 'returns' ? <Returns /> : view === 'claims' ? <Claims /> : view === 'serials' ? <Serials /> : <Policies />}
       <SendStockDialog open={!!send} order={send?.order} onOpenChange={(o) => !o && setSend(null)} />
     </div>
   )

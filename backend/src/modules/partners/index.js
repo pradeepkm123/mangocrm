@@ -11,6 +11,7 @@ import * as R from './retail.js';
 import * as W from './warranty.js';
 import * as PT from './portal.js';
 import * as DL from './dealers.js';
+import * as DS from './downstream.js';
 import { V } from './validators.js';
 import { seed } from './seed.js';
 import { networkDashboard } from './dashboard.js';
@@ -103,6 +104,13 @@ export default {
     r.get('/partners/returns', P('billing.view'), validate({ query: V.list }), async (req, res) => ok(res, await O.listReturns(req.ctx, { sellerId: null }, q(req))));
     // Accepting a company return issues a credit note: the same permission as making one.
     r.post('/partners/returns/:id/decide', P('billing.edit', 'billing.create'), validate({ params: V.idParam, body: V.decide }), async (req, res) => ok(res, await O.decideReturn(req.ctx, req.params.id, req.body)));
+
+    // ---------------------------------------------------------------- staff: downstream sales (CHANNEL_NETWORK_PLAN H2)
+    r.get('/partners/downstream', P('billing.view'), validate({ query: V.downstream }), async (req, res) => ok(res, await DS.downstream(req.ctx, q(req))));
+    r.get('/partners/downstream/products', P('billing.view'), validate({ query: V.downstream }), async (req, res) => ok(res, await DS.downstreamProducts(req.ctx, q(req))));
+    r.get('/partners/downstream/bills', P('billing.view'), validate({ query: V.downBills }), async (req, res) => ok(res, await DS.downstreamBills(req.ctx, q(req))));
+    r.get('/partners/downstream/retail', P('billing.view'), validate({ query: V.downRetail }), async (req, res) => ok(res, await DS.downstreamRetail(req.ctx, q(req))));
+    r.get('/partners/downstream/stock/:id', P('billing.view'), validate({ params: V.idParam, query: V.downStock }), async (req, res) => ok(res, await DS.downstreamStock(req.ctx, req.params.id, q(req))));
 
     // ---------------------------------------------------------------- staff: serials, warranty rules, claims
     r.get('/partners/serials/:serial', ANY('billing.view', 'warranty.view'), validate({ params: V.serialParam }), async (req, res) => ok(res, await W.serialSearch(req.ctx, req.params.serial)));

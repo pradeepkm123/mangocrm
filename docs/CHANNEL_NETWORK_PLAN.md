@@ -24,7 +24,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | E | Goods receipt with inspection, shortage and damage claims, sales-through for vendors, a serial's whole life (VENDOR_SCM_PLAN phases 4–7) | built and committed |
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
-| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | in progress: H1 (price lists) built and committed |
+| H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | in progress: H1 (price lists) and H2 (downstream sales) built and committed |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
 
 ## What exists, against the corrected brief
@@ -523,10 +523,15 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - The partner is given the price worked out for itself, never a list: the lists are read on the server. A distributor reads and changes only its own; staff see a distributor's and do not change them.
   - Invoices made in Billing for a partner keep the product's price as today. The lists apply to the sales in the partner network (Partners › Send stock, and the distributor's bills to its dealers).
 
-**H2: downstream sales monitoring** (9.5, 9.6).
+**H2: downstream sales monitoring** (9.5, 9.6) **(built).** Code: `backend/src/modules/partners/downstream.js` (`/partners/downstream`, `/products`, `/bills`, `/retail`, `/stock/:id`); screen: Partners › Downstream sales (`frontend/src/features/partners/Downstream.tsx`); tests: `backend/tests/downstream.test.js` (3).
 - **For a period, a product or brand, and one distributor or all:** what the company sold to each distributor; what each distributor sold to each of its dealers; what each dealer sold to end customers; and what each still holds. The totals: at distributors, at dealers, sold to end customers.
 - **Drill-down from each step:** the distributor's bills to each dealer, the dealer's bills to end customers, the serial numbers in each sale, prices, discounts and payments, and the stock left with each partner.
 - Only what is recorded in MangoFlo is shown, and the page says so. Access: `billing.view`.
+- **Decisions made while building it:**
+  - A sale counts once it is dispatched (dispatched or received), on its date. A packed sale is only stock kept for it, and a cancelled one never happened. What is dispatched and not yet received shows as on the way.
+  - Quantities are units and values are before GST, after any coupon discount. Returns accepted in the period show beside the figures and are not taken off them, so the sales stay as billed.
+  - Goods can be a product, a brand or a category (matched without case). A dealer appears under each distributor it is linked to, or bought from in the period. A dealer that bought from the company and has no distributor is listed apart.
+  - What a partner holds is its stock now, whatever the period. The drill-down lists its serial numbers in stock.
 
 **H3: warehouses, transfers and stock audits** (5.1, 5.5–5.7).
 - **Warehouses:**

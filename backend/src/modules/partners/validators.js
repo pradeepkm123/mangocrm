@@ -33,6 +33,7 @@ const gstin = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-
 const pincode = z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('').transform(() => undefined));
 /** How a distributor finds a dealer: by its phone, email or GSTIN (never by browsing a list). */
 const contact = { phone: optPhone, email: optEmail, gstin };
+const downScope = { from: ymd.optional(), to: ymd.optional(), productId: id.optional(), brand: optStr(80), category: optStr(80) };
 const anyContact = (x) => Boolean(x.phone || x.email || x.gstin);
 const termsShape = { creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional() };
 
@@ -112,6 +113,12 @@ export const V = {
   bills: z.object({ ...page, status: z.enum(['open']).optional() }),
   pdf: z.object({ download: z.enum(['0', '1']).optional() }),
   reports: z.object({ from: ymd.optional(), to: ymd.optional() }),
+
+  // Downstream sales monitoring (staff, CHANNEL_NETWORK_PLAN H2): a period and a product, brand or category.
+  downstream: z.object({ ...downScope, distributorId: id.optional(), active: z.enum(['1']).optional() }),
+  downBills: z.object({ ...downScope, sellerId: z.union([id, z.literal('company')]), buyerId: id }),
+  downRetail: z.object({ ...downScope, dealerId: id }),
+  downStock: z.object({ productId: id.optional(), brand: optStr(80), category: optStr(80) }),
 
   // Stock and catalogue
   stock: z.object({ q: optStr(100), filter: z.enum(['low', 'in']).optional() }),
