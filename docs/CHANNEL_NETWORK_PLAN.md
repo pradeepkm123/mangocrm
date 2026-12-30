@@ -25,7 +25,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
-| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | not started |
+| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | In progress. Built and committed: I1 (the 4-month warranty rule) |
 
 ## What exists, against the corrected brief
 
@@ -584,9 +584,89 @@ A new module, `backend/src/modules/rewards/` (plan feature `billing`, like the p
   - Excel files have a sheet for each table. In CSV files money is a number of rupees, and a second table follows after an empty line and its title.
   - In the portal, a dealer has the same reports where they apply: retail sales in place of dealer sales, and its customers' unpaid retail bills as its outstanding collections. A partner may print and export its own reports. The other side it can choose is only one it deals with, and it never sees another partner's figures or the company's costs.
 
-### Phase I
+### Phase I: end customers, partner staff, conversations, two-factor sign-in and the 4-month warranty rule (brief sections 17, 19, 20 and 12.2–12.6)
 
-This follows the brief's sections 17, 19 and 20 and the warranty rule in 12.2. It is planned in detail here when it starts.
+**What exists and stays as it is:**
+- Warranty policies by product, category and brand, with the company's rule: Option A, the default.
+- The daily warranty start job, and dealers' and distributors' warranty claims.
+- The vendor's warranty on received units (phase E4).
+- The customer list across the network (phase C `Contact`), with consent per channel and purpose.
+- The SMS and email channels, used only when set up.
+- Staff roles, sessions and login history, the audit log and portal logins made by staff.
+- Notices to staff and partners.
+
+Phase I adds to them, in five parts, each committed on its own.
+
+**I1: the brief's warranty rule** (12.2, 12.3, 12.6) **(built).** Code: `backend/src/modules/partners/common.js` (setGrace, startWarranty, warrantyState), `trade.js` (receiveTransfer), `warranty.js` (activateDue, the policy's audit text), `rules/catalog.js` (the reminder before a warranty starts), `outreach/contacts.js` (a scheduled end in the customer list); screens: the policy editor and the staff serial panel in Partners, the portal's serial look-up; tests: `backend/tests/warranty-rule.test.js` (7).
+- **A new start option on a warranty policy:** "4 calendar months after the dealer's purchase". The months are counted from the date of the sale to the dealer, from its distributor or directly from the company. The warranty starts when they end, whether or not the unit was sold to an end customer before then. A retail sale does not move the start (decision 6).
+- **Option A stays the default.** The Super Admin chooses the new option on a policy.
+- **The daily start job** also starts these units, whatever they are now: in a dealer's stock, sold, or with service.
+- **A scheduled warranty:** the start and end dates are known before it starts. Serial look-ups show, for staff, partners and (I4) customers:
+  - the product;
+  - the warranty status, and how far the grace period has gone;
+  - the scheduled start, the expiry and the time left;
+  - whether the unit can be serviced.
+- **Claims during the countdown** are allowed and go to the selling partner (decision 7).
+- **The manufacturer's warranty** (the vendor's, phase E4) stays tracked apart from the company's (12.6).
+- **Decisions made while building it:**
+  - The rule is a third start option, `dealer_purchase`, beside Option A and "at the sale only", on the company default or on a brand, category or product. Its months are the policy's grace months (4 by default), and 0 means the day of the purchase.
+  - The months count from the date on the sale to the dealer, so a distributor's sale dated back counts from that date. A distributor's own stock has no countdown: only a dealer's purchase counts. A unit passed to another dealer later counts from that dealer's purchase, as Option A does.
+  - A purchase dated back further than the months starts its warranty when the dealer receives the unit, on the day the months ended. Otherwise the 6-hourly job starts it on its day, whether the unit is in stock, sold, with service or on its way back. The dealer is told once per run, with how many were already sold.
+  - A retail sale before the day leaves the warranty scheduled: no start event, and the bill shows the scheduled dates. A sale after the day keeps the start it had.
+  - Every serial look-up gives the same facts: the state (scheduled, grace, not started, active, expired or none), the start and end (for a scheduled warranty, before it starts; for Option A, the latest it can end), the days left of the grace period or of the warranty, and whether a claim can be raised. Only an expired warranty, or none, cannot be claimed. The customer list keeps the scheduled end, so its warranty filters and follow-ups see it.
+  - The reminder before a warranty starts in a dealer's stock covers the new rule too, and tells the dealer it starts whether the units are sold or not.
+
+**I2: two-factor sign-in** (20.3)
+- **An authenticator app code (TOTP),** which needs no message provider:
+  - set up with a QR code or the key, and confirmed with a code;
+  - ten one-time recovery codes;
+  - asked for after the password at every sign-in;
+  - turned off with the password and a code.
+- **A company security setting:** require two-factor for no one, for Super Admins, for all staff, or for everyone including partner logins. Anyone required who has not set it up can only set it up after signing in.
+- **A Super Admin can reset a staff member's two-factor.** It is audited.
+- **Wrong codes** count towards the account lock, and login history records the second step.
+
+**I3: partner staff** (20.1, 20.2)
+- **A partner's business administrator adds its own employees** in the portal (Team): their name, email and role, an invitation, switching a login off, and sending a new invitation.
+- **Roles inside the partner:**
+  - built in, and editable: Business administrator, Sales employee, Accountant, Warehouse employee and Service technician;
+  - roles of its own as well;
+  - permissions by area (buying, selling, stock, money, warranty, rewards, reports): view, and manage (create, update, cancel);
+  - approve for money, export for reports, and manage users.
+- **Every portal route needs its area's permission.** Logins made before this, and those staff make, are business administrators.
+- **A vendor's portal** works the same way, with its own areas.
+
+**I4: end-customer pages** (17, 12.3, 12.4)
+- **A light, phone-friendly customer portal.** The customer signs in with a one-time code sent by SMS or email, through a configured channel only. When none is set up, the page says sign-in is not available. There is no password.
+- **The pages:**
+  - My products: units sold to this phone or email, with their warranty;
+  - Product registration: a serial number with the bill number, which links an eligible unit to the customer;
+  - Warranty verification: a public serial look-up with the status and eligibility, and no prices or supply chain;
+  - My invoices: dealers' retail bills to them, as PDFs;
+  - Service request: repair or replacement, the fault, photos, contact details and the preferred service method. It goes to the dealer that sold the unit, or to the company's service team, and the dealer raises the warranty claim from it;
+  - Track service;
+  - Notifications;
+  - Profile: name, email, address and consent.
+- **Never shown to a customer:** partners' purchase prices, credit limits, or who supplied whom.
+
+**I5: conversations and notifications** (19)
+- **Conversations, about a transaction or general, between the allowed parties only:**
+  - vendor and company;
+  - distributor and company;
+  - dealer and its distributor;
+  - dealer and company;
+  - customer and the dealer that sold to it, or the company's service team.
+- **Never allowed:** conversations from distributor to distributor, or with parties not linked. Each side lists only whom it may write to.
+- **Where they are read:**
+  - staff, in an inbox. Which company staff see which: purchases.view for vendors, billing.view for distributors and dealers, warranty.view or services.view for customers;
+  - partners, in Messages in the portal;
+  - customers, in Messages on their pages.
+- **Messages** can carry files, and show unread counts.
+- **The 14 notification events of 19.1:** each is checked, and the missing ones are added. For example:
+  - a dealer's sales invoice, to the Super Admin;
+  - a warranty started, to the holder;
+  - a payment due, to the buyer;
+  - reward points earned, to the partner.
 
 ## Rules every phase keeps
 

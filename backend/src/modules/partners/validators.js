@@ -146,7 +146,7 @@ export const V = {
     value: z.string().trim().max(80).optional(),
     months: z.coerce.number().int().min(1).max(120),
     graceMonths: z.coerce.number().int().min(0).max(24),
-    startRule: z.enum(['sale_or_grace', 'sale_only']),
+    startRule: z.enum(['sale_or_grace', 'sale_only', 'dealer_purchase']),
     replacement: z.enum(['remaining', 'fresh']),
   }),
 };

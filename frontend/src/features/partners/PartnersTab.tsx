@@ -16,7 +16,7 @@ import { VendorWindow } from '@/features/billing/party/PartyWindows'
 import type { Vendor } from '@/features/billing/types'
 import { WarrantyResult } from '@/features/warehouse/WarrantyResult'
 import type { WarrantyCheck } from '@/features/warehouse/types'
-import { ClaimBadge, StateBadge, Table, WarrantyBadge, money, th, type List, type Warranty } from '@/features/portal/ui'
+import { ClaimBadge, StateBadge, Table, WarrantyBadge, WarrantyFacts, money, th, type List, type Warranty } from '@/features/portal/ui'
 import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
 import { OrderRows, ReturnRows } from '@/features/portal/trade/Buying'
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
@@ -63,7 +63,9 @@ type PartnerView = {
   companyCredit: { creditLimit: number; creditDays: number; blockOverdue: boolean | null }
   canManage: boolean
 }
-type Policy = { id: string | null; scope: 'default' | 'brand' | 'category' | 'product'; value: string; label: string; months: number; graceMonths: number; startRule: 'sale_or_grace' | 'sale_only'; replacement: 'remaining' | 'fresh'; builtIn?: boolean }
+/** How a policy starts the warranty: Option A, at the sale only, or the brief's rule (12.2). */
+const START_LABEL: Record<Policy['startRule'], string> = { sale_or_grace: 'Sale or grace end', sale_only: 'At the sale only', dealer_purchase: 'After the dealer’s purchase' }
+type Policy = { id: string | null; scope: 'default' | 'brand' | 'category' | 'product'; value: string; label: string; months: number; graceMonths: number; startRule: 'sale_or_grace' | 'sale_only' | 'dealer_purchase'; replacement: 'remaining' | 'fresh'; builtIn?: boolean }
 type StaffSerial =
   | { serial: string; found: false; inventory: WarrantyCheck | { error: string } | null }
   | {
@@ -1299,9 +1301,12 @@ function Serials() {
                   {s.unit.replacedBy && <KV k="Replaced by" v={s.unit.replacedBy} />}
                   {s.unit.replaces && <KV k="Replaces" v={s.unit.replaces} />}
                 </dl>
-                <p className="mt-3 flex items-center justify-between text-[13px]">
-                  <span className="text-dim">Warranty</span> <WarrantyBadge w={s.warranty} />
-                </p>
+                <div className="mt-3 space-y-1.5 text-[13px]">
+                  <p className="flex items-center justify-between">
+                    <span className="text-dim">Warranty</span> <WarrantyBadge w={s.warranty} />
+                  </p>
+                  <WarrantyFacts w={s.warranty} />
+                </div>
                 {s.source && <VendorSourceBox x={s.source} />}
                 {s.claims.length > 0 && (
                   <ul className="mt-3 divide-y divide-line border-t border-line">
@@ -1425,7 +1430,7 @@ function Policies() {
             </td>
             <td className={`${th} text-right tabular-nums`}>{p.months} months</td>
             <td className={`${th} text-right tabular-nums`}>{p.startRule === 'sale_only' ? '—' : `${p.graceMonths} months`}</td>
-            <td className={th}>{p.startRule === 'sale_only' ? 'At the sale only' : 'Sale or grace end'}</td>
+            <td className={th}>{START_LABEL[p.startRule]}</td>
             <td className={th}>{p.replacement === 'remaining' ? 'The rest of the old warranty' : 'A fresh warranty'}</td>
             <td className={`${th} text-right`}>
               {q.data!.canManage && (
@@ -1520,13 +1525,14 @@ function PolicyDialog({ p, onOpenChange }: { p: Policy | 'new' | null; onOpenCha
         <Field label="Warranty (months)">
           <Input inputMode="numeric" value={v.months} onChange={(e) => setV({ ...v, months: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
         </Field>
-        <Field label="Grace period (months)" hint="After the dealer receives a unit">
+        <Field label={v.startRule === 'dealer_purchase' ? 'Months after the dealer’s purchase' : 'Grace period (months)'} hint={v.startRule === 'dealer_purchase' ? 'Counted from the date of the sale to the dealer' : 'After the dealer receives a unit'}>
           <Input inputMode="numeric" value={v.graceMonths} disabled={v.startRule === 'sale_only'} onChange={(e) => setV({ ...v, graceMonths: e.target.value.replace(/[^0-9]/g, '').slice(0, 2) })} />
         </Field>
         <Field label="Starts">
           <Select value={v.startRule} onChange={(e) => setV({ ...v, startRule: e.target.value as Policy['startRule'] })}>
             <option value="sale_or_grace">At the sale, or when the grace period ends</option>
             <option value="sale_only">At the sale only</option>
+            <option value="dealer_purchase">A fixed time after the dealer’s purchase (a sale to a customer does not move it)</option>
           </Select>
         </Field>
         <Field label="A replacement unit gets">

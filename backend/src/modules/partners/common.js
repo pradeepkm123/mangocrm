@@ -214,19 +214,22 @@ export function policyFor(tenantId, product) {
   });
 }
 
-/** Gives a unit its policy and, for a dealer, its grace period from the day it is received. */
-export function setGrace(unit, policy, receivedAt, isDealer) {
+/**
+ * Gives a unit its policy and, for a dealer, its grace period. Option A counts it from the day the dealer
+ * receives the unit; the brief's rule (dealer_purchase, 12.2) from the date of the sale to the dealer.
+ */
+export function setGrace(unit, policy, receivedAt, isDealer, saleDate = null) {
   if (unit.warranty?.startedAt) return;
-  unit.set('warranty', {
-    ...policy,
-    graceEndsAt: isDealer && policy.startRule === 'sale_or_grace' && policy.graceMonths > 0 ? addMonths(receivedAt, policy.graceMonths) : null,
-    startedAt: null, endsAt: null, startedBy: null,
-  });
+  let graceEndsAt = null;
+  if (isDealer && policy.startRule === 'sale_or_grace' && policy.graceMonths > 0) graceEndsAt = addMonths(receivedAt, policy.graceMonths);
+  if (isDealer && policy.startRule === 'dealer_purchase') graceEndsAt = addMonths(saleDate || receivedAt, policy.graceMonths || 0);
+  unit.set('warranty', { ...policy, graceEndsAt, startedAt: null, endsAt: null, startedBy: null });
 }
 
 /**
- * Starts a unit's warranty, by Option A: at the sale to the end customer, or when the dealer's grace
- * period ends, whichever is first. Returns how it started ('sale' / 'grace'), or null if it had already.
+ * Starts a unit's warranty. Option A: at the sale to the end customer, or when the dealer's grace period
+ * ends, whichever is first. dealer_purchase: always when the months after the dealer's purchase end, so a
+ * sale before then leaves it scheduled. Returns how it started ('sale' / 'grace'), or null if it did not.
  */
 export function startWarranty(unit, at, by) {
   const w = unit.warranty || {};
@@ -237,18 +240,39 @@ export function startWarranty(unit, at, by) {
     start = w.graceEndsAt;
     how = 'grace';
   }
+  if (by === 'sale' && w.startRule === 'dealer_purchase' && w.graceEndsAt) {
+    if (w.graceEndsAt > at) return null; // the daily job starts it on its day
+    start = w.graceEndsAt;
+    how = 'grace';
+  }
   unit.set('warranty.startedAt', start);
   unit.set('warranty.endsAt', addMonths(start, w.months || DEFAULT_POLICY.months));
   unit.set('warranty.startedBy', how);
   return how;
 }
 
-/** Where a unit's warranty stands today. */
+const daysTo = (d, now) => Math.max(0, Math.ceil((new Date(d) - now) / 86_400_000));
+
+/**
+ * Where a unit's warranty stands today (12.3), the same for staff, partners and customers: its state, its
+ * start and end (known in advance under dealer_purchase: "scheduled"), the days left of the warranty or of
+ * the grace period, and whether a claim can be raised (anything but expired or no warranty).
+ */
 export function warrantyState(w, now = new Date()) {
-  if (!w) return { state: 'none' };
-  if (w.startedAt) return { state: w.endsAt && w.endsAt < now ? 'expired' : 'active', startedAt: w.startedAt, endsAt: w.endsAt, startedBy: w.startedBy || null, months: w.months };
-  if (w.graceEndsAt) return { state: 'grace', graceEndsAt: w.graceEndsAt, months: w.months };
-  return { state: 'not_started', months: w.months || null };
+  if (!w || (!w.months && !w.startedAt)) return { state: 'none', eligible: false };
+  const rule = w.startRule || null;
+  const months = w.months || DEFAULT_POLICY.months;
+  if (w.startedAt) {
+    const expired = Boolean(w.endsAt && w.endsAt < now);
+    return { state: expired ? 'expired' : 'active', startedAt: w.startedAt, endsAt: w.endsAt, startedBy: w.startedBy || null, months: w.months, rule, daysLeft: expired || !w.endsAt ? 0 : daysTo(w.endsAt, now), eligible: !expired };
+  }
+  if (w.graceEndsAt && rule === 'dealer_purchase') {
+    return { state: 'scheduled', graceEndsAt: w.graceEndsAt, endsAt: addMonths(w.graceEndsAt, months), months: w.months, rule, graceDaysLeft: daysTo(w.graceEndsAt, now), eligible: true };
+  }
+  if (w.graceEndsAt) {
+    return { state: 'grace', graceEndsAt: w.graceEndsAt, endsBy: addMonths(w.graceEndsAt, months), months: w.months, rule, graceDaysLeft: daysTo(w.graceEndsAt, now), eligible: true };
+  }
+  return { state: 'not_started', months: w.months || null, rule, eligible: true };
 }
 
 // ---------------------------------------------------------------- staff to tell

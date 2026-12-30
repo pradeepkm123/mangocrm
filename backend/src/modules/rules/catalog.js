@@ -614,7 +614,7 @@ export const RULES = [
     key: 'warranty_grace_ending',
     label: 'Unsold stock: warranty about to start',
     portalLabel: 'Warranty about to start',
-    about: 'Units in a dealer’s stock whose grace period ends within the days set: the warranty then starts unsold (Option A), so the dealer’s portal logins are told to sell them first (once a week per dealer).',
+    about: 'Units in a dealer’s stock whose grace period ends within the days set: the warranty then starts unsold (Option A, or the months after the dealer’s purchase under the 4-month rule), so the dealer’s portal logins are told to sell them first (once a week per dealer).',
     agent: 'service',
     scan: true,
     settings: { days: { label: 'Days before the grace period ends', def: 15, min: 1, max: 60 } },
@@ -622,8 +622,8 @@ export const RULES = [
     link: '/billing?tab=partners&view=serials',
     portalLink: '/portal/warranty',
     async find(ctx, s, { now }) {
-      const units = await SerialUnit.find({ tenantId: ctx.tenantId, status: 'in_stock', 'warranty.startRule': 'sale_or_grace', 'warranty.startedAt': null, 'warranty.graceEndsAt': { $gt: now, $lte: new Date(+now + s.days * DAY) } })
-        .sort({ 'warranty.graceEndsAt': 1 }).limit(500).select('serial name ownerId warranty.graceEndsAt').lean();
+      const units = await SerialUnit.find({ tenantId: ctx.tenantId, status: 'in_stock', 'warranty.startRule': { $in: ['sale_or_grace', 'dealer_purchase'] }, 'warranty.startedAt': null, 'warranty.graceEndsAt': { $gt: now, $lte: new Date(+now + s.days * DAY) } })
+        .sort({ 'warranty.graceEndsAt': 1 }).limit(500).select('serial name ownerId warranty.graceEndsAt warranty.startRule').lean();
       if (!units.length) return [];
       const partners = await activePartners(ctx);
       const by = new Map();
@@ -642,7 +642,7 @@ export const RULES = [
           records: [{ entity: 'TradePartner', id: pid, label: p.name }], tell: [],
           portal: [{
             tell: await logins(pid), title: `Warranty starts on ${plural(list.length, 'unsold unit')} from ${shortDate(first)}`,
-            body: `${items}${list.length > 5 ? ` and ${list.length - 5} more` : ''}. Sell them before then; otherwise their warranty runs from that day.`, link: '/portal/warranty',
+            body: `${items}${list.length > 5 ? ` and ${list.length - 5} more` : ''}. ${list.every((u) => u.warranty.startRule === 'dealer_purchase') ? 'Their warranty runs from that day, sold or not, so sell them soon.' : 'Sell them before then; otherwise their warranty runs from that day.'}`, link: '/portal/warranty',
           }],
         });
       }

@@ -100,14 +100,40 @@ const CLAIM: Record<string, [string, Tone]> = {
 }
 export const ClaimBadge = ({ s }: { s: string }) => <Badge tone={CLAIM[s]?.[1] || 'neutral'}>{CLAIM[s]?.[0] || s}</Badge>
 
-export type Warranty = { state: 'none' | 'not_started' | 'grace' | 'active' | 'expired'; startedAt?: string; endsAt?: string; graceEndsAt?: string; startedBy?: string | null; months?: number | null }
+/** Where a unit's warranty stands (partners/common.js warrantyState): scheduled is the 4-month rule's fixed start (12.2). */
+export type Warranty = {
+  state: 'none' | 'not_started' | 'grace' | 'scheduled' | 'active' | 'expired'
+  startedAt?: string; endsAt?: string; endsBy?: string; graceEndsAt?: string; startedBy?: string | null; months?: number | null
+  daysLeft?: number | null; graceDaysLeft?: number | null; eligible?: boolean
+}
 export function WarrantyBadge({ w }: { w: Warranty }) {
   const d = (x?: string) => (x ? new Date(x).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
   if (w.state === 'active') return <Badge tone="ok">Until {d(w.endsAt)}</Badge>
   if (w.state === 'expired') return <Badge tone="bad">Ended {d(w.endsAt)}</Badge>
   if (w.state === 'grace') return <Badge tone="info">Starts by {d(w.graceEndsAt)}</Badge>
+  if (w.state === 'scheduled') return <Badge tone="info">Starts {d(w.graceEndsAt)}</Badge>
   if (w.state === 'not_started') return <Badge>Starts at sale</Badge>
   return <Badge>No warranty</Badge>
+}
+
+/** A unit's warranty in lines (12.3): start, end, what is left and whether it can be serviced. */
+export function WarrantyFacts({ w }: { w: Warranty }) {
+  const d = (x?: string) => (x ? new Date(x).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '')
+  const rows: [string, string][] = []
+  if (w.state === 'scheduled') rows.push(['Starts on', d(w.graceEndsAt)], ['Ends on', d(w.endsAt)])
+  if (w.state === 'grace') rows.push(['Starts', `at the sale, or on ${d(w.graceEndsAt)}`], ['Ends by', d(w.endsBy)])
+  if ((w.state === 'scheduled' || w.state === 'grace') && w.graceDaysLeft != null) rows.push(['Grace period', w.graceDaysLeft > 0 ? `${w.graceDaysLeft} days left` : 'Ended'])
+  if (w.startedAt) rows.push(['Started', d(w.startedAt)], [w.state === 'expired' ? 'Ended' : 'Ends on', d(w.endsAt)])
+  if (w.state === 'active' && w.daysLeft != null) rows.push(['Left', w.daysLeft > 60 ? `about ${Math.round(w.daysLeft / 30.4)} months` : `${w.daysLeft} days`])
+  if (w.months) rows.push(['Warranty', `${w.months} months`])
+  if (w.eligible !== undefined) rows.push(['Service', w.eligible ? (w.state === 'active' ? 'Under warranty' : w.state === 'scheduled' || w.state === 'grace' ? 'A claim goes to the seller' : 'Can be claimed') : 'Not under warranty'])
+  return (
+    <>
+      {rows.map(([k, v]) => (
+        <p key={k} className="flex justify-between gap-2"><span className="text-dim">{k}</span> <span className="text-right">{v}</span></p>
+      ))}
+    </>
+  )
 }
 
 /** Serial numbers typed or scanned one per line (or separated by commas/spaces), upper-cased. */

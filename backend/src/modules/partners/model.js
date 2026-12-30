@@ -316,9 +316,10 @@ const serialUnitSchema = new Schema({
     policyId: { type: ObjectId, ref: 'WarrantyPolicy', default: null },
     months: Number,
     graceMonths: Number,
-    startRule: { type: String, enum: ['sale_or_grace', 'sale_only'] },
+    startRule: { type: String, enum: ['sale_or_grace', 'sale_only', 'dealer_purchase'] },
     replacement: { type: String, enum: ['remaining', 'fresh'] },
-    graceEndsAt: Date, // Option A: started on this day if not sold by then
+    // Option A: started on this day if not sold by then. dealer_purchase: started on this day, sold or not.
+    graceEndsAt: Date,
     startedAt: Date,
     endsAt: Date,
     startedBy: { type: String, enum: ['sale', 'grace', 'replacement'], default: null },
@@ -362,6 +363,8 @@ export const SerialEvent = model('SerialEvent', serialEventSchema);
  * How long the warranty of a product is and when it starts, set by the Super Admin. Looked up by
  * product, then category, then brand, then the company default (24 months, a 4-month dealer grace
  * period, started at the sale or when the grace period ends, whichever is first).
+ * startRule: sale_or_grace is Option A; sale_only starts at the sale only; dealer_purchase is the
+ * brief's rule (12.2): graceMonths after the date of the sale to the dealer, whatever the retail sale date.
  */
 const warrantyPolicySchema = new Schema({
   scope: { type: String, enum: ['default', 'brand', 'category', 'product'], required: true },
@@ -369,7 +372,7 @@ const warrantyPolicySchema = new Schema({
   label: { type: String, trim: true, maxlength: 160 },
   months: { type: Number, default: 24, min: 1, max: 120 },
   graceMonths: { type: Number, default: 4, min: 0, max: 24 },
-  startRule: { type: String, enum: ['sale_or_grace', 'sale_only'], default: 'sale_or_grace' },
+  startRule: { type: String, enum: ['sale_or_grace', 'sale_only', 'dealer_purchase'], default: 'sale_or_grace' },
   replacement: { type: String, enum: ['remaining', 'fresh'], default: 'remaining' },
   updatedBy: { type: ObjectId, ref: 'User' },
 }, { timestamps: true });

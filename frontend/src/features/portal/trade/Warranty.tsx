@@ -10,7 +10,7 @@ import { Field, Input, Segmented, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { ClaimV } from '@/features/partners/trade'
-import { ClaimBadge, WarrantyBadge, usePage, useTab, type List, type Warranty } from '../ui'
+import { ClaimBadge, WarrantyBadge, WarrantyFacts, usePage, useTab, type List, type Warranty } from '../ui'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 const TABS = ['serial', 'claims', 'to_me'] as const
@@ -113,7 +113,7 @@ function SerialLookup() {
               <p className="flex items-center justify-between gap-2">
                 <span className="text-dim">Warranty</span> <WarrantyBadge w={u.warranty} />
               </p>
-              {u.warranty.startedAt && <p className="flex justify-between"><span className="text-dim">Started</span> <span>{fmtDate(u.warranty.startedAt)}{u.warranty.startedBy === 'grace' ? ' (grace ended)' : ''}</span></p>}
+              <WarrantyFacts w={u.warranty} />
               {u.customer && <p className="flex justify-between"><span className="text-dim">Customer</span> <span>{[u.customer.name, u.customer.phone].filter(Boolean).join(' · ')}</span></p>}
               {u.soldAt && <p className="flex justify-between"><span className="text-dim">Sold</span> <span>{fmtDate(u.soldAt)}</span></p>}
             </div>

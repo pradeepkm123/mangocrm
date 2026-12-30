@@ -28,6 +28,11 @@ const superAdminOnly = (ctx) => { if (ctx.roleKey !== 'tenant_admin') throw ApiE
 
 // ------------------------------------------------------------------ policies
 
+const RULE_TEXT = {
+  sale_or_grace: (m) => `from the sale or ${m} months after the dealer receives it`,
+  sale_only: () => 'from the sale only',
+  dealer_purchase: (m) => `${m} months after the dealer's purchase, whatever the sale date`,
+};
 const policyView = (x) => ({ id: idOf(x._id), scope: x.scope, value: x.value || '', label: x.label || '', months: x.months, graceMonths: x.graceMonths, startRule: x.startRule, replacement: x.replacement, updatedAt: x.updatedAt || null });
 
 export async function listPolicies(ctx) {
@@ -54,7 +59,7 @@ export async function savePolicy(ctx, input) {
     { $set: { label, months: input.months, graceMonths: input.graceMonths, startRule: input.startRule, replacement: input.replacement, updatedBy: ctx.userId } },
     { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
   );
-  await audit(ctx, 'warranty.policy', { entity: 'WarrantyPolicy', entityId: x._id, summary: `Warranty for ${label}: ${x.months} months, ${x.startRule === 'sale_only' ? 'from the sale only' : `from the sale or ${x.graceMonths} months after the dealer receives it`}` });
+  await audit(ctx, 'warranty.policy', { entity: 'WarrantyPolicy', entityId: x._id, summary: `Warranty for ${label}: ${x.months} months, ${RULE_TEXT[x.startRule]?.(x.graceMonths) || x.startRule}` });
   return policyView(x);
 }
 
@@ -72,21 +77,34 @@ export async function removePolicy(ctx, id) {
  * Every 6 hours: units still in a dealer's stock whose grace period has ended get their warranty
  * started on the day the grace period ended (Option A), and each dealer is told once per run.
  * Units already sold started at their sale; policies set to "from the sale only" never start here.
+ * Under the brief's rule (dealer_purchase, 12.2) every unit starts on its day, wherever it is now: in the
+ * dealer's stock, sold to an end customer, with service or returned.
  */
 export async function activateDue({ tenantId, now = new Date() }) {
-  const due = await SerialUnit.find({ tenantId, status: 'in_stock', 'warranty.startRule': 'sale_or_grace', 'warranty.startedAt': null, 'warranty.graceEndsAt': { $ne: null, $lte: now } }).limit(500);
+  const due = await SerialUnit.find({
+    tenantId, 'warranty.startedAt': null, 'warranty.graceEndsAt': { $ne: null, $lte: now },
+    $or: [
+      { status: 'in_stock', 'warranty.startRule': 'sale_or_grace' },
+      { status: { $in: ['in_stock', 'sold', 'with_service', 'returned', 'in_transit'] }, 'warranty.startRule': 'dealer_purchase' },
+    ],
+  }).limit(500);
   if (!due.length) return { started: 0 };
   const byDealer = new Map();
   for (const u of due) {
+    const fixed = u.warranty.startRule === 'dealer_purchase';
     startWarranty(u, u.warranty.graceEndsAt, 'grace');
     await u.save();
-    await addEvents([{ tenantId, unitId: u._id, serial: u.serial, at: u.warranty.graceEndsAt, kind: 'warranty_auto', partnerId: u.ownerId, note: `The ${u.warranty.graceMonths}-month grace period ended unsold` }]);
-    byDealer.set(String(u.ownerId), [...(byDealer.get(String(u.ownerId)) || []), u]);
+    await addEvents([{ tenantId, unitId: u._id, serial: u.serial, at: u.warranty.graceEndsAt, kind: 'warranty_auto', partnerId: u.ownerId, note: fixed ? `${u.warranty.graceMonths} months after the dealer's purchase ended` : `The ${u.warranty.graceMonths}-month grace period ended unsold` }]);
+    if (u.ownerId) byDealer.set(String(u.ownerId), [...(byDealer.get(String(u.ownerId)) || []), u]);
   }
   for (const [dealerId, units] of byDealer) {
+    const sold = units.filter((u) => u.status !== 'in_stock').length;
+    const list = `${units.slice(0, 4).map((u) => u.serial).join(', ')}${units.length > 4 ? ` and ${units.length - 4} more` : ''}`;
     await tellPartner(tenantId, { _id: dealerId }, {
-      type: 'portal.warranty', title: `Warranty started on ${units.length} unit${units.length === 1 ? '' : 's'} in your stock`, link: '/portal/warranty',
-      body: `The grace period ended before they were sold: ${units.slice(0, 4).map((u) => u.serial).join(', ')}${units.length > 4 ? ` and ${units.length - 4} more` : ''}. Their warranty runs from that day.`,
+      type: 'portal.warranty', title: `Warranty started on ${units.length} unit${units.length === 1 ? '' : 's'}${sold ? '' : ' in your stock'}`, link: '/portal/warranty',
+      body: units.some((u) => u.warranty.startRule === 'dealer_purchase')
+        ? `The months after your purchase ended: ${list}. Their warranty runs from that day${sold ? `, ${sold} of them already sold` : ''}.`
+        : `The grace period ended before they were sold: ${list}. Their warranty runs from that day.`,
     });
   }
   logger.info({ tenantId: String(tenantId), started: due.length }, 'warranties started at the end of the grace period');

@@ -16,7 +16,7 @@ import { fillRates } from '../pricing/engine.js';
 import { unitsLeft } from '../stores/split.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
-  bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, moveState, holdUnits, releaseUnits, atCompany, notSendable, totalsOf,
+  bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, startWarranty, moveState, holdUnits, releaseUnits, atCompany, notSendable, totalsOf,
 } from './common.js';
 
 /**
@@ -341,10 +341,15 @@ export async function receiveTransfer(ctx, id, input = {}) {
       const units = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: l.serials }, toId: p.id, status: 'in_transit' }).session(session);
       for (const u of units) {
         u.set({ ownerId: p.id, toId: null, status: 'in_stock', receivedAt: now });
-        setGrace(u, policies.get(String(l.productId)) || await policyFor(ctx.tenantId, { _id: l.productId }), now, p.kind === 'dealer');
+        // Under the brief's rule the months count from the date of the sale to the dealer (12.2).
+        setGrace(u, policies.get(String(l.productId)) || await policyFor(ctx.tenantId, { _id: l.productId }), now, p.kind === 'dealer', t.date);
+        // A sale to the dealer dated that far back (or 0 months): its warranty starts now, on its day.
+        const due = u.warranty?.startRule === 'dealer_purchase' && u.warranty.graceEndsAt && u.warranty.graceEndsAt <= now && startWarranty(u, u.warranty.graceEndsAt, 'grace');
         // The unit changes hands: saved as the company, for this checked shipment's units only.
         await asCompany(() => u.save({ session }));
-        events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, kind: 'received', partnerId: p.id, otherId: t.sellerId || null, ref: { kind: 'TradeTransfer', id: t._id, number: t.number }, by: ctx.userId });
+        const ref = { kind: 'TradeTransfer', id: t._id, number: t.number };
+        events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, kind: 'received', partnerId: p.id, otherId: t.sellerId || null, ref, by: ctx.userId });
+        if (due) events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, at: u.warranty.graceEndsAt, kind: 'warranty_auto', partnerId: p.id, ref, note: `${u.warranty.graceMonths} months after the dealer's purchase` });
       }
     }
     await addEvents(events, session);

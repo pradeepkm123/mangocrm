@@ -7,6 +7,7 @@ import { parsePaging, pageMeta, escapeRegex } from '../../utils/query.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, RetailSale, SerialUnit } from '../partners/model.js';
+import { warrantyState } from '../partners/common.js';
 import { WaOptOut } from '../whatsapp/model.js';
 import { loadSettings as waSettings, normalizePhone } from '../whatsapp/config.js';
 import { Contact, ContactGroup, OutreachMessage, OutreachReply, FollowUp, OutreachCampaign, CHANNELS, PURPOSES } from './model.js';
@@ -17,6 +18,8 @@ export const MAX_AUDIENCE = 20000;
 
 const later = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
 const clean = (s, n = 140) => (s == null ? undefined : String(s).trim().slice(0, n) || undefined);
+// Its end, also known before it starts under the 4-month rule (a scheduled warranty).
+const warrantyEndsOf = (w) => warrantyState(w).endsAt || null;
 
 /**
  * Rebuild the customer list from the company's customers (not the business records of its
@@ -79,11 +82,11 @@ export async function syncContacts(ctx) {
     for (const l of s.lines || []) if (!l.serials?.length) p.products.set(`${s._id}:${l.name}`, { name: l.name, soldAt: s.date, dealerId: s.dealerId });
     bySale.set(String(s._id), p);
   }
-  const units = SerialUnit.find({ tenantId, retailSaleId: { $ne: null } }).select('serial name brand category soldAt warranty.endsAt retailSaleId ownerId').lean().cursor();
+  const units = SerialUnit.find({ tenantId, retailSaleId: { $ne: null } }).select('serial name brand category soldAt warranty retailSaleId ownerId').lean().cursor();
   for await (const u of units) {
     const p = bySale.get(String(u.retailSaleId));
     if (!p) continue;
-    p.products.set(u.serial, { serial: u.serial, name: u.name, brand: u.brand, category: u.category, soldAt: u.soldAt, warrantyEndsAt: u.warranty?.endsAt || null, dealerId: u.ownerId || null });
+    p.products.set(u.serial, { serial: u.serial, name: u.name, brand: u.brand, category: u.category, soldAt: u.soldAt, warrantyEndsAt: warrantyEndsOf(u.warranty), dealerId: u.ownerId || null });
   }
 
   // 3. Service jobs of the company's customers.
