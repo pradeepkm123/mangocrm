@@ -22,7 +22,11 @@ export type Profile = {
   /** AI calls switched on for the platform (AI_CALLS_ENABLED on the server). Off: no AI calls page. */
   aiCalls?: boolean
   /** Set for a vendor's, distributor's or dealer's partner portal login: the app shows the portal only. */
-  partner?: { id: Id; kind: 'vendor' | 'distributor' | 'dealer'; name: string } | null
+  partner?: {
+    id: Id; kind: 'vendor' | 'distributor' | 'dealer'; name: string
+    /** Its role inside the partner: can is null for the business administrator, who may do everything. */
+    role?: { name: string; admin: boolean; can: string[] | null }
+  } | null
   /** The company requires two-factor sign-in of this person and it is not set up yet: only its set-up is open. */
   twoFactorSetup?: boolean
 }

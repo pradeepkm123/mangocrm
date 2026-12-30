@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useRef } from 'react'
+import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Award, Boxes, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Wallet } from 'lucide-react'
+import { Award, Boxes, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
 import { api } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -21,6 +21,7 @@ import { PortalQuote, PortalQuotes } from './quotes'
 import { PortalCredit } from './credit'
 import { PortalClaim, PortalClaims } from './claims'
 import { PortalSalesThrough } from './sales'
+import { usePortalCan } from './ui'
 
 const TradeHome = lazy(() => import('./trade/Overview').then((m) => ({ default: m.TradeHome })))
 const TradeBuying = lazy(() => import('./trade/Buying').then((m) => ({ default: m.TradeBuying })))
@@ -34,40 +35,62 @@ const TradeRewards = lazy(() => import('./trade/Rewards').then((m) => ({ default
 const TradeCredit = lazy(() => import('./trade/Credit').then((m) => ({ default: m.TradeCredit })))
 const TradeDealerPrices = lazy(() => import('./trade/DealerPrices').then((m) => ({ default: m.TradeDealerPrices })))
 const TradeReports = lazy(() => import('./trade/Reports').then((m) => ({ default: m.TradeReports })))
+const PortalTeam = lazy(() => import('./Team').then((m) => ({ default: m.PortalTeam })))
 
 /**
  * The partner portal (docs/PARTNER_NETWORK_PLAN.md): what a vendor's, distributor's or dealer's
  * login sees. The same glass frame as the staff app, with the partner's own pages only. Every
  * figure comes from the server's /portal endpoints, which show this partner's records and nothing else.
  */
-type NavItem = { to: string; label: string; icon: typeof LayoutDashboard; end?: boolean }
+// perm: what the login's role needs to see the page (phase I3), the same as the API asks for it
+// (backend modules/partners/staff.js RULES); a business administrator sees every page.
+type NavItem = { to: string; label: string; icon: typeof LayoutDashboard; end?: boolean; perm?: string }
 const VENDOR_NAV: NavItem[] = [
   { to: '/portal', label: 'Overview', icon: LayoutDashboard, end: true },
-  { to: '/portal/requests', label: 'Requests', icon: FileQuestion },
-  { to: '/portal/orders', label: 'Orders', icon: ClipboardList },
-  { to: '/portal/claims', label: 'Claims', icon: PackageX },
-  { to: '/portal/sales-through', label: 'Sales-through', icon: TrendingUp },
-  { to: '/portal/bills', label: 'Bills', icon: Receipt },
-  { to: '/portal/payments', label: 'Payments', icon: Wallet },
-  { to: '/portal/credit', label: 'Credit', icon: Gauge },
-  { to: '/portal/statement', label: 'Statement', icon: BookOpen },
+  { to: '/portal/requests', label: 'Requests', icon: FileQuestion, perm: 'orders.view' },
+  { to: '/portal/orders', label: 'Orders', icon: ClipboardList, perm: 'orders.view' },
+  { to: '/portal/claims', label: 'Claims', icon: PackageX, perm: 'warranty.view' },
+  { to: '/portal/sales-through', label: 'Sales-through', icon: TrendingUp, perm: 'reports.view' },
+  { to: '/portal/bills', label: 'Bills', icon: Receipt, perm: 'money.view' },
+  { to: '/portal/payments', label: 'Payments', icon: Wallet, perm: 'money.view' },
+  { to: '/portal/credit', label: 'Credit', icon: Gauge, perm: 'money.view' },
+  { to: '/portal/statement', label: 'Statement', icon: BookOpen, perm: 'money.view' },
+  { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },
 ]
 const TRADE_NAV: NavItem[] = [
   { to: '/portal', label: 'Overview', icon: LayoutDashboard, end: true },
-  { to: '/portal/buying', label: 'Buying', icon: ShoppingCart },
-  { to: '/portal/stock', label: 'Stock', icon: Boxes },
-  { to: '/portal/selling', label: 'Selling', icon: Store },
-  { to: '/portal/money', label: 'Money', icon: HandCoins },
-  { to: '/portal/credit', label: 'Credit', icon: Gauge },
-  { to: '/portal/warranty', label: 'Warranty', icon: ShieldCheck },
-  { to: '/portal/rewards', label: 'Rewards', icon: Award },
-  { to: '/portal/reports', label: 'Reports', icon: FileBarChart },
+  { to: '/portal/buying', label: 'Buying', icon: ShoppingCart, perm: 'buying.view' },
+  { to: '/portal/stock', label: 'Stock', icon: Boxes, perm: 'stock.view' },
+  { to: '/portal/selling', label: 'Selling', icon: Store, perm: 'selling.view' },
+  { to: '/portal/money', label: 'Money', icon: HandCoins, perm: 'money.view' },
+  { to: '/portal/credit', label: 'Credit', icon: Gauge, perm: 'money.view' },
+  { to: '/portal/warranty', label: 'Warranty', icon: ShieldCheck, perm: 'warranty.view' },
+  { to: '/portal/rewards', label: 'Rewards', icon: Award, perm: 'rewards.view' },
+  { to: '/portal/reports', label: 'Reports', icon: FileBarChart, perm: 'reports.view' },
+  { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },
 ]
 // A distributor also keeps its own prices for its dealers (phase H1).
-const DIST_NAV: NavItem[] = [...TRADE_NAV.slice(0, 4), { to: '/portal/prices', label: 'Dealer prices', icon: Tags }, ...TRADE_NAV.slice(4)]
+const DIST_NAV: NavItem[] = [...TRADE_NAV.slice(0, 4), { to: '/portal/prices', label: 'Dealer prices', icon: Tags, perm: 'selling.view' }, ...TRADE_NAV.slice(4)]
 const useNav = () => {
   const kind = useAuth((s) => s.profile?.partner?.kind)
-  return kind === 'vendor' ? VENDOR_NAV : kind === 'distributor' ? DIST_NAV : kind === 'dealer' ? TRADE_NAV : []
+  const can = usePortalCan()
+  const all = kind === 'vendor' ? VENDOR_NAV : kind === 'distributor' ? DIST_NAV : kind === 'dealer' ? TRADE_NAV : []
+  return all.filter((n) => !n.perm || can(n.perm))
+}
+
+// A shipment's page: whoever may see buying, selling or stock (the API's rule for a transfer).
+const TRANSFER = ['buying.view', 'selling.view', 'stock.view']
+
+/** A page the login's role does not include: said plainly, rather than a page of refusals. */
+function Need({ perm, children }: { perm: string | string[]; children: ReactNode }) {
+  const can = usePortalCan()
+  const role = useAuth((s) => s.profile?.partner?.role?.name)
+  if ((Array.isArray(perm) ? perm : [perm]).some((x) => can(x))) return <>{children}</>
+  return (
+    <Empty title="Your role does not include this page">
+      {role ? `Your role is ${role}. ` : ''}Your business administrator can change what your role allows, on the Team page.
+    </Empty>
+  )
 }
 
 function Pill({ id }: { id: string }) {
@@ -144,6 +167,7 @@ function AccountMenu() {
           <p className="truncate text-xs text-dim">
             {profile?.partner?.name} · portal of {profile?.tenant.name}
           </p>
+          {profile?.partner?.role && <p className="truncate text-xs font-semibold text-faint">{profile.partner.role.name}</p>}
         </div>
         <MenuSep />
         <MenuItem onSelect={() => navigate('/portal/account')}>
@@ -236,36 +260,38 @@ export default function PortalApp() {
                   {kind === 'vendor' ? (
                     <Routes>
                       <Route index element={<PortalHome />} />
-                      <Route path="requests" element={<PortalQuotes />} />
-                      <Route path="requests/:id" element={<PortalQuote />} />
-                      <Route path="orders" element={<PortalOrders />} />
-                      <Route path="orders/:id" element={<PortalOrder />} />
-                      <Route path="claims" element={<PortalClaims />} />
-                      <Route path="claims/:id" element={<PortalClaim />} />
-                      <Route path="sales-through" element={<PortalSalesThrough />} />
-                      <Route path="bills" element={<PortalBills />} />
-                      <Route path="bills/:id" element={<PortalBill />} />
-                      <Route path="payments" element={<PortalPayments />} />
-                      <Route path="credit" element={<PortalCredit />} />
-                      <Route path="statement" element={<PortalStatement />} />
+                      <Route path="requests" element={<Need perm="orders.view"><PortalQuotes /></Need>} />
+                      <Route path="requests/:id" element={<Need perm="orders.view"><PortalQuote /></Need>} />
+                      <Route path="orders" element={<Need perm="orders.view"><PortalOrders /></Need>} />
+                      <Route path="orders/:id" element={<Need perm="orders.view"><PortalOrder /></Need>} />
+                      <Route path="claims" element={<Need perm="warranty.view"><PortalClaims /></Need>} />
+                      <Route path="claims/:id" element={<Need perm="warranty.view"><PortalClaim /></Need>} />
+                      <Route path="sales-through" element={<Need perm="reports.view"><PortalSalesThrough /></Need>} />
+                      <Route path="bills" element={<Need perm="money.view"><PortalBills /></Need>} />
+                      <Route path="bills/:id" element={<Need perm="money.view"><PortalBill /></Need>} />
+                      <Route path="payments" element={<Need perm="money.view"><PortalPayments /></Need>} />
+                      <Route path="credit" element={<Need perm="money.view"><PortalCredit /></Need>} />
+                      <Route path="statement" element={<Need perm="money.view"><PortalStatement /></Need>} />
+                      <Route path="team" element={<Need perm="users.manage"><PortalTeam /></Need>} />
                       <Route path="account" element={<PortalAccount />} />
                       <Route path="*" element={<Navigate to="/portal" replace />} />
                     </Routes>
                   ) : kind === 'distributor' || kind === 'dealer' ? (
                     <Routes>
                       <Route index element={<TradeHome />} />
-                      <Route path="buying" element={<TradeBuying />} />
-                      <Route path="buying/:id" element={<TradeTransferPage side="buy" />} />
-                      <Route path="stock" element={<TradeStock />} />
-                      <Route path="selling" element={<TradeSelling />} />
-                      {kind === 'dealer' && <Route path="selling/retail/:id" element={<TradeRetailPage />} />}
-                      {kind === 'distributor' && <Route path="selling/:id" element={<TradeTransferPage side="sell" />} />}
-                      {kind === 'distributor' && <Route path="prices" element={<TradeDealerPrices />} />}
-                      <Route path="money" element={<TradeMoney />} />
-                      <Route path="credit" element={<TradeCredit />} />
-                      <Route path="warranty" element={<TradeWarranty />} />
-                      <Route path="rewards" element={<TradeRewards />} />
-                      <Route path="reports" element={<TradeReports />} />
+                      <Route path="buying" element={<Need perm="buying.view"><TradeBuying /></Need>} />
+                      <Route path="buying/:id" element={<Need perm={TRANSFER}><TradeTransferPage side="buy" /></Need>} />
+                      <Route path="stock" element={<Need perm="stock.view"><TradeStock /></Need>} />
+                      <Route path="selling" element={<Need perm="selling.view"><TradeSelling /></Need>} />
+                      {kind === 'dealer' && <Route path="selling/retail/:id" element={<Need perm="selling.view"><TradeRetailPage /></Need>} />}
+                      {kind === 'distributor' && <Route path="selling/:id" element={<Need perm={TRANSFER}><TradeTransferPage side="sell" /></Need>} />}
+                      {kind === 'distributor' && <Route path="prices" element={<Need perm="selling.view"><TradeDealerPrices /></Need>} />}
+                      <Route path="money" element={<Need perm="money.view"><TradeMoney /></Need>} />
+                      <Route path="credit" element={<Need perm="money.view"><TradeCredit /></Need>} />
+                      <Route path="warranty" element={<Need perm="warranty.view"><TradeWarranty /></Need>} />
+                      <Route path="rewards" element={<Need perm="rewards.view"><TradeRewards /></Need>} />
+                      <Route path="reports" element={<Need perm="reports.view"><TradeReports /></Need>} />
+                      <Route path="team" element={<Need perm="users.manage"><PortalTeam /></Need>} />
                       <Route path="account" element={<PortalAccount />} />
                       <Route path="*" element={<Navigate to="/portal" replace />} />
                     </Routes>

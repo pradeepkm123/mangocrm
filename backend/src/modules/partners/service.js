@@ -97,15 +97,18 @@ export async function vendorAccess(ctx, vendorId) {
 
 /**
  * Gives a partner a portal login and an invitation. The Super Admin, or (delegated: true) a distributor
- * for a dealer of its own, which the caller has checked (partners/dealers.js). Written as the company.
+ * for a dealer of its own (partners/dealers.js) or a partner's administrator for its own team (staff.js),
+ * which the caller has checked. Written as the company.
  */
-export async function giveLogin(ctx, tp, input, about, { delegated = false } = {}) {
+export async function giveLogin(ctx, tp, input, about, { delegated = false, partnerRoleId: inPartner = null } = {}) {
   if (!delegated) superAdminOnly(ctx);
   if (tp.status !== 'active') throw ApiError.conflict(`Portal access for this ${tp.kind} is switched off. Switch it on first.`);
   if (await asCompany(async () => User.exists({ email: input.email }).setOptions(X))) throw ApiError.conflict('This email is already registered', { fieldErrors: { email: 'This email is already registered' } });
   const user = await asCompany(async () => User.create({
     tenantId: ctx.tenantId, name: input.name, email: input.email, phone: input.phone || undefined,
     roleId: await partnerRoleId(ctx.tenantId), status: 'invited', tradePartnerId: tp._id,
+    // Its role inside the partner, when its own administrator adds it (staff.js); none: an administrator.
+    partnerRoleId: inPartner,
   }));
   const invite = await asCompany(() => createInvite(user, { portalOf: ctx.tenantName }));
   await audit(ctx, 'partner.login.add', { ...about, summary: `Gave ${user.name} (${user.email}) a partner portal login for ${tp.kind} ${tp.name}` });

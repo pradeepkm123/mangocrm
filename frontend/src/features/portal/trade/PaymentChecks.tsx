@@ -13,7 +13,7 @@ import { Badge, Empty, ErrorState, KV, Pagination, Panel, SkeletonRows } from '@
 import { ProofFields, emptyProof, proofBody, type Proof } from '@/features/payproof/ProofFields'
 import { FlagList, ProofGallery, STATE_LABEL, STATE_TONE, type CheckDetail, type CheckRow } from '@/features/payproof/ChecksTab'
 import type { Transfer } from '@/features/partners/trade'
-import { Table, money, th, usePage, type List } from '../ui'
+import { Can, Table, money, th, usePage, type List } from '../ui'
 
 /**
  * Payments with proof, in the partner portal (docs/CHANNEL_NETWORK_PLAN.md, phase B). A distributor or
@@ -45,7 +45,7 @@ export function PaymentChecksView() {
           <Segmented label="Whose payments" value={side} onChange={(v) => { setSide(v); setPage(1) }} options={[{ value: 'to_me', label: 'Paid to me by dealers' }, { value: 'mine', label: 'Paid by me' }]} />
         )}
         <span className="flex-1" />
-        <Button onClick={() => setReporting(true)}><Send className="h-4 w-4" /> Report a payment I made</Button>
+        <Can perm="money.manage"><Button onClick={() => setReporting(true)}><Send className="h-4 w-4" /> Report a payment I made</Button></Can>
       </div>
       <Panel title={side === 'to_me' ? 'Payments to you' : 'Payments you made'}>
         <p className="mb-3 text-[13px] text-dim">

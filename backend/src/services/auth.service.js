@@ -321,7 +321,9 @@ export async function profile(ctx) {
     return {
       user: user.toJSON(),
       tenant: { id: String(ctx.tenantId), name: ctx.tenantName },
-      partner: { id: String(p.id), kind: p.kind, name: p.name },
+      // Its role inside the partner (modules/partners/staff.js): the portal shows only what it allows.
+      // can: null for the business administrator, who may do everything.
+      partner: { id: String(p.id), kind: p.kind, name: p.name, role: { name: p.roleName, admin: Boolean(p.admin), can: p.admin ? null : [...(p.perms || [])] } },
       plans: false,
       subscription: null,
       role: { id: String(ctx.roleId), name: ctx.roleName, key: ctx.roleKey, scope: 'own', worksLike: null },

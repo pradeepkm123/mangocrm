@@ -13,6 +13,7 @@ import { users, roles, misc, platform } from '../controllers/admin.controller.js
 import * as Files from '../controllers/files.controller.js';
 import { MAX_FILE_BYTES } from '../services/files.service.js';
 import { modules } from '../modules/index.js';
+import { portalGuard } from '../modules/partners/staff.js';
 
 const r = Router();
 const P = requirePerm;
@@ -79,6 +80,10 @@ const SETUP_ROUTES = [/^\/auth\/(me|logout-all|two-factor(\/[\w-]+)?)\/?$/];
 r.use((req, _res, next) => (!req.ctx?.twoFactorSetup || SETUP_ROUTES.some((re) => re.test(req.path))
   ? next()
   : next(new ApiError(403, 'TWO_FACTOR_SETUP', 'Your company requires two-factor sign-in. Set it up to continue.'))));
+
+// A partner's own people: every portal route needs the area's permission of the login's role
+// (modules/partners/staff.js RULES); its business administrator may do everything.
+r.use(portalGuard);
 
 // Plan gating for core modules (the reference's PLAN_MENU): leads, service desk, billing.
 r.use('/leads', requireFeature('leads'));

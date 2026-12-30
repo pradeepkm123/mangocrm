@@ -7,25 +7,26 @@ import { useAuth } from '@/store/auth'
 import { Field, Input } from '@/components/ui/form'
 import { Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { Balance, Transfer } from '@/features/partners/trade'
-import { StateBadge, Table, Tile, money, th } from '../ui'
+import { StateBadge, Table, Tile, money, th, usePortalCan } from '../ui'
 
+/** Fields the login's role may not see come back null (staff.js trimTradeSummary). */
 type Summary = {
   kind: 'distributor' | 'dealer'
   company: { name: string; owed: number; billed: number; paid: number; overdue: { count: number; amount: number }; creditLimit: number; creditDays: number; available: number | null } | null
   suppliers: Balance[]
   receivables: Balance[]
-  owe: number
-  owed: number
-  overdueOwe: number
-  overdueOwed: number
-  stock: { onHand: number; available: number; incoming: number; low: number; units: number }
-  incoming: number
-  packed: number
-  ordersToMe: number
-  returnsToMe: number
-  openClaims: number
-  claimsToMe: number
-  retail30: { total: number; n: number }
+  owe: number | null
+  owed: number | null
+  overdueOwe: number | null
+  overdueOwed: number | null
+  stock: { onHand: number; available: number; incoming: number; low: number; units: number } | null
+  incoming: number | null
+  packed: number | null
+  ordersToMe: number | null
+  returnsToMe: number | null
+  openClaims: number | null
+  claimsToMe: number | null
+  retail30: { total: number; n: number } | null
   recentBuys: Transfer[]
   recentSales: Transfer[]
 }
@@ -75,6 +76,7 @@ export function TransferRows({ list, side, base }: { list: Transfer[]; side: 'bu
 /** A distributor's or dealer's home: what it owes and is owed, its stock, what waits for it, and how it sells. */
 export function TradeHome() {
   const name = useAuth((s) => s.profile?.partner?.name)
+  const can = usePortalCan()
   const q = useQuery({ queryKey: ['portal', 'trade', 'summary'], queryFn: () => get<Summary>('/portal/trade/summary') })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows rows={8} />
@@ -85,14 +87,14 @@ export function TradeHome() {
     <div className="page-in">
       <PageHeader kicker={dist ? 'Distributor portal' : 'Dealer portal'} title="Overview" subtitle={`${name || ''}: your buying, stock, selling and money in one place.`} />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile label="You owe" value={money(Math.max(0, s.owe))} tone={s.overdueOwe > 0 ? 'bad' : s.owe > 0 ? 'warn' : undefined} sub={s.overdueOwe > 0 ? `${money(s.overdueOwe)} overdue` : 'Nothing overdue'} to="/portal/money" />
+        {s.owe !== null && <Tile label="You owe" value={money(Math.max(0, s.owe))} tone={(s.overdueOwe || 0) > 0 ? 'bad' : s.owe > 0 ? 'warn' : undefined} sub={(s.overdueOwe || 0) > 0 ? `${money(s.overdueOwe || 0)} overdue` : 'Nothing overdue'} to="/portal/money" />}
         {dist ? (
-          <Tile label="Dealers owe you" value={money(Math.max(0, s.owed))} tone={s.overdueOwed > 0 ? 'bad' : undefined} sub={s.overdueOwed > 0 ? `${money(s.overdueOwed)} overdue` : `${s.receivables.length} dealer${s.receivables.length === 1 ? '' : 's'}`} to="/portal/money" />
+          s.owed !== null && <Tile label="Dealers owe you" value={money(Math.max(0, s.owed))} tone={(s.overdueOwed || 0) > 0 ? 'bad' : undefined} sub={(s.overdueOwed || 0) > 0 ? `${money(s.overdueOwed || 0)} overdue` : `${s.receivables.length} dealer${s.receivables.length === 1 ? '' : 's'}`} to="/portal/money" />
         ) : (
-          <Tile label="Retail, last 30 days" value={money(s.retail30.total)} sub={`${s.retail30.n} bill${s.retail30.n === 1 ? '' : 's'}`} to="/portal/selling" />
+          s.retail30 && <Tile label="Retail, last 30 days" value={money(s.retail30.total)} sub={`${s.retail30.n} bill${s.retail30.n === 1 ? '' : 's'}`} to="/portal/selling" />
         )}
-        <Tile label="Stock available" value={s.stock.available} tone={s.stock.low ? 'warn' : undefined} sub={[s.stock.low ? `${s.stock.low} running low` : '', s.stock.incoming ? `${s.stock.incoming} on the way` : ''].filter(Boolean).join(' · ') || `${s.stock.units} with serial numbers`} to="/portal/stock" />
-        <Tile label="Shipments to receive" value={s.incoming} tone={s.incoming ? 'warn' : undefined} sub={s.incoming ? 'Mark them received when they arrive' : 'Nothing on the way'} to="/portal/buying" />
+        {s.stock && <Tile label="Stock available" value={s.stock.available} tone={s.stock.low ? 'warn' : undefined} sub={[s.stock.low ? `${s.stock.low} running low` : '', s.stock.incoming ? `${s.stock.incoming} on the way` : ''].filter(Boolean).join(' · ') || `${s.stock.units} with serial numbers`} to="/portal/stock" />}
+        {s.incoming !== null && <Tile label="Shipments to receive" value={s.incoming} tone={s.incoming ? 'warn' : undefined} sub={s.incoming ? 'Mark them received when they arrive' : 'Nothing on the way'} to="/portal/buying" />}
         {c && (
           <Tile
             label={`Credit from ${c.name}`}
@@ -102,20 +104,21 @@ export function TradeHome() {
             to="/portal/money"
           />
         )}
-        {dist && <Tile label="Orders from dealers" value={s.ordersToMe} tone={s.ordersToMe ? 'warn' : undefined} sub={s.packed ? `${s.packed} sale${s.packed === 1 ? '' : 's'} to dispatch` : 'Nothing to dispatch'} to="/portal/selling?tab=orders" />}
-        {dist && <Tile label="Returns to decide" value={s.returnsToMe} tone={s.returnsToMe ? 'warn' : undefined} to="/portal/selling?tab=returns" />}
-        <Tile label="Warranty claims" value={s.openClaims + s.claimsToMe} tone={s.claimsToMe ? 'warn' : undefined} sub={dist && s.claimsToMe ? `${s.claimsToMe} from your dealers to look at` : `${s.openClaims} of yours open`} to="/portal/warranty?tab=claims" />
+        {dist && s.ordersToMe !== null && <Tile label="Orders from dealers" value={s.ordersToMe} tone={s.ordersToMe ? 'warn' : undefined} sub={s.packed ? `${s.packed} sale${s.packed === 1 ? '' : 's'} to dispatch` : 'Nothing to dispatch'} to="/portal/selling?tab=orders" />}
+        {dist && s.returnsToMe !== null && <Tile label="Returns to decide" value={s.returnsToMe} tone={s.returnsToMe ? 'warn' : undefined} to="/portal/selling?tab=returns" />}
+        {s.openClaims !== null && <Tile label="Warranty claims" value={s.openClaims + (s.claimsToMe || 0)} tone={s.claimsToMe ? 'warn' : undefined} sub={dist && s.claimsToMe ? `${s.claimsToMe} from your dealers to look at` : `${s.openClaims} of yours open`} to="/portal/warranty?tab=claims" />}
       </div>
       <div className="mt-4 grid gap-4 xl:grid-cols-2">
-        <Panel title="Latest purchases" actions={<Link to="/portal/buying" className="text-xs font-bold text-accent">All purchases</Link>}>
+        {can('buying.view') && <Panel title="Latest purchases" actions={<Link to="/portal/buying" className="text-xs font-bold text-accent">All purchases</Link>}>
           {s.recentBuys.length ? <TransferRows list={s.recentBuys} side="buy" base="/portal/buying" /> : <Empty title="No purchases yet">Stock billed to you shows here.</Empty>}
-        </Panel>
+        </Panel>}
         {dist ? (
+          can('selling.view') &&
           <Panel title="Latest sales to dealers" actions={<Link to="/portal/selling" className="text-xs font-bold text-accent">All sales</Link>}>
             {s.recentSales.length ? <TransferRows list={s.recentSales} side="sell" base="/portal/selling" /> : <Empty title="No sales yet">Your bills to your dealers show here.</Empty>}
           </Panel>
         ) : (
-          <Panel title="Who you buy from" actions={<Link to="/portal/money" className="text-xs font-bold text-accent">Money</Link>}>
+          can('money.view') && <Panel title="Who you buy from" actions={<Link to="/portal/money" className="text-xs font-bold text-accent">Money</Link>}>
             <ul className="divide-y divide-line">
               {c && (
                 <li className="flex items-center justify-between py-2.5 text-[13.5px]">
@@ -133,7 +136,7 @@ export function TradeHome() {
           </Panel>
         )}
       </div>
-      <ReportsPanel />
+      {can('reports.view') && <ReportsPanel />}
     </div>
   )
 }

@@ -113,6 +113,9 @@ const userSchema = new Schema({
   feedTokenHash: { type: String, select: false },
   // Set for a portal login of a vendor, distributor or dealer (modules/partners): not staff.
   tradePartnerId: { type: ObjectId, ref: 'TradePartner', default: null, index: true },
+  // Its role inside the partner (modules/partners/staff.js). None: the partner's business administrator,
+  // as every login made by the company or before partner roles existed is.
+  partnerRoleId: { type: ObjectId, ref: 'PartnerRole', default: null },
 }, { timestamps: true });
 applyCommon(userSchema);
 // Portal logins are not staff: Team, people pickers, seat counts, payroll and everyone-with-a-permission

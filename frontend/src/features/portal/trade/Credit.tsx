@@ -14,7 +14,7 @@ import { errMsg } from '@/features/shared'
 import { DecideCredit } from '@/features/finance/Decide'
 import { ChangeRow, UseBar, asked } from '@/features/finance/kit'
 import { REQ_STATE, type Change, type CreditReq, type PendingBrief } from '@/features/finance/types'
-import { Table, Tile, money, th } from '../ui'
+import { Can, Table, Tile, money, th } from '../ui'
 
 type MyAccount = {
   provider: { id: string; name: string; kind: 'company' | 'distributor' }
@@ -85,9 +85,11 @@ export function TradeCredit() {
               key={a.provider.id}
               title={`Credit from ${a.provider.name}`}
               actions={
-                <Button size="sm" disabled={!a.canAsk} title={a.why || undefined} onClick={() => setAsking(a)}>
-                  <Plus className="h-4 w-4" /> Ask for more credit
-                </Button>
+                <Can perm="money.manage">
+                  <Button size="sm" disabled={!a.canAsk} title={a.why || undefined} onClick={() => setAsking(a)}>
+                    <Plus className="h-4 w-4" /> Ask for more credit
+                  </Button>
+                </Can>
               }
             >
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

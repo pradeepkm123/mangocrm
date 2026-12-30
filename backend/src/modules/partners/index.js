@@ -12,6 +12,7 @@ import * as W from './warranty.js';
 import * as PT from './portal.js';
 import * as DL from './dealers.js';
 import * as DS from './downstream.js';
+import * as TM from './staff.js';
 import { V } from './validators.js';
 import { seed } from './seed.js';
 import { networkDashboard } from './dashboard.js';
@@ -129,9 +130,17 @@ export default {
     // ---------------------------------------------------------------- portal: every partner
     r.get('/portal/me', PARTNER, async (req, res) => ok(res, await S.portalMe(req.ctx)));
     r.patch('/portal/me', PARTNER, validate({ body: VS.me }), async (req, res) => ok(res, await S.updatePortalMe(req.ctx, req.body)));
+    // Its own people and their roles (staff.js; users.manage, checked by the portal guard).
+    r.get('/portal/team', PARTNER, async (req, res) => ok(res, await TM.team(req.ctx)));
+    r.post('/portal/team', PARTNER, validate({ body: TM.TS.member }), async (req, res) => created(res, await TM.addMember(req.ctx, req.body)));
+    r.post('/portal/team/roles', PARTNER, validate({ body: TM.TS.role }), async (req, res) => created(res, await TM.createRole(req.ctx, req.body)));
+    r.patch('/portal/team/roles/:id', PARTNER, validate({ params: TM.TS.idParam, body: TM.TS.roleUpdate }), async (req, res) => ok(res, await TM.updateRole(req.ctx, req.params.id, req.body)));
+    r.delete('/portal/team/roles/:id', PARTNER, validate({ params: TM.TS.idParam }), async (req, res) => ok(res, await TM.removeRole(req.ctx, req.params.id)));
+    r.patch('/portal/team/:userId', PARTNER, validate({ params: TM.TS.userParam, body: TM.TS.memberUpdate }), async (req, res) => ok(res, await TM.updateMember(req.ctx, req.params.userId, req.body)));
+    r.post('/portal/team/:userId/invite', PARTNER, validate({ params: TM.TS.userParam }), async (req, res) => ok(res, await TM.reinvite(req.ctx, req.params.userId)));
 
     // ---------------------------------------------------------------- portal: a vendor (phase 1)
-    r.get('/portal/vendor/summary', VENDOR, async (req, res) => ok(res, await S.vendorSummary(req.ctx)));
+    r.get('/portal/vendor/summary', VENDOR, async (req, res) => ok(res, TM.trimVendorSummary(req.ctx, await S.vendorSummary(req.ctx))));
     r.get('/portal/vendor/orders', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorOrders(req.ctx, q(req))));
     r.get('/portal/vendor/orders/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorOrder(req.ctx, req.params.id)));
     r.post('/portal/vendor/orders/:id/accept', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.acceptVendorOrder(req.ctx, req.params.id)));
@@ -163,7 +172,7 @@ export default {
     r.get('/portal/vendor/statement', VENDOR, validate({ query: VS.statement }), async (req, res) => ok(res, await S.vendorStatement(req.ctx, q(req))));
 
     // ---------------------------------------------------------------- portal: a distributor or dealer
-    r.get('/portal/trade/summary', TRADE, async (req, res) => ok(res, await PT.tradeSummary(req.ctx)));
+    r.get('/portal/trade/summary', TRADE, async (req, res) => ok(res, TM.trimTradeSummary(req.ctx, await PT.tradeSummary(req.ctx))));
     r.get('/portal/trade/reports', TRADE, validate({ query: V.reports }), async (req, res) => ok(res, await PT.reports(req.ctx, q(req))));
     // Buying
     r.get('/portal/trade/purchases', TRADE, validate({ query: V.transfers }), async (req, res) => ok(res, await PT.purchases(req.ctx, q(req))));

@@ -10,7 +10,7 @@ import { openPdf } from '@/features/billing/kit'
 import { Button } from '@/components/ui/button'
 import { Field, Input, PasswordInput, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
-import { Back, Row, Table, Tile, money, th, usePage, type List } from './ui'
+import { Back, Row, Table, Tile, money, th, usePage, usePortalCan, type List } from './ui'
 import { OrderDispatches as Dispatches, type Shipment } from './dispatch'
 import { TwoFactorPanel } from '@/features/auth/TwoFactor'
 
@@ -131,17 +131,19 @@ function OrderRows({ orders }: { orders: OrderRow[] }) {
 
 // ---------------------------------------------------------------------------------------------
 
+/** Fields the login's role may not see come back null (staff.js trimVendorSummary). */
 type Summary = {
-  purchased: number; paid: number; outstanding: number; bills: number; overdue: { count: number; amount: number }; openOrders: number; recentBills: Bill[]; recentOrders: OrderRow[]
+  purchased: number | null; paid: number | null; outstanding: number | null; bills: number | null; overdue: { count: number; amount: number } | null; openOrders: number | null; recentBills: Bill[]; recentOrders: OrderRow[]
   /** Open orders it has not yet accepted or declined. */
   waiting?: number
   /** Requests for quotation it has not answered yet. */
   quotesWaiting?: number
   /** The credit this vendor gives the company, as the company recorded it on the vendor. */
-  credit?: { days: number; limit: number; available: number | null; committed?: number; requestWaiting?: boolean }
+  credit?: { days: number; limit: number; available: number | null; committed?: number; requestWaiting?: boolean } | null
 }
 
 export function PortalHome() {
+  const can = usePortalCan()
   const q = useQuery({ queryKey: ['portal', 'summary'], queryFn: () => get<Summary>('/portal/vendor/summary') })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows rows={8} />
@@ -150,16 +152,16 @@ export function PortalHome() {
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Overview" subtitle="Your orders, bills and payments with us, as we have them recorded." />
       <div className={cn('grid grid-cols-2 gap-3', s.credit && (s.credit.days || s.credit.limit) ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
-        <Tile label="Due to you" value={money(Math.max(0, s.outstanding))} tone={s.outstanding > 0 ? 'warn' : undefined} sub={s.outstanding < 0 ? `Advance with you ${money(-s.outstanding)}` : undefined} />
-        <Tile label="Overdue" value={money(s.overdue.amount)} tone={s.overdue.count ? 'bad' : undefined} sub={s.overdue.count ? `${s.overdue.count} bill${s.overdue.count === 1 ? '' : 's'} past the pay-by date` : 'Nothing overdue'} />
-        <Tile
+        {s.outstanding !== null && <Tile label="Due to you" value={money(Math.max(0, s.outstanding))} tone={s.outstanding > 0 ? 'warn' : undefined} sub={s.outstanding < 0 ? `Advance with you ${money(-s.outstanding)}` : undefined} />}
+        {s.overdue && <Tile label="Overdue" value={money(s.overdue.amount)} tone={s.overdue.count ? 'bad' : undefined} sub={s.overdue.count ? `${s.overdue.count} bill${s.overdue.count === 1 ? '' : 's'} past the pay-by date` : 'Nothing overdue'} />}
+        {s.openOrders !== null && <Tile
           label="Open orders"
           value={s.openOrders}
           to={s.quotesWaiting && !s.waiting ? '/portal/requests' : '/portal/orders'}
           tone={s.waiting || s.quotesWaiting ? 'warn' : undefined}
           sub={[s.waiting ? `${s.waiting} waiting for your answer` : '', s.quotesWaiting ? `${s.quotesWaiting} request${s.quotesWaiting === 1 ? '' : 's'} to quote` : ''].filter(Boolean).join(' · ') || undefined}
-        />
-        <Tile label="Paid to you" value={money(s.paid)} sub={`Billed ${money(s.purchased)} on ${s.bills} bill${s.bills === 1 ? '' : 's'}`} />
+        />}
+        {s.paid !== null && <Tile label="Paid to you" value={money(s.paid)} sub={`Billed ${money(s.purchased || 0)} on ${s.bills || 0} bill${s.bills === 1 ? '' : 's'}`} />}
         {s.credit && (s.credit.days || s.credit.limit || s.credit.requestWaiting) ? (
           <Tile
             label="Credit you give us"
@@ -175,12 +177,12 @@ export function PortalHome() {
         ) : null}
       </div>
       <div className="mt-4 grid gap-4 xl:grid-cols-2">
-        <Panel title="Latest orders" actions={<Link to="/portal/orders" className="text-xs font-bold text-accent">All orders</Link>}>
+        {can('orders.view') && <Panel title="Latest orders" actions={<Link to="/portal/orders" className="text-xs font-bold text-accent">All orders</Link>}>
           {s.recentOrders.length ? <OrderRows orders={s.recentOrders} /> : <Empty title="No orders yet">Purchase orders we send you show here.</Empty>}
-        </Panel>
-        <Panel title="Latest bills" actions={<Link to="/portal/bills" className="text-xs font-bold text-accent">All bills</Link>}>
+        </Panel>}
+        {can('money.view') && <Panel title="Latest bills" actions={<Link to="/portal/bills" className="text-xs font-bold text-accent">All bills</Link>}>
           {s.recentBills.length ? <BillRows bills={s.recentBills} /> : <Empty title="No bills yet">Your bills show here once we record them.</Empty>}
-        </Panel>
+        </Panel>}
       </div>
     </div>
   )

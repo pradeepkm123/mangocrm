@@ -12,7 +12,7 @@ import { Field, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows } from '@/components/ui/misc'
 import { LinesEditor, linesOut, linesProblem, portalCatalog, type Draft, type OrderV, type ReturnV, type Transfer } from '@/features/partners/trade'
-import { ReturnBadge, Table, TradeOrderBadge, money, th, usePage, useTab, type List } from '../ui'
+import { Can, ReturnBadge, Table, TradeOrderBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
 import { DealerRequests } from './DealerAdd'
 import { usePortalCoupons } from './RewardCoupons'
@@ -186,11 +186,13 @@ function MyOrders() {
   const cancel = useMutation({ mutationFn: (o: OrderV) => post(`/portal/trade/orders/${o.id}/cancel`), onSuccess: () => { toast.success('Order cancelled'); qc.invalidateQueries({ queryKey: ['portal', 'trade'] }) }, onError: fail })
   return (
     <>
-      <div className="mb-3 flex justify-end">
-        <Button onClick={() => setAdding(true)}>
-          <Plus className="h-4 w-4" /> New order
-        </Button>
-      </div>
+      <Can perm="buying.manage">
+        <div className="mb-3 flex justify-end">
+          <Button onClick={() => setAdding(true)}>
+            <Plus className="h-4 w-4" /> New order
+          </Button>
+        </div>
+      </Can>
       {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : !q.data.items.length ? <Empty title="No orders yet">Ask for stock with a new order; you are told when it is billed.</Empty> : (
         <>
           <OrderRows

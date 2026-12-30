@@ -23,6 +23,8 @@ const eitherSide = (a, b) => (p) => ({ $or: [{ [a]: p.id }, { [b]: p.id }] });
 
 // Their own partner record and their own login.
 partnerScope('TradePartner', { read: (p) => ({ _id: p.id }) });
+// Its own roles for its own people (staff.js): read and changed by its users.manage holders only.
+partnerScope('PartnerRole', { read: (p) => ({ partnerId: p.id }), write: (p) => ({ partnerId: p.id }), save: (p, doc) => same(doc.partnerId, p.id) });
 partnerScope('User', { read: ownUser, write: ownUser, save: (p, doc) => !doc.isNew && same(doc._id, p.userId) });
 // Their own sessions (signed-in devices) and notifications.
 partnerScope('Session', { read: ownRows, write: ownRows, save: (p, doc) => same(doc.userId, p.userId) });

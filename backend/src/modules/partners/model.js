@@ -410,3 +410,20 @@ warrantyClaimSchema.index({ tenantId: 1, partnerId: 1, createdAt: -1 });
 warrantyClaimSchema.index({ tenantId: 1, supplierId: 1, createdAt: -1 });
 warrantyClaimSchema.index({ tenantId: 1, state: 1, createdAt: 1 });
 export const WarrantyClaim = model('WarrantyClaim', warrantyClaimSchema);
+
+/**
+ * A role inside a partner (brief 20.1, 20.2): which areas of the portal its people may see and change.
+ * Built in (admin, sales, accountant, warehouse, technician: staff.js) or its own. The business
+ * administrator's role always has every permission; a login with no role is one (User.partnerRoleId).
+ */
+const partnerRoleSchema = new Schema({
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  key: { type: String, required: true, maxlength: 40 },
+  name: { type: String, required: true, trim: true, maxlength: 60 },
+  builtIn: { type: Boolean, default: false },
+  permissions: { type: [String], default: [] },
+  createdBy: { type: ObjectId, ref: 'User' },
+}, { timestamps: true });
+applyCommon(partnerRoleSchema, { soft: false });
+partnerRoleSchema.index({ tenantId: 1, partnerId: 1, key: 1 }, { unique: true });
+export const PartnerRole = model('PartnerRole', partnerRoleSchema);

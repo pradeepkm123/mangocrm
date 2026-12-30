@@ -8,7 +8,7 @@ import { Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components
 import { portalCatalog } from '@/features/partners/trade'
 import { ListEditor, ListSummary } from '@/features/pricing/ListEditor'
 import type { PriceList } from '@/features/pricing/types'
-import { Table, th } from '../ui'
+import { Can, Table, th } from '../ui'
 
 type DealerRow = { dealer: { id: string; name: string }; active: boolean }
 
@@ -28,7 +28,7 @@ export function TradeDealerPrices() {
         kicker="Selling"
         title="Dealer prices"
         subtitle="Your prices for your dealers: for all of them or for one, with quantity slabs and campaigns. A bill to a dealer takes the lowest that applies; you can still type another price."
-        actions={<Button onClick={() => setOpen(null)}><Plus className="h-4 w-4" />New price list</Button>}
+        actions={<Can perm="selling.manage"><Button onClick={() => setOpen(null)}><Plus className="h-4 w-4" />New price list</Button></Can>}
       />
       <Panel pad={false}>
         {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : !q.data.items.length ? (

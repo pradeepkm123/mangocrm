@@ -25,7 +25,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | F | Partner Rewards: points rules, campaigns, ledger, tiers, gifts and redemptions, direct gifts, coupons, sales targets | Built and committed: F1 (points, campaigns, ledger, tiers), F2 (gifts, redemptions, direct gifts), F3 (coupons) and F4 (sales targets) |
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
-| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | In progress. Built and committed: I1 (the 4-month warranty rule) and I2 (two-factor sign-in) |
+| I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | In progress. Built and committed: I1 (the 4-month warranty rule), I2 (two-factor sign-in) and I3 (partner staff roles) |
 
 ## What exists, against the corrected brief
 
@@ -634,7 +634,7 @@ Phase I adds to them, in five parts, each committed on its own.
   - Turning it off needs the password and a code, and is refused while the company requires it. Only the Super Admin resets someone else's (a lost phone), for staff on Team and for portal logins on the partner's page. The reset signs them out everywhere. Every change is in the audit log.
   - A password reset by email leaves two-factor as it is, so the email alone does not get past it.
 
-**I3: partner staff** (20.1, 20.2)
+**I3: partner staff** (20.1, 20.2) **(built).** Code: `backend/src/modules/partners/staff.js` (the areas, the built-in roles, the route table and its guard, the trimmed overviews, the team), `model.js` (PartnerRole), `middleware/auth.js` (the role in each request), `routes/index.js` (the guard before every portal route); screens: Team in the portal (`frontend/src/features/portal/Team.tsx`), the menu and pages by role (`PortalApp.tsx`), the overviews; tests: `backend/tests/partner-staff.test.js` (10).
 - **A partner's business administrator adds its own employees** in the portal (Team): their name, email and role, an invitation, switching a login off, and sending a new invitation.
 - **Roles inside the partner:**
   - built in, and editable: Business administrator, Sales employee, Accountant, Warehouse employee and Service technician;
@@ -643,6 +643,17 @@ Phase I adds to them, in five parts, each committed on its own.
   - approve for money, export for reports, and manage users.
 - **Every portal route needs its area's permission.** Logins made before this, and those staff make, are business administrators.
 - **A vendor's portal** works the same way, with its own areas.
+- **Decisions made while building it:**
+  - The areas of a distributor's and a dealer's portal: Buying, Selling, Stock, Money (see, create and change, approve), Warranty, Rewards, Reports (see, print and export) and Team (manage). A vendor's: Orders, Money (see, approve), Claims, Reports and Team. "Create and change" covers creating, updating and cancelling.
+  - Every portal route is in one table (`RULES`), which names the permissions any one of which is enough, and the guard checks it before the route runs. A route not in the table is refused, and a test walks every registered portal route to check it has a rule. Some rules take one of several: a shipment can be opened from buying, selling or stock, and receiving it is for buying or stock. A file upload needs a permission to change something somewhere. A report as a CSV or Excel file needs "print and export".
+  - A login with no role is a business administrator: every login the company makes, every dealer login a distributor makes for its new dealer, and every login made before roles. The built-in roles are made for a partner the first time its Team is opened. The administrator's role is fixed. The others start with sensible permissions and can be changed, but not renamed or removed. A partner's own roles can be removed once no one has them.
+  - The overview is open to every role and shows only what the role can see. A figure it cannot see comes back empty, not as zero, and the page leaves out its tile and its panel. The menu and the pages follow the role too: a page the role does not include says so and points to the business administrator, and buttons the role cannot use are not shown. The API refuses them anyway and names the permission needed.
+  - A role change counts from the person's next request. Switching a login off also signs it out everywhere. Nobody changes their own role or switches themselves off. A partner always keeps one active business administrator. Every change is in the audit log.
+  - Someone who may manage users without being a business administrator cannot raise anyone above themselves. They cannot:
+    - give the administrator role, or a role allowing more than their own;
+    - change an administrator, or someone whose role allows more than theirs;
+    - change their own role, or make a role allowing what theirs does not.
+  - The Super Admin still sees every portal login on the partner's page, and can reset its two-factor (I2).
 
 **I4: end-customer pages** (17, 12.3, 12.4)
 - **A light, phone-friendly customer portal.** The customer signs in with a one-time code sent by SMS or email, through a configured channel only. When none is set up, the page says sign-in is not available. There is no password.

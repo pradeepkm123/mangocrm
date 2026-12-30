@@ -12,7 +12,7 @@ import { Checkbox, Field, Input, Segmented, Select } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { CouponBox, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, portalCatalog, useCouponCheck, type Credit, type Draft, type OrderV, type RetailV, type Transfer } from '@/features/partners/trade'
-import { Back, Row, Table, WarrantyBadge, money, th, usePage, useTab, type List } from '../ui'
+import { Back, Can, Row, Table, WarrantyBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
 import { MyReturns, OrderRows } from './Buying'
 import { AddDealerDialog, DealerLoginsDialog, SentRequests } from './DealerAdd'
@@ -44,9 +44,11 @@ function DistributorSelling() {
         title="Selling"
         subtitle="Your bills to your dealers, their orders and returns, and the credit you give each."
         actions={
-          <Button onClick={() => setSale({})}>
-            <Plus className="h-4 w-4" /> New sale
-          </Button>
+          <Can perm="selling.manage">
+            <Button onClick={() => setSale({})}>
+              <Plus className="h-4 w-4" /> New sale
+            </Button>
+          </Can>
         }
       />
       <Segmented className="mb-4" label="Selling" value={tab} onChange={setTab} options={[{ value: 'sales', label: 'Sales' }, { value: 'orders', label: 'Orders to me' }, { value: 'returns', label: 'Returns to me' }, { value: 'dealers', label: 'My dealers' }]} />
@@ -363,9 +365,11 @@ function DealerSelling() {
         title="Selling"
         subtitle="Bills to your customers. A sold unit's warranty starts on the day of the sale."
         actions={
-          <Button onClick={() => setAdding(true)}>
-            <Plus className="h-4 w-4" /> New bill
-          </Button>
+          <Can perm="selling.manage">
+            <Button onClick={() => setAdding(true)}>
+              <Plus className="h-4 w-4" /> New bill
+            </Button>
+          </Can>
         }
       />
       <Segmented className="mb-4" label="Selling" value={tab} onChange={setTab} options={[{ value: 'retail', label: 'Bills' }, { value: 'customers', label: 'Customers' }]} />

@@ -3,6 +3,20 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { cn, inr } from '@/lib/utils'
 import { Badge, type Tone } from '@/components/ui/misc'
+import { useAuth } from '@/store/auth'
+
+/**
+ * What this portal login's role allows (backend modules/partners/staff.js): an area's view, manage,
+ * approve or export. The business administrator may do everything. The API checks the same.
+ */
+export function usePortalCan() {
+  const can = useAuth((s) => s.profile?.partner?.role?.can)
+  return (perm: string) => can == null || can.includes(perm)
+}
+/** Shows its children only when the role allows the permission (a button the API would refuse). */
+export function Can({ perm, children }: { perm: string; children: ReactNode }) {
+  return usePortalCan()(perm) ? <>{children}</> : null
+}
 
 /** The partner portal's small shared pieces. Money from the server is integer paise. */
 export const money = (p?: number | null) => (Number(p) < 0 ? `−${inr(-Number(p), { decimals: true })}` : inr(p, { decimals: true }))

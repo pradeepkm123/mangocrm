@@ -90,6 +90,10 @@ async function partnerContext(user, tenant, cfg) {
   const TradePartner = mongoose.models.TradePartner;
   const tp = TradePartner && await TradePartner.findOne({ _id: user.tradePartnerId, tenantId: user.tenantId, status: 'active' }).lean();
   if (!tp) throw ApiError.unauthorized('This portal account is not active');
+  // Its role inside the partner (modules/partners/staff.js): none is the business administrator, who may
+  // do everything; a role that is gone gives nothing until another is chosen.
+  const role = user.partnerRoleId ? await mongoose.models.PartnerRole?.findOne({ tenantId: user.tenantId, _id: user.partnerRoleId, partnerId: tp._id }).lean() : null;
+  const admin = !user.partnerRoleId || role?.key === 'admin';
   return {
     userId: user._id,
     userName: user.name,
@@ -108,7 +112,11 @@ async function partnerContext(user, tenant, cfg) {
     homeBranchId: null,
     branchLocked: false,
     tradePartnerId: tp._id,
-    partner: { id: tp._id, kind: tp.kind, name: tp.name, vendorId: tp.vendorId || null, customerId: tp.customerId || null, userId: user._id },
+    partner: {
+      id: tp._id, kind: tp.kind, name: tp.name, vendorId: tp.vendorId || null, customerId: tp.customerId || null, userId: user._id,
+      admin, roleId: role?._id || null, roleName: admin ? 'Business administrator' : role?.name || 'No role',
+      perms: new Set(admin ? [] : role?.permissions || []),
+    },
   };
 }
 

@@ -10,7 +10,7 @@ import { Field, Input, Segmented, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { ClaimV } from '@/features/partners/trade'
-import { ClaimBadge, WarrantyBadge, WarrantyFacts, usePage, useTab, type List, type Warranty } from '../ui'
+import { Can, ClaimBadge, WarrantyBadge, WarrantyFacts, usePage, useTab, type List, type Warranty } from '../ui'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 const TABS = ['serial', 'claims', 'to_me'] as const
@@ -118,9 +118,11 @@ function SerialLookup() {
               {u.soldAt && <p className="flex justify-between"><span className="text-dim">Sold</span> <span>{fmtDate(u.soldAt)}</span></p>}
             </div>
             {u.canClaim && (
-              <Button className="mt-4 w-full" onClick={() => setClaiming(true)}>
-                <ShieldPlus className="h-4 w-4" /> Raise a warranty claim
-              </Button>
+              <Can perm="warranty.manage">
+                <Button className="mt-4 w-full" onClick={() => setClaiming(true)}>
+                  <ShieldPlus className="h-4 w-4" /> Raise a warranty claim
+                </Button>
+              </Can>
             )}
             {u.claims.length > 0 && (
               <ul className="mt-4 divide-y divide-line border-t border-line">
