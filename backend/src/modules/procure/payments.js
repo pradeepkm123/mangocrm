@@ -1,7 +1,7 @@
 import { Purchase, VendorPayment } from '../billing-plus/model.js';
 import { GoodsReceipt, PurchaseOrder, VendorClaim } from './models.js';
 import { localDate } from '../../services/helpers.js';
-import { branchLocked } from '../../utils/tenantContext.js';
+import { branchLocked, currentBranchId } from '../../utils/tenantContext.js';
 import { paymentSplit } from '../payproof/checks.js';
 
 /**
@@ -83,14 +83,19 @@ export function progressOf(po, claims = [], bills = []) {
 export const TERMS = ['credit', 'advance', 'on_delivery'];
 const ymdOf = (d) => (d ? localDate('Asia/Kolkata', new Date(d)) : null);
 const payable = (b) => b.status !== 'Cancelled' && (b.amountPaid || 0) < (b.totals?.grandTotal || 0);
+/** A bill someone held to the branch `home` may pay: one filed under it, or under no branch. */
+const payableBy = (b, home) => !b.branchId || String(b.branchId) === home;
 
 /**
  * Per order id: { terms, creditDays, total, billed, paid, advance, balance, dueOn, state, unbilled }.
  * What is owed is the order's total until it is all in and billed (or cancelled), then its bills. An
- * order whose shortage was closed as not coming with the vendor (claims.js closeShort) stays partly
- * received; once the rest has come and is billed it owes its bills too, for every reader of it (the
- * order sheet and list, its journey, payments against it, the vendor's portal, credit exposure).
+ * order whose shortage was closed as not coming with the vendor (claims.js closeShort) is received once
+ * nothing else is to come, and billed once that is billed (service.js statusOf); until then, once the
+ * rest has come and is billed it owes its bills too, for every reader of it (the order sheet and list,
+ * its journey, payments against it, the vendor's portal, credit exposure).
  * `unbilled`: what it will still owe once billed (0 once its bills are what it owes): credit exposure.
+ * `payable`: what this reader may pay against it: for someone held to a branch, what is owed less what is
+ * open on its bills filed under another branch (those are paid there: payAgainstOrder); else all of it.
  * `all`: its records read in every branch (orderReads), for the checks before paying it.
  */
 export async function orderMoney(tenantId, orders, { session, all = false } = {}) {
@@ -102,7 +107,7 @@ export async function orderMoney(tenantId, orders, { session, all = false } = {}
   const partly = orders.filter((o) => o.status === 'partly_received').map((o) => o._id);
   const [bills, held, firstIn, shortClaims] = await Promise.all([
     // The bills of these orders, whichever branch is being viewed (the orders were read already).
-    Purchase.find({ tenantId, orderId: { $in: ids }, status: { $ne: 'Cancelled' } }).setOptions(reads).select('orderId totals amountPaid dueDate status orderLines').session(session || null).lean(),
+    Purchase.find({ tenantId, orderId: { $in: ids }, status: { $ne: 'Cancelled' } }).setOptions(reads).select('orderId totals amountPaid dueDate status orderLines branchId').session(session || null).lean(),
     VendorPayment.aggregate([{ $match: { tenantId, orderId: { $in: ids }, purchaseId: null, deletedAt: null } }, { $group: { _id: '$orderId', amount: { $sum: '$amount' } } }]).session(session || null),
     GoodsReceipt.aggregate([{ $match: { tenantId, orderId: { $in: ids } } }, { $group: { _id: '$orderId', at: { $min: '$receivedAt' } } }]).session(session || null),
     partly.length ? VendorClaim.find({ tenantId, orderId: { $in: partly }, kind: 'shortage', state: 'settled', settledBy: 'short' }).setOptions(reads).select('orderId kind state settledBy lines.lineId lines.qty lines.replaced').session(session || null).lean() : [],
@@ -120,9 +125,11 @@ export async function orderMoney(tenantId, orders, { session, all = false } = {}
     return pr.allIn && pr.billedAll;
   }).map((o) => String(o._id)));
   const today = localDate('Asia/Kolkata');
+  const home = branchLocked() ? String(currentBranchId() || '') : null;
   for (const o of orders) {
     const k = String(o._id);
     const mine = bills.filter((b) => String(b.orderId) === k);
+    const elsewhere = home ? mine.filter((b) => !payableBy(b, home)).reduce((a, b) => a + Math.max(0, (b.totals?.grandTotal || 0) - (b.amountPaid || 0)), 0) : 0;
     const total = o.totals?.grandTotal || 0;
     const billed = mine.reduce((a, b) => a + (b.totals?.grandTotal || 0), 0);
     const advance = heldBy.get(k) || 0;
@@ -140,7 +147,7 @@ export async function orderMoney(tenantId, orders, { session, all = false } = {}
         : dueOn && dueOn < today && terms !== 'advance' ? 'overdue'
           : dueOn ? 'due'
             : 'not_due';
-    out.set(k, { terms, creditDays: o.creditDays || 0, total, billed, paid, advance, balance, dueOn, state, unbilled: Math.max(0, base - billed) });
+    out.set(k, { terms, creditDays: o.creditDays || 0, total, billed, paid, advance, balance, dueOn, state, unbilled: Math.max(0, base - billed), payable: Math.max(0, balance - elsewhere) });
   }
   return out;
 }
@@ -237,9 +244,12 @@ export async function applyOnAccount(ctx, vendorId, billIds, session) {
  */
 export async function payAgainstOrder(ctx, po, amount, base, session) {
   // Its open bills read as orderMoney read them for the check before (in every branch), so a payment for
-  // a billed order pays its bill and is never held as an advance. A bill filed under another branch than
-  // the payer is held to refuses the payment (models/plugins.js tagBranch): never paid twice.
-  const bills = await Purchase.find({ tenantId: ctx.tenantId, orderId: po._id, status: { $in: ['Unpaid', 'Partially Paid'] } }).setOptions(orderReads({ all: true })).sort({ date: 1, _id: 1 }).session(session);
+  // a billed order pays its bill and is never held as an advance. Someone held to a branch pays only the
+  // bills filed under it (or no branch): the check before (payOrder) keeps the amount to what those, and
+  // what is not billed yet, leave owed; another branch's bill is paid there (models/plugins.js tagBranch).
+  const home = branchLocked() ? String(currentBranchId() || '') : null;
+  const open = await Purchase.find({ tenantId: ctx.tenantId, orderId: po._id, status: { $in: ['Unpaid', 'Partially Paid'] } }).setOptions(orderReads({ all: true })).sort({ date: 1, _id: 1 }).session(session);
+  const bills = home ? open.filter((b) => payableBy(b, home)) : open;
   const made = [];
   let left = amount;
   await onBills(bills, {

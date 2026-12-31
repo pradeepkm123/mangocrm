@@ -1090,13 +1090,31 @@ function creditWords(x: ReturnV) {
   return `${head} ${which}${found.length < items ? '; the rest is written off as not delivered' : ', so nothing is written off'}. ${tail}`
 }
 
+/** The returns list's ?kind= (returns only or shortages only; else both), as the dashboard opens it. */
+type NoteKind = 'all' | 'return' | 'shortage'
+const EMPTY_NOTES: Record<NoteKind, [string, string]> = {
+  all: ['No returns here', "Returns partners ask for, and what they report missing when they receive the company's stock, show here."],
+  return: ['No returns here', 'Returns partners ask for against what the company sold them show here.'],
+  shortage: ['No shortages here', "What partners report missing when they receive the company's stock shows here."],
+}
+
 function Returns() {
   const qc = useQueryClient()
   const can = useCan()
   const confirm = useConfirm()
+  const [sp, setSp] = useSearchParams()
+  const asked = sp.get('kind')
+  const kind: NoteKind = asked === 'return' || asked === 'shortage' ? asked : 'all'
   const [state, setState] = useState('requested')
   const [page, setPage] = useState(1)
-  const r = useQuery({ queryKey: ['partners', 'returns', state, page], queryFn: () => get<List<ReturnV>>(`/partners/returns${qs({ state: state || undefined, page, limit: 25 })}`), placeholderData: keepPreviousData })
+  const setKind = (k: NoteKind) => {
+    const next = new URLSearchParams(sp)
+    if (k === 'all') next.delete('kind')
+    else next.set('kind', k)
+    setSp(next, { replace: true })
+    setPage(1)
+  }
+  const r = useQuery({ queryKey: ['partners', 'returns', kind, state, page], queryFn: () => get<List<ReturnV>>(`/partners/returns${qs({ kind: kind === 'all' ? undefined : kind, state: state || undefined, page, limit: 25 })}`), placeholderData: keepPreviousData })
   const decide = useMutation({
     mutationFn: ({ x, accept, note }: { x: ReturnV; accept: boolean; note?: string }) => post(`/partners/returns/${x.id}/decide`, { accept, note }),
     onSuccess: (_d, v) => {
@@ -1115,8 +1133,11 @@ function Returns() {
   })
   return (
     <Panel>
-      <Segmented className="mb-3" label="Returns" value={state || 'all'} onChange={(v) => { setState(v === 'all' ? '' : v); setPage(1) }} options={[{ value: 'requested', label: 'To decide' }, { value: 'accepted', label: 'Accepted' }, { value: 'all', label: 'All' }]} />
-      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No returns here">Returns partners ask for, and what they report missing when they receive the company's stock, show here.</Empty> : (
+      <div className="mb-3 flex flex-wrap gap-2">
+        <Segmented label="State" value={state || 'all'} onChange={(v) => { setState(v === 'all' ? '' : v); setPage(1) }} options={[{ value: 'requested', label: 'To decide' }, { value: 'accepted', label: kind === 'shortage' ? 'Credited' : 'Accepted' }, { value: 'all', label: 'All' }]} />
+        <Segmented label="Kind" value={kind} onChange={setKind} options={[{ value: 'all', label: 'Returns and shortages' }, { value: 'return', label: 'Returns' }, { value: 'shortage', label: 'Shortages' }]} />
+      </div>
+      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title={EMPTY_NOTES[kind][0]}>{EMPTY_NOTES[kind][1]}</Empty> : (
         <>
           <ReturnRows
             list={r.data.items}

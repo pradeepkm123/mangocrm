@@ -7,6 +7,28 @@ const ObjectId = Schema.Types.ObjectId;
 /** Money is integer paise everywhere in this file. */
 
 // ---------- Vendor (supplier) ----------
+/**
+ * How the company deals with a vendor (brief §3): active; on hold or blocked, which refuse new
+ * requests for quotation and new purchase orders (what is open still finishes, and its bills can
+ * always be paid). Blocked vendors are also left out of the vendor pickers. `active` (false: blocked)
+ * is kept in step for everything that filters on it.
+ */
+export const VENDOR_STATUS = ['active', 'on_hold', 'blocked'];
+/** The vendor's papers (brief §3): its kind, number, expiry day and the uploaded file (PDF or image). */
+export const VENDOR_DOC_KINDS = ['gst', 'pan', 'cheque', 'agreement', 'msme', 'other'];
+const vendorDocSchema = new Schema({
+  kind: { type: String, enum: VENDOR_DOC_KINDS, required: true },
+  number: { type: String, trim: true, maxlength: 60 },
+  expiresOn: { type: String, match: /^\d{4}-\d{2}-\d{2}$/, default: null }, // a day in India
+  note: { type: String, trim: true, maxlength: 300 },
+  fileId: { type: ObjectId, ref: 'FileObject', required: true }, // purpose vendor.document
+  addedAt: { type: Date, default: Date.now },
+  addedByName: String,
+  // The expiry notices sent (procure staff told once per document per stage); cleared when the expiry changes.
+  toldSoonAt: { type: Date, default: null },
+  toldExpiredAt: { type: Date, default: null },
+}, { _id: true });
+
 const vendorSchema = new Schema({
   name: { type: String, required: true, trim: true, maxlength: 140 },
   company: { type: String, trim: true, maxlength: 140 },
@@ -27,10 +49,51 @@ const vendorSchema = new Schema({
   warrantyMonths: { type: Number, min: 0, max: 120, default: null },
   notes: { type: String, trim: true, maxlength: 2000 },
   active: { type: Boolean, default: true },
+  // Brief §3: PAN (characters 3 to 12 of its GSTIN), the brands it supplies (spelt as the products'
+  // brands), its standing, its bank account and its documents.
+  pan: { type: String, trim: true, uppercase: true, maxlength: 10 },
+  brands: { type: [{ type: String, trim: true, maxlength: 80 }], default: undefined },
+  status: { type: String, enum: VENDOR_STATUS }, // none on vendors made before: read from `active` (vendorStatus)
+  statusReason: { type: String, trim: true, maxlength: 500 },
+  statusAt: Date,
+  statusBy: { type: ObjectId, ref: 'User' },
+  statusByName: String,
+  // The account number is kept encrypted (utils/crypto.js) and never read unless asked for; the last
+  // four digits show it masked.
+  bank: {
+    holder: { type: String, trim: true, maxlength: 120 },
+    accountEnc: { type: String, select: false },
+    last4: String,
+    ifsc: { type: String, trim: true, uppercase: true, maxlength: 11 },
+    bankName: { type: String, trim: true, maxlength: 80 },
+    branch: { type: String, trim: true, maxlength: 120 },
+    upiId: { type: String, trim: true, maxlength: 120 },
+    changedAt: Date,
+    changedByName: String,
+  },
+  documents: { type: [vendorDocSchema], default: undefined },
 }, { timestamps: true });
 applyCommon(vendorSchema);
+// The encrypted account number never leaves in a response, even when it was read.
+const vendorJson = vendorSchema.get('toJSON');
+vendorSchema.set('toJSON', {
+  ...vendorJson,
+  transform(doc, ret, opts) {
+    const out = vendorJson.transform(doc, ret, opts);
+    if (out?.bank) delete out.bank.accountEnc;
+    return out;
+  },
+});
+// The status and the old `active` flag say the same: blocked is inactive; a vendor made or switched
+// off by `active` alone takes the status it means.
+vendorSchema.pre('validate', function syncStatus() {
+  if (this.status && (this.isNew || this.isModified('status'))) this.active = this.status !== 'blocked';
+  else if (this.isNew || this.isModified('active')) this.status = this.active === false ? 'blocked' : this.status === 'on_hold' ? 'on_hold' : 'active';
+});
 vendorSchema.index({ tenantId: 1, name: 1 });
 vendorSchema.index({ tenantId: 1, gstin: 1 });
+/** A vendor's status, also for vendors made before statuses (inactive: blocked). */
+export const vendorStatus = (v) => (v?.active === false ? 'blocked' : v?.status === 'on_hold' ? 'on_hold' : 'active');
 export const Vendor = model('Vendor', vendorSchema);
 
 // ---------- Purchase bill ----------

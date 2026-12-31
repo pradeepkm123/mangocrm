@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isMapsLink } from '../utils/maps.js';
+import { barcodeProblem, normalBarcode } from '../utils/barcode.js';
 import { POLICIES as TWO_FACTOR } from '../services/twofactor.policy.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES, ALL_PERMISSIONS } from '../config/permissions.js';
 
@@ -149,11 +150,24 @@ const productBase = {
   // kind 'service' never tracks stock. priceInclGst / purchaseInclGst: the price above was typed with GST
   // (the server keeps it as typed and stores the price without GST).
   kind: z.enum(['product', 'service']).optional(), priceInclGst: z.boolean().optional(), purchaseInclGst: z.boolean().optional(),
+  // Specifications (Resolution: 4 MP), the whole list each time; ':' in a name and ';' anywhere would break
+  // the CSV column "Resolution: 4 MP; Lens: 2.8 mm".
+  specs: z.array(z.object({
+    name: str(60).min(1, 'Give each specification a name').refine((v) => !/[:;]/.test(v), 'A specification name cannot have : or ;'),
+    value: str(200).refine((v) => !v.includes(';'), 'Use a comma, not ;, in a specification').default(''),
+  })).max(30, 'Up to 30 specifications').refine((l) => new Set(l.map((x) => x.name.toLowerCase())).size === l.length, 'Each specification name only once').optional(),
+  // One barcode (utils/barcode.js): EAN-13 / UPC-A / EAN-8 / UPC-E with its check digit, or Code 128 text,
+  // kept in one form (normalBarcode: "8 901234 567890" is 8901234567890). '' or null clears it.
+  barcode: z.string().transform((v) => normalBarcode(v) || null)
+    .superRefine((v, c) => { const why = v ? barcodeProblem(v) : ''; if (why) c.addIssue({ code: 'custom', message: why }); })
+    .nullable().optional(),
 };
 export const product = {
   // openingStock: initial quantity for a stock-tracked product (logged as an 'opening' stock move).
   create: z.object({ ...productBase, openingStock: z.coerce.number().min(0).max(1e7).optional() }),
   update: z.object(productBase).partial(),
+  // GET /products/barcode?code=: the product a scanned code belongs to.
+  barcode: z.object({ code: z.string().trim().min(1, 'Scan or type a barcode').max(60) }),
 };
 
 const line = z.object({

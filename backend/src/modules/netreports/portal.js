@@ -378,15 +378,24 @@ async function returns(ctx, p, b, q, ids) {
   // Accepted returns and credited shortages: both took the goods off the sale.
   const accepted = rows.filter((r, i) => notes[i].state === 'accepted');
   const shortages = notes.filter((n) => n.kind === 'shortage').length;
+  // What they credited, as the other reports count it (CREDITED, then creditedLines): those notes, and of a
+  // shortage said delivered its units found in the seller's stock first (credited, never delivered).
+  const decided = notes.filter((n) => n.state !== 'requested').map((n) => n._id);
+  const credited = decided.length ? await ReturnNote.aggregate([
+    { $match: { tenantId: oid(ctx.tenantId), _id: { $in: decided }, ...CREDITED } },
+    ...creditedLines, { $unwind: '$lines' }, ...linesIn(ids),
+    { $group: { _id: null, v: { $sum: { $ifNull: ['$lines.total', 0] } } } },
+  ]) : [];
+  const foundCredited = notes.some((n) => n.kind === 'shortage' && n.state === 'declined' && n.lines.filter(ok).some((l) => (l.serials || []).some((s) => (n.foundSerials || []).includes(s))));
   return {
     columns: [D('date', 'Date'), T('number', 'Number'), T('kind', 'Kind'), T('direction', 'Direction'), T('other', 'With'), N('qty', 'Units'), M('amount', 'Amount with GST'), T('state', 'State'), D('decided', 'Decided'), T('reason', 'Reason')],
     rows, totals: { qty: sum(rows, 'qty'), amount: sum(rows, 'amount') }, scope: await words(ctx, q, other),
     cards: [
       { label: 'Returns', value: rows.length - shortages, type: 'num' }, ...(shortages ? [{ label: 'Shortages', value: shortages, type: 'num' }] : []),
       { label: shortages ? 'Accepted or credited' : 'Accepted', value: accepted.length, type: 'num' }, { label: 'Waiting', value: rows.filter((r) => r.state === 'Waiting').length, type: 'num' },
-      { label: shortages ? 'Accepted or credited amount' : 'Accepted amount', value: sum(accepted, 'amount'), type: 'money' },
+      { label: shortages ? 'Accepted or credited amount' : 'Accepted amount', value: credited[0]?.v || 0, type: 'money' },
     ],
-    notes: 'Returns asked for in the period, and shortages reported when a shipment was received (goods that did not arrive), both ways, newest first.',
+    notes: `Returns asked for in the period, and shortages reported when a shipment was received (goods that did not arrive), both ways, newest first.${foundCredited ? ' The accepted or credited amount includes, on a shortage said delivered, the units found in the seller’s stock first: those were credited, the rest delivered.' : ''}`,
   };
 }
 

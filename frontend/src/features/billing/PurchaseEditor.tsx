@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowLeft, Plus, Trash2 } from 'lucide-react'
+import { ArrowLeft, Plus, ScanBarcode, Trash2 } from 'lucide-react'
 import { api, get, patch, post, qs } from '@/lib/api'
 import type { FileRef, Page } from '@/lib/types'
 import { previewTotals } from '@/lib/money'
@@ -16,6 +16,8 @@ import { errMsg } from '../shared'
 import { GST_RATES, isoOf, money, refreshBilling, rupeeInput, ymdOf } from './kit'
 import { VendorForm } from './VendorForm'
 import type { BProduct, Purchase, Vendor } from './types'
+import type { ProductX } from './product/lib'
+import { productByBarcode, sameCode } from './product/scan'
 
 type Row = { key: number; productId?: string; name: string; hsn: string; qty: string; unit: string; unitPrice: string; discountPct: string; gstRate: string }
 let k = 0
@@ -30,11 +32,16 @@ export default function PurchaseEditor() {
   const org = useAuth((s) => s.profile?.tenant.settings)
   const editing = !!id
   const existing = useQuery({ queryKey: ['billing', 'purchase', id], queryFn: () => get<Purchase>(`/billing/purchases/${id}`), enabled: editing })
-  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`) })
+  // Blocked vendors are left out of the picker, except the one an edited bill is already from, or the one
+  // a new bill was started for (?vendor=<id>, the vendor page's Purchase button), so its state and credit days apply.
+  const asked = !id ? sp.get('vendor') || '' : ''
+  const linked = /^[a-f\d]{24}$/i.test(asked) ? asked : ''
+  const keepVendor = existing.data?.vendorId || linked
+  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick', keepVendor], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200, include: keepVendor || undefined })}`) })
   const products = useQuery({ queryKey: ['products', 'active'], queryFn: () => api<Page<BProduct>>(`/products${qs({ active: 'true', limit: 200 })}`) })
 
-  // ?vendor=<id>: a new purchase started from the vendor's window
-  const [vendorId, setVendorId] = useState(() => (id ? '' : sp.get('vendor') || ''))
+  // ?vendor=<id>: a new purchase started from the vendor's window (only a vendor's id: anything else chooses none)
+  const [vendorId, setVendorId] = useState(linked)
   const [extraVendor, setExtraVendor] = useState<Vendor | null>(null)
   const [newVendor, setNewVendor] = useState(false)
   const [billNo, setBillNo] = useState('')
@@ -66,6 +73,11 @@ export default function PurchaseEditor() {
     return extraVendor && !l.some((v) => v.id === extraVendor.id) ? [extraVendor, ...l] : l
   }, [vendors.data, extraVendor])
   const vendor = vendorList.find((v) => v.id === vendorId) || (existing.data && existing.data.vendorId === vendorId ? ({ id: vendorId, ...existing.data.vendorSnapshot } as Vendor) : null)
+  // The link's vendor is not in the list even though it was asked for (gone, or not this company's): none is chosen.
+  const linkedGone = !editing && !!linked && vendorId === linked && vendors.isSuccess && !vendorList.some((v) => v.id === linked)
+  useEffect(() => {
+    if (linkedGone) setVendorId('')
+  }, [linkedGone])
   // A new bill's pay-by date follows the vendor's credit days until it is typed in by hand.
   const [dueTyped, setDueTyped] = useState(false)
   const creditDays = vendor?.creditDays || 0
@@ -81,6 +93,25 @@ export default function PurchaseEditor() {
     [items, interState, extra],
   )
   const upd = (key: number, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)))
+
+  // A scanned barcode (the scanner types it and presses Enter): 1 more on the product's line, else
+  // a line for it (in the empty line when there is one), at its purchase price.
+  const [scan, setScan] = useState('')
+  const scanIn = async () => {
+    const code = scan.trim()
+    if (!code) return
+    setScan('') // ready for the next scan at once
+    const p = products.data?.data.find((x) => sameCode((x as ProductX).barcode, code)) || (await productByBarcode(code).catch(() => null))
+    if (!p) return void toast.error(`No product has the barcode ${code}`)
+    if (!p.active) return void toast.error(`${p.name} is switched off: make it active in Products to buy it`)
+    setRows((rs) => {
+      const same = rs.find((r) => r.productId === p.id)
+      if (same) return rs.map((r) => (r === same ? { ...r, qty: String(Math.round(((Number(r.qty) || 0) + 1) * 1000) / 1000) } : r))
+      const line: Row = { key: ++k, productId: p.id, name: p.name, hsn: p.hsn || '', qty: '1', unit: p.unit || 'Nos', unitPrice: toRupees(p.purchasePrice || 0), discountPct: '', gstRate: String(p.gstRate) }
+      const empty = rs.findIndex((r) => !r.name.trim())
+      return empty >= 0 ? rs.map((r, i) => (i === empty ? line : r)) : [...rs, line]
+    })
+  }
 
   const save = useMutation({
     mutationFn: () => {
@@ -175,7 +206,30 @@ export default function PurchaseEditor() {
         </Panel>
       </div>
 
-      <Panel title="Items" className="mt-4" pad={false}>
+      <Panel
+        title="Items"
+        className="mt-4"
+        pad={false}
+        actions={
+          <div className="relative ml-auto w-full sm:w-64">
+            <ScanBarcode className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
+            <Input
+              className="h-9 pl-9 font-mono text-[13px]"
+              value={scan}
+              onChange={(e) => setScan(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter') return
+                e.preventDefault()
+                void scanIn()
+              }}
+              placeholder="Scan a barcode"
+              aria-label="Scan a barcode to add the product"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+        }
+      >
         <div className="overflow-x-auto px-5 pb-2">
           <table className="w-full min-w-[860px] text-[13px]">
             <thead>

@@ -10,6 +10,7 @@ import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.
 import { emitToTenant } from '../../realtime/socket.js';
 import { fyLabel, resolveAccount, withTxn, listPaise, listSort, creatorNames } from '../../services/billing.service.js';
 import { Purchase, Vendor, VendorPayment } from './model.js';
+import { VendorInvoice } from '../procure/models.js';
 import { linesEffect, syncRefStock, assertStockAvailable, loggedEffect } from './stock-sync.js';
 import { getBillingSettings } from './settings.js';
 import { ymdBounds } from './util.js';
@@ -175,6 +176,18 @@ export async function updatePurchase(ctx, id, input) {
   return p;
 }
 
+/**
+ * A purchase order's bill gone (cancelled or deleted): the vendor's invoice it billed is open again for
+ * the order's next bill (procure/dispatch.js linkBillToInvoice), and the order's status is read again
+ * (billed → received).
+ */
+async function orderBillGone(ctx, p) {
+  if (!p.orderId) return;
+  await VendorInvoice.updateMany({ tenantId: ctx.tenantId, orderId: p.orderId, purchaseId: p._id }, { $set: { purchaseId: null } });
+  const { refreshOrderStatus } = await import('../procure/service.js');
+  await refreshOrderStatus(ctx, p.orderId);
+}
+
 async function takeBack(ctx, p, settings, what) {
   await assertStockAvailable(ctx, new Map(), { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, ref(p)) }).catch((e) => {
     throw ApiError.conflict(`${e.message}. Some of these goods were already sold or used, so the purchase cannot be ${what}.`);
@@ -192,6 +205,7 @@ export async function cancelPurchase(ctx, id) {
     await p.save({ session });
     await sync(ctx, p, settings, session, `Purchase ${p.number} cancelled`);
   });
+  await orderBillGone(ctx, p);
   await audit(ctx, 'purchase.cancel', { entity: 'Purchase', entityId: p._id, summary: `Cancelled purchase ${p.number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return p;
@@ -207,6 +221,7 @@ export async function removePurchase(ctx, id) {
     await p.save({ session });
     await sync(ctx, p, settings, session, `Purchase ${p.number} deleted`);
   });
+  await orderBillGone(ctx, p);
   await audit(ctx, 'purchase.delete', { entity: 'Purchase', entityId: p._id, summary: `Deleted purchase ${p.number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
 }

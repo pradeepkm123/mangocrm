@@ -14,11 +14,29 @@ import { errMsg } from '../../shared'
 import { GST_RATES, refreshBilling, rupeeInput } from '../kit'
 import type { BProduct, Vendor } from '../types'
 import { isService, withGst, type ProductFacets, type ProductX } from './lib'
+import { barcodeProblem } from './scan'
+
+const MAX_SPECS = 30
+type SpecRow = { key: number; name: string; value: string }
+let specKey = 0
+const specRow = (name = '', value = ''): SpecRow => ({ key: ++specKey, name, value })
+
+/** What is wrong with the specifications as typed (the server's rules), or ''. */
+function specsProblem(rows: SpecRow[]) {
+  const used = rows.filter((r) => r.name.trim() || r.value.trim())
+  if (used.some((r) => !r.name.trim())) return 'Give each specification a name'
+  if (used.some((r) => /[:;]/.test(r.name))) return 'A specification name cannot have : or ;'
+  if (used.some((r) => r.value.includes(';'))) return 'Use a comma, not ;, in a specification'
+  const names = used.map((r) => r.name.trim().toLowerCase())
+  if (new Set(names).size !== names.length) return 'Each specification name only once'
+  return ''
+}
 
 const blank = {
   kind: 'product' as 'product' | 'service',
   name: '',
   sku: '',
+  barcode: '',
   hsn: '',
   category: '',
   brand: '',
@@ -51,6 +69,7 @@ function split(typed: string, incl: boolean, rate: number) {
 export function ProductForm({ product, open, onOpenChange, onSaved, initialName }: { product: BProduct | null; open: boolean; onOpenChange: (o: boolean) => void; onSaved?: (p: BProduct) => void; initialName?: string }) {
   const qc = useQueryClient()
   const [v, setV] = useState(blank)
+  const [specs, setSpecs] = useState<SpecRow[]>([])
   const [photo, setPhoto] = useState<FileRef[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [newCat, setNewCat] = useState<string | null>(null)
@@ -70,6 +89,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
             kind: isService(p) ? 'service' : 'product',
             name: p.name,
             sku: p.sku || '',
+            barcode: p.barcode || '',
             hsn: p.hsn || '',
             category: p.category || '',
             brand: p.brand || '',
@@ -89,6 +109,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
           }
         : { ...blank, name: initialName || '' },
     )
+    setSpecs((p?.specs || []).map((x) => specRow(x.name, x.value || '')))
     setPhoto(p?.photo ? [{ id: p.photo.id, url: p.photo.url, name: p.name, mime: 'image/jpeg', size: 0 }] : [])
   }, [open, product]) // eslint-disable-line react-hooks/exhaustive-deps -- initialName is read when the dialog opens
   const service = v.kind === 'service'
@@ -100,6 +121,9 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         kind: v.kind,
         name: v.name,
         sku: v.sku || undefined,
+        // '' clears it on an edit; the server checks the check digit and that no other product has it.
+        barcode: v.barcode.trim() || null,
+        specs: specs.filter((x) => x.name.trim() || x.value.trim()).map((x) => ({ name: x.name.trim(), value: x.value.trim() })),
         hsn: v.hsn || undefined,
         category: v.category || undefined,
         brand: v.brand || undefined,
@@ -143,6 +167,9 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
     setV({ ...v, category: name })
     setNewCat(null)
   }
+  const barcodeErr = barcodeProblem(v.barcode)
+  const specErr = specsProblem(specs)
+  const setSpec = (key: number, p: Partial<SpecRow>) => setSpecs((rows) => rows.map((r) => (r.key === key ? { ...r, ...p } : r)))
   return (
     <Dialog
       open={open}
@@ -154,7 +181,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button disabled={!v.name.trim() || v.price === '' || !(Number(v.price) >= 0)} loading={m.isPending} onClick={() => m.mutate()}>
+          <Button disabled={!v.name.trim() || v.price === '' || !(Number(v.price) >= 0) || !!barcodeErr || !!specErr} loading={m.isPending} onClick={() => m.mutate()}>
             Save
           </Button>
         </>
@@ -184,6 +211,22 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         </Field>
         <Field label={service ? 'SAC' : 'HSN / SAC'} error={errors.hsn}>
           <Input value={v.hsn} onChange={s('hsn')} />
+        </Field>
+        <Field label="Barcode" error={barcodeErr || errors.barcode} hint="EAN-13, UPC-A, EAN-8 or the code printed on the label. Click here and scan it." className="sm:col-span-2">
+          <Input
+            value={v.barcode}
+            onChange={(e) => {
+              setV({ ...v, barcode: e.target.value })
+              if (errors.barcode) setErrors({ ...errors, barcode: '' })
+            }}
+            // A scanner ends with Enter: keep it from doing anything else here.
+            onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+            maxLength={48}
+            inputMode="text"
+            autoComplete="off"
+            spellCheck={false}
+            className="font-mono"
+          />
         </Field>
         <Field label="Brand" error={errors.brand}>
           <Input value={v.brand} onChange={s('brand')} maxLength={80} />
@@ -272,6 +315,24 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         </Field>
         <Field label="Description" error={errors.description} className="sm:col-span-2">
           <Textarea value={v.description} onChange={s('description')} maxLength={1000} />
+        </Field>
+        <Field label="Specifications" error={specErr || errors.specs} hint={specs.length ? `${specs.length} of ${MAX_SPECS}` : 'Resolution, lens, capacity… shown on the product and in the product CSV.'} className="sm:col-span-2">
+          <div className="grid gap-1.5">
+            {specs.map((r, i) => (
+              <div key={r.key} className="flex gap-1.5">
+                <Input className="w-2/5 min-w-0" value={r.name} onChange={(e) => setSpec(r.key, { name: e.target.value })} placeholder="Resolution" aria-label={`Specification ${i + 1} name`} maxLength={60} />
+                <Input className="min-w-0 flex-1" value={r.value} onChange={(e) => setSpec(r.key, { value: e.target.value })} placeholder="4 MP" aria-label={`Specification ${i + 1} value`} maxLength={200} />
+                <Button variant="ghost" size="icon" className="shrink-0" onClick={() => setSpecs(specs.filter((x) => x.key !== r.key))} aria-label={`Remove specification ${i + 1}`}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            ))}
+            {specs.length < MAX_SPECS && (
+              <Button variant="soft" size="sm" className="w-fit" onClick={() => setSpecs([...specs, specRow()])}>
+                <Plus className="h-4 w-4" /> Add a specification
+              </Button>
+            )}
+          </div>
         </Field>
         {!service && (
           <Field className="sm:col-span-2" hint={product?.trackStock ? `Current stock: ${product.stock} ${product.unit || ''}. Change it from the Inventory tab.` : 'Stock moves automatically with invoices, challans, credit notes, purchases and materials given to engineers.'}>

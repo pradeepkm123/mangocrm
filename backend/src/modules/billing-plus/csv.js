@@ -7,11 +7,12 @@ import { emitToTenant } from '../../realtime/socket.js';
 import * as V from '../../validators/index.js';
 import * as customers from '../../services/customer.service.js';
 import { createProduct, updateProduct } from '../../services/billing.service.js';
-import { BillingProfile, Vendor } from './model.js';
+import { BillingProfile, Vendor, vendorStatus } from './model.js';
 import { vendor as vendorSchema, profile as profileSchema } from './validators.js';
-import { createVendor, setProfile, updateVendor } from './parties.js';
+import { createVendor, panMismatch, setProfile, updateVendor } from './parties.js';
 import { customerBalances, vendorBalances } from './balances.js';
 import { rupeesStr } from './util.js';
+import { lostZero, parseSpecs, specsText } from '../../utils/barcode.js';
 
 /**
  * CSV import (preview → commit) and export for products, customers and vendors.
@@ -26,6 +27,7 @@ const ALIASES = {
     unit: ['unit', 'uqc', 'uom'], price: ['price', 'sellingprice', 'salesprice', 'rate', 'saleprice'], purchasePrice: ['purchaseprice', 'cost', 'costprice', 'buyingprice'],
     gstRate: ['gst', 'gstrate', 'tax', 'taxrate', 'gstpercent'], category: ['category', 'group'], brand: ['brand', 'make'], description: ['description', 'details'],
     openingStock: ['stock', 'openingstock', 'qty', 'quantity', 'stockopeningstock'], lowStockAt: ['lowstock', 'lowstockalert', 'reorderlevel', 'minstock'], trackStock: ['trackstock', 'track'],
+    barcode: ['barcode', 'barcodeno', 'barcodenumber', 'ean', 'ean13', 'eancode', 'upc', 'gtin'], specs: ['specifications', 'specification', 'specs', 'spec', 'technicalspecifications'],
   },
   customers: {
     name: ['name', 'customername', 'contactname'], company: ['company', 'business', 'companyname'], phone: ['phone', 'mobile', 'phonenumber', 'contactnumber'], email: ['email', 'emailid'],
@@ -35,6 +37,7 @@ const ALIASES = {
   vendors: {
     name: ['name', 'vendorname', 'suppliername', 'supplier', 'vendor'], company: ['company', 'business'], contactPerson: ['contactperson', 'contact'], phone: ['phone', 'mobile', 'phonenumber'],
     email: ['email', 'emailid'], gstin: ['gstin', 'gst', 'gstnumber', 'gstno'], address: ['address'], city: ['city'], state: ['state'], openingBalance: ['openingbalance', 'opening', 'balance'],
+    pan: ['pan', 'panno', 'pannumber'],
   },
 };
 export const KINDS = Object.keys(ALIASES);
@@ -44,6 +47,7 @@ const LABELS = {
   products: {
     name: 'Name', sku: 'SKU / item code', hsn: 'HSN / SAC', unit: 'Unit', price: 'Selling price', purchasePrice: 'Purchase price', gstRate: 'GST %', category: 'Category',
     brand: 'Brand', description: 'Description', openingStock: 'Opening stock', lowStockAt: 'Low stock alert', trackStock: 'Track stock (yes / no)',
+    barcode: 'Barcode', specs: 'Specifications',
   },
   customers: {
     name: 'Name', company: 'Company', phone: 'Phone', email: 'Email', gstin: 'GSTIN', address: 'Billing address', city: 'City', state: 'State', pincode: 'Pincode',
@@ -51,7 +55,7 @@ const LABELS = {
   },
   vendors: {
     name: 'Name', company: 'Company', contactPerson: 'Contact person', phone: 'Phone', email: 'Email', gstin: 'GSTIN', address: 'Address', city: 'City', state: 'State',
-    openingBalance: 'Opening balance',
+    openingBalance: 'Opening balance', pan: 'PAN',
   },
 };
 /** How an existing record is recognised (shown next to the "update existing" choice). */
@@ -60,6 +64,12 @@ const MATCHED_BY = { products: 'SKU, or name when there is no SKU', customers: '
 const NOT_UPDATED = { products: ['openingStock'], customers: [], vendors: [] };
 
 const yes = (v) => /^(y|yes|true|1)$/i.test(String(v || '').trim());
+/** What a sheet puts in a barcode cell for an item that has none (a VLOOKUP's #N/A, a database's NULL, pandas' nan): read as blank. */
+const NO_BARCODE = /^(-+|#?n\/?a|n\.a\.?|null|nil|none|nan|0+)$/i;
+/** A spreadsheet's error in the cell (a formula that broke): no barcode, and not one to save. */
+const SHEET_ERROR = /^#(VALUE!|REF!|NAME\?|DIV\/0!|NUM!|NULL!)$/i;
+/** Barcodes clash as the lookup matches them: in any case (billing.service.js productByBarcode). */
+const codeKey = (code) => String(code).toUpperCase();
 const numOrUndef = (v) => (v === undefined || String(v).trim() === '' ? undefined : String(v).replace(/[,₹\s%]/g, ''));
 
 /** The file's headings, de-duplicated, with the keys rows are stored under. */
@@ -101,12 +111,17 @@ const productRow = V.product.create;
 const customerRow = V.customer.create.extend(profileSchema.shape);
 const vendorRow = vendorSchema.create;
 
-function validate(kind, raw, used) {
+function validate(kind, raw, used, keys) {
   const m = mapRow(raw, used);
+  if (kind === 'products' && m.barcode !== undefined && SHEET_ERROR.test(m.barcode)) {
+    return { data: null, display: m, errors: [`${LABELS.products.barcode}: The cell holds a spreadsheet error (${m.barcode}), not a barcode: fix the column and import again`] };
+  }
   let schema, input;
   if (kind === 'products') {
     input = { ...m, price: numOrUndef(m.price), purchasePrice: numOrUndef(m.purchasePrice), gstRate: numOrUndef(m.gstRate), openingStock: numOrUndef(m.openingStock), lowStockAt: numOrUndef(m.lowStockAt) };
     input.trackStock = m.trackStock !== undefined ? yes(m.trackStock) : Number(input.openingStock) > 0 || Number(input.lowStockAt) > 0;
+    if (m.specs !== undefined) input.specs = parseSpecs(m.specs); // "Resolution: 4 MP; Lens: 2.8 mm"
+    if (m.barcode !== undefined && NO_BARCODE.test(m.barcode)) delete input.barcode;
     schema = productRow;
   } else if (kind === 'customers') {
     input = { ...m, openingBalance: numOrUndef(m.openingBalance), creditLimit: numOrUndef(m.creditLimit), creditDays: numOrUndef(m.creditDays) };
@@ -117,7 +132,13 @@ function validate(kind, raw, used) {
   }
   for (const k of Object.keys(input)) if (input[k] === undefined) delete input[k];
   const r = schema.safeParse(input);
-  if (r.success) return { data: r.data, display: m, errors: [] };
+  if (r.success) {
+    // A UPC-A or EAN-8 a spreadsheet cut the leading zeros off: refused, rather than kept as another
+    // barcode; not a product's own barcode as saved (an exported file read back).
+    const code = kind === 'products' ? r.data.barcode : null;
+    const cut = code && !keys.barcode.has(codeKey(code)) ? lostZero(code) : '';
+    return cut ? { data: null, display: m, errors: [`${LABELS.products.barcode}: ${cut}`] } : { data: r.data, display: m, errors: [] };
+  }
   const fe = z.flattenError(r.error).fieldErrors;
   return { data: null, display: m, errors: Object.entries(fe).map(([k, v]) => `${LABELS[kind][k] || k}: ${v[0]}`) };
 }
@@ -129,28 +150,37 @@ const IN_FILE = 'in-file';
 async function existingKeys(ctx, kind) {
   const t = { tenantId: ctx.tenantId };
   if (kind === 'products') {
-    const ps = await Product.find(t).select('sku name');
+    const ps = await Product.find(t).select('sku name barcode');
     return {
       sku: new Map(ps.filter((p) => p.sku).map((p) => [p.sku.toLowerCase(), String(p._id)])),
       name: new Map(ps.map((p) => [p.name.toLowerCase(), String(p._id)])),
+      barcode: new Map(ps.filter((p) => p.barcode).map((p) => [codeKey(p.barcode), String(p._id)])),
+      // Each product's barcode (its codeKey) as the rows so far leave it (an update row can free one for a later row).
+      barcodeOf: new Map(ps.filter((p) => p.barcode).map((p) => [String(p._id), codeKey(p.barcode)])),
+      names: new Map(ps.map((p) => [String(p._id), p.name])),
     };
   }
   if (kind === 'customers') {
     const cs = await Customer.find({ ...t, phone: { $nin: [null, ''] } }).select('phone');
     return { phone: new Map(cs.map((c) => [c.phone, String(c._id)])) };
   }
-  const vs = await Vendor.find(t).select('gstin name phone');
+  const vs = await Vendor.find(t).select('gstin pan name phone');
   return {
     gstin: new Map(vs.filter((v) => v.gstin).map((v) => [v.gstin, String(v._id)])),
     name: new Map(vs.map((v) => [`${v.name.toLowerCase()}|${v.phone || ''}`, String(v._id)])),
+    // The GSTIN and PAN saved, which an update row's PAN or GSTIN must agree with.
+    saved: new Map(vs.map((v) => [String(v._id), { gstin: v.gstin || '', pan: v.pan || '' }])),
   };
 }
 
-/** null = new; an id = already exists; IN_FILE = repeats an earlier row of this file. */
-function findMatch(kind, data, keys) {
+/**
+ * null = new; an id = already exists; IN_FILE = repeats an earlier row of this file. `take`: a new
+ * row's keys are taken for it (only once it is to be saved, so a refused row leaves them to a later one).
+ */
+function findMatch(kind, data, keys, { take = true } = {}) {
   const claim = (map, k) => {
     if (map.has(k)) return map.get(k);
-    map.set(k, IN_FILE);
+    if (take) map.set(k, IN_FILE);
     return null;
   };
   if (kind === 'products') return data.sku ? claim(keys.sku, data.sku.toLowerCase()) : claim(keys.name, data.name.toLowerCase());
@@ -166,6 +196,49 @@ function actionOf(match, update) {
   if (!match) return 'create';
   if (match === IN_FILE) return 'repeat';
   return update ? 'update' : 'skip';
+}
+
+/**
+ * A product row to save whose barcode is another product's, or an earlier row's of the file: why it is
+ * refused ('' when the barcode is free, and it is then taken for this row).
+ */
+function barcodeClash(kind, data, match, keys) {
+  if (kind !== 'products' || !data.barcode) return '';
+  const self = match && match !== IN_FILE ? match : null;
+  const k = codeKey(data.barcode);
+  const owner = keys.barcode.get(k);
+  if (owner && owner !== self) return `Barcode: ${data.barcode} is already on ${owner === IN_FILE ? 'an earlier row of this file' : keys.names.get(owner) || 'another product'}`;
+  if (self) {
+    // The product's earlier barcode is free for the rows after this one.
+    const had = keys.barcodeOf.get(self);
+    if (had && had !== k && keys.barcode.get(had) === self) keys.barcode.delete(had);
+    keys.barcodeOf.set(self, k);
+  }
+  keys.barcode.set(k, self || IN_FILE);
+  return '';
+}
+
+/**
+ * A vendor row whose PAN is not characters 3 to 12 of its GSTIN, as saving it would refuse (parties.js
+ * checkPan): for an update, a column the file leaves blank keeps the vendor's saved one.
+ */
+function panClash(kind, data, match, keys, action) {
+  if (kind !== 'vendors') return '';
+  const had = action === 'update' ? keys.saved.get(match) : null;
+  const part = panMismatch(data.pan ?? had?.pan, data.gstin ?? had?.gstin);
+  return part ? `${LABELS.vendors.pan}: Does not match the GSTIN (its PAN part is ${part})` : '';
+}
+
+/** A row's action and its errors: the form's rules, then a barcode another product has, or a PAN its GSTIN does not carry. */
+function rowPlan(kind, v, keys, update) {
+  if (!v.data) return { action: 'error', match: null, errors: v.errors };
+  const match = findMatch(kind, v.data, keys, { take: false });
+  const action = actionOf(match, update);
+  const saving = action === 'create' || action === 'update';
+  const clash = saving ? panClash(kind, v.data, match, keys, action) || barcodeClash(kind, v.data, match, keys) : '';
+  if (clash) return { action: 'error', match, errors: [clash] };
+  findMatch(kind, v.data, keys); // its keys are taken: a later row with them repeats it
+  return { action, match, errors: [] };
 }
 
 async function createRow(ctx, kind, data) {
@@ -195,9 +268,9 @@ export async function preview(ctx, kind, text, opts = {}) {
   const used = matchColumns(kind, headers, opts.mapping);
   const keys = await existingKeys(ctx, kind);
   const out = rows.map((raw, i) => {
-    const v = validate(kind, raw, used);
-    const action = v.data ? actionOf(findMatch(kind, v.data, keys), opts.update) : 'error';
-    return { row: i + 2, data: v.display, errors: v.errors, duplicate: action === 'skip' || action === 'repeat', action };
+    const v = validate(kind, raw, used, keys);
+    const { action, errors } = rowPlan(kind, v, keys, opts.update);
+    return { row: i + 2, data: v.display, errors, duplicate: action === 'skip' || action === 'repeat', action };
   });
   const count = (a) => out.filter((r) => r.action === a).length;
   const creates = count('create'), updates = count('update');
@@ -215,10 +288,9 @@ export async function commit(ctx, kind, text, opts = {}) {
   let created = 0, updated = 0, skipped = 0;
   const errors = [];
   for (const [i, raw] of rows.entries()) {
-    const v = validate(kind, raw, used);
-    if (!v.data) { errors.push({ row: i + 2, message: v.errors.join('; ') }); continue; }
-    const match = findMatch(kind, v.data, keys);
-    const action = actionOf(match, opts.update);
+    const v = validate(kind, raw, used, keys);
+    const { action, match, errors: why } = rowPlan(kind, v, keys, opts.update);
+    if (action === 'error') { errors.push({ row: i + 2, message: why.join('; ') }); continue; }
     if (action === 'skip' || action === 'repeat') { skipped += 1; continue; }
     try {
       if (action === 'update') { await updateRow(ctx, kind, match, v.data, Object.keys(v.display)); updated += 1; }
@@ -234,7 +306,7 @@ export async function commit(ctx, kind, text, opts = {}) {
 }
 
 const TEMPLATES = {
-  products: 'Name,SKU,HSN,Unit,Selling price,Purchase price,GST %,Category,Brand,Opening stock,Low stock alert\nCCTV Bullet Camera 2MP,CAM-B2,852580,Nos,2600,1850,18,Cameras,Hikvision,20,5\n',
+  products: 'Name,SKU,HSN,Unit,Selling price,Purchase price,GST %,Category,Brand,Opening stock,Low stock alert,Barcode,Specifications\nCCTV Bullet Camera 2MP,CAM-B2,852580,Nos,2600,1850,18,Cameras,Hikvision,20,5,8901234567890,Resolution: 2 MP; Lens: 3.6 mm\n',
   customers: 'Name,Company,Phone,Email,GSTIN,Address,City,State,Opening balance,Credit limit,Credit days\nRavi Kumar,RK Traders,9876543210,ravi@example.com,,12 Main Road,Chennai,Tamil Nadu,0,50000,15\n',
   vendors: 'Name,Company,Contact person,Phone,Email,GSTIN,Address,City,State,Opening balance\nSecure Vision Distributors,Secure Vision Pvt Ltd,Anand,9845012345,sales@example.com,29ABCDE1234F1Z5,4 Industrial Area,Bengaluru,Karnataka,0\n',
 };
@@ -245,9 +317,9 @@ export async function exportCsv(ctx, kind) {
   if (kind === 'products') {
     const ps = await Product.find({ tenantId: ctx.tenantId }).sort({ name: 1 }).limit(50000);
     out = toCsv(ps, [
-      { label: 'Name', get: (p) => p.name }, { label: 'SKU', get: (p) => p.sku }, { label: 'HSN', get: (p) => p.hsn }, { label: 'Unit', get: (p) => p.unit },
+      { label: 'Name', get: (p) => p.name }, { label: 'SKU', get: (p) => p.sku }, { label: 'Barcode', get: (p) => p.barcode }, { label: 'HSN', get: (p) => p.hsn }, { label: 'Unit', get: (p) => p.unit },
       { label: 'Selling price', get: (p) => rupeesStr(p.price) }, { label: 'Purchase price', get: (p) => rupeesStr(p.purchasePrice) }, { label: 'GST %', get: (p) => p.gstRate },
-      { label: 'Category', get: (p) => p.category }, { label: 'Brand', get: (p) => p.brand }, { label: 'Track stock', get: (p) => (p.trackStock ? 'yes' : 'no') },
+      { label: 'Category', get: (p) => p.category }, { label: 'Brand', get: (p) => p.brand }, { label: 'Specifications', get: (p) => specsText(p.specs) }, { label: 'Track stock', get: (p) => (p.trackStock ? 'yes' : 'no') },
       { label: 'Stock', get: (p) => (p.trackStock ? p.stock : '') }, { label: 'Low stock alert', get: (p) => (p.trackStock ? p.lowStockAt : '') }, { label: 'Active', get: (p) => (p.active ? 'yes' : 'no') },
     ]);
   } else if (kind === 'customers') {
@@ -266,6 +338,9 @@ export async function exportCsv(ctx, kind) {
       { label: 'Name', get: (v) => v.name }, { label: 'Company', get: (v) => v.company }, { label: 'Contact person', get: (v) => v.contactPerson }, { label: 'Phone', get: (v) => v.phone },
       { label: 'Email', get: (v) => v.email }, { label: 'GSTIN', get: (v) => v.gstin }, { label: 'Address', get: (v) => v.address }, { label: 'City', get: (v) => v.city },
       { label: 'State', get: (v) => v.state }, { label: 'Opening balance', get: (v) => rupeesStr(v.openingBalance) }, { label: 'Balance', get: (v) => rupeesStr(bal.get(String(v._id))?.balance) },
+      // The bank account never goes in a file (brief §3): PAN, the brands and the standing do.
+      { label: 'PAN', get: (v) => v.pan }, { label: 'Brands', get: (v) => (v.brands || []).join('; ') },
+      { label: 'Status', get: (v) => ({ active: 'Active', on_hold: 'On hold', blocked: 'Blocked' })[vendorStatus(v)] },
     ]);
   }
   await audit(ctx, 'billing.export', { entity: kind, summary: `Exported ${kind}` });

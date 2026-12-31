@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { Plus, Search } from 'lucide-react'
 import { api, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
@@ -7,12 +8,16 @@ import { cn, inr } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/form'
 import type { BProduct } from '../types'
+import type { ProductX } from '../product/lib'
+import { isGtin, maybeBarcode, productByBarcode, sameCode } from '../product/scan'
 
 /**
  * Search a product (name, SKU or HSN), set the quantity and add it to the bill.
  * Text that matches no product is added as a free line with that name.
+ * A scanned barcode (a keyboard-wedge scanner types it and presses Enter) adds its product: through
+ * onScan when given (one unit), else with the quantity typed.
  */
-export function ProductAdder({ bos, onAdd, onAddText, onCreate }: { bos: boolean; onAdd: (p: BProduct, qty: string) => void; onAddText: (name: string, qty: string) => void; onCreate?: (name: string, qty: string) => void }) {
+export function ProductAdder({ bos, onAdd, onAddText, onCreate, onScan }: { bos: boolean; onAdd: (p: BProduct, qty: string) => void; onAddText: (name: string, qty: string) => void; onCreate?: (name: string, qty: string) => void; onScan?: (p: BProduct) => void }) {
   const [q, setQ] = useState('')
   const [dq, setDq] = useState('')
   const [qty, setQty] = useState('1')
@@ -55,13 +60,34 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate }: { bos: boolean
     setOpen(false)
     setActive(-1)
   }
-  const add = () => {
+  const scanned = (p: BProduct, n: string) => {
+    if (!p.active) toast.error(`${p.name} is switched off: make it active in Products to bill it`)
+    else if (onScan) onScan(p)
+    else onAdd(p, n)
+  }
+  const add = async () => {
     const name = q.trim()
     if (!name || !qtyOk) return
     const exact = picked && picked.name === name ? picked : list.find((p) => p.name.toLowerCase() === name.toLowerCase())
-    if (exact) onAdd(exact, qty)
-    else onAddText(name, qty)
+    if (exact) {
+      onAdd(exact, qty)
+      reset()
+      return
+    }
+    const shown = list.find((p) => sameCode((p as ProductX).barcode, name))
+    if (shown || !maybeBarcode(name)) {
+      if (shown) scanned(shown, qty)
+      else onAddText(name, qty)
+      reset()
+      return
+    }
+    // It may be a scanned barcode: the box is cleared at once so the next scan can follow.
+    const n = qty
     reset()
+    const hit = await productByBarcode(name).catch(() => null)
+    if (hit) scanned(hit, n)
+    else if (isGtin(name)) toast.error(`No product has the barcode ${name}`)
+    else onAddText(name, n)
   }
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
@@ -74,7 +100,7 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate }: { bos: boolean
     } else if (e.key === 'Enter') {
       e.preventDefault()
       if (open && active >= 0 && list[active]) choose(list[active])
-      else add()
+      else void add()
     } else if (e.key === 'Escape') setOpen(false)
   }
 
@@ -89,10 +115,10 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate }: { bos: boolean
           aria-controls={`${uid}-list`}
           aria-autocomplete="list"
           aria-activedescendant={open && active >= 0 ? `${uid}-o${active}` : undefined}
-          aria-label="Search product by name, SKU or HSN"
+          aria-label="Search product by name, SKU or HSN, or scan a barcode"
           className="pl-9"
           value={q}
-          placeholder="Search product by name, SKU or HSN"
+          placeholder="Search by name, SKU or HSN, or scan a barcode"
           onChange={(e) => {
             setQ(e.target.value)
             setPicked(null)
@@ -137,8 +163,8 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate }: { bos: boolean
         )}
       </div>
       <div className="flex gap-2">
-        <Input className="w-20 text-right sm:w-24" inputMode="decimal" aria-label="Quantity to add" aria-invalid={!qtyOk || undefined} value={qty} onChange={(e) => setQty(e.target.value.replace(/[^0-9.]/g, ''))} onKeyDown={(e) => e.key === 'Enter' && add()} />
-        <Button className="flex-1 sm:flex-none" onClick={add} disabled={!q.trim() || !qtyOk}>
+        <Input className="w-20 text-right sm:w-24" inputMode="decimal" aria-label="Quantity to add" aria-invalid={!qtyOk || undefined} value={qty} onChange={(e) => setQty(e.target.value.replace(/[^0-9.]/g, ''))} onKeyDown={(e) => e.key === 'Enter' && void add()} />
+        <Button className="flex-1 sm:flex-none" onClick={() => void add()} disabled={!q.trim() || !qtyOk}>
           <Plus className="h-4 w-4" /> Add to bill
         </Button>
       </div>

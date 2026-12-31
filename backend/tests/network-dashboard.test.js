@@ -107,7 +107,7 @@ describe('dashboard: the partner network', () => {
       toNetwork: { amount: 700000, n: 2, distributors: { v: 500000, n: 1 }, dealers: { v: 200000, n: 1 } },
       distributorsToDealers: { amount: 100000, n: 2 },
       retail: { amount: 90000, n: 1, units: 3 },
-      waiting: { orders: 1, returns: 0, toDispatch: 1, onTheWay: 0 },
+      waiting: { orders: 1, returns: 0, shortages: 0, toDispatch: 1, onTheWay: 0 },
     });
     // Owed by dealers to the distributor: ₹2,500 (overdue) + ₹600 + ₹400 (no due date: not overdue), less the ₹300 advance.
     expect(d.receivables).toEqual({ total: 500000, distributors: 400000, dealers: 100000, overdue: 400000, overdueInvoices: 1, dealersOweDistributors: 320000, dealersOverdueToDistributors: 250000 });

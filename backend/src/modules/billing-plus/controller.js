@@ -4,6 +4,7 @@ import { nextNumber, setDelivery } from '../../services/billing.service.js';
 import { BillingDoc } from '../../models/index.js';
 import { findScoped } from '../../services/helpers.js';
 import * as parties from './parties.js';
+import * as vendorDocs from './vendor-docs.js';
 import * as purchases from './purchases.js';
 import * as expenses from './expenses.js';
 import * as accounts from './accounts.js';
@@ -68,8 +69,17 @@ export const C = {
   customerLedger: async (req, res) => ok(res, await parties.customerLedger(req.ctx, req.params.id, q(req))),
   vendors: async (req, res) => sent(res, await parties.listVendors(req.ctx, q(req))),
   vendor: async (req, res) => ok(res, await parties.getVendor(req.ctx, req.params.id)),
-  createVendor: async (req, res) => ok(res, await parties.createVendor(req.ctx, req.body), undefined, 201),
-  updateVendor: async (req, res) => ok(res, await parties.updateVendor(req.ctx, req.params.id, req.body)),
+  createVendor: async (req, res) => ok(res, parties.vendorView(await parties.createVendor(req.ctx, req.body)), undefined, 201),
+  updateVendor: async (req, res) => ok(res, parties.vendorView(await parties.updateVendor(req.ctx, req.params.id, req.body))),
+  vendorStatus: async (req, res) => ok(res, await parties.setVendorStatus(req.ctx, req.params.id, req.body)),
+  vendorBrands: async (req, res) => ok(res, await parties.productBrands(req.ctx)),
+  // The whole bank account number: never cached anywhere on the way.
+  vendorAccount: async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); ok(res, await parties.revealBankAccount(req.ctx, req.params.id)); },
+  vendorDocs: async (req, res) => sent(res, await vendorDocs.listDocs(req.ctx, req.params.id)),
+  openVendorDoc: async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); ok(res, await vendorDocs.openDoc(req.ctx, req.params.id, req.params.docId)); },
+  addVendorDoc: async (req, res) => sent(res, await vendorDocs.addDoc(req.ctx, req.params.id, req.body), 201),
+  updateVendorDoc: async (req, res) => sent(res, await vendorDocs.updateDoc(req.ctx, req.params.id, req.params.docId, req.body)),
+  removeVendorDoc: async (req, res) => sent(res, await vendorDocs.removeDoc(req.ctx, req.params.id, req.params.docId)),
   removeVendor: async (req, res) => { await parties.removeVendor(req.ctx, req.params.id); noContent(res); },
   vendorLedger: async (req, res) => ok(res, await parties.vendorLedger(req.ctx, req.params.id, q(req))),
 

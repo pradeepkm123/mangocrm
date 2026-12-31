@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -11,6 +11,7 @@ import { Field, Input, Switch, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, ErrorState, KV, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { TransferView } from '@/features/partners/trade'
+import { SerialTextarea, portalBarcode } from '@/features/billing/product/scan'
 import { Back, Can, Row, StateBadge, Table, money, serialsOf, th } from '../ui'
 import { ReturnState } from './Buying'
 import { MessageAbout, type To } from '@/features/messages/Inbox'
@@ -97,6 +98,9 @@ function ReceiveDialog({ t, open, onOpenChange, onDone, onReport }: { t: Transfe
   // How many did not arrive, per product of the lines without serial numbers.
   const [counts, setCounts] = useState<Record<string, string>>({})
   const [reason, setReason] = useState('')
+  // The shipment's serial numbers: scanning one is never looked up; any other code is checked against
+  // the catalogue, so a product's barcode is not taken for a unit.
+  const known = useMemo(() => t.lines.flatMap((l) => l.serials), [t.lines])
   useEffect(() => {
     if (open) {
       setText('')
@@ -227,7 +231,7 @@ function ReceiveDialog({ t, open, onOpenChange, onDone, onReport }: { t: Transfe
               hint={short ? 'Optional. Scan what arrived; what you mark missing below is left out.' : 'Optional. Leave it empty to receive without checking.'}
               error={problem || undefined}
             >
-              <Textarea rows={5} value={text} onChange={(e) => { setText(e.target.value); touched() }} className="font-mono text-[12.5px]" autoFocus />
+              <SerialTextarea rows={5} value={text} onValue={(v) => { setText(v); touched() }} known={known} lookup={portalBarcode} className="font-mono text-[12.5px]" autoFocus />
             </Field>
             {unscanned.length > 0 && (
               <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-s2/50 px-3 py-2">

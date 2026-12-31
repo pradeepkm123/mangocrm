@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { User, Role, Session } from '../../models/index.js';
+import { User, Role, Session, Product } from '../../models/index.js';
 import { Vendor, Purchase, VendorPayment } from '../billing-plus/model.js';
 import { PurchaseOrder, PurchaseRequest, GoodsReceipt, VendorQuote } from '../procure/models.js';
 import { orderMoney, moneyOf } from '../procure/payments.js';
@@ -438,6 +438,10 @@ export async function vendorOrder(ctx, orderId) {
     shipmentDocs(ctx, [o]), // its own order (checked above): its dispatches' serials and invoices
   ]);
   const sent = dispatchedOf(o);
+  // The barcodes of its own order's products (read by the company): its dispatch's serial boxes tell a
+  // product's barcode from a unit's serial number.
+  const pids = [...new Set(o.items.map((i) => i.productId).filter(Boolean).map(String))];
+  const codes = new Map(pids.length ? (await asCompany(() => Product.find({ tenantId: ctx.tenantId, _id: { $in: pids } }).select('barcode').lean())).map((x) => [String(x._id), x.barcode || '']) : []);
   return {
     ...orderRow(o, money),
     vendorNote: o.vendorNote || '', acceptedAt: o.acceptedAt || null, declinedAt: o.declinedAt || null,
@@ -445,7 +449,7 @@ export async function vendorOrder(ctx, orderId) {
       id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '',
       lines: docs.get(String(s._id))?.lines || [], invoice: docs.get(String(s._id))?.invoice || null,
     })),
-    items: o.items.map((i) => ({ id: String(i._id), name: i.name, hsn: i.hsn || '', unit: i.unit || '', qty: i.qty, unitPrice: i.unitPrice, gstRate: i.gstRate, received: i.received || 0, dispatched: sent.get(String(i._id)) || 0 })),
+    items: o.items.map((i) => ({ id: String(i._id), name: i.name, hsn: i.hsn || '', unit: i.unit || '', qty: i.qty, unitPrice: i.unitPrice, gstRate: i.gstRate, received: i.received || 0, dispatched: sent.get(String(i._id)) || 0, barcode: codes.get(String(i.productId)) || '' })),
     totals: { taxable: o.totals?.taxable || 0, tax: o.totals?.tax || 0, grandTotal: o.totals?.grandTotal || 0 },
     receipts: receipts.map((r) => ({ id: String(r._id), number: r.number, receivedAt: r.receivedAt, challanNo: r.challanNo || '', items: r.items.map((i) => ({ name: i.name, qty: i.qty })) })),
     bills: bills.map(billView),

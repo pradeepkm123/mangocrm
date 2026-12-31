@@ -193,8 +193,10 @@ const valueOf = (items) => items.reduce((a, i) => {
 /**
  * Order against dispatch, receipt, the vendor's invoices and the bills (the three-way match), per line
  * and in money, with what does not agree. Null for an order with no dispatch lines and no invoice.
+ * `bills`: the ones the reader is shown (named in the issues); `allBills`: every branch's, for the
+ * amount billed.
  */
-export function matchOf(o, { billed, invoices, bills }) {
+export function matchOf(o, { billed, invoices, bills, allBills = bills }) {
   const sent = dispatchedOf(o);
   const listed = (o.shipments || []).some((s) => s.lines?.length);
   if (!listed && !invoices.length) return null;
@@ -210,7 +212,7 @@ export function matchOf(o, { billed, invoices, bills }) {
   });
   const dispatched = valueOf(o.items.map((i) => ({ qty: sent.get(String(i._id)) || 0, unitPrice: i.unitPrice, gstRate: i.gstRate })));
   const invoiced = invoices.reduce((a, x) => a + (x.amount || 0), 0);
-  const billedTotal = bills.filter((x) => x.status !== 'Cancelled').reduce((a, x) => a + (x.totals?.grandTotal || 0), 0);
+  const billedTotal = allBills.filter((x) => x.status !== 'Cancelled').reduce((a, x) => a + (x.totals?.grandTotal || 0), 0);
   // Each invoice against its own dispatch, at the order's prices (up to a rupee apart is rounding).
   const byLine = new Map(o.items.map((i) => [String(i._id), i]));
   for (const x of invoices) {
@@ -220,8 +222,14 @@ export function matchOf(o, { billed, invoices, bills }) {
     if (Math.abs(worth - x.amount) > 100) issues.push(`Invoice ${x.number} is ${money(x.amount)}; its dispatch comes to ${money(worth)} at the order's prices`);
   }
   for (const x of invoices) {
-    const bill = x.purchaseId && bills.find((b) => String(b._id) === String(x.purchaseId));
-    if (bill && x.amount != null && Math.abs((bill.totals?.grandTotal || 0) - x.amount) > 100) issues.push(`Bill ${bill.number} is ${money(bill.totals.grandTotal)}; the vendor's invoice ${x.number} is ${money(x.amount)}`);
+    if (!x.purchaseId || x.amount == null) continue;
+    const of = (list) => list.find((b) => String(b._id) === String(x.purchaseId));
+    const bill = of(bills);
+    // A bill the reader is not shown (filed under another branch): the issue still stands, without its number.
+    const other = bill ? null : of(allBills);
+    const apart = (b) => Math.abs((b.totals?.grandTotal || 0) - x.amount) > 100;
+    if (bill && apart(bill)) issues.push(`Bill ${bill.number} is ${money(bill.totals.grandTotal)}; the vendor's invoice ${x.number} is ${money(x.amount)}`);
+    else if (other && apart(other)) issues.push(`A bill filed under another branch does not agree with the vendor's invoice ${x.number} (${money(x.amount)})`);
   }
   return { lines, amounts: { ordered: o.totals?.grandTotal || 0, dispatched, invoiced, billed: billedTotal }, issues, ok: !issues.length };
 }

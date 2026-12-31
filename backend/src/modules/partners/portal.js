@@ -2,6 +2,7 @@ import { BillingDoc, Payment, Product } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
+import { normalBarcode } from '../../utils/barcode.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
 import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
@@ -37,7 +38,7 @@ async function withCompany(ctx, p) {
 export async function tradeSummary(ctx) {
   const p = me(ctx, 'distributor', 'dealer');
   const t = { tenantId: ctx.tenantId };
-  const [company, suppliers, receivables, stock, incoming, packed, ordersToMe, returnsToMe, claims, claimsToMe, recentBuys, recentSales, retailMonth, units] = await Promise.all([
+  const [company, suppliers, receivables, stock, incoming, packed, ordersToMe, returnsToMe, shortagesToMe, claims, claimsToMe, recentBuys, recentSales, retailMonth, units] = await Promise.all([
     withCompany(ctx, p),
     tradeBalances(ctx, 'buyer', p.id),
     p.kind === 'distributor' ? tradeBalances(ctx, 'seller', p.id) : [],
@@ -45,7 +46,9 @@ export async function tradeSummary(ctx) {
     TradeTransfer.countDocuments({ ...t, buyerId: p.id, state: 'dispatched' }),
     p.kind === 'distributor' ? TradeTransfer.countDocuments({ ...t, sellerId: p.id, state: 'packed' }) : 0,
     p.kind === 'distributor' ? TradeOrder.countDocuments({ ...t, sellerId: p.id, state: 'sent' }) : 0,
-    p.kind === 'distributor' ? ReturnNote.countDocuments({ ...t, sellerId: p.id, state: 'requested' }) : 0,
+    // Its dealers' returns, and the shortages they reported at a receipt (J3), to decide: counted apart.
+    p.kind === 'distributor' ? ReturnNote.countDocuments({ ...t, sellerId: p.id, state: 'requested', kind: { $ne: 'shortage' } }) : 0,
+    p.kind === 'distributor' ? ReturnNote.countDocuments({ ...t, sellerId: p.id, state: 'requested', kind: 'shortage' }) : 0,
     WarrantyClaim.countDocuments({ ...t, partnerId: p.id, state: { $in: ['raised', 'forwarded', 'accepted'] } }),
     p.kind === 'distributor' ? WarrantyClaim.countDocuments({ ...t, withId: p.id, state: 'raised' }) : 0,
     TradeTransfer.find({ ...t, buyerId: p.id }).sort({ date: -1 }).limit(5).lean(),
@@ -61,7 +64,7 @@ export async function tradeSummary(ctx) {
     overdueOwe: (company?.overdue.amount || 0) + suppliers.reduce((a, r) => a + r.overdue, 0),
     overdueOwed: receivables.reduce((a, r) => a + r.overdue, 0),
     stock: { onHand: s.onHand, available: s.onHand - s.reserved, incoming: s.incoming, low: s.low, units },
-    incoming, packed, ordersToMe, returnsToMe, openClaims: claims, claimsToMe,
+    incoming, packed, ordersToMe, returnsToMe, shortagesToMe, openClaims: claims, claimsToMe,
     retail30: retailMonth[0] ? { total: retailMonth[0].total, n: retailMonth[0].n } : { total: 0, n: 0 },
     recentBuys: await transferViews(ctx, recentBuys),
     recentSales: await transferViews(ctx, recentSales),
@@ -168,12 +171,22 @@ export async function setLowAt(ctx, productId, { lowAt }) {
 export async function catalog(ctx, q) {
   const p = me(ctx, 'distributor', 'dealer');
   const f = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
+  const code = q.q ? normalBarcode(q.q) : '';
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
-    f.$or = [{ name: rx }, { sku: rx }, { brand: rx }, { category: rx }];
+    f.$or = [{ name: rx }, { sku: rx }, { brand: rx }, { category: rx }, { barcode: code }]; // a scanned barcode: exact only (in its kept form)
   }
   const { skip, limit } = page(q);
-  const [rows, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(skip).limit(limit).select('name sku hsn unit price gstRate brand category').lean(), Product.countDocuments(f)]);
+  const FIELDS = 'name sku hsn unit price gstRate brand category barcode';
+  // A search that is exactly a product's barcode puts that product first (page 1), then the rest by name.
+  const exact = code ? await Product.findOne({ ...f, barcode: code }).select(FIELDS).lean() : null;
+  const first = Boolean(exact) && skip === 0;
+  const take = first ? limit - 1 : limit;
+  const [found, total] = await Promise.all([
+    take > 0 ? Product.find(exact ? { ...f, _id: { $ne: exact._id } } : f).sort({ name: 1 }).skip(exact && skip ? skip - 1 : skip).limit(take).select(FIELDS).lean() : [],
+    Product.countDocuments(f),
+  ]);
+  const rows = first ? [exact, ...found] : found;
   const mine = await StockBalance.find({ tenantId: ctx.tenantId, partnerId: p.id, productId: { $in: rows.map((x) => x._id) } }).select('productId onHand reserved').lean();
   const st = new Map(mine.map((m) => [String(m.productId), m.onHand - m.reserved]));
   const buyer = { id: p.id, kind: p.kind };
@@ -193,7 +206,7 @@ export async function catalog(ctx, q) {
       const id = String(x._id);
       const d = fromDist.get(id);
       return {
-        id, name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', available: st.get(id) || 0,
+        id, name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', barcode: x.barcode || '', available: st.get(id) || 0,
         prices: [offer('company', ctx.tenantName, fromCompany.get(id), x.price || 0), ...(dist && d ? [offer('distributor', dist.name, d, null)] : [])],
       };
     }),

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "MangoFlo API",
-    "description": "Every endpoint of the MangoFlo API (1031 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
+    "description": "Every endpoint of the MangoFlo API (1041 requests), generated from the server's own routes by `npm run postman` in backend/.\n\n**Use it:**\n1. Set the collection variables `email` and `password` to a MangoFlo account (for example a demo login). `baseUrl` is the live server; use `http://localhost:4000` for a local one.\n2. Send **Auth › POST /auth/login**. It stores the access token in `accessToken`, and every other request sends it as `Authorization: Bearer …`.\n3. The token lasts a short while. Send **POST /auth/refresh** (Postman keeps the refresh cookie from sign-in) or sign in again.\n\nAll paths start with `/api/v1`. What a request returns depends on the account: its role and permissions (each request lists what it needs), its company and its branch. Platform requests (`/api/v1/platform/…`, e.g. `GET /api/v1/platform/tenants`, the companies) answer only the Super Admin; anyone else gets 403.\n\nBodies hold the required fields; each request lists the optional ones. Ids are shown as `<id>`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -4024,6 +4024,12 @@
                   "value": "",
                   "disabled": true,
                   "description": "Optional"
+                },
+                {
+                  "key": "include",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
                 }
               ]
             },
@@ -4061,7 +4067,7 @@
                 }
               }
             },
-            "description": "Requires permission: vendors.create\n\nOptional fields: company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, active, creditDays, creditLimit, warrantyMonths"
+            "description": "Requires permission: vendors.create\n\nOptional fields: company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, creditDays, creditLimit, warrantyMonths, pan, brands, bank"
           }
         },
         {
@@ -4083,6 +4089,27 @@
               ]
             },
             "description": "Requires permission: vendors.view, billing.export"
+          }
+        },
+        {
+          "name": "GET /billing/vendors/brands",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/brands",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                "brands"
+              ]
+            },
+            "description": "Requires permission: vendors.view"
           }
         },
         {
@@ -4152,7 +4179,7 @@
                 }
               }
             },
-            "description": "Requires permission: vendors.edit\n\nOptional fields: name, company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, active, creditDays, creditLimit, warrantyMonths"
+            "description": "Requires permission: vendors.edit\n\nOptional fields: name, company, contactPerson, phone, email, gstin, address, city, state, openingBalance, notes, creditDays, creditLimit, warrantyMonths, pan, brands, bank"
           }
         },
         {
@@ -4181,6 +4208,270 @@
               ]
             },
             "description": "Requires permission: vendors.delete"
+          }
+        },
+        {
+          "name": "POST /billing/vendors/:id/status",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/:id/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                ":id",
+                "status"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"active\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: vendors.edit\n\nOptional fields: reason"
+          }
+        },
+        {
+          "name": "GET /billing/vendors/:id/bank-account",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/:id/bank-account",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                ":id",
+                "bank-account"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: vendors.edit"
+          }
+        },
+        {
+          "name": "GET /billing/vendors/:id/documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/:id/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                ":id",
+                "documents"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: vendors.view"
+          }
+        },
+        {
+          "name": "POST /billing/vendors/:id/documents",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/:id/documents",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                ":id",
+                "documents"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"gst\",\n  \"fileId\": \"<id>\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: vendors.edit\n\nOptional fields: number, expiresOn, note"
+          }
+        },
+        {
+          "name": "GET /billing/vendors/:id/documents/:docId/file",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/:id/documents/:docId/file",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                ":id",
+                "documents",
+                ":docId",
+                "file"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                },
+                {
+                  "key": "docId",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: vendors.view"
+          }
+        },
+        {
+          "name": "PATCH /billing/vendors/:id/documents/:docId",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/:id/documents/:docId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                ":id",
+                "documents",
+                ":docId"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                },
+                {
+                  "key": "docId",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Requires permission: vendors.edit\n\nOptional fields: kind, number, expiresOn, note, fileId"
+          }
+        },
+        {
+          "name": "DELETE /billing/vendors/:id/documents/:docId",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/billing/vendors/:id/documents/:docId",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "billing",
+                "vendors",
+                ":id",
+                "documents",
+                ":docId"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "",
+                  "description": "Required"
+                },
+                {
+                  "key": "docId",
+                  "value": "",
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: vendors.edit"
           }
         },
         {
@@ -23824,6 +24115,12 @@
                   "value": "",
                   "disabled": true,
                   "description": "Optional"
+                },
+                {
+                  "key": "vendorId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
                 }
               ]
             },
@@ -23961,6 +24258,12 @@
                 },
                 {
                   "key": "mine",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "vendorId",
                   "value": "",
                   "disabled": true,
                   "description": "Optional"
@@ -24740,6 +25043,40 @@
           }
         },
         {
+          "name": "GET /procure/quote-vendors",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/procure/quote-vendors",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "procure",
+                "quote-vendors"
+              ],
+              "query": [
+                {
+                  "key": "requestId",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                },
+                {
+                  "key": "productIds",
+                  "value": "",
+                  "disabled": true,
+                  "description": "Optional"
+                }
+              ]
+            },
+            "description": "Requires permission: purchases.create"
+          }
+        },
+        {
           "name": "GET /procure/quotes/:id",
           "request": {
             "method": "GET",
@@ -25274,7 +25611,35 @@
                 }
               }
             },
-            "description": "Requires permission: products.create\n\nOptional fields: sku, hsn, category, unit, gstRate, active, brand, description, purchasePrice, trackStock, lowStockAt, photoId, reorderQty, vendorId, kind, priceInclGst, purchaseInclGst, openingStock"
+            "description": "Requires permission: products.create\n\nOptional fields: sku, hsn, category, unit, gstRate, active, brand, description, purchasePrice, trackStock, lowStockAt, photoId, reorderQty, vendorId, kind, priceInclGst, purchaseInclGst, specs, barcode, openingStock"
+          }
+        },
+        {
+          "name": "GET /products/barcode",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/v1/products/barcode?code=",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "products",
+                "barcode"
+              ],
+              "query": [
+                {
+                  "key": "code",
+                  "value": "",
+                  "disabled": false,
+                  "description": "Required"
+                }
+              ]
+            },
+            "description": "Requires permission: products.view"
           }
         },
         {
@@ -25315,7 +25680,7 @@
                 }
               }
             },
-            "description": "Requires permission: products.edit\n\nOptional fields: name, sku, hsn, category, unit, price, gstRate, active, brand, description, purchasePrice, trackStock, lowStockAt, photoId, reorderQty, vendorId, kind, priceInclGst, purchaseInclGst"
+            "description": "Requires permission: products.edit\n\nOptional fields: name, sku, hsn, category, unit, price, gstRate, active, brand, description, purchasePrice, trackStock, lowStockAt, photoId, reorderQty, vendorId, kind, priceInclGst, purchaseInclGst, specs, barcode"
           }
         },
         {

@@ -197,7 +197,7 @@ export function trimTradeSummary(ctx, s) {
   if (!partnerCan(pp, 'stock.view')) out.stock = null;
   if (!anyOf(pp, ['buying.view', 'stock.view'])) out.incoming = null;
   if (!partnerCan(pp, 'buying.view')) out.recentBuys = [];
-  if (!partnerCan(pp, 'selling.view')) Object.assign(out, { packed: null, ordersToMe: null, returnsToMe: null, retail30: null, recentSales: [] });
+  if (!partnerCan(pp, 'selling.view')) Object.assign(out, { packed: null, ordersToMe: null, returnsToMe: null, shortagesToMe: null, retail30: null, recentSales: [] });
   if (!partnerCan(pp, 'warranty.view')) Object.assign(out, { openClaims: null, claimsToMe: null });
   return out;
 }

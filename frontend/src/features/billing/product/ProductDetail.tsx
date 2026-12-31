@@ -86,7 +86,7 @@ export function ProductDetailDialog({ productId, onClose }: { productId: string 
             {p?.name || 'Product'}
           </>
         }
-        description={p ? [p.hsn ? `${service ? 'SAC' : 'HSN'} ${p.hsn}` : null, unit.toUpperCase() || null, p.sku ? `SKU ${p.sku}` : null, p.brand || null, p.active ? null : 'Inactive'].filter(Boolean).join(' · ') || undefined : undefined}
+        description={p ? [p.hsn ? `${service ? 'SAC' : 'HSN'} ${p.hsn}` : null, unit.toUpperCase() || null, p.sku ? `SKU ${p.sku}` : null, p.barcode ? `Barcode ${p.barcode}` : null, p.brand || null, p.active ? null : 'Inactive'].filter(Boolean).join(' · ') || undefined : undefined}
         footer={
           <>
             <Button variant="secondary" onClick={onClose}>
@@ -129,6 +129,22 @@ export function ProductDetailDialog({ productId, onClose }: { productId: string 
                 </Tile>
               )}
             </div>
+
+            {p.specs && p.specs.length > 0 && (
+              <section aria-labelledby="pd-specs">
+                <h3 id="pd-specs" className="mb-2 text-[13px] font-extrabold">
+                  Specifications
+                </h3>
+                <dl className="grid gap-x-6 gap-y-1.5 rounded-2xl border border-line px-3.5 py-3 text-[13px] sm:grid-cols-2">
+                  {p.specs.map((s) => (
+                    <div key={s.name} className="flex min-w-0 items-baseline gap-2">
+                      <dt className="shrink-0 text-dim">{s.name}</dt>
+                      <dd className="min-w-0 break-words font-semibold">{s.value || 'Yes'}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
 
             {!service && d.service && (
               <section aria-labelledby="pd-tickets">

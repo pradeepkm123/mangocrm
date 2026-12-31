@@ -299,9 +299,10 @@ describe('J1 a purchase order’s journey and J2 the replacement register', () =
     j = await journey(o.id);
     expect(j.money).toMatchObject({ paid: 9 * unit, balance: 0, state: 'paid' });
     expect(states(j).every(([, s]) => s === 'done')).toBe(true);
-    // The order sheet and list say the same (the order itself stays partly received): nothing more to pay.
+    // The order sheet and list say the same (nothing else is to come, and what came is billed: the order
+    // is billed, phase K): nothing more to pay.
     const sheet = ok(await api.get(`${V}/procure/orders/${o.id}`).set(org.auth));
-    expect(sheet.status).toBe('partly_received');
+    expect(sheet.status).toBe('billed');
     expect(sheet.money).toMatchObject({ billed: 9 * unit, balance: 0, state: 'paid' });
     expect(ok(await api.get(`${V}/procure/orders`).set(org.auth)).find((x) => x.id === o.id).money).toMatchObject({ balance: 0, state: 'paid' });
     const more = await api.post(`${V}/procure/orders/${o.id}/pay`).set(org.auth).send({ amount: unit / 100, mode: 'Bank transfer', reference: 'NEFT-SHORT-2' });
@@ -490,10 +491,14 @@ describe('J1 an order’s records across branches', () => {
     const kinds = (j) => j.events.map((e) => e.kind);
     const all = ok(await api.get(`${V}/procure/orders/${o.id}/journey`).set(org.auth));
     expect(kinds(all)).toEqual(expect.arrayContaining(['receipt', 'bill', 'payment']));
-    // Branch A's buyer sees the order (it has no branch), but none of branch B's receipt, bill or payment.
+    // Branch A's buyer sees the order (it has no branch), but none of branch B's receipt or payment; its
+    // bill only as billed in another branch, with no number, amount or link of its own (phase K). The
+    // order's own money is its whole, the same for every reader, so its totals count that bill (phase K).
     const mine = ok(await api.get(`${V}/procure/orders/${o.id}/journey`).set(L));
-    expect(kinds(mine).filter((k) => ['receipt', 'bill', 'payment'].includes(k))).toEqual([]);
-    expect(mine.money).toMatchObject({ billed: 0, paid: 0 });
+    expect(kinds(mine).filter((k) => ['receipt', 'payment'].includes(k))).toEqual([]);
+    expect(mine.events.filter((e) => e.kind === 'bill')).toEqual([expect.objectContaining({ title: 'Billed in another branch', detail: '', link: null })]);
+    expect(mine.money).toMatchObject({ billed: total, paid: total, balance: 0, state: 'paid' });
+    expect(mine.stages.find((s) => s.key === 'paid').state).toBe('done');
   });
 
   it('someone held to a branch never bills or pays again what another branch billed on an order with no branch', async () => {

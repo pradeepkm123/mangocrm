@@ -5,8 +5,9 @@ import { FileText, FileUp, Paperclip, Truck, X } from 'lucide-react'
 import { api, post } from '@/lib/api'
 import { fmtDate } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Textarea } from '@/components/ui/form'
+import { Field, Input } from '@/components/ui/form'
 import { Badge, Panel } from '@/components/ui/misc'
+import { SerialTextarea, sameCode } from '@/features/billing/product/scan'
 import { money, serialsOf } from './ui'
 
 /**
@@ -18,7 +19,8 @@ import { money, serialsOf } from './ui'
 export type ShipmentLine = { lineId: string; name: string; unit: string; qty: number; serials: { serial: string; status: string }[] }
 export type ShipmentInvoice = { id: string; number: string; date: string | null; amount: number | null; billed: boolean; files: { id: string; name: string; mime: string; url: string }[] }
 export type Shipment = { id: string; carrier: string; trackingNo: string; dispatchedOn: string | null; expectedOn: string | null; note: string; at: string; byName: string; lines: ShipmentLine[]; invoice: ShipmentInvoice | null }
-type Item = { id: string; name: string; unit: string; qty: number; received: number; dispatched?: number }
+/** barcode: the company's barcode of the item's product (a vendor cannot search the company's products). */
+type Item = { id: string; name: string; unit: string; qty: number; received: number; dispatched?: number; barcode?: string }
 type Order = { id: string; number: string; status: string; vendorState: string; shipments: Shipment[]; items: Item[] }
 
 const ymd = () => new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10)
@@ -94,6 +96,11 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
     onSuccess: (r) => { setF(null); onDone(`${o.number} marked dispatched`)(r) },
     onError: onFail,
   })
+  /** A product's barcode scanned into a serial box: the order's own items say which (no lookup needed). */
+  const barcodeOf = async (code: string) => {
+    const i = o.items.find((x) => sameCode(x.barcode, code))
+    return i ? { id: i.id, name: i.name, barcode: i.barcode } : null
+  }
   const setLine = (id: string, patch: Partial<{ qty: string; serials: string }>) => f && setF({ ...f, lines: { ...f.lines, [id]: { qty: f.lines[id]?.qty ?? '', serials: f.lines[id]?.serials ?? '', ...patch } } })
   const fromFile = async (id: string, file: File | undefined) => {
     if (!file) return
@@ -182,13 +189,14 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
                         error={n > 0 && q > 0 && n !== q ? `${q} units need ${q} serial numbers` : q > left(i) ? `Up to ${left(i)}` : undefined}
                       >
                         <div className="grid gap-1.5">
-                          <Textarea
+                          <SerialTextarea
                             rows={2}
                             value={l.serials}
                             placeholder="Scan or paste, one per line"
                             className="font-mono text-[12px]"
+                            lookup={barcodeOf}
                             // The quantity follows the serials while it was empty or matched them.
-                            onChange={(e) => setLine(i.id, { serials: e.target.value, ...(l.qty === '' || q === n ? { qty: String(serialsOf(e.target.value).length || '') } : {}) })}
+                            onValue={(v) => setLine(i.id, { serials: v, ...(l.qty === '' || q === n ? { qty: String(serialsOf(v).length || '') } : {}) })}
                           />
                           {repeats(l.serials) > 0 && <p className="text-xs text-warn">{repeats(l.serials)} repeated serial number{repeats(l.serials) === 1 ? '' : 's'} counted once</p>}
                           <label className="inline-flex w-fit cursor-pointer items-center gap-1.5 text-xs font-bold text-accent hover:underline">

@@ -10,7 +10,13 @@ export type ProductX = BProduct & {
   purchaseGross?: number | null
   saleValue?: number
   updatedAt?: string
+  /** Specifications in the order typed (Resolution: 4 MP); a value may be empty. */
+  specs?: Spec[]
+  /** EAN-13 / UPC-A / EAN-8 or Code 128 text; unique in the company (scan.tsx). */
+  barcode?: string
 }
+
+export type Spec = { name: string; value: string }
 
 export type MoveKind = 'opening' | 'purchase' | 'sale' | 'sale_return' | 'purchase_return' | 'job_issue' | 'job_return' | 'adjustment' | 'transfer'
 

@@ -120,7 +120,8 @@ export async function streamSigned(id, { exp, sig }, res, rangeHeader) {
   res.setHeader('Content-Type', f.mime);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox");
-  res.setHeader('Cache-Control', 'private, max-age=3600');
+  // A vendor's papers (a cancelled cheque shows the bank account) are never kept in the browser's cache.
+  res.setHeader('Cache-Control', String(f.purpose || '').startsWith('vendor.') ? 'private, no-store' : 'private, max-age=3600');
   res.setHeader('Content-Disposition', `${INLINE.test(f.mime) ? 'inline' : 'attachment'}; filename="${encodeURIComponent(f.name)}"`);
   // The website shows and plays these links, and it may be on another address than the API.
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

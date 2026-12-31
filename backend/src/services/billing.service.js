@@ -3,6 +3,7 @@ import { BillingDoc, Product, Customer, Payment, Service, Tenant, FileObject, Le
 import { DOC_PREFIX } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { computeTotals } from '../utils/money.js';
+import { normalBarcode } from '../utils/barcode.js';
 import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
 import { can, assertId, scopeFilter } from '../middleware/auth.js';
 import { findScoped, assertTenantRef, toCsv, paymentBranchFilter } from './helpers.js';
@@ -48,7 +49,10 @@ export async function productsOut(ctx, products) {
 
 export function productFilter(ctx, q) {
   const f = { tenantId: ctx.tenantId };
-  if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ name: rx }, { sku: rx }, { category: rx }, { hsn: rx }, { brand: rx }]; }
+  if (q.q) {
+    const rx = new RegExp(escapeRegex(q.q), 'i');
+    f.$or = [{ name: rx }, { sku: rx }, { category: rx }, { hsn: rx }, { brand: rx }, { barcode: normalBarcode(q.q) }]; // a scanned barcode: exact only (in its kept form)
+  }
   if (q.active === 'true') f.active = true;
   if (q.category) f.category = q.category === '__none' ? { $in: [null, ''] } : String(q.category); // __none: no category
   if (q.brand) f.brand = String(q.brand);
@@ -60,11 +64,69 @@ export function productFilter(ctx, q) {
   return f;
 }
 
+/**
+ * The product list and the pickers' search. A search that is exactly a product's barcode (a scanner
+ * typed it) puts that product first, then the rest by name.
+ */
 export async function listProducts(ctx, q) {
   const f = productFilter(ctx, q);
   const paging = parsePaging(q, { defaultLimit: 50, maxLimit: 200 });
-  const [rows, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(paging.skip).limit(paging.limit), Product.countDocuments(f)]);
-  return { data: await productsOut(ctx, rows), meta: pageMeta(total, paging) };
+  const code = q.q ? normalBarcode(q.q) : '';
+  const exact = code ? await Product.findOne({ ...f, barcode: code }) : null;
+  if (!exact) {
+    const [rows, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(paging.skip).limit(paging.limit), Product.countDocuments(f)]);
+    return { data: await productsOut(ctx, rows), meta: pageMeta(total, paging) };
+  }
+  // Page 1 holds the barcode's product and one fewer of the rest; later pages start one earlier.
+  const first = paging.skip === 0;
+  const take = first ? paging.limit - 1 : paging.limit;
+  const [rows, total] = await Promise.all([
+    take > 0 ? Product.find({ ...f, _id: { $ne: exact._id } }).sort({ name: 1 }).skip(first ? 0 : paging.skip - 1).limit(take) : [],
+    Product.countDocuments(f),
+  ]);
+  return { data: await productsOut(ctx, first ? [exact, ...rows] : rows), meta: pageMeta(total, paging) };
+}
+
+/** 409 naming the product that already has this barcode (a form shows it on the barcode field). */
+function barcodeTaken(code, other) {
+  const msg = `The barcode ${code} is already on ${other.name}${other.sku ? ` (SKU ${other.sku})` : ''}`;
+  return ApiError.conflict(msg, { fieldErrors: { barcode: msg }, productId: String(other._id) });
+}
+
+/**
+ * Refuses a barcode another product of the company (not deleted) already has, in any case: the lookup
+ * matches a scanned code in another case too (productByBarcode), so two products never answer one scan.
+ */
+async function assertBarcodeFree(ctx, code, selfId = null) {
+  if (!code) return;
+  const barcode = /[a-z]/i.test(code) ? new RegExp(`^${escapeRegex(code)}$`, 'i') : code;
+  const other = await Product.findOne({ tenantId: ctx.tenantId, barcode, ...(selfId ? { _id: { $ne: selfId } } : {}) }).select('name sku').lean();
+  if (other) throw barcodeTaken(code, other);
+}
+
+/** Two saves with one barcode at the same moment: the unique index refuses the second, said the same way. */
+async function onBarcodeClash(ctx, err, code) {
+  if (err?.code === 11000 && err.keyPattern?.barcode && code) {
+    const other = await Product.findOne({ tenantId: ctx.tenantId, barcode: code }).select('name sku').lean();
+    if (other) throw barcodeTaken(code, other);
+  }
+  throw err;
+}
+
+/**
+ * The product a scanned code is the barcode of (any product, active or not): exactly as scanned (in the
+ * form barcodes are kept: an EAN-13 starting with 0 is its UPC-A), else the one barcode that matches it
+ * in another case (a camera reads letters as capitals).
+ */
+export async function productByBarcode(ctx, code) {
+  const c = normalBarcode(code);
+  let p = c ? await Product.findOne({ tenantId: ctx.tenantId, barcode: c }) : null;
+  if (!p && /[a-z]/i.test(c)) {
+    const found = await Product.find({ tenantId: ctx.tenantId, barcode: new RegExp(`^${escapeRegex(c)}$`, 'i') }).limit(2);
+    if (found.length === 1) [p] = found;
+  }
+  if (!p) throw ApiError.notFound(`No product has the barcode ${c}`);
+  return (await productsOut(ctx, [p]))[0];
 }
 
 async function checkPhoto(ctx, photoId) {
@@ -108,9 +170,11 @@ export function productInput(data, cur = null) {
 /** `openingNote`: where the opening stock came from (an import says so in the stock history). */
 export async function createProduct(ctx, input, { openingNote = 'Opening stock' } = {}) {
   const { openingStock, photoId, ...rest } = productInput(input);
+  if (!rest.barcode) delete rest.barcode; // none: left unset
   await checkPhoto(ctx, photoId);
   await assertTenantRef(Vendor, ctx, rest.vendorId, 'Vendor');
-  const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId });
+  await assertBarcodeFree(ctx, rest.barcode);
+  const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId }).catch((e) => onBarcodeClash(ctx, e, rest.barcode));
   if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
   if (p.trackStock && Number(openingStock) > 0) {
     await moveStock(ctx, { productId: p._id, qty: Number(openingStock), kind: 'opening', unitCost: p.purchasePrice || 0, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: openingNote });
@@ -134,8 +198,10 @@ export async function updateProduct(ctx, id, data) {
   }
   delete rest.stock; // stock only changes through the stock ledger
   delete rest.openingStock;
+  if (rest.barcode === null) rest.barcode = undefined; // cleared: unset
+  else if (rest.barcode !== undefined && rest.barcode !== p.barcode) await assertBarcodeFree(ctx, rest.barcode, p._id);
   Object.assign(p, rest);
-  await p.save();
+  await p.save().catch((e) => onBarcodeClash(ctx, e, rest.barcode));
   await audit(ctx, 'product.update', { entity: 'Product', entityId: p._id, summary: `Updated product ${p.name}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'products' });
   return p;

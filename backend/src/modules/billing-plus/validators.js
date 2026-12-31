@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fields } from '../../validators/index.js';
+import { VENDOR_DOC_KINDS, VENDOR_STATUS } from './model.js';
 
 const { id, optId, str, optStr, optEmail, optPhone, ymd, rupees } = fields;
 
@@ -28,13 +29,44 @@ export const purchaseListQuery = listQuery.extend({
   summary: z.enum(['true', 'false', '1', '0']).optional(),
 });
 
+/** PAN: five letters, four digits, a letter (upper-cased); '' clears it. */
+const pan = z.string().trim().toUpperCase().regex(/^[A-Z]{5}[0-9]{4}[A-Z]$/, 'Enter a valid PAN, like ABCDE1234F').or(z.literal('').transform(() => null));
+const ifsc = z.string().trim().toUpperCase().regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, 'Enter a valid IFSC, like HDFC0001234');
+const upi = z.string().trim().regex(/^[a-zA-Z0-9.\-_]{2,256}@[a-zA-Z]{2,64}$/, 'Enter a UPI ID like name@bank');
+/**
+ * The vendor's bank account: the holder, the number (9 to 18 digits; spaces are ignored), IFSC, bank
+ * and branch, and a UPI ID if it has one. The number may be left out to keep the one saved (it is never
+ * sent back whole); null removes the bank details.
+ */
+const vendorBank = z.object({
+  holder: str(120).min(2, 'Enter the account holder’s name'),
+  accountNo: z.preprocess((v) => (typeof v === 'string' ? v.replace(/[\s-]/g, '') : v), z.string().regex(/^\d{9,18}$/, 'The account number is 9 to 18 digits').optional().or(z.literal('').transform(() => undefined))),
+  ifsc,
+  bankName: optStr(80), branch: optStr(120), upiId: upi.optional().or(z.literal('').transform(() => undefined)),
+}).nullable();
+const brands = z.array(z.string().trim().min(1).max(80)).max(30);
+
 const vendorBase = {
   name: str(140).min(1, 'Name is required'), company: optStr(140), contactPerson: optStr(100), phone: optPhone, email: optEmail, gstin,
-  address: optStr(500), city: optStr(80), state: optStr(80), openingBalance: signedRupees.optional(), notes: optStr(2000), active: z.boolean().optional(),
+  address: optStr(500), city: optStr(80), state: optStr(80), openingBalance: signedRupees.optional(), notes: optStr(2000),
   creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(),
   warrantyMonths: z.coerce.number().int().min(0).max(120).nullable().optional(),
+  pan: pan.optional(), brands: brands.optional(), bank: vendorBank.optional(),
 };
-export const vendor = { create: z.object(vendorBase), update: z.object(vendorBase).partial() };
+export const vendor = {
+  create: z.object(vendorBase),
+  update: z.object(vendorBase).partial(),
+  // On hold or blocked needs the reason; active again does not.
+  status: z.object({ status: z.enum(VENDOR_STATUS), reason: z.string().trim().max(500).optional() })
+    .refine((v) => v.status === 'active' || (v.reason || '').length >= 3, { message: 'Say why', path: ['reason'] }),
+  doc: {
+    add: z.object({ kind: z.enum(VENDOR_DOC_KINDS), number: optStr(60), expiresOn: ymd.nullable().optional(), note: optStr(300), fileId: id }),
+    update: z.object({ kind: z.enum(VENDOR_DOC_KINDS).optional(), number: z.string().trim().max(60).optional(), expiresOn: ymd.nullable().optional(), note: z.string().trim().max(300).optional(), fileId: id.optional() }),
+    params: z.object({ id, docId: id }),
+  },
+};
+/** The vendor list; `include`: one vendor shown even when blocked (a picker's vendor already chosen). */
+export const vendorListQuery = listQuery.extend({ include: id.optional() });
 
 const line = z.object({
   productId: optId, name: str(200).min(1), hsn: optStr(12), qty: z.coerce.number().positive().max(1e6), unit: optStr(12),

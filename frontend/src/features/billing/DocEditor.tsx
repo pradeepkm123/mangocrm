@@ -121,10 +121,13 @@ function DocEditor() {
   const name = docName(type)
   const autoInter = !!(form.customer?.state && org?.state && form.customer.state.trim().toLowerCase() !== org.state.trim().toLowerCase())
   const interState = form.interOverride ?? autoInter
+  // Editing an unrounded document the server gave its own round-off (a credit note against an
+  // invoice): the preview keeps it as the server does, so it shows what will be saved.
+  const savedTotals = editing && existing.data?.roundOff === false ? existing.data.totals : null
   const preview = useMemo(() => {
     const items = filledRows(form.rows).map((r) => ({ name: r.name, qty: Number(r.qty) || 0, unitPrice: Math.round(Number(r.unitPrice || 0) * 100), discountPct: Number(r.discountPct) || 0, gstRate: bos ? 0 : Number(r.gstRate) || 0 }))
-    return previewTotals(items, interState, Math.round(Number(form.extra || 0) * 100), { charges: Math.round(Number(form.chargeAmount || 0) * 100), roundOff: form.roundOff })
-  }, [form.rows, form.extra, form.chargeAmount, form.roundOff, bos, interState])
+    return previewTotals(items, interState, Math.round(Number(form.extra || 0) * 100), { charges: Math.round(Number(form.chargeAmount || 0) * 100), roundOff: form.roundOff, keep: savedTotals })
+  }, [form.rows, form.extra, form.chargeAmount, form.roundOff, bos, interState, savedTotals])
   const total = preview.totals.grandTotal
   const dirty = !done && (!editing || !!existing.data) && snapshot(form) !== snapshot(base)
   const status = existing.data?.status
@@ -185,6 +188,16 @@ function DocEditor() {
       const same = f.rows.find((r) => r.productId === p.id)
       if (same) return { ...f, rows: f.rows.map((r) => (r === same ? { ...r, qty: String(Math.round(((Number(r.qty) || 0) + Number(qty)) * 1000) / 1000) } : r)) }
       return { ...f, rows: [...f.rows, rowFromProduct(p, qty)] }
+    })
+  }
+  // A scanned barcode is one unit: 1 more on the product's line, unless serial numbers are typed under
+  // it (its description), when the unit gets a line of its own for its serial.
+  const scanProduct = (p: BProduct) => {
+    setKnown((m) => new Map(m).set(p.id, p))
+    setForm((f) => {
+      const same = f.rows.find((r) => r.productId === p.id && !r.description.trim())
+      if (same) return { ...f, rows: f.rows.map((r) => (r === same ? { ...r, qty: String(Math.round(((Number(r.qty) || 0) + 1) * 1000) / 1000) } : r)) }
+      return { ...f, rows: [...f.rows, rowFromProduct(p, '1')] }
     })
   }
   const updRow = (key: number, p: Partial<Row>) => setForm((f) => ({ ...f, rows: f.rows.map((r) => (r.key === key ? { ...r, ...p } : r)) }))
@@ -348,6 +361,7 @@ function DocEditor() {
         <ProductAdder
           bos={bos}
           onAdd={addProduct}
+          onScan={scanProduct}
           onAddText={(n, qty) => setForm((f) => ({ ...f, rows: [...f.rows, newRow({ name: n, qty })] }))}
           onCreate={can('products.create') ? (n, qty) => setNewProduct({ open: true, name: n, qty }) : undefined}
         />

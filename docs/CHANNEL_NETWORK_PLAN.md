@@ -27,6 +27,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | built and committed |
 | J | One lifecycle page per purchase order, one replacement register for partner and vendor claims, a shortage at a partner's receipt that changes stock | built and committed |
+| K | Vendor profile and detail tabs, product specifications and barcodes with scanning, the Phase J leftovers | built and committed |
 
 ## What exists, against the corrected brief
 
@@ -35,10 +36,10 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 1.1 One distributor per dealer | `TradeLink` lets a dealer be linked to several distributors | Built in phase A |
 | 1.2 Privacy | The partner guard holds every portal query to the partner's own records; a dealer never sees its distributor's other dealers | Built in phase A (the supplier list, the add-dealer answers) |
 | 7.4 / 8.2 Dealer registration | Only the Super Admin adds partners | Built in phase A |
-| 3 Vendors | Vendors with logins, credit account, quotes, orders, dispatch with serials, payments | PAN, bank, brands, documents and status on the vendor; the detail tabs |
+| 3 Vendors | Vendors with logins, credit account, quotes, orders, dispatch with serials, payments; PAN, bank account (kept encrypted, shown masked), the brands it supplies, documents with expiry notices, and a standing (active, on hold, blocked) | Built in phase K1, with the vendor's page and its tabs (overview, orders, bills, payments, claims, quotes, documents, statement). A vendor cannot see its own profile in its portal |
 | 4 Purchasing | Requests → quotes → orders → dispatch → receipt → bill | A serial's life from the vendor's order built in phase E4; one lifecycle page per order built in phase J1 |
 | 5 Warehouse | One company stock figure; partner stock by owner | Inspection on receipt and quarantine built in phase E1; warehouses with racks, transfers between warehouses and stock audits built in phase H3 |
-| 6 Products | Catalogue, price list file, serial register from the first partner sale | Specs, images, barcode, reorder level; reward points by product built as point rules in phase F1; price lists by partner type and slab built in phase H1 |
+| 6 Products | Catalogue, one photo (`photoId`), a low-stock level (`lowStockAt`) and a reorder quantity (`reorderQty`), a default vendor, price list file, serial register from the first partner sale | Specifications and a barcode, with barcode scanning, built in phase K2; reward points by product built as point rules in phase F1; price lists by partner type and slab built in phase H1. A product has one photo, not several (this row listed images and the reorder level as gaps before phase K; the photo and the reorder level were there already) |
 | 9 Sales | Company → distributor / dealer sales, distributor → dealer, dealer → customer, all linked; dispatch and receipt with serial scans | Vendor sales-through built in phase E3; the downstream monitoring page built in phase H2; a shortage reported at a partner's receipt built in phase J3 |
 | 10 Finance | Credit per relationship, statements, spread payments, advances, vendor notes | Built in phase G: every credit account on one page and increase requests from distributors and dealers (G1), aging and the finance dashboard (G2) |
 | 11 Returns | Returns between partners, warranty claims | Shortage and damage claims to vendors built in phase E2; one replacement register for partner and vendor claims built in phase J2 |
@@ -776,8 +777,8 @@ Phase J closes three gaps the earlier phases left. Its tests are in `backend/tes
   - Each state has its own icon and word, so it never rests on colour alone. The latest 4 steps show first, and the earlier ones on asking. A step's title links only where Buying opens what it names: a request (marked and scrolled into view), a quote group, a receipt or a claim (their windows), a bill (its page). Buying now follows every link it is sent, including one to the address already shown.
   - It refreshes as the order moves: its query key starts with `billing`, the entity procure's realtime event names.
 - **Not done:**
-  - An order's own status stays "partly received" when a shortage is closed as not coming: the status says what came. What is owed follows the rule above.
-  - Someone held to a branch sees nothing billed on the journey and the order sheet when another branch filed the bill, because what they are shown stays narrowed to their branch. Billing again (409) and paying it (403) are still refused, so nothing is done twice, but the screens can look inconsistent to them.
+  - **Done in phase K1.** An order's own status stays "partly received" when a shortage is closed as not coming: the status says what came. What is owed follows the rule above. Since K1, the order is received once nothing else is to come, and billed once that is billed.
+  - **Done in phase K1.** Someone held to a branch sees nothing billed on the journey and the order sheet when another branch filed the bill, because what they are shown stays narrowed to their branch. Billing again (409) and paying it (403) are still refused, so nothing is done twice, but the screens can look inconsistent to them. Since K1, what is billed counts every branch's bills, and a bill filed under another branch shows as "Billed in another branch", without its number.
   - Committed credit for an order with goods closed as not coming still counts those goods (the order's total less its bills) until the rest is in and billed. Then it counts nothing.
   - A link to a request older than the latest 100 opens the requests with nothing marked.
 
@@ -842,12 +843,149 @@ Phase J closes three gaps the earlier phases left. Its tests are in `backend/tes
   - The statement between partners reads accepted notes only. A partner seller's units are never found (stock audits count the company's warehouses), so it misses no credit.
   - Shortage numbers run per buyer, like return numbers, so two buyers can both have SH/2026-27/0001. Reports show the buyer and the seller beside the number.
 - **Not done:**
-  - The dashboard's "Returns to decide" counts waiting shortages with the returns; both are decided on the same list.
-  - A purchases sales target (`rewards/targets.js`) takes off accepted notes only. So the units found and credited on a shortage said delivered still count towards the buyer's target.
-  - In the portal's Returns and shortages report, the "Accepted or credited amount" card sums accepted notes only. The credit on a note said delivered with units found shows in its state, not in the card, and the row's "Amount with GST" is the note's full amount.
-  - Once a shortage with units found is decided, its buyer sees those units as "Passed on", as it sees a unit a stock audit has counted: there is no "credited" step for the buyer. The portal's returns list also still says "Now in your stock" under such a note, beside the units found.
+  - **Done in phase K3.** The dashboard's "Returns to decide" counts waiting shortages with the returns; both are decided on the same list. Since K3, "Returns to decide" and "Shortages to decide" are counted apart, on the dashboard and on a distributor's portal overview.
+  - **Done in phase K3.** A purchases sales target (`rewards/targets.js`) takes off accepted notes only. So the units found and credited on a shortage said delivered still count towards the buyer's target. Since K3, the target takes off what the sales reports take off, those units included.
+  - **The card done in phase K3.** In the portal's Returns and shortages report, the "Accepted or credited amount" card sums accepted notes only. The credit on a note said delivered with units found shows in its state, not in the card, and the row's "Amount with GST" is the note's full amount. Since K3, the card includes the credit on the units found. The row's "Amount with GST" is still the note's full amount.
+  - **Done in phase K3.** Once a shortage with units found is decided, its buyer sees those units as "Passed on", as it sees a unit a stock audit has counted: there is no "credited" step for the buyer. The portal's returns list also still says "Now in your stock" under such a note, beside the units found. Since K3, such a unit reads "Did not arrive: found in the seller's stock, credited to you" while the company holds it, and the list says the other items are in the buyer's stock.
   - A unit on a shortage that is no longer the company's when the note is decided (it reached a partner another way) is neither missing nor found. So saying the note was delivered is refused (409, "No longer missing"), as before; it can still be credited.
-  - When staff edit a credit note that carries the server's round-off, the editor's preview leaves the round-off out, so it can differ from what is saved by under ₹2. An edit that changes its goods drops the round-off, and the new total may then be refused as more than is left on the invoice.
+  - **The preview done in phase K2.** When staff edit a credit note that carries the server's round-off, the editor's preview leaves the round-off out, so it can differ from what is saved by under ₹2. An edit that changes its goods drops the round-off, and the new total may then be refused as more than is left on the invoice. Since K2, the preview keeps the round-off while the goods come to the same, as the server does. An edit that changes the goods still drops it, and can still be refused.
+
+### Phase K: the vendor's profile and page, product specifications and barcodes, and the Phase J leftovers (brief sections 3 and 6; the leftovers of 4, 9, 11, 13 and 18)
+
+**What exists and stays as it is:**
+- Vendors: name, company, contact person, phone, email, GSTIN, address, opening balance, credit days and limit, warranty months and notes, with portal logins, the credit account, quotes, orders, dispatch, bills and payments (VENDOR_SCM_PLAN phases 1–5, phase E).
+- Products: the catalogue with one photo (`photoId`), a low-stock level (`lowStockAt`), a reorder quantity (`reorderQty`) and a default vendor; the product CSV; the serial register.
+- Serial number boxes that take what a scanner types, a pasted list, a file or the phone's camera (`Receipts.tsx` SerialBox).
+- Phase J's order journey, replacement register and shortages at a partner's receipt.
+
+Phase K adds to them in three parts. Its tests are in `backend/tests/phase-k-vendors.test.js` (27), `phase-k-products.test.js` (21) and `phase-k-leftovers.test.js` (4): 52 in all. A second review found 18 problems, and its fixes are in the items below. Two tests in `phase-j.test.js` now expect what phase K changed: an order closed short and then billed reads billed, and someone held to a branch sees another branch's bill as "Billed in another branch", with the order's whole money. `network-dashboard.test.js` expects `shortages` among what waits. No permission was added. There are no frontend tests: the screens are type-checked (`tsc -b`), not run.
+
+**K1: the vendor's profile and its page, and the two purchase-order leftovers of phase J1** (3, 4) **(built).** Code: `backend/src/modules/billing-plus/model.js` (the Vendor's `pan`, `brands`, `status`, `statusReason`, `bank` and `documents`; vendorStatus), `validators.js`, `parties.js` (vendorView, panMismatch, productBrands, setBank and bankChanged, setVendorStatus, revealBankAccount, listVendors), `vendor-docs.js` (new: the documents and remindExpiring), `controller.js` and `index.js` (the routes and the job `billing.vendorDocs`), `csv.js` (PAN, brands and standing), `purchases.js` (a bill cancelled or deleted), `controllers/files.controller.js` and `services/files.service.js` (a vendor's file by its id), `procure/payments.js` and `jobs/lease.js` (onceClaimed). In `backend/src/modules/procure/`: `service.js` (vendorOf and HELD; statusOf, refreshOrderStatus and refreshShortOrders; orderView and listOrders with every branch's bills; the order list's vendorId filter), `quotes.js` (quoteVendors, askQuotes), `claims.js` (closeShort), `journey.js`, `dispatch.js` (matchOf) and `index.js` (`GET /procure/quote-vendors`, the job `procure.shortOrders`). Screens: the vendor's page (`frontend/src/features/billing/vendor/VendorDetail.tsx`, `VendorDocs.tsx` and `types.ts`, new), `VendorForm.tsx`, `tabs/VendorsTab.tsx`, Ask for quotes in `tabs/QuotesView.tsx`, the order dialogs in `tabs/BuyingTab.tsx`, the vendor picker in `PurchaseEditor.tsx`. Tests: 27 in `phase-k-vendors.test.js`, 8 of them for the J1 leftovers.
+- **On the vendor:**
+  - its PAN;
+  - its bank account: the holder, the account number, IFSC, bank, branch and a UPI ID;
+  - the brands it supplies;
+  - its standing: active, on hold or blocked, with the reason;
+  - its documents: GST certificate, PAN card, cancelled cheque, agreement, MSME / Udyam certificate or another, each with its number, expiry date, a note and the file (a PDF or an image).
+- **The vendor's page,** opened from its row in Billing › Vendors or by a link (`?vendor=<id>&view=<tab>`):
+  - Overview: the standing and its reason, with who set it and when; to pay, purchased, paid and credit; the profile and the brands; the bank account, masked; the vendor's credit, its stock and portal access; Purchase, Pay, Ledger, Edit, and "Put on hold or block".
+  - Orders, Bills, Payments, Claims and Quotes, for those with purchases.view.
+  - Documents and Statement.
+- **Billing › Vendors** is split into In use, On hold, Blocked and All. A row marks a vendor on hold or blocked, and its documents expired or expiring.
+- **Asking for quotes** lists first the vendors that carry the brands asked for, each marked "Carries X".
+- **The two J1 leftovers:** an order whose goods still to come were all closed as not coming is received, then billed; and someone held to a branch sees what another branch billed.
+- **Decisions made while building it:**
+  - **PAN:** five letters, four digits and a letter, upper-cased. With a GSTIN it must be characters 3 to 12 of it, or it is refused (422), naming the GSTIN's PAN part. It is checked on adding and on editing, and in the vendor import's preview and commit. On an edit a field sent cleared counts as cleared, so clearing the GSTIN and changing the PAN in one save checks the new PAN alone. On an import's update row, a blank column uses the saved value.
+  - **The bank account:**
+    - The account number is 9 to 18 digits (spaces and hyphens are dropped). The IFSC is four letters, a 0 and six letters or digits, upper-cased. A UPI ID is name@bank.
+    - The number is encrypted with `utils/crypto.js` and is not read unless asked for. No response, list, export, audit or notice carries it: it shows as XXXX1234.
+    - Left out of an edit, the saved number stays. null removes the bank details.
+    - Staff with vendors.edit can see it whole (`GET /billing/vendors/:id/bank-account`, not cached). Each look is audited (`vendor.bank.view`) without the number, and the page hides it again after 60 seconds.
+    - A change is audited (`vendor.bank`) with what changed, the number masked. It is told to the Super Admins and to staff with purchases.edit, never to the one who made it: "Bank details of X changed by Y", asking them to check the new account with the vendor before paying into it. Bank details given with a new vendor are audited only. A save that changes nothing is not audited.
+  - **Brands:** up to 30. Each is matched without case to the brands the company's products carry and spelt as they are; a brand no product has is kept as typed. The form offers the products' brands (`GET /billing/vendors/brands`). The vendor list's search also finds PAN and brands.
+  - **The standing:**
+    - It has its own route (`POST /billing/vendors/:id/status`, vendors.edit); adding and editing a vendor no longer take `active`. On hold and blocked need a reason. The reason, who and when are kept, and every change is audited (`vendor.status`, "X: Active → On hold (reason)"). The old `active` flag stays in step (blocked is inactive), and a vendor made before reads its standing from it.
+    - On hold or blocked, these are refused (409, with the reason): a new request for quotation, a new purchase order, and a purchase request sent straight to the vendor. A purchase request naming a blocked vendor is refused too; one naming a vendor on hold without asking it is allowed.
+    - What is open still finishes: goods are received, bills are recorded and paid, notes are made.
+    - Blocked vendors are left out of the vendor pickers unless the picker has the vendor already (`include`). So the purchase editor keeps the vendor an edited bill is from. The list's `status=active` means in use: active and on hold. The order dialogs disable a vendor on hold and give its reason.
+  - **Documents:**
+    - Up to 50 per vendor. The file is uploaded for the vendor's documents and must be a PDF or an image (else 422). Staff with vendors.edit add, change, replace and remove them, each audited (`vendor.document.add`, `.update`, `.remove`); vendors.view reads them.
+    - Each is valid, expiring (within 30 days), expired or without expiry, with the days left. The vendor carries the counts, which Billing › Vendors shows.
+    - A file replaced or removed is deleted, so its link stops working (404). A vendor's file is not opened by its id except by whoever uploaded it, and that holds only until the file is on a vendor: once it is, `GET /files/:id` and `DELETE /files/:id` are refused (403). It opens from the vendor's documents, where who may see it is checked.
+    - **A cancelled cheque** shows the account number, so it is guarded in the same way. Its file is never in the list, and its number shows only to vendors.edit. The file opens only through `GET /billing/vendors/:id/documents/:docId/file`, for vendors.edit (403 otherwise). The JSON reply is not cached, the signed link works for 5 minutes, and every vendor document file is served `Cache-Control: private, no-store`. Each look is audited (`vendor.document.view`). Its number is left out of audits and notices.
+    - **Expiry notices:** a job (`billing.vendorDocs`, every 3 hours, once per company per day) tells the staff with vendors.edit of a document within 30 days of its expiry and of one expired. Each document is told once for each stage, with a link to the vendor's documents.
+      - Each notice is claimed on the document, so two servers never send it twice.
+      - A notice nobody received (no one active edits vendors) is given back and tried on a later day. The day counts as done only once a run has gone through every document.
+      - A new expiry date or file starts the notices again. Blocked vendors' documents are not followed.
+  - **The page's tabs** read the existing lists by vendor: purchase orders (`GET /procure/orders?vendorId=`, added), bills, vendor payments, claims, quotes and the ledger. A tab named in a link that does not exist, or that the reader may not see, opens the overview.
+  - **CSV:** the vendor import reads PAN. The export adds PAN, Brands and Status. Bank details are never exported.
+  - **Vendors to ask for quotes** (`GET /procure/quote-vendors`, purchases.create), for a request or for the products picked:
+    - The brands are the products'. Vendors carrying them come first, those with more of them first, then the rest; each group is in name order.
+    - A vendor on hold is listed with its reason and cannot be picked; asking it is refused. Blocked vendors are left out.
+    - Up to 500 are listed. The carriers are read first, so the cut never leaves one out.
+  - **An order with nothing more to come:**
+    - An order's status no longer waits for goods closed as not coming. With nothing else to come it is received, and billed once all that came is billed.
+    - The status is worked out again when a shortage on it is closed as not coming, when goods are received or billed, and when one of its bills is cancelled or deleted. Then billed goes back to received, and the order is owed again. After a shortage is closed, a bill is recorded (through `refreshOrderStatus`) or a bill is gone, the status is written only if no one changed it since it was read; else it is read again, up to 3 times.
+    - The order sheet, the order list, the journey and the vendor's portal all show it.
+    - A job (`procure.shortOrders`, every 6 hours) puts right the orders closed short before this and left partly received with nothing more to come: all of them, 200 at a time.
+  - **A bill in another branch:**
+    - What is billed on an order counts its bills in every branch, as billing again does (it is refused, 409). Someone held to a branch sees a bill filed under another branch as "Billed in another branch", with no number, amount or link: on the order sheet, in the match and on the journey.
+    - The order's money (billed, paid, what is owed) is its own, from its bills in every branch: on the sheet, the list, the journey and the match. Receipts and payments filed under another branch are still not shown to them.
+    - `orderMoney` also returns `payable`: for staff held to a branch, the balance minus what is open on bills filed under other branches. `payOrder` refuses more than `payable` (403, "You can only work in your own branch: ..."), and `payAgainstOrder` skips other branches' bills for such a payer. The Pay button and its pre-fill use `payable`.
+    - Cancelling or deleting an order's bill unlinks the vendor invoice it billed.
+    - For staff held to a branch, the match reports a disagreement with another branch's bill without naming it.
+- **Not done:**
+  - A vendor has no profile page in its portal, so it cannot see its PAN, bank details or documents there. Only staff change its bank details.
+  - The vendor portal's order list still says "part" received (`received`, in `partners/service.js`) for an order closed short, although the order's status is received or billed.
+  - The product form's default-vendor picker does not keep a blocked vendor already chosen (`include`). So a product whose vendor is blocked shows no vendor chosen.
+  - An order received with goods closed as not coming, and not billed, still owes its whole total, and committed credit counts it in the same way (the J1 item above stands).
+  - The two jobs have not run against the live database.
+  - The status written only if unchanged since it was read (two changes at the same moment) has no test of its own.
+  - The order-status race is only partly closed: a cancel and a bill recorded in the same few milliseconds can still conflict. A status revision counter on the order would close it.
+  - A cheque re-labelled to another kind shows its number and file to staff who only read vendors.
+  - An order received and closed short with no bill still shows its whole total as owed in `orderMoney`.
+  - The new screens were only type-checked.
+
+**K2: product specifications and barcodes, with scanning, and the credit-note preview of phase J3** (6, 11) **(built).** Code: `backend/src/utils/barcode.js` (new: checkDigit, normalBarcode, barcodeProblem, lostZero, parseSpecs, specsText), `models/crm.js` (the Product's `specs` and `barcode`, and a unique index), `validators/index.js` (`product.specs`, `product.barcode` and the look-up's query), `services/billing.service.js` (productFilter and listProducts, productByBarcode, the barcode checks in createProduct and updateProduct), `routes/index.js` and `controllers/crm.controller.js` (`GET /products/barcode`), `modules/billing-plus/csv.js` (the Barcode and Specifications columns), `modules/partners/portal.js` (catalog) and `partners/service.js` (vendorOrder: its lines' barcodes). Screens: `frontend/src/features/billing/product/scan.tsx` (new: the barcode rules, the serial boxes' guard), `product/ProductForm.tsx`, `ProductDetail.tsx` and `lib.ts`, `editor/ProductAdder.tsx`, `DocEditor.tsx`, `PurchaseEditor.tsx`, `tabs/Receipts.tsx` (SerialBox), `partners/trade.tsx` (ProductSearch and the line editor), `warehouses/TransfersTab.tsx` and `AuditsTab.tsx`, `portal/dispatch.tsx`, `portal/trade/Detail.tsx` (ReceiveDialog), and `lib/money.ts` (previewTotals). Tests: 21 in `phase-k-products.test.js`.
+- **Specifications:** name and value pairs on a product ("Resolution: 4 MP"). They are edited on the product form, shown on the product's page, and carried in the product CSV.
+- **A barcode:** one per product, unique in the company, checked when typed, imported and exported.
+- **Scanning:** a scanner types the code and presses Enter. Where products are picked, a scanned barcode adds the product. Where serial numbers are scanned, a product's barcode is refused.
+- **The J3 leftover:** the credit-note editor's preview keeps the server's round-off.
+- **Decisions made while building it:**
+  - **Specifications:**
+    - Up to 30, in the order typed. A name is required, at most 60 characters, once per product (in any case), without ':' or ';'. A value is at most 200 characters, without ';' (a ':' is fine).
+    - An edit sends the whole list. Left out, the list stays; an empty list clears it.
+    - In the CSV they are one column: "Resolution: 2 MP; Lens: 3.6 mm". A part without a colon is a name with no value. A part without a colon and longer than 60 characters (a sentence about the product) goes under "Details". An exported file reads back unchanged.
+  - **What a barcode can be:**
+    - A number of 8, 12 or 13 digits is an EAN-8 (or, starting with 0 or 1, a UPC-E), a UPC-A or an EAN-13. A 14-digit code starting with 0 is a GTIN-14: its check digit is checked, and it is kept as its EAN-13 or UPC-A. The last digit must be the check digit, and the error names the digit expected. A UPC-E that is not also a valid EAN-8 is stored as its UPC-A. Anything else is Code 128 text: 4 to 48 printable keyboard characters.
+    - It is kept, compared and looked up in one form. Spaces and hyphens are dropped only when the result is a valid GTIN; otherwise the text is kept as typed ('2024-0001' and '1234-5678' stay Code 128). An EAN-13 starting with 0 is kept as the UPC-A it carries, because a scanner may send either.
+    - A number a spreadsheet turned into "8.90123E+12" is refused, with a message saying to format the column as text. '' or null clears the barcode.
+  - **One product per barcode:** a unique index on the company and the barcode, among products not deleted that have one. The index is case-sensitive, but uniqueness is checked in any case ('abc-123' and 'ABC-123' clash) by `assertBarcodeFree` and the CSV.
+    - A clash is refused (409, "The barcode X is already on <name> (SKU …)"), on the barcode field and with the other product's id. Two saves at the same moment get the same answer.
+    - A deleted product's barcode can be used again, and another company may use the same one.
+  - **Looking a barcode up:** `GET /products/barcode?code=` (products.view) finds the product, active or not. It matches exactly; else, for a code with letters, it takes the one product that has it in another case (a camera reads letters as capitals). None is 404 ("No product has the barcode X"). Partners cannot use it (403).
+  - **Searching:** the staff product search and the portal catalogue (distributors and dealers, active products only) match the whole barcode only. They put its product first, then the rest in name order, across pages. The inventory list's search finds a product by its barcode too. Vendors cannot search the catalogue (403).
+  - **The product CSV:**
+    - The Barcode and Specifications columns are read with the form's checks. A barcode another product has, or one an earlier row of the file has, is an error on that row, in the preview and in the commit. An update row that gives a product a new barcode frees its old one for the rows after it.
+    - "-", "n/a", "nil", "none", "#N/A", "N.A.", "NULL", "nan" or only zeros in a barcode cell means no barcode. Spreadsheet errors ("#REF!", "#VALUE!") are refused. A 6-, 7-, 10- or 11-digit number that would be a valid code with a 0 in front is refused: a spreadsheet cut the 0 off. A product's own saved barcode is not checked this way. A row refused for its PAN or barcode no longer reserves its GSTIN, name, SKU or phone for later rows.
+    - The export has Barcode after SKU, and Specifications. The template shows an example of each.
+  - **Adding a product by its barcode:**
+    - The billing document editor adds the scanned product, or 1 more to its line. A line with serial numbers typed under it (its description) gets a new line instead. The product adder in Buying and Quotes adds it with the quantity typed.
+    - The purchase editor has a "Scan a barcode" box that adds the product, or 1 more to its line.
+    - The product search in the partner line editor, a warehouse transfer and a stock audit does the same. On a stock audit, a scanned product the audit refuses is taken off the screen; a product without serial numbers gets 1 more counted, kept with Save count. A product not on the audit is added at once with 1 counted. Scans made while a save is running are counted on the screen.
+    - Enter in the product search box never submits the form around it: it tries the text as a barcode.
+  - **Serial number boxes refuse a product's barcode** ("That is the barcode of X; scan the unit's serial number") and take it back out:
+    - This applies in the receipt and inspection boxes (`Receipts.tsx` SerialBox, which Claims also uses), the partner line editor, transfers (new, receive, settle), the vendor's dispatch, a partner's Receive dialog and a stock audit's serial count.
+    - A code already known as a serial on that line is not looked up; any other code is looked up once. Staff screens use `GET /products/barcode` and the portal uses its catalogue search. A vendor cannot search the company's products, so the vendor's dispatch uses the barcodes now sent with its own order's lines.
+    - A look-up that fails (no products.view, or any error) keeps the code as a serial, so a scan is never blocked.
+  - **The credit-note preview:** previewTotals takes the saved totals (`keep`). The document editor passes them when it edits a document that is not rounded. The preview then keeps the server's round-off (under ₹2) while the goods come to the same, as `services/billing.service.js` buildDoc does.
+- **Not done:**
+  - A product has one photo, not several.
+  - The serial boxes look for a barcode only on Enter or a camera read. A pasted list, or one read from a file, is not checked.
+  - The partner line editor's serial boxes have no list of known serials, so each new code costs one catalogue search (remembered per code).
+  - The check for a cut-off leading 0 is in the CSV import only: the product form takes an 11-digit number as Code 128 text.
+  - Two saves of case-variant barcodes at the same instant are not caught by the case-sensitive index.
+  - A code valid as both EAN-8 and UPC-E is kept as EAN-8.
+  - A numbered label whose digits form a valid EAN-8 is stored as 8 digits without a warning.
+  - An edit of a credit note that changes its goods still drops the round-off, and the new total may still be refused as more than is left on the invoice.
+
+**K3: the other leftovers of phase J3** (9, 11, 13, 18) **(built).** Code: `backend/src/modules/partners/dashboard.js` (what waits: returns and shortages apart), `partners/portal.js` (tradeSummary: `shortagesToMe`), `partners/staff.js` (trimTradeSummary), `rewards/targets.js` (linesOf), `netreports/portal.js` (the Returns and shortages report), `partners/warranty.js` (unitStatus and portalSerial: `credited`). Screens: the Super Admin dashboard (`frontend/src/features/dashboard/network.tsx`), Partners › Returns (`partners/PartnersTab.tsx`), a distributor's overview (`portal/trade/Overview.tsx`), the portal's returns lists (`portal/trade/Buying.tsx`, MyReturns and ReturnRows) and a unit's status (`portal/trade/Warranty.tsx`). Tests: 4 in `phase-k-leftovers.test.js`, one for each item below.
+- **Returns and shortages to decide are counted apart:**
+  - On the Super Admin dashboard, "Returns to decide" counts returns only (an older note with no kind is a return) and opens Partners › Returns with returns (`?kind=return`). "Shortages to decide" opens it with shortages (`?kind=shortage`).
+  - Partners › Returns reads `?kind=` and has a Returns / Shortages filter. With shortages chosen, the state filter's "Accepted" reads "Credited", and the empty list names what the filter is.
+  - A distributor's portal overview has "Returns to decide" and "Shortages to decide" (`returnsToMe` and `shortagesToMe`), each opening its selling returns of that kind. A login without selling.view gets neither (null), and a dealer has none to decide. The portal's returns list reads `?kind=` and has the same filter.
+- **A purchases target** takes off what came off the sales as the sales reports count it (`CREDITED` and `creditedLines` from `partners/downstream.js`): accepted returns, credited shortages, and the units of a shortage said delivered that were found in the company's stock first, at the sale line's price before GST.
+- **The portal's Returns and shortages report:** the "Accepted or credited amount" card sums the credit of the decided notes with the same helpers, within the product filter, the units found included. The report's note says so, only when there are some.
+- **What the buyer sees:**
+  - A unit's status: a new one, `credited` ("Did not arrive: found in the seller's stock, credited to you"). It is for a unit the company holds again and is sending to no one, which is among the units found on one of this buyer's decided shortages (credited, or said delivered). It used to read "Passed on".
+  - Its returns list, under a shortage said delivered with units found: "Found in the company's stock, so credited: …" and "The other N items are now in your stock". "Now in your stock" is said only when none was found.
+- **Decisions made while building it:**
+  - A unit reads credited only while the company holds it and is sending it to no one. Once the company sends it to someone else, it reads "Passed on" again.
+  - A unit credited and written off, with no stock audit since, still reads "Did not arrive". A unit written off and counted by a stock audit afterwards still reads "Passed on", as phase J decided: only the units found before the decision are on the note (`foundSerials`).
+  - The report's count card "Accepted or credited" still counts the notes accepted in full; only the amount card includes the units found.
+- **Not done:**
+  - The report's rows still show each note's full "Amount with GST", also for a shortage said delivered with units found. Its state says how many were found and credited.
+  - A unit on a shortage that is no longer the company's when the note is decided is still neither missing nor found (the J3 item above stands).
 
 ## Rules every phase keeps
 

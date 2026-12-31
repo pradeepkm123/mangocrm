@@ -37,6 +37,8 @@ export const EVENT: Record<string, string> = {
 const STATUS: Record<string, string> = {
   in_your_stock: 'In your stock', sold_by_you: 'Sold by you', sending: 'Being sent by you', with_service: 'With the service desk', coming_to_you: 'On its way to you', passed_on: 'Passed on',
   missing: 'Did not arrive: reported short',
+  // Found in the seller's stock before its shortage was decided: credited to you, never delivered (K3).
+  credited: 'Did not arrive: found in the seller’s stock, credited to you',
 }
 
 /** The partner's warranty desk: look up a serial number, raise a claim, follow its claims. */

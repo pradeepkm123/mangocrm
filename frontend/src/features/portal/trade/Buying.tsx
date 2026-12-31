@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { FileDown, Plus, X } from 'lucide-react'
@@ -381,6 +381,10 @@ export function ReturnRows({ list, actions, who }: { list: ReturnV[]; actions?: 
     >
       {list.map((r) => {
         const short = r.kind === 'shortage'
+        // Units a stock audit found in the company's stock before the note was decided: never delivered, so
+        // credited, also on a note said delivered (only the rest went into the buyer's stock).
+        const found = short ? r.found || [] : []
+        const rest = r.lines.reduce((a, l) => a + l.qty, 0) - found.length
         return (
           <tr key={r.id} className="border-t border-line align-top">
             <td className={th}>
@@ -406,9 +410,15 @@ export function ReturnRows({ list, actions, who }: { list: ReturnV[]; actions?: 
             <td className={th}>
               <ReturnState r={r} reader={reader} />
               {r.hasCreditNote && <span className="mt-1 block text-xs text-ok">Credit note issued</span>}
-              {short && (r.found?.length || 0) > 0 && <span className="mt-1 block text-xs text-dim">Found in the company’s stock{r.state === 'requested' ? ' since' : ''}: {(r.found || []).join(', ')}</span>}
+              {found.length > 0 && (
+                <span className="mt-1 block text-xs text-dim">
+                  Found in the company’s stock{r.state === 'requested' ? ' since' : r.state === 'declined' ? ', so credited' : ''}: {found.join(', ')}
+                </span>
+              )}
               {short && reader === 'buyer' && r.state === 'requested' && <span className="mt-1 block text-xs text-dim">Kept out of your stock</span>}
-              {short && reader === 'buyer' && r.state === 'declined' && <span className="mt-1 block text-xs text-dim">Now in your stock</span>}
+              {short && reader === 'buyer' && r.state === 'declined' && (
+                <span className="mt-1 block text-xs text-dim">{found.length ? `The other ${rest} item${rest === 1 ? ' is' : 's are'} now in your stock` : 'Now in your stock'}</span>
+              )}
             </td>
             <td className={`${th} text-right tabular-nums`}>{money(r.amount)}</td>
             <td className={`${th} text-right`}>{actions?.(r)}</td>
@@ -419,11 +429,37 @@ export function ReturnRows({ list, actions, who }: { list: ReturnV[]; actions?: 
   )
 }
 
+/** What an empty list of returns says, by whose list it is and the kind asked for (?kind=). */
+const NO_NOTES: Record<'mine' | 'to_me', Record<NoteKind, string>> = {
+  mine: {
+    all: 'Open a purchase you received and choose Return goods. What you report missing when you receive a shipment shows here too.',
+    return: 'Open a purchase you received and choose Return goods.',
+    shortage: 'What you report missing when you receive a shipment shows here.',
+  },
+  to_me: {
+    all: 'Returns your dealers ask for, and what they report missing when they receive your shipments, show here.',
+    return: 'Returns your dealers ask for show here.',
+    shortage: 'What your dealers report missing when they receive your shipments shows here.',
+  },
+}
+type NoteKind = 'all' | 'return' | 'shortage'
+
 export function MyReturns({ side }: { side: 'mine' | 'to_me' }) {
   const qc = useQueryClient()
   const confirm = useConfirm()
   const { page, setPage } = usePage()
-  const q = useQuery({ queryKey: ['portal', 'trade', 'returns', side, page], queryFn: () => get<List<ReturnV>>(`/portal/trade/returns${qs({ side, page, limit: 25 })}`), placeholderData: keepPreviousData })
+  // ?kind=return|shortage: returns or shortages only (the overview's tiles open it so); else both.
+  const [sp, setSp] = useSearchParams()
+  const asked = sp.get('kind')
+  const kind: NoteKind = asked === 'return' || asked === 'shortage' ? asked : 'all'
+  const setKind = (k: NoteKind) =>
+    setSp((s) => {
+      if (k === 'all') s.delete('kind')
+      else s.set('kind', k)
+      s.delete('page')
+      return s
+    }, { replace: true })
+  const q = useQuery({ queryKey: ['portal', 'trade', 'returns', side, kind, page], queryFn: () => get<List<ReturnV>>(`/portal/trade/returns${qs({ side, kind: kind === 'all' ? undefined : kind, page, limit: 25 })}`), placeholderData: keepPreviousData })
   const decide = useMutation({
     mutationFn: ({ r, accept, note }: { r: ReturnV; accept: boolean; note?: string }) => post(`/portal/trade/returns/${r.id}/decide`, { accept, note }),
     onSuccess: (_x, v) => {
@@ -436,17 +472,28 @@ export function MyReturns({ side }: { side: 'mine' | 'to_me' }) {
     },
     onError: fail,
   })
-  if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
-  if (!q.data) return <SkeletonRows />
+  const filter = (
+    <Segmented
+      className="mb-3"
+      label="Kind"
+      value={kind}
+      onChange={setKind}
+      options={[{ value: 'all', label: 'Returns and shortages' }, { value: 'return', label: 'Returns' }, { value: 'shortage', label: 'Shortages' }]}
+    />
+  )
+  if (q.error) return <>{filter}<ErrorState error={q.error} onRetry={q.refetch} /></>
+  if (!q.data) return <>{filter}<SkeletonRows /></>
   if (!q.data.items.length) {
     return (
-      <Empty title="No returns">
-        {side === 'mine' ? 'Open a purchase you received and choose Return goods. What you report missing when you receive a shipment shows here too.' : 'Returns your dealers ask for, and what they report missing when they receive your shipments, show here.'}
-      </Empty>
+      <>
+        {filter}
+        <Empty title={kind === 'shortage' ? 'No shortages' : 'No returns'}>{NO_NOTES[side][kind]}</Empty>
+      </>
     )
   }
   return (
     <>
+      {filter}
       <ReturnRows
         list={q.data.items}
         who={side === 'mine' ? 'seller' : 'buyer'}

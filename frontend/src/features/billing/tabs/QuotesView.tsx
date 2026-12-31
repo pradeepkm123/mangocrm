@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Check, FileQuestion, Send, Trash2, X } from 'lucide-react'
-import { api, get, post, qs } from '@/lib/api'
-import type { Page } from '@/lib/types'
+import { get, post, qs } from '@/lib/api'
 import { cn, fmtDate } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
@@ -14,7 +13,7 @@ import { Badge, Empty, ErrorState, Panel, SkeletonRows, type Tone } from '@/comp
 import { errMsg } from '../../shared'
 import { money } from '../kit'
 import { ProductAdder } from '../editor/ProductAdder'
-import type { Vendor } from '../types'
+import type { VendorStatus } from '../vendor/types'
 
 /**
  * Requests for quotation (docs/VENDOR_SCM_PLAN.md, phase 1): ask vendors for a price, compare their
@@ -37,13 +36,22 @@ const LABEL: Record<Quote['status'], string> = { sent: 'Waiting for the vendor',
 const termsShort = (q: Quote) => (q.terms === 'advance' ? 'Advance' : q.terms === 'on_delivery' ? 'On delivery' : q.terms === 'credit' ? `Credit${q.creditDays ? ` ${q.creditDays} days` : ''}` : '')
 
 type Draft = { productId?: string; name: string; unit?: string; qty: string }
+/** Whom to ask (backend procure/quotes.js quoteVendors): those carrying the products' brands first, blocked ones left out. */
+type QuoteVendor = { id: string; name: string; company: string; city: string; state: string; status: VendorStatus; statusReason: string; brands: string[]; carries: string[] }
 
 /** Ask one or more vendors for a quote: on an approved purchase request's lines, or on lines typed here. */
 export function AskQuotesDialog({ open, from, onClose, onSent }: { open: boolean; from?: AskFrom | null; onClose: () => void; onSent?: () => void }) {
   const qc = useQueryClient()
-  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`), enabled: open })
   const [picked, setPicked] = useState<string[]>([])
   const [lines, setLines] = useState<Draft[]>([])
+  // The products asked for decide whose brands come first: the request's, or the lines picked here.
+  const productIds = from ? '' : [...new Set(lines.map((l) => l.productId).filter(Boolean))].join(',')
+  const vendors = useQuery({
+    queryKey: ['billing', 'vendors', 'quote', from?.id || '', productIds],
+    queryFn: () => get<{ brands: string[]; vendors: QuoteVendor[] }>(`/procure/quote-vendors${qs({ requestId: from?.id, productIds: productIds || undefined })}`),
+    enabled: open,
+    placeholderData: keepPreviousData,
+  })
   const [neededBy, setNeededBy] = useState('')
   const [note, setNote] = useState('')
   useEffect(() => { if (open) { setPicked([]); setLines([]); setNeededBy(from?.neededBy || ''); setNote('') } }, [open, from])
@@ -75,8 +83,24 @@ export function AskQuotesDialog({ open, from, onClose, onSent }: { open: boolean
       <div className="grid gap-3">
         <Field label="Vendors">
           {vendors.error ? <ErrorState error={vendors.error} onRetry={vendors.refetch} /> : !vendors.data ? <SkeletonRows rows={3} /> : (
-            <div className="grid max-h-48 gap-1.5 overflow-y-auto rounded-xl border border-line p-2.5 sm:grid-cols-2">
-              {vendors.data.data.map((v) => <Checkbox key={v.id} checked={picked.includes(v.id)} onChange={(on) => toggle(v.id, on)} label={`${v.name}${v.state ? ` · ${v.state}` : ''}`} />)}
+            <div className="grid gap-1.5">
+              {vendors.data.brands.length > 0 && <p className="text-xs text-dim">Brands asked for: {vendors.data.brands.join(', ')}. Vendors that carry them come first.</p>}
+              {vendors.data.vendors.length ? (
+                <div className="grid max-h-56 gap-1.5 overflow-y-auto rounded-xl border border-line p-2.5 sm:grid-cols-2">
+                  {vendors.data.vendors.map((v) => v.status === 'active' ? (
+                    <span key={v.id} className="flex flex-wrap items-center gap-1.5">
+                      <Checkbox checked={picked.includes(v.id)} onChange={(on) => toggle(v.id, on)} label={`${v.name}${v.state ? ` · ${v.state}` : ''}`} />
+                      {v.carries.length > 0 && <Badge tone="accent">Carries {v.carries.join(', ')}</Badge>}
+                    </span>
+                  ) : (
+                    // On hold: listed with its reason, never asked (the server refuses it too).
+                    <span key={v.id} className="text-[13px] text-dim" title={v.statusReason || undefined}>
+                      {v.name} <Badge tone="warn">On hold</Badge>{v.carries.length > 0 && <> <Badge tone="accent">Carries {v.carries.join(', ')}</Badge></>}
+                      {v.statusReason && <span className="block text-xs">{v.statusReason}</span>}
+                    </span>
+                  ))}
+                </div>
+              ) : <p className="text-[13px] text-dim">No vendors to ask. Add vendors under Vendors.</p>}
             </div>
           )}
         </Field>
@@ -90,7 +114,8 @@ export function AskQuotesDialog({ open, from, onClose, onSent }: { open: boolean
                 <Button size="icon" variant="ghost" aria-label={`Remove ${l.name}`} onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></Button>
               </div>
             ))}
-            <ProductAdder bos={false} onAdd={(p, qty) => setLines([...lines, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1' }])} onAddText={(name, qty) => setLines([...lines, { name, qty: qty || '1' }])} />
+            {/* Added after a barcode lookup: onto the lines as they are then. */}
+            <ProductAdder bos={false} onAdd={(p, qty) => setLines((ls) => [...ls, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1' }])} onAddText={(name, qty) => setLines((ls) => [...ls, { name, qty: qty || '1' }])} />
           </div>
         )}
         <div className="grid gap-3 sm:grid-cols-2">

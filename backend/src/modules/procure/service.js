@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Product, User } from '../../models/index.js';
-import { Vendor, Purchase } from '../billing-plus/model.js';
+import { Vendor, Purchase, vendorStatus } from '../billing-plus/model.js';
 import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, DispatchSerial, VendorClaim } from './models.js';
 import { nextSeq } from '../../models/core.js';
 import { ApiError } from '../../utils/errors.js';
@@ -12,6 +12,7 @@ import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { withLease } from '../../jobs/lease.js';
+import { branchLocked } from '../../utils/tenantContext.js';
 import { tellVendorOfOrder } from '../partners/service.js';
 import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
 import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder, orderReads, notComingOf, stillToCome } from './payments.js';
@@ -67,7 +68,7 @@ export const S = {
     ...receiveWhole,
   }),
   bill: z.object({ billNo: z.string().trim().max(60).optional(), date: z.coerce.date().optional(), dueDate: z.coerce.date().optional() }),
-  list: z.object({ status: z.string().max(30).optional(), mine: z.enum(['1', 'true']).optional() }),
+  list: z.object({ status: z.string().max(30).optional(), mine: z.enum(['1', 'true']).optional(), vendorId: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id').optional() }),
   idParam: z.object({ id }),
 };
 
@@ -85,9 +86,22 @@ export async function productsOf(ctx, ids) {
   return m;
 }
 
-export async function vendorOf(ctx, vendorId) {
-  const v = await Vendor.findOne({ tenantId: ctx.tenantId, _id: assertId(vendorId), active: { $ne: false } }).lean();
+/** The standings that refuse new requests for quotation and new purchase orders (brief §3). */
+export const HELD = ['on_hold', 'blocked'];
+const STANDING = { on_hold: 'is on hold', blocked: 'is blocked' };
+
+/**
+ * The vendor, for something done with it. `refuse`: the standings that refuse it (HELD for a new request
+ * for quotation or purchase order: 409 with the reason). What is open with a vendor on hold or blocked
+ * still finishes (goods received, bills recorded and paid, notes), so the rest pass none.
+ */
+export async function vendorOf(ctx, vendorId, { refuse = [] } = {}) {
+  const v = await Vendor.findOne({ tenantId: ctx.tenantId, _id: assertId(vendorId) }).lean();
   if (!v) throw ApiError.badRequest('Vendor not found');
+  const st = vendorStatus(v);
+  if (refuse.includes(st)) {
+    throw ApiError.conflict(`${v.name} ${STANDING[st]}${v.statusReason ? `: ${v.statusReason}` : ''}. No new requests for quotation or purchase orders go to it until it is active again.`, { vendorStatus: st, reason: v.statusReason || '' });
+  }
   return v;
 }
 
@@ -111,7 +125,7 @@ async function approvers(ctx, except) {
 /** Creates a purchase request; `source` 'rule' when the Low stock rule asked for it (after approval). */
 export async function createRequest(ctx, input, { source = 'person' } = {}) {
   const prods = await productsOf(ctx, input.items.map((i) => i.productId).filter(Boolean));
-  if (input.vendorId) await vendorOf(ctx, input.vendorId);
+  if (input.vendorId) await vendorOf(ctx, input.vendorId, { refuse: input.askVendor ? HELD : ['blocked'] });
   const items = input.items.map((i) => {
     const p = i.productId ? prods.get(String(i.productId)) : null;
     return { productId: p?._id, name: p?.name || i.name, unit: p?.unit, qty: r2(i.qty), note: i.note };
@@ -191,7 +205,7 @@ export const lineTotals = (items) => {
 
 /** A purchase order to a vendor, from approved requests or directly. The requests become "ordered". */
 export async function createOrder(ctx, input) {
-  const v = await vendorOf(ctx, input.vendorId);
+  const v = await vendorOf(ctx, input.vendorId, { refuse: HELD });
   const prods = await productsOf(ctx, input.items.map((i) => i.productId).filter(Boolean));
   const reqs = input.requestIds?.length ? await PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: input.requestIds } }) : [];
   if (reqs.length !== (input.requestIds?.length || 0)) throw ApiError.badRequest('One or more purchase requests were not found');
@@ -239,12 +253,70 @@ async function billedOf(ctx, po, { all = false } = {}) {
   return { bills, billed };
 }
 
-function statusOf(po, billed) {
+/**
+ * An order's status from its lines: received once nothing is still to come (what a shortage closed as
+ * not coming is not awaited: payments.js stillToCome), billed once all that came is billed.
+ */
+export function statusOf(po, billed, notComing = new Map()) {
   if (po.status === 'cancelled') return 'cancelled';
-  const all = po.items.every((i) => i.received >= i.qty);
-  const any = po.items.some((i) => i.received > 0);
+  if (!po.items.some((i) => i.received > 0)) return 'open';
+  const all = po.items.every((i) => stillToCome(i, notComing) <= 0);
   const billedAll = all && po.items.every((i) => (billed.get(String(i._id)) || 0) >= i.received);
-  return billedAll ? 'billed' : all ? 'received' : any ? 'partly_received' : 'open';
+  return billedAll ? 'billed' : all ? 'received' : 'partly_received';
+}
+
+/** The goods closed as not coming on an order (claims.js closeShort), in every branch, by line. */
+async function notComingOn(ctx, po, session = null) {
+  const claims = await VendorClaim.find({ tenantId: ctx.tenantId, orderId: po._id, kind: 'shortage', state: 'settled', settledBy: 'short' })
+    .setOptions({ allBranches: true }).select('kind state settledBy lines.lineId lines.qty lines.replaced').session(session).lean();
+  return notComingOf(claims);
+}
+
+/**
+ * Puts an order's status right from its lines, its bills (in every branch) and the goods not coming:
+ * once a shortage on it is closed as not coming, or a bill on it is cancelled or deleted. With nothing
+ * else to come it is received, or billed when all that came is billed (as the journey and the money read
+ * it). Written only if no one changed the status since it was read (a bill recorded at the same moment
+ * sets it too); else read again.
+ */
+export async function refreshOrderStatus(ctx, poId, session = null) {
+  let po = null;
+  for (let tries = 0; tries < 3; tries += 1) {
+    po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(String(poId)) }).setOptions({ allBranches: true }).session(session);
+    if (!po || po.status === 'cancelled') return null;
+    const [{ billed }, notComing] = await Promise.all([billedOf(ctx, po, { all: true }), notComingOn(ctx, po, session)]);
+    const next = statusOf(po, billed, notComing);
+    if (next === po.status) return po;
+    const set = await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: po._id, status: po.status }, { $set: { status: next } }, { session }).setOptions({ allBranches: true });
+    if (set.modifiedCount) {
+      po.status = next;
+      return po;
+    }
+  }
+  return po;
+}
+
+/**
+ * Orders made before the status counted the goods not coming (still partly received with nothing more
+ * to come): put right by a job, all of them on each run, 200 at a time.
+ */
+export async function refreshShortOrders({ tenantId, batch = 200 }) {
+  const ctx = { tenantId };
+  const ids = await VendorClaim.distinct('orderId', { tenantId, kind: 'shortage', state: 'settled', settledBy: 'short' });
+  if (!ids.length) return { fixed: 0 };
+  let fixed = 0;
+  let after = null;
+  for (;;) {
+    const orders = await PurchaseOrder.find({ tenantId, _id: { $in: ids, ...(after ? { $gt: after } : {}) }, status: 'partly_received' })
+      .setOptions({ allBranches: true }).select('_id status').sort({ _id: 1 }).limit(batch).lean();
+    for (const o of orders) {
+      const po = await refreshOrderStatus(ctx, o._id);
+      if (po && po.status !== 'partly_received') fixed += 1;
+    }
+    if (orders.length < batch) break;
+    after = orders.at(-1)._id;
+  }
+  return { fixed };
 }
 
 const TERM_LABEL = { credit: 'credit', advance: 'advance', on_delivery: 'pay on delivery' };
@@ -259,21 +331,29 @@ const vendorSide = (doc) => ({
 /** An order with the documents before and after it: its requests, its receipts and its bills. */
 export async function orderView(ctx, po) {
   const doc = po.toObject ? po.toObject() : po;
-  const [{ bills, billed }, reqs, receipts, money, docs, invoices] = await Promise.all([
-    billedOf(ctx, doc),
+  // What is billed counts every branch's bills, as billing it again does (it is refused): someone held
+  // to a branch sees a bill filed under another only as "billed in another branch", without its number,
+  // amount or link. The order's money (billed, paid, what is owed) is the order's own, from every
+  // branch's bills too, the same for every reader (so its totals count that bill); `payable` is what this
+  // reader may pay of it (payments.js orderMoney).
+  const [{ bills: allBills, billed }, seen, reqs, receipts, money, docs, invoices] = await Promise.all([
+    billedOf(ctx, doc, { all: true }),
+    branchLocked() ? Purchase.find({ tenantId: ctx.tenantId, orderId: doc._id, status: { $ne: 'Cancelled' } }).setOptions(orderReads()).select('_id').lean() : null,
     doc.requestIds?.length ? PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: doc.requestIds } }).select('number status requestedByName').lean() : [],
     doc.receiptIds?.length ? GoodsReceipt.find({ tenantId: ctx.tenantId, _id: { $in: doc.receiptIds } }).sort({ receivedAt: 1 }).select('number receivedAt receivedByName challanNo inspection state missing unexpected items.lineId items.name items.qty items.passed items.damaged items.batch').lean() : [],
-    moneyOf(ctx.tenantId, doc),
+    moneyOf(ctx.tenantId, doc, { all: true }),
     shipmentDocs(ctx, [doc]),
     VendorInvoice.find({ tenantId: ctx.tenantId, orderId: doc._id }).lean(),
   ]);
   const side = vendorSide(doc);
+  const shown = seen ? new Set(seen.map((b) => String(b._id))) : null;
+  const bills = shown ? allBills.filter((b) => shown.has(String(b._id))) : allBills;
   return {
     ...view(doc),
     ...side,
     // Each dispatch with what is in it and the vendor's invoice (procure/dispatch.js).
     shipments: side.shipments.map((s) => ({ ...s, lines: docs.get(s.id)?.lines || [], invoice: docs.get(s.id)?.invoice || null })),
-    match: matchOf(doc, { billed, invoices, bills }),
+    match: matchOf(doc, { billed, invoices, bills, allBills }),
     openInvoices: invoices.filter((i) => !i.purchaseId).map((i) => ({ id: String(i._id), number: i.number, date: i.date || null, amount: i.amount ?? null })),
     money,
     items: doc.items.map((i) => ({ ...i, id: String(i._id), _id: undefined, billed: billed.get(String(i._id)) || 0 })),
@@ -283,7 +363,8 @@ export async function orderView(ctx, po) {
       inspection: Boolean(r.inspection), state: r.state || 'done', missing: (r.missing || []).length, unexpected: (r.unexpected || []).length,
       items: r.items.map((i) => ({ lineId: String(i.lineId), name: i.name, qty: i.qty, batch: i.batch || '', passed: r.inspection ? i.passed || 0 : null, damaged: r.inspection ? i.damaged || 0 : null })),
     })),
-    bills: bills.map((b) => ({ id: String(b._id), number: b.number, status: b.status, grandTotal: b.totals?.grandTotal || 0, balance: Math.max(0, (b.totals?.grandTotal || 0) - (b.amountPaid || 0)) })),
+    bills: allBills.map((b) => (shown && !shown.has(String(b._id)) ? { id: null, otherBranch: true }
+      : { id: String(b._id), number: b.number, status: b.status, grandTotal: b.totals?.grandTotal || 0, balance: Math.max(0, (b.totals?.grandTotal || 0) - (b.amountPaid || 0)) })),
   };
 }
 
@@ -294,8 +375,9 @@ export async function getOrder(ctx, poId) {
 }
 
 export async function listOrders(ctx, q = {}) {
-  const list = await PurchaseOrder.find({ tenantId: ctx.tenantId, ...(q.status ? { status: q.status } : {}) }).sort({ date: -1 }).limit(100).lean();
-  const money = await orderMoney(ctx.tenantId, list);
+  const list = await PurchaseOrder.find({ tenantId: ctx.tenantId, ...(q.status ? { status: q.status } : {}), ...(q.vendorId ? { vendorId: assertId(q.vendorId) } : {}) }).sort({ date: -1 }).limit(100).lean();
+  // Each order's money is its own, from its bills in every branch (as on the order's sheet).
+  const money = await orderMoney(ctx.tenantId, list, { all: true });
   return list.map((o) => ({ ...view(o), ...vendorSide(o), money: money.get(String(o._id)), items: o.items.map((i) => ({ ...i, id: String(i._id), _id: undefined })) }));
 }
 
@@ -330,6 +412,10 @@ export async function payOrder(ctx, poId, input) {
     await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: po._id }, { $set: { updatedAt: new Date() } }, { session, timestamps: false });
     const before = await moneyOf(ctx.tenantId, po, { session, all: true });
     if (input.amount > before.balance) throw ApiError.badRequest(before.balance > 0 ? `Only ${rs(before.balance)} is still owed on ${po.number}` : `Nothing is owed on ${po.number}`);
+    // Held to a branch: what is open on a bill filed under another branch is paid there (payAgainstOrder).
+    if (input.amount > before.payable) {
+      throw ApiError.forbidden(`You can only work in your own branch: ${rs(before.balance - before.payable)} owed on ${po.number} is on a bill filed under another branch and is paid there${before.payable > 0 ? `; up to ${rs(before.payable)} can be paid here` : ''}`);
+    }
     const account = await resolveAccount(ctx, { accountId: input.accountId, mode: input.mode }, session);
     const base = {
       tenantId: ctx.tenantId, vendorId: po.vendorId, mode: input.mode, reference: input.reference, paidAt: input.paidAt || new Date(),
@@ -417,7 +503,7 @@ export async function receiveGoods(ctx, poId, input, { claim = null, inTxn = nul
     }
     po.receiptIds.push(grn._id);
     const { billed } = await billedOf(ctx, po, { all: true });
-    po.status = statusOf(po, billed);
+    po.status = statusOf(po, billed, await notComingOn(ctx, po, session));
     await po.save({ session });
     return { po, grn };
   });
@@ -484,14 +570,15 @@ async function billOrderNow(ctx, poId, input) {
     orderId: po._id, orderLines: lines.map(({ i, qty: q }) => ({ lineId: i._id, qty: q })), branchId: po.branchId,
   });
   po.billIds.push(bill._id);
-  await linkBillToInvoice(ctx, po, bill); // the vendor's invoice with this number is billed by it
-  const after = await billedOf(ctx, po, { all: true });
-  po.status = statusOf(po, after.billed);
   await po.save();
+  await linkBillToInvoice(ctx, po, bill); // the vendor's invoice with this number is billed by it
+  // The status from a fresh read, written only if no one changed it since (refreshOrderStatus): a bill of
+  // the order cancelled meanwhile is never overwritten by what was read before it.
+  const now = (await refreshOrderStatus(ctx, po._id)) || po;
   // What was paid ahead on the order (advance, or paid on delivery before the bill) now pays the bill.
-  await withTxn((session) => applyAdvance(ctx, po, bill._id, session));
+  await withTxn((session) => applyAdvance(ctx, now, bill._id, session));
   changed(ctx.tenantId);
-  return { order: await orderView(ctx, po), bill: { id: String(bill._id), number: bill.number, grandTotal: bill.totals.grandTotal } };
+  return { order: await orderView(ctx, now), bill: { id: String(bill._id), number: bill.number, grandTotal: bill.totals.grandTotal } };
 }
 
 // ------------------------------------------------------------------------------------------------

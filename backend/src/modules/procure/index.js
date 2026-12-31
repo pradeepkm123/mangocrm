@@ -1,8 +1,8 @@
 import { validate } from '../../middleware/common.js';
 import { requirePerm as P } from '../../middleware/auth.js';
 import { ApiError, ok } from '../../utils/errors.js';
-import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, decideRequest, getOrder, listOrders, listRequests, payOrder, receive, reorderList } from './service.js';
-import { QS, acceptQuote, askQuotes, closeQuote, getQuote, listQuotes, sendRequestToVendor } from './quotes.js';
+import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, decideRequest, getOrder, listOrders, listRequests, payOrder, receive, refreshShortOrders, reorderList } from './service.js';
+import { QS, acceptQuote, askQuotes, closeQuote, getQuote, listQuotes, quoteVendors, sendRequestToVendor } from './quotes.js';
 import { IS, getReceipt, inspectReceipt, listReceipts } from './inspect.js';
 import { CS, applyCreditToBills, approveNote, cancelNote, createNote, getNote, listNotes, raiseCreditRequest, vendorCredit, withdrawCreditRequest } from './credit.js';
 import { vendorStockFlow } from './sales.js';
@@ -65,6 +65,8 @@ export default {
     // Requests for quotation: ask vendors, compare, accept one (it makes the order) or close it.
     r.get('/procure/quotes', P('purchases.view'), validate({ query: QS.list }), async (req, res) => ok(res, await listQuotes(req.ctx, req.valid.query)));
     r.post('/procure/quotes', P('purchases.create'), validate({ body: QS.ask }), async (req, res) => ok(res, await askQuotes(req.ctx, req.body), undefined, 201));
+    // Whom to ask: vendors that carry the products' brands first; blocked ones left out.
+    r.get('/procure/quote-vendors', P('purchases.create'), validate({ query: QS.vendors }), async (req, res) => ok(res, await quoteVendors(req.ctx, req.valid.query)));
     r.get('/procure/quotes/:id', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getQuote(req.ctx, req.params.id)));
     r.post('/procure/quotes/:id/accept', P('purchases.create'), validate({ params: S.idParam, body: QS.accept }), async (req, res) => ok(res, await acceptQuote(req.ctx, req.params.id, req.body)));
     r.post('/procure/quotes/:id/close', P('purchases.edit'), validate({ params: S.idParam, body: QS.close }), async (req, res) => ok(res, await closeQuote(req.ctx, req.params.id, req.body)));
@@ -85,4 +87,7 @@ export default {
 
     r.get('/procure/reorder', anyOf('purchases.view', 'inventory.view'), async (req, res) => ok(res, await reorderList(req.ctx)));
   },
+  // Orders left partly received with nothing more to come (a shortage closed as not coming before the
+  // status counted it) are put right.
+  jobs: [{ name: 'procure.shortOrders', everyMs: 6 * 3600_000, run: ({ tenantId }) => refreshShortOrders({ tenantId }) }],
 };

@@ -23,7 +23,8 @@ type Network = {
     toNetwork: { amount: number; n: number; distributors: { v: number; n: number }; dealers: { v: number; n: number } }
     distributorsToDealers: { amount: number; n: number }
     retail: { amount: number; n: number; units: number }
-    waiting: { orders: number; returns: number; toDispatch: number; onTheWay: number }
+    /** returns: returns asked for; shortages: goods reported missing at a receipt (J3). Both decided on Partners › Returns. */
+    waiting: { orders: number; returns: number; shortages: number; toDispatch: number; onTheWay: number }
   }
   receivables?: { total: number; distributors: number; dealers: number; overdue: number; overdueInvoices: number; dealersOweDistributors: number; dealersOverdueToDistributors: number }
   purchases?: { billed: number; bills: number; payable: number; overdue: number; overdueBills: number; openOrders: { n: number; amount: number; waitingVendor: number; dispatched: number } }
@@ -141,7 +142,8 @@ export function NetworkFigures({ params, rangeLabel }: { params: Record<string, 
               {r && <Row label="Dealers owe distributors" value={inrShort(r.dealersOweDistributors)} sub={`${inr(r.dealersOverdueToDistributors)} overdue`} to="/partners?view=network" />}
               {s && <Row label="Orders from partners waiting" value={s.waiting.orders} to="/partners?view=orders" />}
               {s && <Row label="Stock to dispatch" value={s.waiting.toDispatch} sub={`${s.waiting.onTheWay} on the way`} to="/partners?view=sales" />}
-              {s && <Row label="Returns to decide" value={s.waiting.returns} to="/partners?view=returns" />}
+              {s && <Row label="Returns to decide" value={s.waiting.returns} to="/partners?view=returns&kind=return" />}
+              {s && <Row label="Shortages to decide" value={s.waiting.shortages} sub="Reported missing when a shipment was received" to="/partners?view=returns&kind=shortage" />}
               {b && <Row label="Purchase orders open" value={inrShort(b.openOrders.amount)} sub={`${n(b.openOrders.n, 'order')} · ${b.openOrders.waitingVendor} waiting for the vendor · ${b.openOrders.dispatched} dispatched`} to="/billing?tab=buying" />}
             </ul>
           </Panel>

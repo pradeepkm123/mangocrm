@@ -12,12 +12,15 @@ export type ChargesTotals = { amount: number; gstRate: number; cgst: number; sgs
  * Client-side preview of GST totals, mirroring backend/src/utils/money.js computeTotals exactly.
  * Amounts are integer paise. Other charges are taxed at the highest GST rate among the lines;
  * roundOff (default on) rounds the total to the rupee. The server recomputes on save.
+ * `keep`: the saved totals of the document being edited. A credit note the server made against an
+ * invoice is not rounded but carries its own round-off (under ₹2); like billing.service.js buildDoc,
+ * the preview keeps it while the document stays unrounded and the goods still come to the same.
  */
 export function previewTotals(
   items: LineItem[],
   interState: boolean,
   extraDiscount = 0,
-  opts: { charges?: number; roundOff?: boolean } = {},
+  opts: { charges?: number; roundOff?: boolean; keep?: Pick<Totals, 'roundOff' | 'grandTotal'> | null } = {},
 ): { lines: LineItem[]; totals: Totals; charges: ChargesTotals } {
   let subTotal = 0, discount = 0, taxable = 0, cgst = 0, sgst = 0, igst = 0
   const lines = items.map((it) => {
@@ -36,7 +39,9 @@ export function previewTotals(
   taxable += amount; cgst += c.cgst; sgst += c.sgst; igst += c.igst
   const extra = Math.min(Math.round(extraDiscount), taxable + cgst + sgst + igst)
   const before = taxable + cgst + sgst + igst - extra
-  const grandTotal = opts.roundOff === false ? before : Math.round(before / 100) * 100
+  let grandTotal = opts.roundOff === false ? before : Math.round(before / 100) * 100
+  const had = opts.roundOff === false ? opts.keep?.roundOff || 0 : 0
+  if (had && Math.abs(had) < 200 && before === (opts.keep?.grandTotal || 0) - had) grandTotal = before + had
   return {
     lines,
     charges: { amount, gstRate, ...c, total: amount + chargeTax },

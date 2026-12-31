@@ -7,6 +7,7 @@ import { C } from './controller.js';
 import * as V from './validators.js';
 import { KINDS } from './csv.js';
 import { seed } from './seed.js';
+import { remindExpiring } from './vendor-docs.js';
 
 /** Any one of the permissions (e.g. account picker used by several payment forms). */
 const anyOf = (...perms) => {
@@ -64,11 +65,22 @@ export default {
     r.post('/billing/customers/:id/receive', P('payments.create'), validate({ params: V.idParam, body: V.spread }), async (req, res) => ok(res, await receiveAcross(req.ctx, req.params.id, req.body), undefined, 201));
 
     // Vendors
-    r.get('/billing/vendors', P('vendors.view'), validate({ query: V.listQuery }), C.vendors);
+    r.get('/billing/vendors', P('vendors.view'), validate({ query: V.vendorListQuery }), C.vendors);
     r.get('/billing/vendors/export', P('vendors.view', 'billing.export'), C.exportKind('vendors'));
+    // The brands the products carry, offered when typing a vendor's brands.
+    r.get('/billing/vendors/brands', P('vendors.view'), C.vendorBrands);
     r.post('/billing/vendors', P('vendors.create'), validate({ body: V.vendor.create }), C.createVendor);
     r.get('/billing/vendors/:id', P('vendors.view'), C.vendor);
     r.patch('/billing/vendors/:id', P('vendors.edit'), validate({ body: V.vendor.update }), C.updateVendor);
+    // Active, on hold or blocked (with the reason); the whole bank account number (audited); the documents.
+    r.post('/billing/vendors/:id/status', P('vendors.edit'), validate({ params: V.idParam, body: V.vendor.status }), C.vendorStatus);
+    r.get('/billing/vendors/:id/bank-account', P('vendors.edit'), validate({ params: V.idParam }), C.vendorAccount);
+    r.get('/billing/vendors/:id/documents', P('vendors.view'), validate({ params: V.idParam }), C.vendorDocs);
+    // A cancelled cheque's file: staff who edit vendors only, each look audited (vendor-docs.js openDoc).
+    r.get('/billing/vendors/:id/documents/:docId/file', P('vendors.view'), validate({ params: V.vendor.doc.params }), C.openVendorDoc);
+    r.post('/billing/vendors/:id/documents', P('vendors.edit'), validate({ params: V.idParam, body: V.vendor.doc.add }), C.addVendorDoc);
+    r.patch('/billing/vendors/:id/documents/:docId', P('vendors.edit'), validate({ params: V.vendor.doc.params, body: V.vendor.doc.update }), C.updateVendorDoc);
+    r.delete('/billing/vendors/:id/documents/:docId', P('vendors.edit'), validate({ params: V.vendor.doc.params }), C.removeVendorDoc);
     r.delete('/billing/vendors/:id', P('vendors.delete'), C.removeVendor);
     r.get('/billing/ledger/vendor/:id', P('vendors.view'), validate({ query: V.range }), C.vendorLedger);
     // One payment to a vendor over several open bills.
@@ -130,5 +142,7 @@ export default {
     r.post('/billing/import/:kind/preview', importPerm, validate({ body: V.csvBody }), C.importPreview);
     r.post('/billing/import/:kind/commit', importPerm, validate({ body: V.csvBody }), C.importCommit);
   },
+  // Vendor documents near or past their expiry, told to the staff who edit vendors (once a day).
+  jobs: [{ name: 'billing.vendorDocs', everyMs: 3 * 3600_000, run: ({ tenantId, now }) => remindExpiring({ tenantId, now }) }],
   seed,
 };

@@ -117,9 +117,10 @@ export async function activateDue({ tenantId, now = new Date() }) {
 /**
  * `audited`: when a stock audit of the company's last counted the unit or missed it (its 'found' and
  * 'lost' steps, which no partner reads). `onShort`: the unit is on a shortage of this partner's still to
- * be decided.
+ * be decided. `credited`: the company's now, and found in its stock before one of this buyer's shortages
+ * was decided, so credited on it (credited, or said delivered with the rest), never delivered.
  */
-const unitStatus = (u, p, events = [], audited = null, onShort = false) => {
+const unitStatus = (u, p, events = [], audited = null, onShort = false, credited = false) => {
   if (!p) return u.status;
   // Reported missing at a receipt (J3): so to its seller and its buyer, until said delivered, even once a
   // stock audit found it in the company's stock (its note is still to decide); still so to the buyer
@@ -131,6 +132,8 @@ const unitStatus = (u, p, events = [], audited = null, onShort = false) => {
   if (u.status === 'missing' && (sameId(u.ownerId, p.id) || sameId(u.toId, p.id) || offStill)) return 'missing';
   if (sameId(u.ownerId, p.id)) return u.status === 'sold' ? 'sold_by_you' : u.status === 'in_transit' ? 'sending' : u.status === 'with_service' ? 'with_service' : 'in_your_stock';
   if (sameId(u.toId, p.id)) return 'coming_to_you';
+  // Never reached it: found in the company's stock first, then credited on its shortage (K3).
+  if (credited) return 'credited';
   return 'passed_on';
 };
 
@@ -182,19 +185,21 @@ export async function portalSerial(ctx, code) {
   if (serial.length < 3) throw ApiError.badRequest('Type at least 3 characters of the serial number');
   const u = await SerialUnit.findOne({ tenantId: ctx.tenantId, serial }).lean();
   if (!u) throw ApiError.notFound('This serial number is not one of yours');
-  const [events, audited, onShort] = await Promise.all([
+  const [events, audited, onShort, credited] = await Promise.all([
     SerialEvent.find({ tenantId: ctx.tenantId, unitId: u._id }).sort({ at: 1, _id: 1 }).lean(),
     // The company's own audit steps, read only for the status: never shown to the partner.
     u.status === 'missing' ? asCompany(() => SerialEvent.findOne({ tenantId: ctx.tenantId, unitId: u._id, kind: { $in: ['found', 'lost'] } }).sort({ at: -1 }).select('at').lean()) : null,
     // Not its own and not on its way to it: on one of its shortages still to decide (a stock audit found it since).
     !sameId(u.ownerId, p.id) && !sameId(u.toId, p.id) ? ReturnNote.exists({ tenantId: ctx.tenantId, kind: 'shortage', state: 'requested', 'lines.serials': u.serial, $or: [{ buyerId: p.id }, { sellerId: p.id }] }) : null,
+    // Still the company's, headed to no one: found in its stock before one of this buyer's shortages was decided, so credited on it.
+    u.ownerId == null && u.toId == null ? ReturnNote.exists({ tenantId: ctx.tenantId, kind: 'shortage', buyerId: p.id, state: { $in: ['accepted', 'declined'] }, foundSerials: u.serial }) : null,
   ]);
   const names = await partnerNames(ctx.tenantId, events.flatMap((e) => [e.partnerId, e.otherId]));
   const nm = (id) => (id ? (sameId(id, p.id) ? 'You' : names.get(String(id))?.name || '—') : ctx.tenantName || 'The company');
   const holder = sameId(u.ownerId, p.id);
   const claims = await WarrantyClaim.find({ tenantId: ctx.tenantId, unitId: u._id }).sort({ createdAt: -1 }).select('number state outcome createdAt').lean();
   return {
-    serial: u.serial, name: u.name, status: unitStatus(u, p, events, audited?.at, Boolean(onShort)),
+    serial: u.serial, name: u.name, status: unitStatus(u, p, events, audited?.at, Boolean(onShort), Boolean(credited)),
     warranty: warrantyState(u.warranty),
     // The end customer only to the dealer that sold it.
     customer: holder && u.customer?.name ? u.customer : null,

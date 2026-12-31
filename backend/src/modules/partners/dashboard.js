@@ -72,15 +72,18 @@ export async function networkDashboard(ctx, q = {}) {
       TradeTransfer.aggregate([{ $match: { ...t, sellerId: { $ne: null }, state: { $ne: 'cancelled' }, date: inRange } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
       RetailSale.aggregate([{ $match: { ...t, date: inRange } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 }, units: { $sum: { $sum: '$lines.qty' } } } }]),
       TradeOrder.countDocuments({ ...t, sellerId: null, state: 'sent' }),
-      ReturnNote.countDocuments({ ...t, sellerId: null, state: 'requested' }),
+      // Returns asked for, and shortages reported at a receipt (J3), both waiting for the company: decided
+      // on the same list, counted apart (older notes have no kind: they are returns).
+      ReturnNote.countDocuments({ ...t, sellerId: null, state: 'requested', kind: { $ne: 'shortage' } }),
+      ReturnNote.countDocuments({ ...t, sellerId: null, state: 'requested', kind: 'shortage' }),
       TradeTransfer.aggregate([{ $match: { ...t, sellerId: null, state: { $in: ['packed', 'dispatched'] } } }, { $group: { _id: '$state', n: { $sum: 1 } } }]),
-    ]).then(([company, inner, retail, orders, returns, ship]) => {
+    ]).then(([company, inner, retail, orders, returns, shortages, ship]) => {
       const byKind = (kind) => company.filter((c) => kindOf.get(String(c._id)) === kind).reduce((a, c) => ({ v: a.v + c.v, n: a.n + c.n }), { v: 0, n: 0 });
       out.sales = {
         toNetwork: { amount: company.reduce((a, c) => a + c.v, 0), n: company.reduce((a, c) => a + c.n, 0), distributors: byKind('distributor'), dealers: byKind('dealer') },
         distributorsToDealers: { amount: one(inner), n: one(inner, 'n') },
         retail: { amount: one(retail), n: one(retail, 'n'), units: one(retail, 'units') },
-        waiting: { orders, returns, toDispatch: ship.find((s) => s._id === 'packed')?.n || 0, onTheWay: ship.find((s) => s._id === 'dispatched')?.n || 0 },
+        waiting: { orders, returns, shortages, toDispatch: ship.find((s) => s._id === 'packed')?.n || 0, onTheWay: ship.find((s) => s._id === 'dispatched')?.n || 0 },
       };
     }));
 

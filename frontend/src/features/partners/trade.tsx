@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { Search, TicketPercent, Trash2 } from 'lucide-react'
 import { api, get, post, qs } from '@/lib/api'
 import type { Page, Product } from '@/lib/types'
 import { cn, toRupees } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Input, Textarea } from '@/components/ui/form'
+import { Input } from '@/components/ui/form'
 import { errMsg } from '@/features/shared'
 import { money, serialsOf, type Warranty } from '@/features/portal/ui'
+import { SerialTextarea, isGtin, lookupIn, maybeBarcode, sameCode } from '@/features/billing/product/scan'
 
 /**
  * The distributor and dealer network's shared shapes and the line editor used to send stock, sell
@@ -66,7 +68,7 @@ export const KIND_LABEL: Record<string, string> = { distributor: 'Distributor', 
 // ------------------------------------------------------------------ the line editor
 
 /** A product to pick: the company's catalogue (price is the company's list price, before GST). */
-export type Pick = { id: string; name: string; sku?: string; unit?: string; price: number; gstRate: number; available?: number }
+export type Pick = { id: string; name: string; sku?: string; unit?: string; price: number; gstRate: number; available?: number; barcode?: string }
 /** base: the catalogue price (rupees); fromList: the price list the rate came from (phase H1); edited: typed by hand. */
 export type Draft = { key: number; productId: string; name: string; unit: string; qty: string; rate: string; gstRate: number; serials: string; available?: number; base?: string; fromList?: string | null; edited?: boolean }
 /** A line's price from the seller's price lists for the buyer (POST /pricing/quote, /portal/pricing/quote). */
@@ -77,7 +79,7 @@ let k = 0
 export const portalCatalog = async (q: string): Promise<Pick[]> =>
   (await get<{ items: Pick[] }>(`/portal/trade/catalog${qs({ q: q || undefined, limit: 20 })}`)).items
 export const staffProducts = async (q: string): Promise<Pick[]> =>
-  (await api<Page<Product>>(`/products${qs({ q: q || undefined, active: 'true', limit: 20 })}`)).data.map((p) => ({ id: p.id, name: p.name, sku: p.sku, unit: p.unit, price: p.price, gstRate: p.gstRate }))
+  (await api<Page<Product>>(`/products${qs({ q: q || undefined, active: 'true', limit: 20 })}`)).data.map((p) => ({ id: p.id, name: p.name, sku: p.sku, unit: p.unit, price: p.price, gstRate: p.gstRate, barcode: (p as { barcode?: string }).barcode }))
 
 export const draftOf = (p: Pick, qty = 1): Draft => ({ key: ++k, productId: p.id, name: p.name, unit: p.unit || 'Nos', qty: String(qty), rate: toRupees(p.price), base: toRupees(p.price), gstRate: p.gstRate, serials: '', available: p.available })
 
@@ -110,19 +112,59 @@ export function linesProblem(rows: Draft[], { rates = true, serials = true, stoc
   return ''
 }
 
-export function ProductSearch({ search, onPick, stock }: { search: (q: string) => Promise<Pick[]>; onPick: (p: Pick) => void; stock?: boolean }) {
+/**
+ * Picks a product by search. A barcode scanned in (a keyboard-wedge scanner types the code and presses
+ * Enter) picks its product at once: `onScan` when given (a scan may add one more), else `onPick`.
+ */
+export function ProductSearch({ search, onPick, onScan, stock }: { search: (q: string) => Promise<Pick[]>; onPick: (p: Pick) => void; onScan?: (p: Pick) => void; stock?: boolean }) {
   const [q, setQ] = useState('')
   const [deb, setDeb] = useState('')
   const [open, setOpen] = useState(false)
+  const latest = useRef({ onPick, onScan })
+  latest.current = { onPick, onScan }
   useEffect(() => {
     const t = setTimeout(() => setDeb(q.trim()), 250)
     return () => clearTimeout(t)
   }, [q])
   const r = useQuery({ queryKey: ['partners', 'pick', search === portalCatalog ? 'portal' : 'staff', deb], queryFn: () => search(deb), enabled: open, staleTime: 30_000 })
+  const scan = async () => {
+    const code = q.trim()
+    if (!maybeBarcode(code)) return
+    let hit: Pick | undefined
+    try {
+      hit = (await search(code)).find((p) => sameCode(p.barcode, code))
+    } catch (e) {
+      errMsg(e)
+      return
+    }
+    // Only the scanned code is cleared: the next scan may already be typing into the box.
+    const clear = () => setQ((cur) => (cur.trim() === code ? '' : cur))
+    if (hit) {
+      const { onPick: pick, onScan: scanned } = latest.current
+      ;(scanned ?? pick)(hit)
+      clear()
+    } else if (isGtin(code)) {
+      toast.error(`No product has the barcode ${code}`)
+      clear()
+    }
+  }
   return (
     <div className="relative">
       <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
-      <Input className="pl-9" value={q} onChange={(e) => { setQ(e.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)} placeholder="Add a product: search name, SKU or brand…" aria-label="Search products" />
+      <Input
+        className="pl-9"
+        value={q}
+        onChange={(e) => { setQ(e.target.value); setOpen(true) }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter') return
+          e.preventDefault()
+          void scan()
+        }}
+        placeholder="Add a product: search name, SKU or brand, or scan a barcode…"
+        aria-label="Search products"
+      />
       {open && (
         <ul className="absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-pop">
           {r.isLoading ? (
@@ -165,6 +207,8 @@ export function ProductSearch({ search, onPick, stock }: { search: (q: string) =
  */
 export function LinesEditor({ rows, onChange, search, rates = true, serials = true, stock = false, quote }: { rows: Draft[]; onChange: (r: Draft[]) => void; search: (q: string) => Promise<Pick[]>; rates?: boolean; serials?: boolean; stock?: boolean; quote?: { path: string; buyerId: string } | null }) {
   const set = (key: number, p: Partial<Draft>) => onChange(rows.map((r) => (r.key === key ? { ...r, ...p } : r)))
+  /** A product's barcode scanned into a serial box is refused (looked up through the same search). */
+  const barcodeOf = useMemo(() => lookupIn(search), [search])
   const total = useMemo(() => draftTotal(rows), [rows])
   const qkey = rows.map((r) => `${r.productId}:${Math.max(1, Number(r.qty) || 1)}`).join(',')
   const [deb, setDeb] = useState(qkey)
@@ -226,14 +270,25 @@ export function LinesEditor({ rows, onChange, search, rates = true, serials = tr
             </div>
             {serials && (
               <div className="mt-2">
-                <Textarea rows={2} value={r.serials} onChange={(e) => set(r.key, { serials: e.target.value })} placeholder="Serial numbers, one per unit (scan or type; leave empty for goods without serials)" aria-label={`Serial numbers of ${r.name}`} className="font-mono text-[12.5px]" />
+                <SerialTextarea rows={2} value={r.serials} onValue={(v) => set(r.key, { serials: v })} lookup={barcodeOf} placeholder="Serial numbers, one per unit (scan or type; leave empty for goods without serials)" aria-label={`Serial numbers of ${r.name}`} className="font-mono text-[12.5px]" />
                 {n > 0 && <p className={cn('mt-1 text-xs', n === Number(r.qty) ? 'text-ok' : 'font-semibold text-warn')}>{n} of {r.qty || 0} serial numbers</p>}
               </div>
             )}
           </div>
         )
       })}
-      <ProductSearch search={search} stock={stock} onPick={(p) => onChange(rows.some((r) => r.productId === p.id) ? rows : [...rows, draftOf(p)])} />
+      <ProductSearch
+        search={search}
+        stock={stock}
+        onPick={(p) => onChange(rows.some((r) => r.productId === p.id) ? rows : [...rows, draftOf(p)])}
+        onScan={(p) => {
+          const at = rows.find((r) => r.productId === p.id)
+          if (!at) return onChange([...rows, draftOf(p)])
+          // Units with serial numbers are counted by their serials, never by the product's barcode.
+          if (serials && serialsOf(at.serials).length) return void toast.info(`${p.name} is already listed: scan each unit's serial number into its row`)
+          set(at.key, { qty: String((Number(at.qty) || 0) + 1) })
+        }}
+      />
       {rates && rows.length > 0 && (
         <p className="flex items-center justify-end gap-2 pt-1 text-[13.5px]">
           <span className="text-dim">Total with GST</span> <b className="tabular-nums">{money(total)}</b>

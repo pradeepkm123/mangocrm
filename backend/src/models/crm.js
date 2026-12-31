@@ -291,9 +291,15 @@ const productSchema = new Schema({
   purchaseInclGst: { type: Boolean, default: false },
   priceGross: { type: Number, default: null, min: 0 },
   purchaseGross: { type: Number, default: null, min: 0 },
+  // Specifications (brief §6), in the order typed: up to 30, each name once (validators product.specs).
+  specs: { type: [new Schema({ name: { type: String, trim: true, maxlength: 60 }, value: { type: String, trim: true, maxlength: 200, default: '' } }, { _id: false })], default: [] },
+  // Its one barcode: EAN-13 / UPC-A / EAN-8 with a valid check digit, or Code 128 text (utils/barcode.js).
+  // Unique in the company among products not deleted; unset on products that have none.
+  barcode: { type: String, trim: true, maxlength: 48 },
 }, { timestamps: true });
 applyCommon(productSchema);
 productSchema.index({ tenantId: 1, sku: 1 }, { unique: true, partialFilterExpression: { sku: { $type: 'string' }, deletedAt: null } });
+productSchema.index({ tenantId: 1, barcode: 1 }, { unique: true, partialFilterExpression: { barcode: { $gt: '' }, deletedAt: null } });
 productSchema.index({ tenantId: 1, name: 1 });
 export const Product = model('Product', productSchema);
 

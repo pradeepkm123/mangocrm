@@ -7,7 +7,7 @@ import { tellPartner, rs } from '../partners/notices.js';
 import { DispatchSerial, GoodsReceipt, PurchaseOrder, VendorClaim, VendorNote } from './models.js';
 import { serialKey } from './dispatch.js';
 import { receiveLine } from './inspect.js';
-import { number, receiveGoods } from './service.js';
+import { number, receiveGoods, refreshOrderStatus } from './service.js';
 import { createNote } from './credit.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
@@ -379,6 +379,8 @@ export async function closeShort(ctx, claimId, { note }) {
     { $set: { state: 'settled', settledBy: 'short', settledAt: new Date() }, $push: { history: { by: 'company', byName: ctx.userName, action: 'settled: not coming', note } } },
   );
   if (!r.modifiedCount) throw ApiError.conflict(`${c.number} is not open`);
+  // Nothing else to come on the order: it is received (or billed), as its journey says.
+  await refreshOrderStatus(ctx, c.orderId);
   await audit(ctx, 'purchase.claim.short', { entity: 'VendorClaim', entityId: c._id, summary: `Closed shortage claim ${c.number} as not coming: ${note}` });
   await tellVendor(ctx, c, `${c.number} closed: not coming`, `${ctx.tenantName}: ${note}. It is not billed.`);
   changed(ctx.tenantId);

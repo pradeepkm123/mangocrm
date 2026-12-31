@@ -174,6 +174,8 @@ r.delete('/tasks/:id', P('tasks.delete'), task.remove);
 
 // ---------- Products, billing documents, payments ----------
 r.get('/products', P('products.view'), bill.products);
+// The product a scanned barcode belongs to (404 when none has it).
+r.get('/products/barcode', P('products.view'), validate({ query: V.product.barcode }), bill.productByBarcode);
 r.post('/products', P('products.create'), validate({ body: V.product.create }), bill.createProduct);
 r.patch('/products/:id', P('products.edit'), validate({ body: V.product.update }), bill.updateProduct);
 r.delete('/products/:id', P('products.delete'), bill.removeProduct);

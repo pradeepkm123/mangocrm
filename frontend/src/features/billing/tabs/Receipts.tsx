@@ -16,6 +16,7 @@ import type { Shipment } from '@/features/portal/dispatch'
 import { errMsg } from '../../shared'
 import { refreshBilling } from '../kit'
 import { xlsxToCsv } from '../xlsx'
+import { useSerialGuard, type KnownSerials } from '../product/scan'
 
 /**
  * Goods receipts with serial numbers and inspection (backend procure/inspect.js; VENDOR_SCM_PLAN
@@ -117,10 +118,15 @@ function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClo
   )
 }
 
-/** Serial numbers for one line or one decision: scanned, typed, pasted, from a file or the camera. */
-export function SerialBox({ value, onChange, label, hint }: { value: string; onChange: (v: string) => void; label: string; hint?: string }) {
+/**
+ * Serial numbers for one line or one decision: scanned, typed, pasted, from a file or the camera.
+ * A product's barcode scanned in by mistake is taken back out (product/scan.tsx); `known` are the
+ * serials expected here, kept without a lookup.
+ */
+export function SerialBox({ value, onChange, label, hint, known }: { value: string; onChange: (v: string) => void; label: string; hint?: string; known?: KnownSerials }) {
   const file = useRef<HTMLInputElement>(null)
   const [camera, setCamera] = useState(false)
+  const guard = useSerialGuard({ value, onChange, known })
   const latest = useRef(value)
   latest.current = value
   const list = scanList(value)
@@ -133,7 +139,7 @@ export function SerialBox({ value, onChange, label, hint }: { value: string; onC
   return (
     <div className="grid gap-1.5">
       <Field label={label} hint={twice ? `${twice} typed twice: counted once` : hint}>
-        <Textarea value={value} onChange={(e) => onChange(e.target.value)} rows={3} className="font-mono text-[12.5px]" placeholder="One per line: scan, type or paste" spellCheck={false} />
+        <Textarea value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={guard.onKeyDown} rows={3} className="font-mono text-[12.5px]" placeholder="One per line: scan, type or paste" spellCheck={false} />
       </Field>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-dim">{unique(list).length} serial number{unique(list).length === 1 ? '' : 's'}</span>
@@ -159,7 +165,7 @@ export function SerialBox({ value, onChange, label, hint }: { value: string; onC
         <Button size="sm" variant="ghost" onClick={() => file.current?.click()}><FileUp className="h-4 w-4" /> From a file</Button>
         {cameraScans() && !camera && <Button size="sm" variant="ghost" onClick={() => setCamera(true)}><Camera className="h-4 w-4" /> Camera</Button>}
       </div>
-      {camera && <CameraScan onCode={(c) => add([c])} onClose={() => setCamera(false)} />}
+      {camera && <CameraScan onCode={(c) => void guard.check(c).then((barcode) => barcode || add([c]))} onClose={() => setCamera(false)} />}
     </div>
   )
 }
@@ -256,6 +262,7 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
                   if (c) setQty((q) => ({ ...q, [i.id]: String(c) }))
                 }}
                 hint={list.length && list.length !== n ? `${n} received but ${list.length} serials: one per unit` : undefined}
+                known={listedFor(i.id)}
               />
               <Field label="Batch or lot"><Input value={batch[i.id] || ''} onChange={(e) => setBatch({ ...batch, [i.id]: e.target.value })} maxLength={60} /></Field>
             </div>
@@ -502,10 +509,10 @@ function InspectForm({ r, onDone }: { r: Receipt; onDone: () => void }) {
       {waiting.length > 0 && (
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-1">
-            <SerialBox label="Passed" value={passed} onChange={setPassed} hint={`${waiting.length} waiting`} />
+            <SerialBox label="Passed" value={passed} onChange={setPassed} hint={`${waiting.length} waiting`} known={waiting} />
             <Button size="sm" variant="ghost" className="w-fit" onClick={() => setPassed(waiting.filter((s) => !bad.includes(s)).join('\n'))}>All waiting, except damaged</Button>
           </div>
-          <SerialBox label="Damaged" value={damaged} onChange={setDamaged} hint="These go to quarantine" />
+          <SerialBox label="Damaged" value={damaged} onChange={setDamaged} hint="These go to quarantine" known={waiting} />
         </div>
       )}
       {qtyLines.map((i) => (

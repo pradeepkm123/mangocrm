@@ -3,8 +3,7 @@ import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ClipboardList, FileQuestion, IndianRupee, PackageCheck, PackageOpen, Plus, Receipt, Send, ShoppingCart, Trash2, Truck } from 'lucide-react'
-import { api, get, post, qs } from '@/lib/api'
-import type { Page } from '@/lib/types'
+import { get, post } from '@/lib/api'
 import { fmtDate } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
@@ -14,7 +13,7 @@ import { Badge, Empty, ErrorState, Panel, SkeletonRows, type Tone } from '@/comp
 import { errMsg } from '../../shared'
 import { money, refreshBilling } from '../kit'
 import { ProductAdder } from '../editor/ProductAdder'
-import type { Vendor } from '../types'
+import { heldNote, isHeld, pickLabel, usePickVendors } from '../vendor/types'
 import { AskQuotesDialog, QuotesView } from './QuotesView'
 import { ShipmentDocs, type Shipment } from '@/features/portal/dispatch'
 import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../../payproof/ProofFields'
@@ -33,16 +32,19 @@ type OLine = { id: string; productId?: string; name: string; unit?: string; qty:
 type Terms = 'credit' | 'advance' | 'on_delivery'
 type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
 /** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
-type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
+/** `payable`: what this reader may pay of the balance (someone held to a branch: not another branch's bills). */
+type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; payable?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
 /** Order against the vendor's dispatches and invoices, the goods received and the bills (backend procure/dispatch.js matchOf). */
 type Match = {
   lines: { lineId: string; name: string; unit: string; ordered: number; dispatched: number; received: number; billed: number; inTransit: number }[]
   amounts: { ordered: number; dispatched: number; invoiced: number; billed: number }; issues: string[]; ok: boolean
 }
 type OpenInvoice = { id: string; number: string; date: string | null; amount: number | null }
+/** A bill of the order; one filed under another branch than the reader's is only said to be there (backend procure/service.js orderView). */
+type OrderBill = { id: string; number: string; status: string; grandTotal: number; balance: number; otherBranch?: false } | { id: null; otherBranch: true }
 type Order = {
   id: string; number: string; date: string; expectedAt?: string; vendorId: string; vendorSnapshot?: { name?: string }; items: OLine[]; status: 'open' | 'partly_received' | 'received' | 'billed' | 'cancelled'
-  totals: { taxable: number; tax: number; grandTotal: number }; requests?: { id: string; number: string; status: string }[]; receipts?: { id: string; number: string; receivedAt: string; receivedByName?: string; challanNo?: string; inspection?: boolean; state?: 'inspecting' | 'done'; missing?: number; unexpected?: number }[]; bills?: { id: string; number: string; status: string; grandTotal: number; balance: number }[]
+  totals: { taxable: number; tax: number; grandTotal: number }; requests?: { id: string; number: string; status: string }[]; receipts?: { id: string; number: string; receivedAt: string; receivedByName?: string; challanNo?: string; inspection?: boolean; state?: 'inspecting' | 'done'; missing?: number; unexpected?: number }[]; bills?: OrderBill[]
   terms: Terms; creditDays: number; vendorState: VendorState; vendorNote: string; acceptedAt: string | null; declinedAt: string | null; shipments: Shipment[]; money?: OrderMoney
   /** Null until the vendor lists what it sends or gives an invoice. */
   match?: Match | null
@@ -60,7 +62,7 @@ type Reorder = { productId: string; name: string; unit?: string; stock: number; 
 const REQ_TONE: Record<Req['status'], Tone> = { pending: 'warn', approved: 'info', rejected: 'bad', ordered: 'ok', cancelled: 'neutral' }
 const REQ_LABEL: Record<Req['status'], string> = { pending: 'Waiting for approval', approved: 'Approved', rejected: 'Not approved', ordered: 'Ordered', cancelled: 'Cancelled' }
 const PO_TONE: Record<Order['status'], Tone> = { open: 'info', partly_received: 'warn', received: 'accent', billed: 'ok', cancelled: 'neutral' }
-const PO_LABEL: Record<Order['status'], string> = { open: 'Ordered', partly_received: 'Part received', received: 'All received', billed: 'Billed', cancelled: 'Cancelled' }
+const PO_LABEL: Record<Order['status'], string> = { open: 'Ordered', partly_received: 'Part received', received: 'Received', billed: 'Billed', cancelled: 'Cancelled' }
 const VENDOR_TONE: Record<VendorState, Tone> = { sent: 'warn', accepted: 'info', declined: 'bad', dispatched: 'accent' }
 const VENDOR_LABEL: Record<VendorState, string> = { sent: 'Waiting for vendor', accepted: 'Vendor accepted', declined: 'Vendor declined', dispatched: 'Dispatched' }
 const MONEY_TONE: Record<OrderMoney['state'], Tone> = { none: 'neutral', paid: 'ok', overdue: 'bad', due: 'warn', not_due: 'neutral' }
@@ -150,14 +152,15 @@ function RequestDialog({ lines, onClose }: { lines: Line[] | null; onClose: () =
   const can = useCan()
   // The Super Admin approves their own requests: with a vendor chosen, it can go straight to that vendor for a quote.
   const direct = can('settings.manage') && can('purchases.create')
-  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`), enabled: Boolean(lines) && can('vendors.view') })
+  const vendors = usePickVendors(Boolean(lines) && can('vendors.view'))
   const [items, setItems] = useState<Line[]>([])
   const [reason, setReason] = useState('')
   const [neededBy, setNeededBy] = useState('')
   const [vendorId, setVendorId] = useState('')
   const [send, setSend] = useState(true)
   useEffect(() => { if (lines) { setItems(lines.length ? lines : [{ name: '', qty: 1 }]); setReason(''); setNeededBy(''); setVendorId(''); setSend(true) } }, [lines])
-  const toVendor = direct && Boolean(vendorId) && send
+  const chosen = vendors.data?.data.find((v) => v.id === vendorId)
+  const toVendor = direct && Boolean(vendorId) && send && !isHeld(chosen)
   const m = useMutation({
     mutationFn: () => post<Req & { quote?: { number: string; vendorName: string; told?: number } }>('/procure/requests', { items: items.filter((i) => i.qty > 0 && (i.productId || i.name.trim())).map((i) => ({ productId: i.productId, name: i.productId ? undefined : i.name.trim(), qty: i.qty, note: i.note || undefined })), reason: reason.trim() || undefined, neededBy: neededBy || undefined, vendorId: vendorId || undefined, askVendor: toVendor || undefined }),
     onSuccess: (r) => {
@@ -193,11 +196,12 @@ function RequestDialog({ lines, onClose }: { lines: Line[] | null; onClose: () =
           <Field label="Vendor (optional)">
             <Select value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
               <option value="">No vendor yet</option>
-              {vendors.data.data.map((v) => <option key={v.id} value={v.id}>{v.name}{v.state ? ` · ${v.state}` : ''}</option>)}
+              {vendors.data.data.map((v) => <option key={v.id} value={v.id}>{pickLabel(v)}</option>)}
             </Select>
           </Field>
         )}
-        {direct && vendorId && <Checkbox checked={send} onChange={setSend} label="Send it to this vendor for a quote now" />}
+        {chosen && isHeld(chosen) && <p className="-mt-1 text-xs text-warn">{heldNote(chosen)}</p>}
+        {direct && vendorId && !isHeld(chosen) && <Checkbox checked={send} onChange={setSend} label="Send it to this vendor for a quote now" />}
         <Field label="Needed by (optional)"><Input type="date" value={neededBy} onChange={(e) => setNeededBy(e.target.value)} /></Field>
         <Field label="Why (optional)"><Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} /></Field>
       </div>
@@ -277,7 +281,7 @@ function RequestsView({ focus }: { focus: string | null }) {
 /** A purchase order to a vendor for an approved request: the vendor, and the price of each line. */
 function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void }) {
   const qc = useQueryClient()
-  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`), enabled: Boolean(from) })
+  const vendors = usePickVendors(Boolean(from), from?.vendorId)
   const [vendorId, setVendorId] = useState('')
   const [expectedAt, setExpectedAt] = useState('')
   const [terms, setTerms] = useState<Terms>('credit')
@@ -298,15 +302,16 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
       onOpenChange={(o) => !o && onClose()}
       title={`Order for ${from?.number || ''}`}
       description="The agreed price of each line, before GST."
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!vendorId} loading={m.isPending} onClick={() => m.mutate()}>Make the order</Button></>}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!vendorId || isHeld(vendor)} loading={m.isPending} onClick={() => m.mutate()}>Make the order</Button></>}
     >
       <div className="grid gap-3">
         <Field label="Vendor">
           <Select value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
             <option value="">Choose a vendor</option>
-            {(vendors.data?.data || []).map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            {(vendors.data?.data || []).map((v) => <option key={v.id} value={v.id} disabled={isHeld(v) && v.id !== vendorId}>{pickLabel(v)}</option>)}
           </Select>
         </Field>
+        {isHeld(vendor) && <p className="-mt-1 text-xs text-warn">{heldNote(vendor)} Choose another vendor.</p>}
         {lines.map((l, i) => (
           <div key={i} className="grid grid-cols-[minmax(0,1fr)_64px_92px_68px_72px] items-end gap-2">
             <Field label={i === 0 ? 'Item' : undefined}><Input value={l.name} disabled aria-label={`Item ${i + 1}`} /></Field>
@@ -386,7 +391,7 @@ type DraftLine = { productId?: string; name: string; unit?: string; qty: string;
 /** A purchase order straight to a vendor: products, prices, when it is wanted and how it is paid. */
 function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () => void; onMade: (id: string) => void }) {
   const qc = useQueryClient()
-  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`), enabled: open })
+  const vendors = usePickVendors(open)
   const [vendorId, setVendorId] = useState('')
   const [terms, setTerms] = useState<Terms>('credit')
   const [days, setDays] = useState('')
@@ -418,15 +423,16 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
       title="New purchase order"
       description="It goes to the vendor at once: they see it in their partner portal, accept it and tell you when it is dispatched."
       className="max-w-3xl"
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!vendorId || !good.length} loading={m.isPending} onClick={() => m.mutate()}><Send className="h-4 w-4" /> Send to vendor</Button></>}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!vendorId || !good.length || isHeld(vendor)} loading={m.isPending} onClick={() => m.mutate()}><Send className="h-4 w-4" /> Send to vendor</Button></>}
     >
       <div className="grid gap-3">
         <Field label="Vendor">
           <Select value={vendorId} onChange={(e) => pickVendor(e.target.value)}>
             <option value="">Choose a vendor</option>
-            {(vendors.data?.data || []).map((v) => <option key={v.id} value={v.id}>{v.name}{v.state ? ` · ${v.state}` : ''}</option>)}
+            {(vendors.data?.data || []).map((v) => <option key={v.id} value={v.id} disabled={isHeld(v)}>{pickLabel(v)}</option>)}
           </Select>
         </Field>
+        {isHeld(vendor) && <p className="-mt-1 text-xs text-warn">{heldNote(vendor)}</p>}
         {vendor && <p className="-mt-1 text-xs text-dim">{[vendor.gstin && `GSTIN ${vendor.gstin}`, vendor.phone, vendor.creditDays ? `Gives ${vendor.creditDays} days credit` : 'No credit days set', (vendor.balance || 0) > 0 ? `${money(vendor.balance)} owed now` : ''].filter(Boolean).join(' · ')}</p>}
         <div className="grid gap-2">
           <b className="text-[13px]">Items</b>
@@ -446,8 +452,9 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
           ))}
           <ProductAdder
             bos={false}
-            onAdd={(p, qty) => setLines([...lines, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1', price: p.purchasePrice ? String(p.purchasePrice / 100) : '', gstRate: p.gstRate ?? 18, warranty: '' }])}
-            onAddText={(name, qty) => setLines([...lines, { name, qty: qty || '1', price: '', gstRate: 18, warranty: '' }])}
+            // Added after a barcode lookup: onto the lines as they are then, not as they were when Enter was pressed.
+            onAdd={(p, qty) => setLines((ls) => [...ls, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1', price: p.purchasePrice ? String(p.purchasePrice / 100) : '', gstRate: p.gstRate ?? 18, warranty: '' }])}
+            onAddText={(name, qty) => setLines((ls) => [...ls, { name, qty: qty || '1', price: '', gstRate: 18, warranty: '' }])}
           />
           <p className="text-xs text-dim">Search a product so the goods go into its stock when they arrive. Typed text becomes a line with no product. Warranty: the vendor's, in months from the day the goods arrive; blank uses the vendor's {vendor?.warrantyMonths != null ? `${vendor.warrantyMonths} months` : '(none set)'}.</p>
         </div>
@@ -516,7 +523,9 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
     onError: errMsg,
   })
   if (!mny) return null
-  const owed = Math.max(0, mny.balance)
+  // What this reader may pay: a bill filed under another branch is paid there (backend payments.js).
+  const owed = Math.max(0, Math.min(mny.balance, mny.payable ?? mny.balance))
+  const elsewhere = Math.max(0, mny.balance) - owed
   return (
     <section aria-label="Payment" className="grid gap-2 rounded-[18px] border border-card-line p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -534,6 +543,7 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
         <span>{mny.balance < 0 ? 'Paid ahead' : 'To pay'} <b className={`block tabular-nums ${mny.state === 'overdue' ? 'text-bad' : ''}`}>{money(Math.abs(mny.balance))}</b></span>
       </div>
       {mny.advance > 0 && <p className="text-xs text-dim">{money(mny.advance)} paid ahead is held on this order and pays the vendor’s bill when you record it.</p>}
+      {elsewhere > 0 && d.status !== 'cancelled' && <p className="text-xs text-dim">{money(elsewhere)} of this is on a bill filed under another branch and is paid there.</p>}
       {paying && (
         <form className="grid gap-2 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); pay.mutate() }}>
           <Field label="Amount ₹"><Input inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value.replace(/[^0-9.]/g, '') })} autoFocus /></Field>
@@ -636,7 +646,7 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
             ) : !d.requests?.length ? 'Nothing received yet.' : null}
           </p>
           {d.bills?.length ? (
-            <p className="text-[13px]">Bills: {d.bills.map((b, k) => <span key={b.id}>{k > 0 && ', '}<Link className="font-bold text-accent hover:underline" to={`/billing/purchases/${b.id}`}>{b.number}</Link> ({money(b.grandTotal)}{b.balance ? `, ${money(b.balance)} to pay` : ', paid'})</span>)}</p>
+            <p className="text-[13px]">Bills: {d.bills.map((b, k) => <span key={b.id || `other-${k}`}>{k > 0 && ', '}{b.otherBranch ? <span className="text-dim">billed in another branch</span> : <><Link className="font-bold text-accent hover:underline" to={`/billing/purchases/${b.id}`}>{b.number}</Link> ({money(b.grandTotal)}{b.balance ? `, ${money(b.balance)} to pay` : ', paid'})</>}</span>)}</p>
           ) : null}
           {/* Keyed by the order, so another order starts with only its latest steps shown. */}
           <OrderJourney key={d.id} id={d.id} />

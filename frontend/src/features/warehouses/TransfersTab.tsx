@@ -7,11 +7,12 @@ import { get, post, qs } from '@/lib/api'
 import { fmtDate, fmtDateTime } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
-import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
+import { Field, Input, Segmented, Select } from '@/components/ui/form'
 import { Dialog, Sheet, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, KV, Pagination, SkeletonRows } from '@/components/ui/misc'
 import { Table, th, type List } from '@/features/portal/ui'
 import { ProductSearch, staffProducts } from '@/features/partners/trade'
+import { SerialTextarea } from '@/features/billing/product/scan'
 import { errMsg } from '@/features/shared'
 import { TRANSFER_STATE, serialsIn, type Transfer, type WarehouseList } from './types'
 
@@ -107,7 +108,16 @@ function NewTransfer({ onClose, onMade }: { onClose: () => void; onMade: (id: st
         </Field>
       </div>
       <div className="mt-4 space-y-2">
-        <ProductSearch search={staffProducts} onPick={(p) => setRows((rs) => (rs.some((x) => x.productId === p.id) ? rs : [...rs, { key: ++k, productId: p.id, name: p.name, qty: '1', serials: '' }]))} />
+        <ProductSearch
+          search={staffProducts}
+          onPick={(p) => setRows((rs) => (rs.some((x) => x.productId === p.id) ? rs : [...rs, { key: ++k, productId: p.id, name: p.name, qty: '1', serials: '' }]))}
+          onScan={(p) => {
+            // A barcode scanned again is one more unit; units with serial numbers are counted by their serials.
+            const at = rows.find((x) => x.productId === p.id)
+            if (at && serialsIn(at.serials).length) return void toast.info(`${p.name} is already listed: scan each unit's serial number into its row`)
+            setRows((rs) => (rs.some((x) => x.productId === p.id) ? rs.map((x) => (x.productId === p.id ? { ...x, qty: String((Number(x.qty) || 0) + 1) } : x)) : [...rs, { key: ++k, productId: p.id, name: p.name, qty: '1', serials: '' }]))
+          }}
+        />
         {rows.map((x) => {
           const n = serialsIn(x.serials).length
           return (
@@ -118,7 +128,7 @@ function NewTransfer({ onClose, onMade }: { onClose: () => void; onMade: (id: st
                 <Button size="icon" variant="ghost" aria-label={`Remove ${x.name}`} onClick={() => setRows((rs) => rs.filter((y) => y.key !== x.key))}><Trash2 className="h-4 w-4" /></Button>
               </div>
               <Field label="Serial numbers" hint="One per line, or separated by spaces. The units are their count." className="mt-2">
-                <Textarea rows={2} value={x.serials} onChange={(e) => set(x.key, { serials: e.target.value })} placeholder="Scan here" />
+                <SerialTextarea rows={2} value={x.serials} onValue={(v) => set(x.key, { serials: v })} placeholder="Scan here" />
               </Field>
             </div>
           )
@@ -219,7 +229,7 @@ function ReceiveDialog({ t, onClose, onDone }: { t: Transfer; onClose: () => voi
           <div key={l.productId} className="rounded-xl border border-line p-3">
             <p className="font-semibold">{l.name} <span className="text-xs font-normal text-dim">{num(l.qty)} sent</span></p>
             {l.serials.length ? (
-              <Field label="Serial numbers that arrived" hint={`${serialsIn(got[l.productId] || '').length} of ${l.qty}`} className="mt-2"><Textarea rows={3} value={got[l.productId]} onChange={(e) => setGot((g) => ({ ...g, [l.productId]: e.target.value }))} /></Field>
+              <Field label="Serial numbers that arrived" hint={`${serialsIn(got[l.productId] || '').length} of ${l.qty}`} className="mt-2"><SerialTextarea rows={3} value={got[l.productId] || ''} onValue={(v) => setGot((g) => ({ ...g, [l.productId]: v }))} known={l.serials} /></Field>
             ) : (
               <Field label="Units that arrived" className="mt-2 w-32"><Input value={got[l.productId]} onChange={(e) => setGot((g) => ({ ...g, [l.productId]: e.target.value.replace(/\D/g, '') }))} inputMode="numeric" /></Field>
             )}
@@ -246,7 +256,7 @@ function SettleDialog({ t, productId, action, onClose, onDone }: { t: Transfer; 
       footer={<><Button variant="secondary" onClick={onClose}>Back</Button><Button variant={action === 'found' ? 'primary' : 'danger'} loading={m.isPending} disabled={action === 'write_off' && reason.trim().length < 2} onClick={() => m.mutate()}>{action === 'found' ? 'Mark as found' : 'Write off'}</Button></>}>
       <div className="space-y-3">
         {l.serials.length ? (
-          <Field label="Serial numbers" hint={`Short: ${l.missingSerials.join(', ')}`}><Textarea rows={3} value={serials} onChange={(e) => setSerials(e.target.value)} /></Field>
+          <Field label="Serial numbers" hint={`Short: ${l.missingSerials.join(', ')}`}><SerialTextarea rows={3} value={serials} onValue={setSerials} known={l.serials} /></Field>
         ) : (
           <Field label="Units" hint={`${l.short} short`} className="w-32"><Input value={qty} onChange={(e) => setQty(e.target.value.replace(/\D/g, ''))} inputMode="numeric" /></Field>
         )}

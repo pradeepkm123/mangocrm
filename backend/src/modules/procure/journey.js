@@ -4,6 +4,7 @@ import { assertId } from '../../middleware/auth.js';
 import { Purchase, VendorPayment } from '../billing-plus/model.js';
 import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, VendorQuote, VendorClaim, VendorNote } from './models.js';
 import { moneyOf, orderReads, progressOf } from './payments.js';
+import { branchLocked } from '../../utils/tenantContext.js';
 
 /**
  * One purchase order's whole journey on one page (docs/CHANNEL_NETWORK_PLAN.md J1; the brief's 4):
@@ -25,15 +26,25 @@ export async function orderJourney(ctx, id) {
   // which crosses branches). Someone held to a branch reads its own and the shared ones only: an order
   // with no branch can have records filed under another branch (the receiver's).
   const all = orderReads();
-  const [reqs, quote, receipts, claims, bills, invoices, maker] = await Promise.all([
+  // Its bills (and the shortages closed as not coming) in every branch, for how far it has gone: the
+  // goods billed in another branch are billed, as billing them again is refused. Someone held to a
+  // branch sees such a bill only as "billed in another branch", without its number, amount or link of its
+  // own; the order's money below is the same for every reader, so its totals count that bill.
+  const every = { allBranches: true };
+  const locked = branchLocked();
+  const [reqs, quote, receipts, claims, bills, invoices, maker, seenBills, shortClaims] = await Promise.all([
     po.requestIds?.length ? PurchaseRequest.find({ ...t, _id: { $in: po.requestIds } }).lean() : [],
     po.quoteId ? VendorQuote.findOne({ ...t, _id: po.quoteId }).lean() : null,
     GoodsReceipt.find({ ...t, orderId: po._id }).setOptions(all).sort({ receivedAt: 1 }).lean(),
     VendorClaim.find({ ...t, orderId: po._id }).setOptions(all).sort({ createdAt: 1 }).lean(),
-    Purchase.find({ ...t, orderId: po._id }).setOptions(all).sort({ date: 1 }).lean(),
+    Purchase.find({ ...t, orderId: po._id }).setOptions(every).sort({ date: 1 }).lean(),
     VendorInvoice.find({ ...t, orderId: po._id }).lean(),
     po.createdBy ? User.findOne({ ...t, _id: po.createdBy }).select('name').lean() : null,
+    locked ? Purchase.find({ ...t, orderId: po._id }).setOptions(all).select('_id').lean() : null,
+    locked ? VendorClaim.find({ ...t, orderId: po._id, kind: 'shortage', state: 'settled', settledBy: 'short' }).setOptions(every).lean() : null,
   ]);
+  const seen = seenBills ? new Set(seenBills.map((b) => String(b._id))) : null;
+  const shownBills = seen ? bills.filter((b) => seen.has(String(b._id))) : bills;
   // The other vendors asked for the same request (in any round), or at the same time without one, as
   // the Quotes page groups them: not this order's own vendor (asked in an earlier round), nor a quote
   // that became another order (one cancelled before this round, or a later one). And the payments on
@@ -41,7 +52,7 @@ export async function orderJourney(ctx, id) {
   const peers = quote?.requestId ? { requestId: quote.requestId } : quote?.batchId ? { batchId: quote.batchId } : null;
   const [batch, payments, notes] = await Promise.all([
     peers ? VendorQuote.find({ ...t, ...peers, _id: { $ne: quote._id }, vendorId: { $ne: quote.vendorId }, orderId: { $in: [null, po._id] } }).sort({ createdAt: 1 }).select('number vendorSnapshot status').lean() : [],
-    VendorPayment.find({ ...t, $or: [{ orderId: po._id }, ...(bills.length ? [{ purchaseId: { $in: bills.map((b) => b._id) } }] : [])] }).setOptions(all).sort({ paidAt: 1 }).lean(),
+    VendorPayment.find({ ...t, $or: [{ orderId: po._id }, ...(shownBills.length ? [{ purchaseId: { $in: shownBills.map((b) => b._id) } }] : [])] }).setOptions(all).sort({ paidAt: 1 }).lean(),
     claims.some((c) => c.noteId) ? VendorNote.find({ ...t, _id: { $in: claims.map((c) => c.noteId).filter(Boolean) } }).lean() : [],
   ]);
 
@@ -78,22 +89,26 @@ export async function orderJourney(ctx, id) {
     for (const h of (c.history || []).slice(1)) add(h.at, 'claim', `${c.number}: ${h.action}`, h.note || '', null, h.byName || (h.by === 'vendor' ? po.vendorSnapshot?.name : '') || '');
   }
   for (const n of notes) if (n.approvedAt) add(n.approvedAt, 'note', `Debit note ${n.number} approved`, n.amount ? `₹${(n.amount / 100).toLocaleString('en-IN')}` : '');
-  for (const b of bills) add(b.createdAt || b.date, 'bill', `Bill ${b.number} recorded`, [b.billNo && `vendor's bill ${b.billNo}`, `₹${((b.totals?.grandTotal || 0) / 100).toLocaleString('en-IN')}`, b.status === 'Cancelled' && 'cancelled'].filter(Boolean).join(' · '), `/billing/purchases/${b._id}`);
+  for (const b of bills) {
+    if (seen && !seen.has(String(b._id))) add(b.createdAt || b.date, 'bill', 'Billed in another branch', b.status === 'Cancelled' ? 'cancelled' : '');
+    else add(b.createdAt || b.date, 'bill', `Bill ${b.number} recorded`, [b.billNo && `vendor's bill ${b.billNo}`, `₹${((b.totals?.grandTotal || 0) / 100).toLocaleString('en-IN')}`, b.status === 'Cancelled' && 'cancelled'].filter(Boolean).join(' · '), `/billing/purchases/${b._id}`);
+  }
   for (const p of payments) {
-    const bill = p.purchaseId ? bills.find((b) => String(b._id) === String(p.purchaseId)) : null;
-    add(p.paidAt, 'payment', p.kind === 'note' ? `Settled by a ${p.mode === 'Credit note' ? 'credit' : 'debit'} note` : `Paid ₹${(p.amount / 100).toLocaleString('en-IN')}`, [p.kind === 'note' && `₹${(p.amount / 100).toLocaleString('en-IN')}`, p.kind !== 'note' && p.mode, p.reference, bill ? `on ${bill.number}` : 'as advance on the order'].filter(Boolean).join(' · '));
+    const bill = p.purchaseId ? shownBills.find((b) => String(b._id) === String(p.purchaseId)) : null;
+    add(p.paidAt, 'payment', p.kind === 'note' ? `Settled by a ${p.mode === 'Credit note' ? 'credit' : 'debit'} note` : `Paid ₹${(p.amount / 100).toLocaleString('en-IN')}`, [p.kind === 'note' && `₹${(p.amount / 100).toLocaleString('en-IN')}`, p.kind !== 'note' && p.mode, p.reference, bill ? `on ${bill.number}` : p.purchaseId ? 'on a bill in another branch' : 'as advance on the order'].filter(Boolean).join(' · '));
   }
   events.sort((a, b) => a.at - b.at);
 
   // Line by line, rounded as the quantities are kept (payments.js progressOf, which orderMoney also
   // uses for what is owed): a shortage closed as not coming is no longer expected, so the order is all
   // in once the rest has come; billed is what its bills (not cancelled) took of its lines.
-  const pr = progressOf(po, claims, bills);
+  const pr = progressOf(po, shortClaims || claims, bills);
   const { received, ordered, short } = pr;
   const cancelled = po.status === 'cancelled';
   const allIn = !cancelled && pr.allIn;
-  // All in and billed owes its bills, as a billed order does (orderMoney works it out).
-  const money = await moneyOf(ctx.tenantId, po);
+  // All in and billed owes its bills, as a billed order does (orderMoney works it out). The order's own
+  // totals, from its bills in every branch, as its stages count them.
+  const money = await moneyOf(ctx.tenantId, po, { all: true });
   // A cancelled order stops every stage it had not reached.
   const step = (key, label, done, at, current = false, note = '') => ({ key, label, state: done ? 'done' : cancelled ? 'stopped' : current ? 'current' : 'waiting', at: at || null, note });
   const firstOf = (kind) => events.find((e) => e.kind === kind)?.at || null;

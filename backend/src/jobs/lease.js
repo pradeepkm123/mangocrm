@@ -44,5 +44,10 @@ export async function once(key) {
   }
 }
 
+/** Whether `key` was claimed already (by once), without claiming it. */
+export async function onceClaimed(key) {
+  return Boolean(await JobOnce.exists({ key }));
+}
+
 /** How long a job's lease lasts: at least 2 minutes, at most 30, else its own interval. */
 export const leaseFor = (everyMs) => Math.min(Math.max(everyMs || 60_000, 120_000), 30 * 60_000);

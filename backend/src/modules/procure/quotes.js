@@ -1,15 +1,18 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import { PurchaseRequest, PurchaseOrder, VendorQuote } from './models.js';
+import { Product } from '../../models/index.js';
+import { Vendor, vendorStatus } from '../billing-plus/model.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { audit } from '../../services/audit.service.js';
 import { localDate } from '../../services/helpers.js';
+import { escapeRegex } from '../../utils/query.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { tellPartner, rs } from '../partners/notices.js';
 import { tellStaff } from '../partners/common.js';
 import { TERMS } from './payments.js';
-import { changed, createOrder, decideRequest, lineTotals, number, productsOf, vendorOf } from './service.js';
+import { HELD, changed, createOrder, decideRequest, lineTotals, number, productsOf, vendorOf } from './service.js';
 
 /**
  * Requests for quotation (docs/VENDOR_SCM_PLAN.md, phase 1). Staff ask one or more vendors for a
@@ -37,6 +40,8 @@ export const QS = {
     note: z.string().trim().max(1000).optional(),
   }).refine((v) => v.requestId || v.items?.length, { message: 'Add the items to ask for', path: ['items'] }),
   list: z.object({ requestId: id.optional(), status: z.string().max(20).optional(), vendorId: id.optional() }),
+  // The vendors to ask, for a request or for products picked (ids joined by commas).
+  vendors: z.object({ requestId: id.optional(), productIds: z.preprocess((v) => (typeof v === 'string' ? v.split(',').filter(Boolean) : v), z.array(id).max(50)).optional() }),
   accept: z.object({ expectedAt: ymd.optional(), notes: z.string().trim().max(2000).optional() }),
   close: z.object({ note: z.string().trim().min(3, 'Say why').max(500) }),
   // The vendor's answer.
@@ -100,7 +105,8 @@ export async function askQuotes(ctx, input) {
   }
   const vendorIds = [...new Set(input.vendorIds.map(String))];
   const vendors = [];
-  for (const v of vendorIds) vendors.push(await vendorOf(ctx, v));
+  // On hold or blocked: no new request for quotation goes to it (409 with the reason).
+  for (const v of vendorIds) vendors.push(await vendorOf(ctx, v, { refuse: HELD }));
   if (pr) {
     const open = await VendorQuote.find({ tenantId: ctx.tenantId, requestId: pr._id, vendorId: { $in: vendors.map((v) => v._id) }, status: { $in: OPEN } }).select('vendorSnapshot').lean();
     if (open.length) throw ApiError.conflict(`${open.map((o) => o.vendorSnapshot?.name).join(', ')} already ${open.length === 1 ? 'has' : 'have'} this request open`);
@@ -123,6 +129,40 @@ export async function askQuotes(ctx, input) {
   }
   changed(ctx.tenantId);
   return out;
+}
+
+/**
+ * The vendors a request for quotation can go to: blocked ones are left out, one on hold is listed with
+ * its reason (asking it is refused), and those that carry a brand of the products asked for come first,
+ * marked with the brands they carry (spelt as the products spell them).
+ */
+export async function quoteVendors(ctx, q = {}) {
+  let productIds = q.productIds || [];
+  if (q.requestId) {
+    const pr = await PurchaseRequest.findOne({ tenantId: ctx.tenantId, _id: assertId(q.requestId) }).select('items.productId').lean();
+    if (!pr) throw ApiError.notFound('Purchase request not found');
+    productIds = pr.items.map((i) => i.productId).filter(Boolean);
+  }
+  const prods = productIds.length ? await Product.find({ tenantId: ctx.tenantId, _id: { $in: productIds.map((x) => assertId(String(x))) } }).select('brand').lean() : [];
+  const brands = [...new Map(prods.map((x) => String(x.brand || '').trim()).filter(Boolean).map((b) => [b.toLowerCase(), b])).values()];
+  const wanted = new Set(brands.map((b) => b.toLowerCase()));
+  // The carriers are read first, so the cut at 500 never leaves one out for a vendor that does not carry them.
+  const FIELDS = 'name company city state status statusReason active brands';
+  const LIMIT = 500;
+  const inUse = { tenantId: ctx.tenantId, active: true };
+  const carriers = brands.length ? await Vendor.find({ ...inUse, brands: { $in: brands.map((b) => new RegExp(`^${escapeRegex(b)}$`, 'i')) } }).sort({ name: 1 }).limit(LIMIT).select(FIELDS).lean() : [];
+  const rest = carriers.length < LIMIT ? await Vendor.find({ ...inUse, _id: { $nin: carriers.map((v) => v._id) } }).sort({ name: 1 }).limit(LIMIT - carriers.length).select(FIELDS).lean() : [];
+  const list = [...carriers, ...rest];
+  const vendors = list.map((v) => {
+    const status = vendorStatus(v);
+    return {
+      id: String(v._id), name: v.name, company: v.company || '', city: v.city || '', state: v.state || '', status, statusReason: status === 'active' ? '' : v.statusReason || '',
+      brands: v.brands || [], carries: (v.brands || []).filter((b) => wanted.has(b.toLowerCase())),
+    };
+  });
+  // Carriers first (more of the brands first), then the rest; each group by name.
+  vendors.sort((a, b) => b.carries.length - a.carries.length || a.name.localeCompare(b.name));
+  return { brands, vendors };
 }
 
 export async function listQuotes(ctx, q = {}) {

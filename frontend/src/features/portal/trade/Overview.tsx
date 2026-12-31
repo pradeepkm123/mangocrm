@@ -23,7 +23,9 @@ type Summary = {
   incoming: number | null
   packed: number | null
   ordersToMe: number | null
+  /** A distributor's: its dealers' returns, and the shortages they reported at a receipt, still to decide. */
   returnsToMe: number | null
+  shortagesToMe: number | null
   openClaims: number | null
   claimsToMe: number | null
   retail30: { total: number; n: number } | null
@@ -105,7 +107,8 @@ export function TradeHome() {
           />
         )}
         {dist && s.ordersToMe !== null && <Tile label="Orders from dealers" value={s.ordersToMe} tone={s.ordersToMe ? 'warn' : undefined} sub={s.packed ? `${s.packed} sale${s.packed === 1 ? '' : 's'} to dispatch` : 'Nothing to dispatch'} to="/portal/selling?tab=orders" />}
-        {dist && s.returnsToMe !== null && <Tile label="Returns to decide" value={s.returnsToMe} tone={s.returnsToMe ? 'warn' : undefined} to="/portal/selling?tab=returns" />}
+        {dist && s.returnsToMe !== null && <Tile label="Returns to decide" value={s.returnsToMe} tone={s.returnsToMe ? 'warn' : undefined} to="/portal/selling?tab=returns&kind=return" />}
+        {dist && s.shortagesToMe != null && <Tile label="Shortages to decide" value={s.shortagesToMe} tone={s.shortagesToMe ? 'warn' : undefined} sub="Reported missing by your dealers when they received" to="/portal/selling?tab=returns&kind=shortage" />}
         {s.openClaims !== null && <Tile label="Warranty claims" value={s.openClaims + (s.claimsToMe || 0)} tone={s.claimsToMe ? 'warn' : undefined} sub={dist && s.claimsToMe ? `${s.claimsToMe} from your dealers to look at` : `${s.openClaims} of yours open`} to="/portal/warranty?tab=claims" />}
       </div>
       <div className="mt-4 grid gap-4 xl:grid-cols-2">

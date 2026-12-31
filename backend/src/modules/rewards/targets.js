@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Product } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
@@ -6,6 +7,7 @@ import { audit } from '../../services/audit.service.js';
 import { withTxn } from '../../services/billing.service.js';
 import { RetailSale, ReturnNote, TradeLink, TradePartner, TradeTransfer } from '../partners/model.js';
 import { me, partnerNames } from '../partners/common.js';
+import { CREDITED, creditedLines } from '../partners/downstream.js';
 import { rs, tellPartner } from '../partners/notices.js';
 import { RewardAccount, RewardEntry, RewardTarget } from './model.js';
 import { dayOf, ensureAccount } from './engine.js';
@@ -46,7 +48,14 @@ async function linesOf(ctx, x) {
     for (const t of sales) for (const l of t.lines) (t.state === 'packed' ? pending : done).push({ productId: l.productId, qty: l.qty, value: l.taxable || 0 });
     const counted = sales.filter((t) => t.state !== 'packed').map((t) => t._id);
     if (counted.length) {
-      const back = await ReturnNote.find({ tenantId: ctx.tenantId, transferId: { $in: counted }, state: 'accepted' }).select('lines').lean();
+      // What came off those sales, as the sales reports count it (CREDITED, then creditedLines): accepted
+      // returns, credited shortages, and of a shortage said delivered its units a stock audit had found in
+      // the company's stock first (credited, never delivered), at the sale line's price before GST.
+      const back = await ReturnNote.aggregate([
+        { $match: { tenantId: new mongoose.Types.ObjectId(String(ctx.tenantId)), transferId: { $in: counted }, ...CREDITED } },
+        ...creditedLines,
+        { $project: { lines: 1 } },
+      ]);
       for (const r of back) {
         for (const l of r.lines) {
           const gross = Math.round(l.qty * l.rate);

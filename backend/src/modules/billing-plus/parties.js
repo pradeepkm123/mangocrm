@@ -1,25 +1,166 @@
-import { BillingDoc, Customer, Payment } from '../../models/index.js';
+import { BillingDoc, Customer, Payment, Product } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { assertId } from '../../middleware/auth.js';
 import { findScoped } from '../../services/helpers.js';
 import { audit, diff } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
-import { BillingProfile, Purchase, Vendor, VendorPayment } from './model.js';
+import { BillingProfile, Purchase, Vendor, VendorPayment, vendorStatus } from './model.js';
 import { customerBalances, vendorBalances, LEDGER_PAYMENT } from './balances.js';
-import { ymdBounds } from './util.js';
+import { addDaysYmd, ymdBounds, ymdOf } from './util.js';
 import { TradePartner } from '../partners/model.js';
 import { noteCreditChange } from '../finance/history.js';
+import { staffWith, superAdminIds } from '../partners/common.js';
+import { encrypt, decrypt } from '../../utils/crypto.js';
+import { notify } from '../../services/notification.service.js';
+import { asCompany } from '../../utils/tenantContext.js';
 
 // ---------------- Vendors ----------------
+const STATUS_LABEL = { active: 'Active', on_hold: 'On hold', blocked: 'Blocked' };
+const maskedNo = (last4) => (last4 ? `XXXX${last4}` : '');
+const BANK_FIELDS = ['holder', 'ifsc', 'bankName', 'branch', 'upiId'];
+const BANK_LABEL = { holder: 'account holder', account: 'account number', ifsc: 'IFSC', bankName: 'bank', branch: 'branch', upiId: 'UPI ID', bank: 'bank details' };
+/** Days before a document's expiry when it shows as expiring and the staff are told (vendor-docs.js). */
+export const DOC_SOON_DAYS = 30;
+
+/** The bank account as every screen sees it: the number masked to its last four digits. */
+function bankView(b) {
+  if (!b || (!b.holder && !b.last4)) return null;
+  return {
+    holder: b.holder || '', accountMasked: maskedNo(b.last4), last4: b.last4 || '', ifsc: b.ifsc || '', bankName: b.bankName || '', branch: b.branch || '',
+    upiId: b.upiId || '', changedAt: b.changedAt || null, changedByName: b.changedByName || '',
+  };
+}
+
+/** How a vendor's documents stand on a day: how many, how many expired, how many expire within 30 days. */
+export function docsSummary(docs = [], now = new Date()) {
+  const today = ymdOf(now);
+  const soon = addDaysYmd(today, DOC_SOON_DAYS);
+  return {
+    count: docs.length,
+    expired: docs.filter((d) => d.expiresOn && d.expiresOn < today).length,
+    expiring: docs.filter((d) => d.expiresOn && d.expiresOn >= today && d.expiresOn <= soon).length,
+  };
+}
+
+/** What a screen gets of a vendor: its status, the bank account masked, and how its documents stand (listed by vendor-docs.js). */
+export function vendorView(v) {
+  const j = typeof v.toJSON === 'function' ? v.toJSON() : { ...v };
+  const status = vendorStatus(v);
+  delete j.documents;
+  return {
+    ...j,
+    status,
+    statusReason: status === 'active' ? '' : j.statusReason || '',
+    brands: j.brands || [],
+    bank: bankView(j.bank),
+    docs: docsSummary(v.documents || []),
+  };
+}
+
+/** The PAN is characters 3 to 12 of the GSTIN: when both are given and disagree, the GSTIN's PAN part ('' when they agree). */
+export function panMismatch(pan, gstin) {
+  if (!pan || !gstin) return '';
+  const ofGstin = gstin.slice(2, 12);
+  return ofGstin === pan ? '' : ofGstin;
+}
+
+function checkPan(pan, gstin) {
+  const ofGstin = panMismatch(pan, gstin);
+  if (ofGstin) {
+    throw new ApiError(422, 'VALIDATION_ERROR', `The PAN does not match the GSTIN: characters 3 to 12 of ${gstin} are ${ofGstin}`, { fieldErrors: { pan: `Does not match the GSTIN (its PAN part is ${ofGstin})` } });
+  }
+}
+
+/** The brands the company's products carry (spelt as they are), for the vendor form's suggestions. */
+export async function productBrands(ctx) {
+  const all = await Product.distinct('brand', { tenantId: ctx.tenantId, deletedAt: null, brand: { $nin: [null, ''] } });
+  const seen = new Map();
+  for (const b of all) {
+    const t = String(b).trim();
+    if (t && !seen.has(t.toLowerCase())) seen.set(t.toLowerCase(), t);
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
+
+/** A vendor's brands spelt as the products spell them (matched without case), each once. */
+async function normalBrands(ctx, list) {
+  const known = new Map((await productBrands(ctx)).map((b) => [b.toLowerCase(), b]));
+  const out = new Map();
+  for (const raw of list) {
+    const b = raw.trim();
+    if (b && !out.has(b.toLowerCase())) out.set(b.toLowerCase(), known.get(b.toLowerCase()) || b);
+  }
+  return [...out.values()];
+}
+
+/**
+ * Puts the bank details asked for on the vendor (null removes them) and says what changed, the account
+ * number only masked. The number is kept encrypted; left out, the saved one stays.
+ */
+function setBank(ctx, v, input) {
+  const had = Boolean(v.bank?.holder || v.bank?.last4);
+  if (input === null) {
+    if (!had) return null;
+    const last4 = v.bank.last4;
+    v.bank = undefined;
+    return { bank: { from: maskedNo(last4) || 'saved', to: 'removed' } };
+  }
+  const stored = v.bank?.accountEnc ? decrypt(v.bank.accountEnc) : null;
+  const no = input.accountNo || stored;
+  if (!no) throw new ApiError(422, 'VALIDATION_ERROR', 'Enter the account number', { fieldErrors: { bank: 'Enter the account number' } });
+  const changes = {};
+  for (const k of BANK_FIELDS) {
+    const a = (had && v.bank?.[k]) || '', b = input[k] || '';
+    if (a !== b) changes[k] = { from: a || null, to: b || null };
+  }
+  if (no !== stored) changes.account = { from: maskedNo(v.bank?.last4) || null, to: maskedNo(no.slice(-4)) };
+  if (!Object.keys(changes).length) return null;
+  v.bank = {
+    holder: input.holder, ifsc: input.ifsc, bankName: input.bankName || undefined, branch: input.branch || undefined, upiId: input.upiId || undefined,
+    accountEnc: no === stored ? v.bank.accountEnc : encrypt(no), last4: no.slice(-4), changedAt: new Date(), changedByName: ctx.userName,
+  };
+  return changes;
+}
+
+/**
+ * A change of a vendor's bank account: audited (the number only masked) and told to the Super Admins
+ * and the staff who pay vendors (purchases.edit), never the one who made it.
+ */
+async function bankChanged(ctx, v, changes, { created = false } = {}) {
+  const what = Object.keys(changes).map((k) => BANK_LABEL[k] || k).join(', ');
+  await audit(ctx, 'vendor.bank', { entity: 'Vendor', entityId: v._id, summary: `${created ? 'Added' : 'Changed'} the bank details of ${v.name} (${what})`, changes });
+  if (created) return;
+  try {
+    const ids = new Map();
+    for (const u of [...await superAdminIds(ctx.tenantId), ...await staffWith(ctx.tenantId, 'purchases.edit')]) if (String(u) !== String(ctx.userId)) ids.set(String(u), u);
+    const notice = {
+      type: 'vendor.bank', title: `Bank details of ${v.name} changed by ${ctx.userName}`,
+      body: `Changed: ${what}. Check the new account with ${v.name} before paying into it.`, link: `/billing?tab=vendors&vendor=${v._id}`,
+    };
+    await asCompany(async () => { for (const u of ids.values()) await notify(ctx.tenantId, u, notice); });
+  } catch { /* a notice never fails the change */ }
+}
+
+/**
+ * The vendor list. status: active (in use: active or on hold), on_hold, blocked; include: one vendor
+ * listed whatever its status (the one a picker already has).
+ */
 export async function listVendors(ctx, q) {
-  const f = { tenantId: ctx.tenantId };
-  if (q.q) { const rx = new RegExp(escapeRegex(q.q), 'i'); f.$or = [{ name: rx }, { company: rx }, { phone: rx }, { gstin: rx }, { city: rx }]; }
-  if (q.status === 'active') f.active = true;
+  const and = [];
+  if (q.q) {
+    const rx = new RegExp(escapeRegex(q.q), 'i');
+    and.push({ $or: [{ name: rx }, { company: rx }, { phone: rx }, { gstin: rx }, { city: rx }, { pan: rx }, { brands: rx }] });
+  }
+  const st = q.status === 'active' ? { active: true }
+    : q.status === 'on_hold' ? { active: true, status: 'on_hold' }
+      : q.status === 'blocked' ? { active: false } : null;
+  if (st) and.push(q.include ? { $or: [st, { _id: assertId(q.include) }] } : st);
+  const f = { tenantId: ctx.tenantId, ...(and.length ? { $and: and } : {}) };
   const paging = parsePaging(q, { defaultLimit: 50, maxLimit: 200 });
   const [rows, total] = await Promise.all([Vendor.find(f).sort({ name: 1 }).skip(paging.skip).limit(paging.limit), Vendor.countDocuments(f)]);
   const bal = await vendorBalances(ctx, rows.map((v) => v._id));
-  const data = rows.map((v) => ({ ...v.toJSON(), ...(bal.get(String(v._id)) || { purchased: 0, paid: 0, balance: v.openingBalance || 0, bills: 0 }) }));
+  const data = rows.map((v) => ({ ...vendorView(v), ...(bal.get(String(v._id)) || { purchased: 0, paid: 0, balance: v.openingBalance || 0, bills: 0 }) }));
   const all = await vendorBalances(ctx);
   const payable = [...all.values()].reduce((a, r) => a + Math.max(0, r.balance), 0);
   return { data, meta: { ...pageMeta(total, paging), payable } };
@@ -27,36 +168,89 @@ export async function listVendors(ctx, q) {
 
 export async function getVendor(ctx, id) {
   const v = await findScoped(Vendor, ctx, id);
-  const bal = (await vendorBalances(ctx, [v._id])).get(String(v._id));
-  return { ...v.toJSON(), ...bal };
+  const bal = (await vendorBalances(ctx, [v._id])).get(String(v._id)) || { purchased: 0, paid: 0, balance: v.openingBalance || 0, bills: 0 };
+  const portal = await TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' });
+  return { ...vendorView(v), ...bal, portal: Boolean(portal) };
+}
+
+async function loadWithAccount(ctx, id) {
+  const v = await Vendor.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).select('+bank.accountEnc');
+  if (!v) throw ApiError.notFound('Vendor not found');
+  return v;
 }
 
 export async function createVendor(ctx, data) {
-  if (data.gstin) {
-    const dup = await Vendor.findOne({ tenantId: ctx.tenantId, gstin: data.gstin }).select('name');
+  const { bank, ...rest } = data;
+  if (rest.gstin) {
+    const dup = await Vendor.findOne({ tenantId: ctx.tenantId, gstin: rest.gstin }).select('name');
     if (dup) throw ApiError.conflict(`${dup.name} already uses this GSTIN`);
   }
-  const v = await Vendor.create({ ...data, tenantId: ctx.tenantId });
+  checkPan(rest.pan, rest.gstin);
+  if (rest.brands) rest.brands = await normalBrands(ctx, rest.brands);
+  const v = new Vendor({ ...rest, tenantId: ctx.tenantId });
+  const bankSet = bank ? setBank(ctx, v, bank) : null;
+  await v.save();
   await audit(ctx, 'vendor.create', { entity: 'Vendor', entityId: v._id, summary: `Added vendor ${v.name}` });
+  if (bankSet) await bankChanged(ctx, v, bankSet, { created: true });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'vendors' });
   return v;
 }
 
 export async function updateVendor(ctx, id, data) {
-  const v = await findScoped(Vendor, ctx, id);
+  const v = await loadWithAccount(ctx, id);
+  const { bank, ...rest } = data;
   // A vendor with portal access decides the credit it gives: its limit changes only through a
   // request it approves (docs/VENDOR_SCM_PLAN.md, decision 3).
-  if (data.creditLimit !== undefined && data.creditLimit !== (v.creditLimit || 0) && await TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' })) {
+  if (rest.creditLimit !== undefined && rest.creditLimit !== (v.creditLimit || 0) && await TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' })) {
     throw ApiError.conflict(`${v.name} has portal access: ask for a new credit limit (Request credit limit increase) and ${v.name} approves it`, { fieldErrors: { creditLimit: 'Changed only when the vendor approves' } });
   }
+  // A field sent cleared ('' arrives as undefined) counts as cleared, not as the one saved.
+  checkPan('pan' in rest ? rest.pan : v.pan, 'gstin' in rest ? rest.gstin : v.gstin);
+  if (rest.brands) rest.brands = await normalBrands(ctx, rest.brands);
   const before = v.toObject();
-  Object.assign(v, data);
+  Object.assign(v, rest);
+  const bankSet = bank !== undefined ? setBank(ctx, v, bank) : null;
   await v.save();
   // The vendor's credit to the company: its history (finance/history.js).
   await noteCreditChange(ctx, { kind: 'vendor', vendorId: v._id, from: { limit: before.creditLimit, days: before.creditDays }, to: { limit: v.creditLimit, days: v.creditDays }, why: 'edit' });
-  await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes: diff(before, v, ['name', 'gstin', 'state', 'phone', 'openingBalance', 'creditDays', 'creditLimit', 'warrantyMonths', 'active']) });
+  const changes = diff(before, v, ['name', 'gstin', 'pan', 'state', 'phone', 'openingBalance', 'creditDays', 'creditLimit', 'warrantyMonths', 'brands']);
+  if (changes || !bankSet) await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes });
+  if (bankSet) await bankChanged(ctx, v, bankSet);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'vendors' });
   return v;
+}
+
+/**
+ * Active, on hold or blocked, with the reason for the last two, who and when; audited. On hold and
+ * blocked refuse new requests for quotation and purchase orders (procure/service.js vendorOf).
+ */
+export async function setVendorStatus(ctx, id, { status, reason }) {
+  const v = await findScoped(Vendor, ctx, id);
+  const was = vendorStatus(v);
+  const why = status === 'active' ? '' : String(reason || '').trim();
+  const wasReason = v.statusReason || '';
+  if (was === status && wasReason === why) return getVendor(ctx, id);
+  v.status = status;
+  v.active = status !== 'blocked';
+  v.statusReason = why || undefined;
+  v.statusAt = new Date(); v.statusBy = ctx.userId; v.statusByName = ctx.userName;
+  await v.save();
+  await audit(ctx, 'vendor.status', {
+    entity: 'Vendor', entityId: v._id,
+    summary: `${v.name}: ${STATUS_LABEL[was]} → ${STATUS_LABEL[status]}${why ? ` (${why})` : ''}`,
+    changes: diff({ status: was, reason: wasReason }, { status, reason: why }, ['status', 'reason']),
+  });
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'vendors' });
+  return getVendor(ctx, id);
+}
+
+/** The whole account number, for staff who may edit vendors; each look is audited (without the number). */
+export async function revealBankAccount(ctx, id) {
+  const v = await loadWithAccount(ctx, id);
+  const no = v.bank?.accountEnc ? decrypt(v.bank.accountEnc) : null;
+  if (!no) throw ApiError.notFound(`${v.name} has no bank account saved`);
+  await audit(ctx, 'vendor.bank.view', { entity: 'Vendor', entityId: v._id, summary: `Viewed the bank account number of ${v.name}` });
+  return { accountNo: no, accountMasked: maskedNo(v.bank.last4) };
 }
 
 export async function removeVendor(ctx, id) {

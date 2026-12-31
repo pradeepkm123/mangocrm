@@ -85,6 +85,7 @@ export const task = {
 
 export const bill = {
   products: async (req, res) => sent(res, await billing.listProducts(req.ctx, req.query)),
+  productByBarcode: async (req, res) => ok(res, await billing.productByBarcode(req.ctx, (req.valid?.query || req.query).code)),
   createProduct: async (req, res) => ok(res, (await billing.productsOut(req.ctx, [await billing.createProduct(req.ctx, req.body)]))[0], undefined, 201),
   updateProduct: async (req, res) => ok(res, (await billing.productsOut(req.ctx, [await billing.updateProduct(req.ctx, req.params.id, req.body)]))[0]),
   removeProduct: async (req, res) => { await billing.removeProduct(req.ctx, req.params.id); res.status(204).end(); },
