@@ -26,7 +26,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | built and committed |
-| J | One lifecycle page per purchase order, one replacement register for partner and vendor claims, a shortage at a partner's receipt that changes stock | built |
+| J | One lifecycle page per purchase order, one replacement register for partner and vendor claims, a shortage at a partner's receipt that changes stock | built and committed |
 
 ## What exists, against the corrected brief
 
