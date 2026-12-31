@@ -17,7 +17,7 @@ import { asCompany } from '../../utils/tenantContext.js';
 
 // ---------------- Vendors ----------------
 const STATUS_LABEL = { active: 'Active', on_hold: 'On hold', blocked: 'Blocked' };
-const maskedNo = (last4) => (last4 ? `XXXX${last4}` : '');
+export const maskedNo = (last4) => (last4 ? `XXXX${last4}` : '');
 const BANK_FIELDS = ['holder', 'ifsc', 'bankName', 'branch', 'upiId'];
 const BANK_LABEL = { holder: 'account holder', account: 'account number', ifsc: 'IFSC', bankName: 'bank', branch: 'branch', upiId: 'UPI ID', bank: 'bank details' };
 /** Days before a document's expiry when it shows as expiring and the staff are told (vendor-docs.js). */

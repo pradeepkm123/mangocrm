@@ -317,7 +317,8 @@ export async function vendorSummary(ctx) {
 const orderRow = (o, money) => ({
   id: String(o._id), number: o.number, date: o.date, expectedAt: o.expectedAt || null, status: o.status,
   total: o.totals?.grandTotal || 0, lines: o.items.length,
-  received: o.items.every((i) => i.received >= i.qty) ? 'all' : o.items.some((i) => i.received > 0) ? 'part' : 'none',
+  // An order closed short (goods closed as not coming) reads received or billed: nothing more is to come.
+  received: ['received', 'billed'].includes(o.status) || o.items.every((i) => i.received >= i.qty) ? 'all' : o.items.some((i) => i.received > 0) ? 'part' : 'none',
   // Its side of the order (orders made before this have none: waiting for it) and how it is paid.
   vendorState: o.vendorState || 'sent', terms: o.terms || 'credit', creditDays: o.creditDays || 0,
   ...(money ? { money } : {}),

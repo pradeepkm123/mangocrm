@@ -8,6 +8,7 @@ import * as V from './validators.js';
 import { KINDS } from './csv.js';
 import { seed } from './seed.js';
 import { remindExpiring } from './vendor-docs.js';
+import { keyProducts } from '../../services/barcode-keys.service.js';
 
 /** Any one of the permissions (e.g. account picker used by several payment forms). */
 const anyOf = (...perms) => {
@@ -142,7 +143,12 @@ export default {
     r.post('/billing/import/:kind/preview', importPerm, validate({ body: V.csvBody }), C.importPreview);
     r.post('/billing/import/:kind/commit', importPerm, validate({ body: V.csvBody }), C.importCommit);
   },
-  // Vendor documents near or past their expiry, told to the staff who edit vendors (once a day).
-  jobs: [{ name: 'billing.vendorDocs', everyMs: 3 * 3600_000, run: ({ tenantId, now }) => remindExpiring({ tenantId, now }) }],
+  jobs: [
+    // Vendor documents near or past their expiry, told to the staff who edit vendors (once a day).
+    { name: 'billing.vendorDocs', everyMs: 3 * 3600_000, run: ({ tenantId, now }) => remindExpiring({ tenantId, now }) },
+    // Products written without their barcode keys (by a server older than the keys, still running when a new
+    // one started, or while the start-up pass failed) are keyed without waiting for a restart.
+    { name: 'billing.barcodeKeys', everyMs: 6 * 3600_000, run: ({ tenantId }) => keyProducts({ tenantId }) },
+  ],
   seed,
 };

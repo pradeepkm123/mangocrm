@@ -4,9 +4,12 @@
  * A barcode that is all digits and 8, 12 or 13 long (or 14 starting with 0) is read as an EAN-8 (or a
  * UPC-E), UPC-A, EAN-13 (or GTIN-14) and its last digit must be the check digit of the others; anything
  * else is Code 128 text, 4 to 48 printable characters. A barcode is kept, compared and looked up in one form (normalBarcode), so the
- * code typed from the box and the code a scanner sends are the same. Specifications are { name, value }
+ * code typed from the box and the code a scanner sends are the same; in capitals (barcodeKey) it is also what makes two
+ * products' barcodes one, and a code that is right as an EAN-8 and as a UPC-E is found as either (barcodeKeys). Specifications are { name, value }
  * pairs, written in one CSV column as "Resolution: 4 MP; Lens: 2.8 mm" and read back the same way.
  */
+import { escapeRegex } from './query.js';
+
 export const GTIN = { 8: 'EAN-8', 12: 'UPC-A', 13: 'EAN-13' };
 
 /** The check digit the digits before it call for: weights 3 and 1 from the right, up to the next ten. */
@@ -52,6 +55,25 @@ function upcABody(e) {
   return `${ns}${a}${b}${c}${d}${f}0000${g}`;
 }
 
+/**
+ * The UPC-E forms (8 digits) a UPC-A can be written as, the inverse of upcABody: its zeros are
+ * suppressed in one of four ways (the manufacturer ends 000/100/200 and the item is 00xxx; it ends 00 and
+ * the item is 000xx; it ends 0 and the item is 0000x; the item is 0000x with x from 5 to 9). A UPC-A can
+ * fit more than one way.
+ */
+function upcEForms(a) {
+  const ns = a[0];
+  const m = a.slice(1, 6);
+  const p = a.slice(6, 11);
+  const check = a[11];
+  const out = [];
+  if ('012'.includes(m[2]) && m.slice(3) === '00' && p.slice(0, 2) === '00') out.push(`${ns}${m[0]}${m[1]}${p.slice(2)}${m[2]}${check}`);
+  if (m.slice(3) === '00' && p.slice(0, 3) === '000') out.push(`${ns}${m.slice(0, 3)}${p.slice(3)}3${check}`);
+  if (m[4] === '0' && p.slice(0, 4) === '0000') out.push(`${ns}${m.slice(0, 4)}${p[4]}4${check}`);
+  if (p.slice(0, 4) === '0000' && p[4] >= '5') out.push(`${ns}${m}${p[4]}${check}`);
+  return out;
+}
+
 /** Why a barcode (in its kept form, normalBarcode) is refused, or '' when it is fine. */
 export function barcodeProblem(code) {
   const s = String(code ?? '');
@@ -87,6 +109,79 @@ export function lostZero(code) {
   const whole = s.padStart(want, '0');
   if (barcodeProblem(whole)) return '';
   return `This looks like the barcode ${whole} with its leading ${want - s.length === 1 ? '0' : 'zeros'} cut off by a spreadsheet: format the column as Text and type the barcode again`;
+}
+
+/**
+ * A barcode as products are compared and looked up: its kept form (normalBarcode) in capitals, so "abc-1"
+ * and "ABC-1" are one barcode (a camera reads letters as capitals). '' when there is none. Products keep
+ * it, with its other readings', as `barcodeKeys`, under the company's unique index.
+ */
+export function barcodeKey(code) {
+  const s = normalBarcode(code);
+  return s ? s.toUpperCase() : '';
+}
+
+/**
+ * The other way the same number reads, in its kept form. A code that is right as an EAN-8 and as a UPC-E
+ * is kept as the EAN-8, yet a scanner may send the UPC-A the UPC-E stands for; and a UPC-A that can be
+ * squeezed into a UPC-E which is also a right EAN-8 may be what is kept. [] when the code reads one way.
+ */
+export function otherReadings(code) {
+  const s = normalBarcode(code);
+  if (!/^\d+$/.test(s) || (s[0] !== '0' && s[0] !== '1')) return [];
+  if (s.length === 8) {
+    const last = Number(s[7]);
+    return checkDigit(s.slice(0, 7)) === last && checkDigit(upcABody(s)) === last ? [`${upcABody(s)}${last}`] : [];
+  }
+  if (s.length === 12 && checkDigit(s.slice(0, 11)) === Number(s[11])) return upcEForms(s).filter((e) => checkDigit(e.slice(0, 7)) === Number(e[7]));
+  return [];
+}
+
+/**
+ * Every key a code can be found under: its own, then its other readings'. [] when there is no code. A
+ * product keeps all of them (`barcodeKeys`, under the company's unique index), so two products that share
+ * any one reading of a number cannot both exist, however they were saved.
+ */
+export function barcodeKeys(code) {
+  const own = barcodeKey(code);
+  return own ? [...new Set([own, ...otherReadings(code).map(barcodeKey)])] : [];
+}
+
+/**
+ * The conditions (to be OR'ed, on products) under which a product answers a code: kept under one of its
+ * keys; or written with no keys at all (by a server older than the keys, or while the pass that keys
+ * products had failed: services/barcode-keys.service.js, which keys it later) and carrying the code as
+ * its barcode, in any case. [] when there is no code.
+ */
+export function barcodeBranches(code) {
+  const keys = barcodeKeys(code);
+  if (!keys.length) return [];
+  return [{ barcodeKeys: { $in: keys } }, { barcodeKeys: { $exists: false }, barcode: new RegExp(`^${escapeRegex(normalBarcode(code))}$`, 'i') }];
+}
+
+/**
+ * Of products that were found by `keys` (barcodeKeys of a code), the one that holds it first (it has its
+ * keys: the one a clash left without keys, services/barcode-keys.service.js, comes after), then the one
+ * kept under the code's own form. `rows` are read with their `barcodeKeys`.
+ */
+export function closestReading(rows, keys) {
+  const keyed = (r) => (r.barcodeKeys?.length ? 0 : 1);
+  const rank = (r) => { const i = keys.indexOf(barcodeKey(r.barcode)); return i < 0 ? keys.length : i; };
+  return [...rows].sort((a, b) => keyed(a) - keyed(b) || rank(a) - rank(b))[0] || null;
+}
+
+/**
+ * What to tell someone whose barcode text had its hyphens or spaces taken out because the digits are a
+ * valid barcode number (a numbered label such as "2024-0004" is also a valid EAN-8, 20240004), or ''.
+ * `typed` is the text as sent, `kept` what normalBarcode made of it.
+ */
+export function barcodeNote(typed, kept) {
+  const t = String(typed ?? '').trim();
+  if (!kept || kept === t || !/[\s-]/.test(t) || !/^\d+$/.test(t.replace(/[\s-]/g, ''))) return '';
+  const digits = t.replace(/[\s-]/g, '').length;
+  const kind = digits === 8 && kept.length === 12 ? 'UPC-E' : digits === 14 ? 'GTIN-14' : GTIN[digits] || 'barcode';
+  const what = /-/.test(t) ? (/\s/.test(t) ? 'hyphens and spaces' : 'hyphens') : 'spaces';
+  return `This barcode was saved as ${kept}: the digits of "${t}" are a valid ${kind} number, so the ${what} were taken out. To keep it as typed, add a letter to it (for example "L-${t}").`;
 }
 
 /**

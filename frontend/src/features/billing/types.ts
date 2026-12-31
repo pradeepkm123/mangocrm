@@ -332,6 +332,7 @@ export type CsvPreview = {
   matchedBy: string
   /** headings of the file that no field reads */
   unmatched: string[]
-  rows: { row: number; data: Record<string, unknown>; errors: string[]; duplicate: boolean; action: CsvAction }[]
+  /** notes: what saving the row will change that the person should know (a barcode kept without its hyphens); the row is still saved */
+  rows: { row: number; data: Record<string, unknown>; errors: string[]; notes?: string[]; duplicate: boolean; action: CsvAction }[]
 }
-export type CsvCommit = { created: number; updated: number; skipped: number; invalid: number; errors: { row: number; message: string }[] }
+export type CsvCommit = { created: number; updated: number; skipped: number; invalid: number; errors: { row: number; message: string }[]; notes?: { row: number; message: string }[] }

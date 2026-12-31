@@ -14,6 +14,7 @@ import * as PT from './portal.js';
 import * as DL from './dealers.js';
 import * as DS from './downstream.js';
 import * as TM from './staff.js';
+import * as VP from './vendor-profile.js';
 import { V } from './validators.js';
 import { seed } from './seed.js';
 import { networkDashboard } from './dashboard.js';
@@ -142,6 +143,8 @@ export default {
 
     // ---------------------------------------------------------------- portal: a vendor (phase 1)
     r.get('/portal/vendor/summary', VENDOR, async (req, res) => ok(res, TM.trimVendorSummary(req.ctx, await S.vendorSummary(req.ctx))));
+    // Its own record, read only (no route changes it): details, standing, credit terms, masked bank account, documents.
+    r.get('/portal/vendor/profile', VENDOR, async (req, res) => ok(res, await VP.vendorProfile(req.ctx)));
     r.get('/portal/vendor/orders', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorOrders(req.ctx, q(req))));
     r.get('/portal/vendor/orders/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorOrder(req.ctx, req.params.id)));
     r.post('/portal/vendor/orders/:id/accept', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.acceptVendorOrder(req.ctx, req.params.id)));

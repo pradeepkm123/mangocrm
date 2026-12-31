@@ -22,6 +22,10 @@ const vendorDocSchema = new Schema({
   expiresOn: { type: String, match: /^\d{4}-\d{2}-\d{2}$/, default: null }, // a day in India
   note: { type: String, trim: true, maxlength: 300 },
   fileId: { type: ObjectId, ref: 'FileObject', required: true }, // purpose vendor.document
+  // A paper that shows a bank account (a cancelled cheque): its number and file go to staff who edit vendors only.
+  // Set when it is added as a cheque or given that kind, and kept whatever the kind says after; a paper saved
+  // before this field existed has none (vendor-docs.js settleGuards works it out once).
+  guarded: { type: Boolean, default: undefined },
   addedAt: { type: Date, default: Date.now },
   addedByName: String,
   // The expiry notices sent (procure staff told once per document per stage); cleared when the expiry changes.

@@ -3,7 +3,7 @@ import { BillingDoc, Product, Customer, Payment, Service, Tenant, FileObject, Le
 import { DOC_PREFIX } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { computeTotals } from '../utils/money.js';
-import { normalBarcode } from '../utils/barcode.js';
+import { barcodeBranches, barcodeKeys, barcodeNote, closestReading, normalBarcode } from '../utils/barcode.js';
 import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
 import { can, assertId, scopeFilter } from '../middleware/auth.js';
 import { findScoped, assertTenantRef, toCsv, paymentBranchFilter } from './helpers.js';
@@ -42,8 +42,9 @@ export async function productsOut(ctx, products) {
   const files = ids.length ? await FileObject.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('_id') : [];
   const have = new Set(files.map((f) => String(f._id)));
   return products.map((p) => {
-    const j = p.toJSON ? p.toJSON() : p;
-    return { ...j, stockState: stockState(p), photo: p.photoId && have.has(String(p.photoId)) ? { id: String(p.photoId), url: signedUrl(p.photoId) } : null };
+    const { barcodeKeys: _keys, ...j } = p.toJSON ? p.toJSON() : p; // the keys only repeat the barcode
+    // `warning`: what a save did to the barcode that the person should know (only on the product just saved).
+    return { ...j, stockState: stockState(p), photo: p.photoId && have.has(String(p.photoId)) ? { id: String(p.photoId), url: signedUrl(p.photoId) } : null, ...(p.$locals?.barcodeWarning ? { warning: p.$locals.barcodeWarning } : {}) };
   });
 }
 
@@ -51,7 +52,8 @@ export function productFilter(ctx, q) {
   const f = { tenantId: ctx.tenantId };
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
-    f.$or = [{ name: rx }, { sku: rx }, { category: rx }, { hsn: rx }, { brand: rx }, { barcode: normalBarcode(q.q) }]; // a scanned barcode: exact only (in its kept form)
+    // A scanned barcode: the whole code only, in any case, as the one number or the other way it reads (barcodeBranches).
+    f.$or = [{ name: rx }, { sku: rx }, { category: rx }, { hsn: rx }, { brand: rx }, ...barcodeBranches(q.q)];
   }
   if (q.active === 'true') f.active = true;
   if (q.category) f.category = q.category === '__none' ? { $in: [null, ''] } : String(q.category); // __none: no category
@@ -71,8 +73,9 @@ export function productFilter(ctx, q) {
 export async function listProducts(ctx, q) {
   const f = productFilter(ctx, q);
   const paging = parsePaging(q, { defaultLimit: 50, maxLimit: 200 });
-  const code = q.q ? normalBarcode(q.q) : '';
-  const exact = code ? await Product.findOne({ ...f, barcode: code }) : null;
+  const branches = q.q ? barcodeBranches(q.q) : [];
+  const { $or: _search, ...others } = f; // the filters other than the search box: the barcode's product is looked for under them
+  const exact = branches.length ? closestReading(await Product.find({ ...others, $or: branches }).limit(10), barcodeKeys(q.q)) : null;
   if (!exact) {
     const [rows, total] = await Promise.all([Product.find(f).sort({ name: 1 }).skip(paging.skip).limit(paging.limit), Product.countDocuments(f)]);
     return { data: await productsOut(ctx, rows), meta: pageMeta(total, paging) };
@@ -89,42 +92,61 @@ export async function listProducts(ctx, q) {
 
 /** 409 naming the product that already has this barcode (a form shows it on the barcode field). */
 function barcodeTaken(code, other) {
-  const msg = `The barcode ${code} is already on ${other.name}${other.sku ? ` (SKU ${other.sku})` : ''}`;
+  // The same number kept in its other form (an EAN-8 that is also a UPC-E, and the UPC-A it stands for), or
+  // another number that reads as one of the same (two EAN-8s that are the same UPC-E): say how it is kept there.
+  const mine = barcodeKeys(code);
+  const theirs = other.barcode ? barcodeKeys(other.barcode) : [];
+  let as = '';
+  if (theirs.length && theirs[0] !== mine[0]) {
+    as = mine.includes(theirs[0])
+      ? ` as ${other.barcode} (the same number written the other way)`
+      : ` as ${other.barcode} (a scan of ${mine.find((k) => theirs.includes(k))} would read as both)`;
+  }
+  const msg = `The barcode ${code} is already on ${other.name}${other.sku ? ` (SKU ${other.sku})` : ''}${as}`;
   return ApiError.conflict(msg, { fieldErrors: { barcode: msg }, productId: String(other._id) });
 }
 
+/** The product of the company (not deleted, and not `selfId`) that answers the code (barcodeBranches), or null. */
+const holderOf = (ctx, code, selfId) => {
+  const branches = barcodeBranches(code);
+  return branches.length ? Product.findOne({ tenantId: ctx.tenantId, $or: branches, ...(selfId ? { _id: { $ne: selfId } } : {}) }).select('name sku barcode').lean() : null;
+};
+
 /**
- * Refuses a barcode another product of the company (not deleted) already has, in any case: the lookup
- * matches a scanned code in another case too (productByBarcode), so two products never answer one scan.
+ * Refuses a barcode another product of the company (not deleted) already has: in any case (the lookup
+ * matches a scanned code in another case too, see productByBarcode) and in either reading of the one
+ * number (an EAN-8 that is also a UPC-E, and its UPC-A), so two products never answer one scan. This gives
+ * the friendly answer; the unique index on the barcode keys (models/crm.js) is what holds when two saves
+ * race, for the readings as much as for the case.
  */
 async function assertBarcodeFree(ctx, code, selfId = null) {
-  if (!code) return;
-  const barcode = /[a-z]/i.test(code) ? new RegExp(`^${escapeRegex(code)}$`, 'i') : code;
-  const other = await Product.findOne({ tenantId: ctx.tenantId, barcode, ...(selfId ? { _id: { $ne: selfId } } : {}) }).select('name sku').lean();
+  const other = await holderOf(ctx, code, selfId);
   if (other) throw barcodeTaken(code, other);
 }
 
 /** Two saves with one barcode at the same moment: the unique index refuses the second, said the same way. */
-async function onBarcodeClash(ctx, err, code) {
-  if (err?.code === 11000 && err.keyPattern?.barcode && code) {
-    const other = await Product.findOne({ tenantId: ctx.tenantId, barcode: code }).select('name sku').lean();
+async function onBarcodeClash(ctx, err, code, selfId = null) {
+  if (err?.code === 11000 && (err.keyPattern?.barcodeKeys || err.keyPattern?.barcode) && code) {
+    const other = await holderOf(ctx, code, selfId);
     if (other) throw barcodeTaken(code, other);
+    // The other product went away again in between: still not saved, said the same way.
+    const msg = `The barcode ${code} was just taken by another product: try again`;
+    throw ApiError.conflict(msg, { fieldErrors: { barcode: msg } });
   }
   throw err;
 }
 
 /**
- * The product a scanned code is the barcode of (any product, active or not): exactly as scanned (in the
- * form barcodes are kept: an EAN-13 starting with 0 is its UPC-A), else the one barcode that matches it
- * in another case (a camera reads letters as capitals).
+ * The product a scanned code is the barcode of (any product, active or not): as scanned (in the form
+ * barcodes are kept: an EAN-13 starting with 0 is its UPC-A), in any case (a camera reads letters as
+ * capitals), or in the other reading of the same number (a UPC-A for the EAN-8 it is kept as); the one
+ * kept as the code itself first.
  */
 export async function productByBarcode(ctx, code) {
   const c = normalBarcode(code);
-  let p = c ? await Product.findOne({ tenantId: ctx.tenantId, barcode: c }) : null;
-  if (!p && /[a-z]/i.test(c)) {
-    const found = await Product.find({ tenantId: ctx.tenantId, barcode: new RegExp(`^${escapeRegex(c)}$`, 'i') }).limit(2);
-    if (found.length === 1) [p] = found;
-  }
+  const branches = barcodeBranches(c);
+  // Under its keys; a product not keyed yet (barcode-keys.service.js keys it) is found by its barcode as typed.
+  const p = branches.length ? closestReading(await Product.find({ tenantId: ctx.tenantId, $or: branches }).limit(10), barcodeKeys(c)) : null;
   if (!p) throw ApiError.notFound(`No product has the barcode ${c}`);
   return (await productsOut(ctx, [p]))[0];
 }
@@ -169,19 +191,23 @@ export function productInput(data, cur = null) {
 
 /** `openingNote`: where the opening stock came from (an import says so in the stock history). */
 export async function createProduct(ctx, input, { openingNote = 'Opening stock' } = {}) {
-  const { openingStock, photoId, ...rest } = productInput(input);
-  if (!rest.barcode) delete rest.barcode; // none: left unset
+  const { openingStock, photoId, barcode: typed, ...rest } = productInput(input);
+  // The barcode is kept in one form (normalBarcode); the text as typed only says what that did to it.
+  const barcode = typed ? normalBarcode(typed) : '';
+  if (barcode) rest.barcode = barcode; // none: left unset
   await checkPhoto(ctx, photoId);
   await assertTenantRef(Vendor, ctx, rest.vendorId, 'Vendor');
-  await assertBarcodeFree(ctx, rest.barcode);
-  const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId }).catch((e) => onBarcodeClash(ctx, e, rest.barcode));
+  await assertBarcodeFree(ctx, barcode);
+  const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId }).catch((e) => onBarcodeClash(ctx, e, barcode));
   if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
   if (p.trackStock && Number(openingStock) > 0) {
     await moveStock(ctx, { productId: p._id, qty: Number(openingStock), kind: 'opening', unitCost: p.purchasePrice || 0, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: openingNote });
   }
   await audit(ctx, 'product.create', { entity: 'Product', entityId: p._id, summary: `Created product ${p.name}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'products' });
-  return Product.findOne({ tenantId: ctx.tenantId, _id: p._id });
+  const saved = await Product.findOne({ tenantId: ctx.tenantId, _id: p._id });
+  if (saved) saved.$locals.barcodeWarning = barcodeNote(typed, barcode); // shown with the saved product (productsOut)
+  return saved;
 }
 
 export async function updateProduct(ctx, id, data) {
@@ -198,12 +224,19 @@ export async function updateProduct(ctx, id, data) {
   }
   delete rest.stock; // stock only changes through the stock ledger
   delete rest.openingStock;
-  if (rest.barcode === null) rest.barcode = undefined; // cleared: unset
-  else if (rest.barcode !== undefined && rest.barcode !== p.barcode) await assertBarcodeFree(ctx, rest.barcode, p._id);
+  let warning = '';
+  if (rest.barcode !== undefined) {
+    // In the one form barcodes are kept in; blank (or null) clears it (unset).
+    const typed = rest.barcode;
+    rest.barcode = typed ? normalBarcode(typed) : undefined;
+    if (rest.barcode && rest.barcode !== p.barcode) await assertBarcodeFree(ctx, rest.barcode, p._id);
+    warning = barcodeNote(typed, rest.barcode);
+  }
   Object.assign(p, rest);
-  await p.save().catch((e) => onBarcodeClash(ctx, e, rest.barcode));
+  await p.save().catch((e) => onBarcodeClash(ctx, e, rest.barcode, p._id));
   await audit(ctx, 'product.update', { entity: 'Product', entityId: p._id, summary: `Updated product ${p.name}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'products' });
+  p.$locals.barcodeWarning = warning; // shown with the saved product (productsOut)
   return p;
 }
 

@@ -106,8 +106,9 @@ export async function orderJourney(ctx, id) {
   const { received, ordered, short } = pr;
   const cancelled = po.status === 'cancelled';
   const allIn = !cancelled && pr.allIn;
-  // All in and billed owes its bills, as a billed order does (orderMoney works it out). The order's own
-  // totals, from its bills in every branch, as its stages count them.
+  // What it owes is worked out once for every reader (orderMoney): all in and billed owes its bills, and
+  // all in with goods not coming owes what has come, billed or not. The order's own totals, from its bills
+  // in every branch, as its stages count them.
   const money = await moneyOf(ctx.tenantId, po, { all: true });
   // A cancelled order stops every stage it had not reached.
   const step = (key, label, done, at, current = false, note = '') => ({ key, label, state: done ? 'done' : cancelled ? 'stopped' : current ? 'current' : 'waiting', at: at || null, note });
@@ -115,9 +116,10 @@ export async function orderJourney(ctx, id) {
   const lastOf = (kind) => [...events].reverse().find((e) => e.kind === kind)?.at || null;
   const rupees = (p) => `₹${(p / 100).toLocaleString('en-IN')}`;
   const receivedNote = received > 0 && received < ordered ? [`${received} of ${ordered}`, short && `${short} not coming`].filter(Boolean).join(', ') : '';
-  // Nothing more will be billed on it (cancelled, or all in and billed) and more was paid than its
-  // bills (an advance): the vendor owes the rest back.
-  const toRecover = (cancelled || (allIn && pr.billedAll)) && money && money.balance < 0 ? -money.balance : 0;
+  // Nothing more will come on it (cancelled, or all in, the rest closed as not coming) so what it is owed
+  // is final (its bills, and what has arrived and is not billed yet: orderMoney), and more was paid than
+  // that (an advance): the vendor owes the rest back.
+  const toRecover = (cancelled || allIn) && money && money.balance < 0 ? -money.balance : 0;
   const stages = [
     ...(reqs.length ? [step('request', 'Requested', true, firstOf('request'))] : []),
     ...(quote ? [step('quote', 'Quoted', Boolean(quote.quotedAt), quote.quotedAt)] : []),

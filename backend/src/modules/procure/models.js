@@ -84,6 +84,14 @@ const purchaseOrderSchema = new Schema({
   totals: { taxable: Number, tax: Number, grandTotal: Number },
   // open → partly_received → received → billed; cancelled only before anything arrives.
   status: { type: String, enum: ['open', 'partly_received', 'received', 'billed', 'cancelled'], default: 'open' },
+  // Counts every change to what the status is worked out from (goods received, a bill recorded, cancelled
+  // or deleted, a shortage closed as not coming). The status is written only if this is still what it was
+  // when it was worked out, so two changes at the same moment never leave the older answer standing
+  // (service.js refreshOrderStatus). Orders made before it have none: read as 0.
+  statusRev: { type: Number, default: 0, min: 0 },
+  // Set when its status could not be settled because the order kept being changed under it (service.js
+  // refreshOrderStatus gave up): the 6-hourly job works it out again and takes this off (refreshShortOrders).
+  statusStaleAt: Date,
   notes: { type: String, maxlength: 2000 },
   // How the company pays for it, chosen when ordering: credit (within creditDays of the vendor's
   // bill), advance (in full before the vendor dispatches) or on delivery (in full when it arrives).
@@ -106,6 +114,7 @@ purchaseOrderSchema.plugin(branchPlugin);
 purchaseOrderSchema.index({ tenantId: 1, number: 1 }, { unique: true });
 purchaseOrderSchema.index({ tenantId: 1, status: 1, date: -1 });
 purchaseOrderSchema.index({ tenantId: 1, vendorId: 1, date: -1 });
+purchaseOrderSchema.index({ tenantId: 1, statusStaleAt: 1 }, { partialFilterExpression: { statusStaleAt: { $type: 'date' } } });
 purchaseOrderSchema.index({ tenantId: 1, 'items.productId': 1, status: 1 });
 export const PurchaseOrder = model('PurchaseOrder', purchaseOrderSchema);
 
@@ -396,6 +405,7 @@ vendorClaimSchema.index({ tenantId: 1, number: 1 }, { unique: true });
 vendorClaimSchema.index({ tenantId: 1, vendorId: 1, createdAt: -1 });
 vendorClaimSchema.index({ tenantId: 1, state: 1, createdAt: -1 });
 vendorClaimSchema.index({ tenantId: 1, receiptId: 1 });
+vendorClaimSchema.index({ tenantId: 1, orderId: 1 }); // an order's shortages closed as not coming (payments.js orderMoney, service.js statusOf)
 export const VendorClaim = model('VendorClaim', vendorClaimSchema);
 
 /**

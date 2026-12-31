@@ -7,11 +7,14 @@ import { startScheduler, stopScheduler } from './jobs/scheduler.js';
 import { ensureSuperAdmin, seedDemo } from './scripts/seed-lib.js';
 import { bringOwnerIntoDemo } from './scripts/demo-owner.js';
 import { upgradeTenantRoles } from './services/migrations.service.js';
+import { ensureBarcodeKeys } from './services/barcode-keys.service.js';
 import { logger } from './utils/logger.js';
 
 async function main() {
   await connectDb();
   await upgradeTenantRoles();
+  // Products get their barcode key and its unique index before anything is served (and before demo data is made).
+  await ensureBarcodeKeys().catch((err) => logger.error({ err }, 'Product barcode keys could not be brought up to date'));
   await ensureSuperAdmin();
   // Demo data: automatic for the throwaway in-memory dev DB; elsewhere only on explicit opt-in with a set password.
   const optIn = process.env.SEED_DEMO === 'true' && !!process.env.DEMO_PASSWORD;

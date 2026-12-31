@@ -3,6 +3,7 @@ import { applyCommon, toJsonPlugin, branchPlugin } from './plugins.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES } from '../config/permissions.js';
 import { signedUrl } from '../utils/fileUrl.js';
 import { leadScore } from '../utils/leadScore.js';
+import { barcodeKeyPlugin } from './barcode-key.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -294,12 +295,22 @@ const productSchema = new Schema({
   // Specifications (brief §6), in the order typed: up to 30, each name once (validators product.specs).
   specs: { type: [new Schema({ name: { type: String, trim: true, maxlength: 60 }, value: { type: String, trim: true, maxlength: 200, default: '' } }, { _id: false })], default: [] },
   // Its one barcode: EAN-13 / UPC-A / EAN-8 with a valid check digit, or Code 128 text (utils/barcode.js).
-  // Unique in the company among products not deleted; unset on products that have none.
+  // Unset on products that have none.
   barcode: { type: String, trim: true, maxlength: 48 },
+  // The barcode as it is compared: its kept form in capitals ("abc-1" and "ABC-1" are one), then the other
+  // readings of the same number (an EAN-8 that is also a UPC-E, and the UPC-A it stands for). Kept by
+  // barcodeKeyPlugin on every write and never shown. Any one of them is held by one product only in a
+  // company among those not deleted (the unique index below): unset on products that have no barcode.
+  barcodeKeys: { type: [String], default: undefined },
 }, { timestamps: true });
 applyCommon(productSchema);
+productSchema.plugin(barcodeKeyPlugin);
 productSchema.index({ tenantId: 1, sku: 1 }, { unique: true, partialFilterExpression: { sku: { $type: 'string' }, deletedAt: null } });
-productSchema.index({ tenantId: 1, barcode: 1 }, { unique: true, partialFilterExpression: { barcode: { $gt: '' }, deletedAt: null } });
+// One product per barcode in a company, in any case and in either reading of the one number: closed in the
+// database (a multikey unique index: a key held by one product is refused to any other), so two saves at the
+// same moment cannot both get through. The old index on the barcode as typed is dropped by
+// services/barcode-keys.service.js once every product has its keys.
+productSchema.index({ tenantId: 1, barcodeKeys: 1 }, { unique: true, partialFilterExpression: { barcodeKeys: { $gt: '' }, deletedAt: null } });
 productSchema.index({ tenantId: 1, name: 1 });
 export const Product = model('Product', productSchema);
 

@@ -84,6 +84,9 @@ export const RULES = [
   R('*', p('me'), OPEN),
   R('GET', p('trade/summary'), OPEN), // trimmed to what the role may see (trimTradeSummary)
   R('GET', p('vendor/summary'), OPEN), // trimmed the same way (trimVendorSummary)
+  // The vendor's own record, read only. Open to every vendor role like the overview and the account page;
+  // its credit terms and bank details come back null without "Money: see" (vendor-profile.js).
+  R('GET', p('vendor/profile'), OPEN),
   R('*', p('team(/.*)?'), ['users.manage']),
 
   // Buying

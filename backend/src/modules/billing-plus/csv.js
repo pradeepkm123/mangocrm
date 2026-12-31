@@ -12,7 +12,7 @@ import { vendor as vendorSchema, profile as profileSchema } from './validators.j
 import { createVendor, panMismatch, setProfile, updateVendor } from './parties.js';
 import { customerBalances, vendorBalances } from './balances.js';
 import { rupeesStr } from './util.js';
-import { lostZero, parseSpecs, specsText } from '../../utils/barcode.js';
+import { barcodeKey, barcodeKeys, barcodeNote, lostZero, normalBarcode, parseSpecs, specsText } from '../../utils/barcode.js';
 
 /**
  * CSV import (preview → commit) and export for products, customers and vendors.
@@ -68,8 +68,6 @@ const yes = (v) => /^(y|yes|true|1)$/i.test(String(v || '').trim());
 const NO_BARCODE = /^(-+|#?n\/?a|n\.a\.?|null|nil|none|nan|0+)$/i;
 /** A spreadsheet's error in the cell (a formula that broke): no barcode, and not one to save. */
 const SHEET_ERROR = /^#(VALUE!|REF!|NAME\?|DIV\/0!|NUM!|NULL!)$/i;
-/** Barcodes clash as the lookup matches them: in any case (billing.service.js productByBarcode). */
-const codeKey = (code) => String(code).toUpperCase();
 const numOrUndef = (v) => (v === undefined || String(v).trim() === '' ? undefined : String(v).replace(/[,₹\s%]/g, ''));
 
 /** The file's headings, de-duplicated, with the keys rows are stored under. */
@@ -135,9 +133,11 @@ function validate(kind, raw, used, keys) {
   if (r.success) {
     // A UPC-A or EAN-8 a spreadsheet cut the leading zeros off: refused, rather than kept as another
     // barcode; not a product's own barcode as saved (an exported file read back).
-    const code = kind === 'products' ? r.data.barcode : null;
-    const cut = code && !keys.barcode.has(codeKey(code)) ? lostZero(code) : '';
-    return cut ? { data: null, display: m, errors: [`${LABELS.products.barcode}: ${cut}`] } : { data: r.data, display: m, errors: [] };
+    const typed = kind === 'products' ? r.data.barcode : null; // as typed: the save keeps it in one form (normalBarcode)
+    const code = typed ? normalBarcode(typed) : '';
+    const cut = code && !keys.barcode.has(barcodeKey(code)) ? lostZero(code) : '';
+    // Hyphens or spaces taken out of a number that is a barcode (a numbered label that happens to be one): said, never blocking.
+    return cut ? { data: null, display: m, errors: [`${LABELS.products.barcode}: ${cut}`] } : { data: r.data, display: m, errors: [], notes: [barcodeNote(typed, code)].filter(Boolean) };
   }
   const fe = z.flattenError(r.error).fieldErrors;
   return { data: null, display: m, errors: Object.entries(fe).map(([k, v]) => `${LABELS[kind][k] || k}: ${v[0]}`) };
@@ -154,9 +154,10 @@ async function existingKeys(ctx, kind) {
     return {
       sku: new Map(ps.filter((p) => p.sku).map((p) => [p.sku.toLowerCase(), String(p._id)])),
       name: new Map(ps.map((p) => [p.name.toLowerCase(), String(p._id)])),
-      barcode: new Map(ps.filter((p) => p.barcode).map((p) => [codeKey(p.barcode), String(p._id)])),
-      // Each product's barcode (its codeKey) as the rows so far leave it (an update row can free one for a later row).
-      barcodeOf: new Map(ps.filter((p) => p.barcode).map((p) => [String(p._id), codeKey(p.barcode)])),
+      // Every key a barcode is held under (its own and its other readings': barcodeKeys), as saving holds them.
+      barcode: new Map(ps.filter((p) => p.barcode).flatMap((p) => barcodeKeys(p.barcode).map((k) => [k, String(p._id)]))),
+      // Each product's keys as the rows so far leave them (an update row can free them for a later row).
+      barcodeOf: new Map(ps.filter((p) => p.barcode).map((p) => [String(p._id), barcodeKeys(p.barcode)])),
       names: new Map(ps.map((p) => [String(p._id), p.name])),
     };
   }
@@ -205,16 +206,17 @@ function actionOf(match, update) {
 function barcodeClash(kind, data, match, keys) {
   if (kind !== 'products' || !data.barcode) return '';
   const self = match && match !== IN_FILE ? match : null;
-  const k = codeKey(data.barcode);
-  const owner = keys.barcode.get(k);
-  if (owner && owner !== self) return `Barcode: ${data.barcode} is already on ${owner === IN_FILE ? 'an earlier row of this file' : keys.names.get(owner) || 'another product'}`;
+  const code = normalBarcode(data.barcode);
+  // In any case, and in any reading of the one number (an EAN-8 that is also a UPC-E, and its UPC-A): as saving does.
+  const all = barcodeKeys(code);
+  const owner = all.map((x) => keys.barcode.get(x)).find((o) => o && o !== self);
+  if (owner) return `Barcode: ${code} is already on ${owner === IN_FILE ? 'an earlier row of this file' : keys.names.get(owner) || 'another product'}`;
   if (self) {
     // The product's earlier barcode is free for the rows after this one.
-    const had = keys.barcodeOf.get(self);
-    if (had && had !== k && keys.barcode.get(had) === self) keys.barcode.delete(had);
-    keys.barcodeOf.set(self, k);
+    for (const had of keys.barcodeOf.get(self) || []) if (!all.includes(had) && keys.barcode.get(had) === self) keys.barcode.delete(had);
+    keys.barcodeOf.set(self, all);
   }
-  keys.barcode.set(k, self || IN_FILE);
+  for (const x of all) keys.barcode.set(x, self || IN_FILE);
   return '';
 }
 
@@ -238,7 +240,7 @@ function rowPlan(kind, v, keys, update) {
   const clash = saving ? panClash(kind, v.data, match, keys, action) || barcodeClash(kind, v.data, match, keys) : '';
   if (clash) return { action: 'error', match, errors: [clash] };
   findMatch(kind, v.data, keys); // its keys are taken: a later row with them repeats it
-  return { action, match, errors: [] };
+  return { action, match, errors: [], notes: saving ? v.notes || [] : [] };
 }
 
 async function createRow(ctx, kind, data) {
@@ -269,8 +271,8 @@ export async function preview(ctx, kind, text, opts = {}) {
   const keys = await existingKeys(ctx, kind);
   const out = rows.map((raw, i) => {
     const v = validate(kind, raw, used, keys);
-    const { action, errors } = rowPlan(kind, v, keys, opts.update);
-    return { row: i + 2, data: v.display, errors, duplicate: action === 'skip' || action === 'repeat', action };
+    const { action, errors, notes } = rowPlan(kind, v, keys, opts.update);
+    return { row: i + 2, data: v.display, errors, notes: notes || [], duplicate: action === 'skip' || action === 'repeat', action };
   });
   const count = (a) => out.filter((r) => r.action === a).length;
   const creates = count('create'), updates = count('update');
@@ -287,14 +289,16 @@ export async function commit(ctx, kind, text, opts = {}) {
   const keys = await existingKeys(ctx, kind);
   let created = 0, updated = 0, skipped = 0;
   const errors = [];
+  const notes = []; // rows saved, with something to tell: a barcode kept in another form than typed
   for (const [i, raw] of rows.entries()) {
     const v = validate(kind, raw, used, keys);
-    const { action, match, errors: why } = rowPlan(kind, v, keys, opts.update);
+    const { action, match, errors: why, notes: said } = rowPlan(kind, v, keys, opts.update);
     if (action === 'error') { errors.push({ row: i + 2, message: why.join('; ') }); continue; }
     if (action === 'skip' || action === 'repeat') { skipped += 1; continue; }
     try {
       if (action === 'update') { await updateRow(ctx, kind, match, v.data, Object.keys(v.display)); updated += 1; }
       else { await createRow(ctx, kind, v.data); created += 1; }
+      for (const message of said || []) notes.push({ row: i + 2, message });
     } catch (err) {
       errors.push({ row: i + 2, message: err.message || 'Could not save this row' });
     }
@@ -302,7 +306,7 @@ export async function commit(ctx, kind, text, opts = {}) {
   const noun = kind === 'products' ? 'product' : kind === 'vendors' ? 'vendor' : 'customer';
   await audit(ctx, `${noun}.import`, { entity: kind, summary: `Imported ${kind}: ${created} added, ${updated} updated, ${skipped} skipped, ${errors.length} rows with errors` });
   emitToTenant(ctx.tenantId, 'changed', { entity: kind === 'customers' ? 'customer' : kind });
-  return { created, updated, skipped, invalid: errors.length, errors: errors.slice(0, 500) };
+  return { created, updated, skipped, invalid: errors.length, errors: errors.slice(0, 500), notes: notes.slice(0, 500) };
 }
 
 const TEMPLATES = {

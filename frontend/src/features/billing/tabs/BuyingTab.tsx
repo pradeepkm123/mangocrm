@@ -33,7 +33,7 @@ type Terms = 'credit' | 'advance' | 'on_delivery'
 type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
 /** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
 /** `payable`: what this reader may pay of the balance (someone held to a branch: not another branch's bills). */
-type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; payable?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
+type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; payable?: number; notComing?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
 /** Order against the vendor's dispatches and invoices, the goods received and the bills (backend procure/dispatch.js matchOf). */
 type Match = {
   lines: { lineId: string; name: string; unit: string; ordered: number; dispatched: number; received: number; billed: number; inTransit: number }[]
@@ -542,6 +542,7 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
         <span>Paid <b className="block tabular-nums">{money(mny.paid)}</b></span>
         <span>{mny.balance < 0 ? 'Paid ahead' : 'To pay'} <b className={`block tabular-nums ${mny.state === 'overdue' ? 'text-bad' : ''}`}>{money(Math.abs(mny.balance))}</b></span>
       </div>
+      {!!mny.notComing && d.status !== 'cancelled' && <p className="text-xs text-dim">{money(mny.notComing)} of the order is not coming (closed with the vendor), so it is not owed.</p>}
       {mny.advance > 0 && <p className="text-xs text-dim">{money(mny.advance)} paid ahead is held on this order and pays the vendor’s bill when you record it.</p>}
       {elsewhere > 0 && d.status !== 'cancelled' && <p className="text-xs text-dim">{money(elsewhere)} of this is on a bill filed under another branch and is paid there.</p>}
       {paying && (

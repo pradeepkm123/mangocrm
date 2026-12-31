@@ -76,7 +76,9 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
   const [added, setAdded] = useState<string[]>([])
   const facets = useQuery({ queryKey: ['billing', 'product-facets', 'names'], queryFn: () => get<ProductFacets>('/billing/products/facets'), enabled: open, staleTime: 30_000 })
   const seesVendors = useCan()('vendors.view')
-  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick'], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200 })}`), enabled: open && seesVendors, staleTime: 60_000 })
+  // The product's own default vendor stays in the list even when it has since been put on hold or blocked.
+  const ownVendor = (product as { vendorId?: unknown } | null)?.vendorId
+  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick', ownVendor ? String(ownVendor) : ''], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200, include: ownVendor ? String(ownVendor) : undefined })}`), enabled: open && seesVendors, staleTime: 60_000 })
   useEffect(() => {
     if (!open) return
     setErrors({})
@@ -142,10 +144,12 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         photoId: photo[0]?.id || null,
         ...(!product && tracked && v.openingStock ? { openingStock: Number(v.openingStock) } : {}),
       }
-      return product ? patch<BProduct>(`/products/${product.id}`, body) : post<BProduct>('/products', body)
+      return product ? patch<ProductX>(`/products/${product.id}`, body) : post<ProductX>('/products', body)
     },
     onSuccess: (p) => {
       toast.success(service ? 'Service saved' : 'Product saved')
+      // The save never fails for it: it says the barcode was kept in another form than typed (hyphens taken out) and how to keep them.
+      if (p.warning) toast.warning(p.warning, { duration: 15000 })
       refreshBilling(qc)
       onSaved?.(p)
       onOpenChange(false)

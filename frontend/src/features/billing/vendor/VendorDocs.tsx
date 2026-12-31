@@ -127,6 +127,8 @@ async function openGuarded(vendorId: string, d: VendorDoc) {
 function DocDialog({ vendorId, doc, onClose, onSaved }: { vendorId: string; doc: VendorDoc | 'new' | null; onClose: () => void; onSaved: (r: DocsPage) => void }) {
   const isNew = doc === 'new'
   const d = doc && doc !== 'new' ? doc : null
+  // A guarded paper (a cancelled cheque) cannot be given another kind (the API refuses it).
+  const locked = Boolean(d?.guarded)
   const [kind, setKind] = useState<DocKind>('gst')
   const [number, setNumber] = useState('')
   const [expiresOn, setExpiresOn] = useState('')
@@ -161,8 +163,8 @@ function DocDialog({ vendorId, doc, onClose, onSaved }: { vendorId: string; doc:
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={isNew && !file} loading={m.isPending} onClick={() => m.mutate()}>{isNew ? 'Add' : 'Save'}</Button></>}
     >
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Kind">
-          <Select value={kind} onChange={(e) => setKind(e.target.value as DocKind)}>
+        <Field label="Kind" hint={locked ? 'A cancelled cheque keeps its kind. To change it, remove it and add the document again.' : kind === 'cheque' ? 'Once a cancelled cheque, always one: its number and file are for staff who edit vendors.' : undefined}>
+          <Select value={kind} disabled={locked} onChange={(e) => setKind(e.target.value as DocKind)}>
             {DOC_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
           </Select>
         </Field>

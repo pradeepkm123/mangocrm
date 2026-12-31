@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Award, Boxes, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, MessagesSquare, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
+import { Award, Boxes, Building2, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, MessagesSquare, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
 import { api, get } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -19,6 +19,7 @@ import { BrandMark, Wordmark } from '@/components/layout/Brand'
 import { PortalHome, PortalOrders, PortalOrder, PortalBills, PortalBill, PortalPayments, PortalStatement, PortalAccount } from './pages'
 import { PortalQuote, PortalQuotes } from './quotes'
 import { PortalCredit } from './credit'
+import { PortalProfile } from './profile'
 import { PortalClaim, PortalClaims } from './claims'
 import { PortalSalesThrough } from './sales'
 import { usePortalCan } from './ui'
@@ -56,6 +57,7 @@ const VENDOR_NAV: NavItem[] = [
   { to: '/portal/payments', label: 'Payments', icon: Wallet, perm: 'money.view' },
   { to: '/portal/credit', label: 'Credit', icon: Gauge, perm: 'money.view' },
   { to: '/portal/statement', label: 'Statement', icon: BookOpen, perm: 'money.view' },
+  { to: '/portal/profile', label: 'Profile', icon: Building2 },
   { to: '/portal/messages', label: 'Messages', icon: MessagesSquare, perm: 'messages.view' },
   { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },
 ]
@@ -283,6 +285,7 @@ export default function PortalApp() {
                       <Route path="payments" element={<Need perm="money.view"><PortalPayments /></Need>} />
                       <Route path="credit" element={<Need perm="money.view"><PortalCredit /></Need>} />
                       <Route path="statement" element={<Need perm="money.view"><PortalStatement /></Need>} />
+                      <Route path="profile" element={<PortalProfile />} />
                       <Route path="messages" element={<Need perm="messages.view"><PortalMessages /></Need>} />
                       <Route path="team" element={<Need perm="users.manage"><PortalTeam /></Need>} />
                       <Route path="account" element={<PortalAccount />} />

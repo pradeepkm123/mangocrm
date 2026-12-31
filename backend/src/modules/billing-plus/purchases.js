@@ -184,8 +184,10 @@ export async function updatePurchase(ctx, id, input) {
 async function orderBillGone(ctx, p) {
   if (!p.orderId) return;
   await VendorInvoice.updateMany({ tenantId: ctx.tenantId, orderId: p.orderId, purchaseId: p._id }, { $set: { purchaseId: null } });
-  const { refreshOrderStatus } = await import('../procure/service.js');
-  await refreshOrderStatus(ctx, p.orderId);
+  // The bill is gone already (and its stock taken back): an order too busy to settle its status now does not
+  // fail the cancel or delete, its audit line and notice still go out, and the job settles it (settleOrderStatus).
+  const { settleOrderStatus } = await import('../procure/service.js');
+  await settleOrderStatus(ctx, p.orderId);
 }
 
 async function takeBack(ctx, p, settings, what) {

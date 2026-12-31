@@ -2,7 +2,7 @@ import { BillingDoc, Payment, Product } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
-import { normalBarcode } from '../../utils/barcode.js';
+import { barcodeBranches, barcodeKeys, closestReading } from '../../utils/barcode.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
 import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
@@ -171,15 +171,17 @@ export async function setLowAt(ctx, productId, { lowAt }) {
 export async function catalog(ctx, q) {
   const p = me(ctx, 'distributor', 'dealer');
   const f = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
-  const code = q.q ? normalBarcode(q.q) : '';
+  const branches = q.q ? barcodeBranches(q.q) : [];
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
-    f.$or = [{ name: rx }, { sku: rx }, { brand: rx }, { category: rx }, { barcode: code }]; // a scanned barcode: exact only (in its kept form)
+    // A scanned barcode: the whole code only, in any case, as the one number or the other way it reads (barcodeBranches).
+    f.$or = [{ name: rx }, { sku: rx }, { brand: rx }, { category: rx }, ...branches];
   }
   const { skip, limit } = page(q);
   const FIELDS = 'name sku hsn unit price gstRate brand category barcode';
   // A search that is exactly a product's barcode puts that product first (page 1), then the rest by name.
-  const exact = code ? await Product.findOne({ ...f, barcode: code }).select(FIELDS).lean() : null;
+  const { $or: _search, ...others } = f;
+  const exact = branches.length ? closestReading(await Product.find({ ...others, $or: branches }).limit(10).select(`${FIELDS} barcodeKeys`).lean(), barcodeKeys(q.q)) : null;
   const first = Boolean(exact) && skip === 0;
   const take = first ? limit - 1 : limit;
   const [found, total] = await Promise.all([

@@ -53,6 +53,35 @@ function upcABody(e: string) {
   return `${ns}${a}${b}${c}${d}${f}0000${g}`
 }
 
+/** The UPC-E forms (8 digits) a UPC-A can be written as (backend upcEForms): the inverse of upcABody, one or more ways. */
+function upcEForms(a: string) {
+  const ns = a[0]
+  const m = a.slice(1, 6)
+  const p = a.slice(6, 11)
+  const check = a[11]
+  const out: string[] = []
+  if ('012'.includes(m[2]) && m.slice(3) === '00' && p.slice(0, 2) === '00') out.push(`${ns}${m[0]}${m[1]}${p.slice(2)}${m[2]}${check}`)
+  if (m.slice(3) === '00' && p.slice(0, 3) === '000') out.push(`${ns}${m.slice(0, 3)}${p.slice(3)}3${check}`)
+  if (m[4] === '0' && p.slice(0, 4) === '0000') out.push(`${ns}${m.slice(0, 4)}${p[4]}4${check}`)
+  if (p.slice(0, 4) === '0000' && p[4] >= '5') out.push(`${ns}${m}${p[4]}${check}`)
+  return out
+}
+
+/**
+ * The other way a number reads, in its kept form (backend otherReadings): a code that is right as an EAN-8
+ * and as a UPC-E is kept as the EAN-8, yet a scanner may send the UPC-A it stands for, and the other way round.
+ */
+export function otherReadings(raw: string) {
+  const s = normalBarcode(raw)
+  if (!/^\d+$/.test(s) || (s[0] !== '0' && s[0] !== '1')) return []
+  if (s.length === 8) {
+    const last = Number(s[7])
+    return checkDigit(s.slice(0, 7)) === last && checkDigit(upcABody(s)) === last ? [`${upcABody(s)}${last}`] : []
+  }
+  if (s.length === 12 && checkDigit(s.slice(0, 11)) === Number(s[11])) return upcEForms(s).filter((e) => checkDigit(e.slice(0, 7)) === Number(e[7]))
+  return []
+}
+
 /** Why a barcode would be refused (the server's rule), or '' when it is fine or empty. */
 export function barcodeProblem(raw: string) {
   const s = normalBarcode(raw)
@@ -87,12 +116,15 @@ export const maybeBarcode = (s: string) => {
   return /^[\x20-\x7E]{4,48}$/.test(n) && !barcodeProblem(n)
 }
 
-/** Two codes are the same barcode: in the form barcodes are kept, exactly or in another case (a camera reads letters as capitals). */
+/**
+ * Two codes are the same barcode: in the form barcodes are kept, exactly or in another case (a camera reads
+ * letters as capitals), or the two readings of one number (an EAN-8 that is also a UPC-E, and its UPC-A).
+ */
 export const sameCode = (a: string | undefined, b: string) => {
   if (!a) return false
-  const x = normalBarcode(a)
-  const y = normalBarcode(b)
-  return x === y || x.toUpperCase() === y.toUpperCase()
+  const x = normalBarcode(a).toUpperCase()
+  const y = normalBarcode(b).toUpperCase()
+  return x === y || otherReadings(x).includes(y)
 }
 
 /** What a serial-number box says when a product's barcode is scanned into it. */

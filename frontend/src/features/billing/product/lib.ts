@@ -14,6 +14,8 @@ export type ProductX = BProduct & {
   specs?: Spec[]
   /** EAN-13 / UPC-A / EAN-8 or Code 128 text; unique in the company (scan.tsx). */
   barcode?: string
+  /** On the product just saved only: what keeping its barcode in one form did to it (hyphens or spaces taken out of a number that is a barcode). */
+  warning?: string
 }
 
 export type Spec = { name: string; value: string }

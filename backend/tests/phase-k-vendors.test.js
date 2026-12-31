@@ -463,12 +463,16 @@ describe('K1 a cancelled cheque, files of documents gone, a notice nobody got', 
     expect(await deleted(f.id)).toBe(true);
   });
 
-  it('a cheque given another kind is audited without its number', async () => {
+  it('a cheque cannot be given another kind (phase L1: it would show its number and file to everyone who reads vendors); nothing is audited or changed', async () => {
     const f = ok(await upload(editor), 201);
     const cheque = ok(await api.post(`${V}/billing/vendors/${vendor.id}/documents`).set(editor.auth).send({ kind: 'cheque', number: CHEQUE_NO, fileId: f.id }), 201).find((d) => d.kind === 'cheque');
-    ok(await api.patch(`${V}/billing/vendors/${vendor.id}/documents/${cheque.id}`).set(editor.auth).send({ kind: 'other' }));
-    const logs = await AuditLog.find({ tenantId, entityId: vendor.id, action: 'vendor.document.update' }).lean();
-    expect(logs.map((l) => l.summary)).toContain('Changed the Document of Cheque Vendor');
+    const before = await AuditLog.countDocuments({ tenantId, entityId: vendor.id, action: 'vendor.document.update' });
+    const refused = await api.patch(`${V}/billing/vendors/${vendor.id}/documents/${cheque.id}`).set(editor.auth).send({ kind: 'other' });
+    expect(refused.status).toBe(422);
+    expect(msg(refused)).toBe('Remove this cheque and add the document again');
+    expect(await AuditLog.countDocuments({ tenantId, entityId: vendor.id, action: 'vendor.document.update' })).toBe(before);
+    // Still a cheque, still guarded, and its number and file still go to vendor editors only.
+    expect(ok(await api.get(`${V}/billing/vendors/${vendor.id}/documents`).set(viewer.auth)).find((d) => d.id === cheque.id)).toMatchObject({ kind: 'cheque', guarded: true, number: '', file: null });
     expect(JSON.stringify(await AuditLog.find({ tenantId, entityId: vendor.id }).lean())).not.toContain(CHEQUE_NO);
   });
 });
@@ -641,7 +645,8 @@ describe('K1 phase J leftovers: an order with nothing more to come; a bill in an
     ok(await api.post(`${V}/billing/purchases/${first.id}/cancel`).set(org.auth));
     expect(await statusEverywhere(o.id)).toEqual(['received', 'received', 'received', 'received']);
     const sheet = ok(await api.get(`${V}/procure/orders/${o.id}`).set(org.auth));
-    expect(sheet.money).toMatchObject({ billed: 0, balance: o.totals.grandTotal });
+    // Owing again what came (nine of the ten: the tenth is not coming, so the order's whole total is not owed; phase L).
+    expect(sheet.money).toMatchObject({ billed: 0, balance: 9 * unit, notComing: unit });
     expect(sheet.money.state).not.toBe('none');
     // Billed again, then the bill deleted: received again.
     const second = ok(await api.post(`${V}/procure/orders/${o.id}/bill`).set(org.auth).send({ billNo: 'LV-C2' }), 201).bill;

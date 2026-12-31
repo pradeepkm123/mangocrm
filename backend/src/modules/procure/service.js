@@ -13,6 +13,7 @@ import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { withLease } from '../../jobs/lease.js';
 import { branchLocked } from '../../utils/tenantContext.js';
+import { logger } from '../../utils/logger.js';
 import { tellVendorOfOrder } from '../partners/service.js';
 import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
 import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder, orderReads, notComingOf, stillToCome } from './payments.js';
@@ -187,7 +188,7 @@ export async function listRequests(ctx, q = {}) {
   return PurchaseRequest.find(f).sort({ createdAt: -1 }).limit(100).lean({ virtuals: false }).then((l) => l.map(view));
 }
 
-const view = (d) => ({ ...d, id: String(d._id), _id: undefined, __v: undefined });
+const view = (d) => ({ ...d, id: String(d._id), _id: undefined, __v: undefined, statusRev: undefined, statusStaleAt: undefined });
 
 // ------------------------------------------------------------------------------------------------
 // Purchase orders
@@ -273,49 +274,121 @@ async function notComingOn(ctx, po, session = null) {
 }
 
 /**
- * Puts an order's status right from its lines, its bills (in every branch) and the goods not coming:
- * once a shortage on it is closed as not coming, or a bill on it is cancelled or deleted. With nothing
- * else to come it is received, or billed when all that came is billed (as the journey and the money read
- * it). Written only if no one changed the status since it was read (a bill recorded at the same moment
- * sets it too); else read again.
+ * How many times an order's status is worked out again when something changed it meanwhile. A try fails
+ * only when another change to the order landed since the read, so the loop cannot spin for ever: it takes
+ * this many changes to the one order within a few milliseconds to use them up. Between tries there is a
+ * short random wait, so changes that keep overtaking each other drift apart.
  */
-export async function refreshOrderStatus(ctx, poId, session = null) {
-  let po = null;
-  for (let tries = 0; tries < 3; tries += 1) {
-    po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(String(poId)) }).setOptions({ allBranches: true }).session(session);
+const REFRESH_TRIES = 15;
+const REFRESH_PAUSE_MS = 15;
+const pause = () => new Promise((resolve) => { setTimeout(resolve, Math.random() * REFRESH_PAUSE_MS); });
+/** The code of the conflict `refreshOrderStatus` gives up with. */
+export const ORDER_BUSY = 'ORDER_BUSY';
+/** The revision a read saw, as a filter: an order made before there was a revision has none, read as 0. */
+const revIs = (rev) => (rev ? rev : { $in: [0, null] });
+
+/**
+ * Puts an order's status right from its lines, its bills (in every branch) and the goods not coming:
+ * after anything that changes what it is worked out from (goods received, a bill recorded, cancelled or
+ * deleted, a shortage closed as not coming). With nothing else to come it is received, or billed when all
+ * that came is billed (as the journey and the money read it).
+ *
+ * Several changes can come at the same moment, each working the status out from what it saw. So the
+ * order carries a revision (statusRev). The caller makes its change, then this counts the revision, reads
+ * the revision and then the records, works the status out, and writes it only if the revision is still the
+ * one read (counting it again in the same update). Any other change counts the revision before it works
+ * the status out itself, so an answer worked out from records it had not yet changed is dropped at the
+ * write and worked out again from what is there now, while "no change" needs no write: the change that
+ * overtook that read works the status out again after it. After REFRESH_TRIES it gives up loudly (409,
+ * code ORDER_BUSY) rather than leave a status that may be wrong, and, outside a transaction (inside one the
+ * whole change is undone with the error), flags the order (statusStaleAt) so the 6-hourly job works its
+ * status out again (refreshShortOrders). `bump: false`: a look at an order nothing changed (a job).
+ *
+ * A caller whose own change is committed already uses `settleOrderStatus` instead: it must go on with what
+ * it still has to do, not report a failure it did not have.
+ */
+export async function refreshOrderStatus(ctx, poId, session = null, { bump = true } = {}) {
+  const key = { tenantId: ctx.tenantId, _id: assertId(String(poId)) };
+  if (bump) {
+    const counted = await PurchaseOrder.updateOne(key, { $inc: { statusRev: 1 } }, { session, timestamps: false }).setOptions({ allBranches: true });
+    if (!counted.matchedCount) return null;
+  }
+  for (let tries = 0; tries < REFRESH_TRIES; tries += 1) {
+    // The revision first, then the records: whatever changes after this read counts it past what is read here.
+    const po = await PurchaseOrder.findOne(key).setOptions({ allBranches: true }).session(session);
     if (!po || po.status === 'cancelled') return null;
+    const rev = po.statusRev || 0;
     const [{ billed }, notComing] = await Promise.all([billedOf(ctx, po, { all: true }), notComingOn(ctx, po, session)]);
     const next = statusOf(po, billed, notComing);
     if (next === po.status) return po;
-    const set = await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: po._id, status: po.status }, { $set: { status: next } }, { session }).setOptions({ allBranches: true });
+    const set = await PurchaseOrder.updateOne({ ...key, status: po.status, statusRev: revIs(rev) }, { $set: { status: next }, $inc: { statusRev: 1 } }, { session }).setOptions({ allBranches: true });
     if (set.modifiedCount) {
       po.status = next;
+      po.statusRev = rev + 1;
       return po;
     }
+    if (tries < REFRESH_TRIES - 1) await pause();
   }
-  return po;
+  // Flagged for the job (never inside a transaction: that write would wait for the transaction's own lock on
+  // the order, and the transaction is undone by this error anyway).
+  if (!session) {
+    await PurchaseOrder.updateOne(key, { $set: { statusStaleAt: new Date() } }, { timestamps: false }).setOptions({ allBranches: true })
+      .catch((e) => logger.warn({ err: e, orderId: String(poId) }, 'Could not flag an order whose status was not settled'));
+  }
+  throw new ApiError(409, ORDER_BUSY, 'This order is being changed by someone else right now, so its status could not be settled. Open it again in a moment.');
 }
 
 /**
- * Orders made before the status counted the goods not coming (still partly received with nothing more
- * to come): put right by a job, all of them on each run, 200 at a time.
+ * `refreshOrderStatus` for a caller whose own change is committed already (a bill recorded or taken back, a
+ * shortage closed as not coming): when the order is too busy to settle (ORDER_BUSY) that is not a failure of
+ * the change, which went through. The caller goes on with what it still has to do (the advance onto the bill,
+ * the audit line, the notice) and gets the order as it is; its status was flagged and is put right by the
+ * next change to the order or by the job (refreshShortOrders). Anything else is thrown.
+ */
+export async function settleOrderStatus(ctx, poId) {
+  try {
+    return await refreshOrderStatus(ctx, poId);
+  } catch (e) {
+    if (e?.code !== ORDER_BUSY) throw e;
+    logger.warn({ orderId: String(poId), tenantId: String(ctx.tenantId) }, 'An order was too busy for its status to be settled; the job will do it');
+    return PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(String(poId)) }).setOptions({ allBranches: true });
+  }
+}
+
+/**
+ * Orders whose status is worked out again by a job, all of them on each run, 200 at a time: those made
+ * before the status counted the goods not coming (still partly received with nothing more to come), and
+ * any order whose status could not be settled when a change was made to it because it was being changed
+ * meanwhile (refreshOrderStatus flagged it: statusStaleAt). A flag is taken off once the order is looked at
+ * again, unless it was flagged afresh meanwhile.
  */
 export async function refreshShortOrders({ tenantId, batch = 200 }) {
   const ctx = { tenantId };
   const ids = await VendorClaim.distinct('orderId', { tenantId, kind: 'shortage', state: 'settled', settledBy: 'short' });
-  if (!ids.length) return { fixed: 0 };
   let fixed = 0;
+  let failed = null;
   let after = null;
   for (;;) {
-    const orders = await PurchaseOrder.find({ tenantId, _id: { $in: ids, ...(after ? { $gt: after } : {}) }, status: 'partly_received' })
-      .setOptions({ allBranches: true }).select('_id status').sort({ _id: 1 }).limit(batch).lean();
+    const orders = await PurchaseOrder.find({
+      tenantId,
+      ...(after ? { _id: { $gt: after } } : {}),
+      $or: [{ _id: { $in: ids }, status: 'partly_received' }, { statusStaleAt: { $ne: null }, status: { $ne: 'cancelled' } }],
+    }).setOptions({ allBranches: true }).select('_id status statusStaleAt').sort({ _id: 1 }).limit(batch).lean();
     for (const o of orders) {
-      const po = await refreshOrderStatus(ctx, o._id);
-      if (po && po.status !== 'partly_received') fixed += 1;
+      try {
+        // Nothing changed here, so nothing is counted: only a look at what the order's records say now.
+        const po = await refreshOrderStatus(ctx, o._id, null, { bump: false });
+        if (po && po.status !== o.status) fixed += 1;
+        if (o.statusStaleAt) await PurchaseOrder.updateOne({ tenantId, _id: o._id, statusStaleAt: o.statusStaleAt }, { $unset: { statusStaleAt: 1 } }, { timestamps: false }).setOptions({ allBranches: true });
+      } catch (e) {
+        failed ||= e; // one order busy with someone else's change does not hold up the rest
+      }
     }
     if (orders.length < batch) break;
     after = orders.at(-1)._id;
   }
+  // The rest are put right; the job still fails loudly for the one it could not settle (the next run tries again).
+  if (failed) throw failed;
   return { fixed };
 }
 
@@ -386,8 +459,18 @@ export async function cancelOrder(ctx, poId) {
   if (!po) throw ApiError.notFound('Purchase order not found');
   if (po.items.some((i) => i.received > 0)) throw ApiError.conflict('Goods have arrived on this order; it cannot be cancelled');
   if (po.status === 'cancelled') return orderView(ctx, po);
+  // Cancelled only while still nothing has arrived, checked in the update itself: goods received at the
+  // same moment (which count the revision too) win, and the order is never cancelled over them.
+  const done = await PurchaseOrder.updateOne(
+    { tenantId: ctx.tenantId, _id: po._id, status: 'open', 'items.received': { $not: { $gt: 0 } } },
+    { $set: { status: 'cancelled' }, $inc: { statusRev: 1 } },
+  );
+  if (!done.modifiedCount) {
+    const now = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: po._id });
+    if (now?.status === 'cancelled') return orderView(ctx, now); // cancelled a moment ago by someone else (or the vendor declined it)
+    throw ApiError.conflict('Goods have arrived on this order; it cannot be cancelled');
+  }
   po.status = 'cancelled';
-  await po.save();
   // Its requests can be ordered again, and the serials the vendor listed on it are free again.
   await PurchaseRequest.updateMany({ tenantId: ctx.tenantId, orderId: po._id, status: 'ordered' }, { $set: { status: 'approved', orderId: null } });
   await DispatchSerial.updateMany({ tenantId: ctx.tenantId, orderId: po._id, status: 'expected' }, { $set: { status: 'withdrawn', live: false } });
@@ -502,10 +585,13 @@ export async function receiveGoods(ctx, poId, input, { claim = null, inTxn = nul
       await syncRefStock(ctx, { ref: { kind: 'GoodsReceipt', id: grn._id, label: `${num} (${po.number})` }, kind: 'purchase', want, unitCosts: costs, note: `Goods received on ${po.number}`, session });
     }
     po.receiptIds.push(grn._id);
-    const { billed } = await billedOf(ctx, po, { all: true });
-    po.status = statusOf(po, billed, await notComingOn(ctx, po, session));
     await po.save({ session });
-    return { po, grn };
+    // What came is counted and the status worked out from the order as it is now (in this transaction, which
+    // fails and runs again if the order changed since it began): a bill or a shortage closed at the same
+    // moment is never overwritten by a status worked out before it.
+    const now = await refreshOrderStatus(ctx, po._id, session);
+    if (!now) throw ApiError.conflict('This order was cancelled');
+    return { po: now, grn };
   });
   const scanned = out.grn.items.reduce((a, i) => a + (i.serials?.length || 0), 0);
   await audit(ctx, 'purchase.receive', {
@@ -572,9 +658,10 @@ async function billOrderNow(ctx, poId, input) {
   po.billIds.push(bill._id);
   await po.save();
   await linkBillToInvoice(ctx, po, bill); // the vendor's invoice with this number is billed by it
-  // The status from a fresh read, written only if no one changed it since (refreshOrderStatus): a bill of
-  // the order cancelled meanwhile is never overwritten by what was read before it.
-  const now = (await refreshOrderStatus(ctx, po._id)) || po;
+  // The bill is counted on the order and the status worked out from a fresh read, written only if nothing
+  // else counted meanwhile (refreshOrderStatus): a bill of the order cancelled at the same moment is never
+  // overwritten by what was read before it.
+  const now = (await settleOrderStatus(ctx, po._id)) || po;
   // What was paid ahead on the order (advance, or paid on delivery before the bill) now pays the bill.
   await withTxn((session) => applyAdvance(ctx, now, bill._id, session));
   changed(ctx.tenantId);

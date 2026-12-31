@@ -302,6 +302,7 @@ export function ImportCenter({ open, onOpenChange, initial }: { open: boolean; o
                         <td className="px-2 py-1.5">
                           <Badge tone={ACTION[r.action].tone}>{ACTION[r.action].label}</Badge>
                           {!!r.errors.length && <span className="mt-0.5 block font-semibold text-bad">{r.errors.join('; ')}</span>}
+                          {!!r.notes?.length && <span className="mt-0.5 block text-warn">{r.notes.join('; ')}</span>}
                         </td>
                       </tr>
                     ))}
@@ -330,6 +331,18 @@ export function ImportCenter({ open, onOpenChange, initial }: { open: boolean; o
                 </li>
               ))}
             </ul>
+          )}
+          {!!result.notes?.length && (
+            <>
+              <p className="mt-3 text-xs font-semibold">Saved, with a note</p>
+              <ul className="mt-1 max-h-40 list-disc overflow-y-auto pl-5 text-xs text-warn">
+                {result.notes.map((n) => (
+                  <li key={`${n.row}:${n.message}`}>
+                    Row {n.row}: {n.message}
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
       )}

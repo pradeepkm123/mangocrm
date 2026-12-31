@@ -19,8 +19,8 @@ type Stage = { key: string; label: string; state: StageState; at: string | null;
 type EventKind = 'request' | 'quote' | 'order' | 'vendor' | 'dispatch' | 'receipt' | 'inspection' | 'claim' | 'note' | 'bill' | 'payment'
 type JourneyEvent = { at: string; kind: EventKind; title: string; detail: string; link: string | null; by: string }
 /** Paise; dueOn a YYYY-MM-DD day (backend procure/payments.js). */
-type Money = { total: number; billed: number; paid: number; advance: number; balance: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
-/** toRecover: paise paid beyond the bills on an order that will be billed no further (cancelled, or all in and billed). */
+type Money = { total: number; billed: number; paid: number; advance: number; balance: number; notComing?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
+/** toRecover: paise paid beyond what the order owes once nothing more will come on it (cancelled, or all in with the rest closed as not coming). */
 type Journey = { order: { id: string; number: string; status: string; vendor: string; date: string }; stages: Stage[]; money: Money | null; toRecover: number; openClaims: number; events: JourneyEvent[] }
 
 /** Each state has its own icon and word, so it never rests on colour alone. */
@@ -107,6 +107,7 @@ function MoneyAndClaims({ m, openClaims, cancelled, recover: owedBack }: { m: Mo
             <span>Paid <b className="block tabular-nums">{money(m.paid)}</b></span>
             <span>{recover ? 'To recover' : m.balance < 0 ? 'Paid ahead' : 'To pay'} <b className={cn('block tabular-nums', (m.state === 'overdue' || recover) && 'text-bad')}>{money(Math.abs(m.balance))}</b></span>
           </div>
+          {!!m.notComing && !cancelled && <p className="text-xs text-dim">{money(m.notComing)} of the order is not coming, so it is not owed.</p>}
         </>
       ) : (
         <p className="text-dim">Nothing to pay on this order.</p>

@@ -156,10 +156,12 @@ const productBase = {
     name: str(60).min(1, 'Give each specification a name').refine((v) => !/[:;]/.test(v), 'A specification name cannot have : or ;'),
     value: str(200).refine((v) => !v.includes(';'), 'Use a comma, not ;, in a specification').default(''),
   })).max(30, 'Up to 30 specifications').refine((l) => new Set(l.map((x) => x.name.toLowerCase())).size === l.length, 'Each specification name only once').optional(),
-  // One barcode (utils/barcode.js): EAN-13 / UPC-A / EAN-8 / UPC-E with its check digit, or Code 128 text,
-  // kept in one form (normalBarcode: "8 901234 567890" is 8901234567890). '' or null clears it.
-  barcode: z.string().transform((v) => normalBarcode(v) || null)
-    .superRefine((v, c) => { const why = v ? barcodeProblem(v) : ''; if (why) c.addIssue({ code: 'custom', message: why }); })
+  // One barcode (utils/barcode.js): EAN-13 / UPC-A / EAN-8 / UPC-E with its check digit, or Code 128 text.
+  // It is checked in the one form it is kept in (normalBarcode: "8 901234 567890" is 8901234567890) but
+  // passed on as typed: the save (billing.service.js) keeps it in that form and says what that did to it.
+  // '' or null clears it.
+  barcode: z.string().transform((v) => v.trim() || null)
+    .superRefine((v, c) => { const why = v ? barcodeProblem(normalBarcode(v)) : ''; if (why) c.addIssue({ code: 'custom', message: why }); })
     .nullable().optional(),
 };
 export const product = {
