@@ -8,7 +8,7 @@ import { notify } from '../../services/notification.service.js';
 import { loadFiles, saveFile } from '../../services/files.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, TradeTransfer, WarrantyClaim, RetailSale } from '../partners/model.js';
-import { tellStaff } from '../partners/common.js';
+import { staffWith } from '../partners/common.js';
 import { tellPartner } from '../partners/notices.js';
 import { EndCustomer, ServiceRequest } from '../mypages/model.js';
 import { myUnits, notice as tellCustomer } from '../mypages/service.js';
@@ -329,8 +329,11 @@ async function tellOthers(r, c, text, report = null) {
   if (c.company && r.side !== 'company') {
     const staff = (c.staffIds || []).map(String);
     const notice = { type: report ? 'partner.shipment_report' : 'conversation.message', title: title(`Message from ${from}${subject}`), body, link: `/messages?c=${c._id}` };
-    if (staff.length) await asCompany(async () => { for (const id of staff) await notify(tenantId, id, notice); });
-    else await tellStaff(tenantId, [STAFF_PERM[c.counterpart]].flat()[0], notice);
+    try {
+      // Else everyone whose role reads such conversations: for a customer, warranty.view or services.view.
+      const ids = staff.length ? staff : [...new Set((await Promise.all([STAFF_PERM[c.counterpart]].flat().map((p) => staffWith(tenantId, p)))).flat().map(String))];
+      await asCompany(async () => { for (const id of ids) await notify(tenantId, id, notice); });
+    } catch { /* a notice never fails the message */ }
   }
   for (const pid of c.partnerIds) {
     if (r.side === `p${pid}`) continue;

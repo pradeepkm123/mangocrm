@@ -273,6 +273,9 @@ describe('conversations', () => {
     // With the service team: read by services.view or warranty.view, not by a sales executive.
     const team = ok(await api.post(`${MY()}/messages`).set(asha).send({ to: { kind: 'company' }, text: 'Where is my repair?' }), 201);
     expect(team.with).toMatchObject({ kind: 'company', name: expect.stringMatching(/service team$/) });
+    // No one replied yet: everyone who reads customers' conversations hears of it (services.view too).
+    expect(await Notification.exists({ tenantId, userId: tech.id, type: 'conversation.message', link: `/messages?c=${team.id}` })).toBeTruthy();
+    expect(await Notification.exists({ tenantId, userId: sales.id, link: `/messages?c=${team.id}` })).toBeFalsy();
     expect(ok(await api.get(`${V}/conversations?with=customers`).set(tech.auth)).items.map((x) => x.id)).toEqual([team.id]);
     expect((await api.get(`${V}/conversations/${team.id}`).set(sales.auth)).status).toBe(404);
     ok(await api.post(`${V}/conversations/${team.id}/messages`).set(tech.auth).send({ text: 'It is ready.' }));
