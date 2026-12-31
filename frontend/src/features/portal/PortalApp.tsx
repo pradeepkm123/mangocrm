@@ -16,6 +16,7 @@ import { TipProvider } from '@/components/ui/tooltip'
 import { PageBoundary } from '@/components/PageBoundary'
 import { NotificationsMenu } from '@/components/layout/Notifications'
 import { BrandMark, Wordmark } from '@/components/layout/Brand'
+import { ThemeSwitch } from '@/components/layout/ThemeSwitch'
 import { PortalHome, PortalOrders, PortalOrder, PortalBills, PortalBill, PortalPayments, PortalStatement, PortalAccount } from './pages'
 import { PortalQuote, PortalQuotes } from './quotes'
 import { PortalCredit } from './credit'
@@ -214,6 +215,8 @@ function Topbar() {
         <p className="hidden min-w-0 flex-1 truncate text-[13.5px] font-bold text-dim md:block">
           {profile?.partner?.name} <span className="font-semibold text-faint">· partner portal of {profile?.tenant.name}</span>
         </p>
+        {/* Light and Dark in the bar itself, as in the staff app (System is in the account menu). */}
+        <ThemeSwitch className="flex" />
         <NotificationsMenu buttonClassName={iconBtn} />
         <AccountMenu />
       </div>

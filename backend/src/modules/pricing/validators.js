@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { AUDIENCES, LIST_KINDS, TARGETS } from './model.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A date as YYYY-MM-DD');
+const ymd = fields.day('A date as YYYY-MM-DD');
 const text = (n) => z.string().trim().max(n);
 /** Rupees in, paise kept. */
 const rupees = z.coerce.number().min(0, 'Not below zero').max(1e8).transform((v) => Math.round(v * 100));

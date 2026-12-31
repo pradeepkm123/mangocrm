@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { Product, User } from '../../models/index.js';
 import { Vendor, Purchase, vendorStatus } from '../billing-plus/model.js';
 import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, DispatchSerial, VendorClaim } from './models.js';
@@ -16,13 +17,13 @@ import { branchLocked } from '../../utils/tenantContext.js';
 import { logger } from '../../utils/logger.js';
 import { tellVendorOfOrder } from '../partners/service.js';
 import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
-import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder, orderReads, notComingOf, stillToCome } from './payments.js';
+import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder, orderReads, notComingOf, stillToCome, closedShort } from './payments.js';
 import { billNoTaken, linkBillToInvoice, matchOf, shipmentDocs } from './dispatch.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { checkSerials, receiveLine, receiveWhole, saveSerials, serialsOf } from './inspect.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const ymd = fields.ymd;
 const qty = z.coerce.number().positive().max(1e6);
 const rupees = z.coerce.number().min(0).max(1e9).transform((v) => Math.round(v * 100));
 const same = (a, b) => a != null && b != null && String(a) === String(b);
@@ -54,7 +55,7 @@ export const S = {
     amount: z.coerce.number().positive().max(1e9).transform((v) => Math.round(v * 100)),
     mode: z.enum(['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']).default('Bank transfer'),
     reference: z.string().trim().max(120).optional(),
-    paidAt: z.coerce.date().optional(),
+    paidAt: fields.when.optional(),
     accountId: id.optional(),
     note: z.string().trim().max(500).optional(),
     proofFileIds: z.array(id).max(5).optional(), // proof of payment (modules/payproof)
@@ -64,11 +65,11 @@ export const S = {
     items: z.array(z.object({ lineId: id, qty, ...receiveLine })).min(1).max(100),
     challanNo: z.string().trim().max(60).optional(),
     note: z.string().trim().max(500).optional(),
-    receivedAt: z.coerce.date().optional(),
+    receivedAt: fields.when.optional(),
     // With inspection nothing goes into stock until it passes; shipmentId: the vendor's dispatch it is.
     ...receiveWhole,
   }),
-  bill: z.object({ billNo: z.string().trim().max(60).optional(), date: z.coerce.date().optional(), dueDate: z.coerce.date().optional() }),
+  bill: z.object({ billNo: z.string().trim().max(60).optional(), date: fields.when.optional(), dueDate: fields.when.optional() }),
   list: z.object({ status: z.string().max(30).optional(), mine: z.enum(['1', 'true']).optional(), vendorId: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id').optional() }),
   idParam: z.object({ id }),
 };
@@ -409,7 +410,7 @@ export async function orderView(ctx, po) {
   // amount or link. The order's money (billed, paid, what is owed) is the order's own, from every
   // branch's bills too, the same for every reader (so its totals count that bill); `payable` is what this
   // reader may pay of it (payments.js orderMoney).
-  const [{ bills: allBills, billed }, seen, reqs, receipts, money, docs, invoices] = await Promise.all([
+  const [{ bills: allBills, billed }, seen, reqs, receipts, money, docs, invoices, notComing] = await Promise.all([
     billedOf(ctx, doc, { all: true }),
     branchLocked() ? Purchase.find({ tenantId: ctx.tenantId, orderId: doc._id, status: { $ne: 'Cancelled' } }).setOptions(orderReads()).select('_id').lean() : null,
     doc.requestIds?.length ? PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: doc.requestIds } }).select('number status requestedByName').lean() : [],
@@ -417,6 +418,7 @@ export async function orderView(ctx, po) {
     moneyOf(ctx.tenantId, doc, { all: true }),
     shipmentDocs(ctx, [doc]),
     VendorInvoice.find({ tenantId: ctx.tenantId, orderId: doc._id }).lean(),
+    notComingOn(ctx, doc),
   ]);
   const side = vendorSide(doc);
   const shown = seen ? new Set(seen.map((b) => String(b._id))) : null;
@@ -426,10 +428,11 @@ export async function orderView(ctx, po) {
     ...side,
     // Each dispatch with what is in it and the vendor's invoice (procure/dispatch.js).
     shipments: side.shipments.map((s) => ({ ...s, lines: docs.get(s.id)?.lines || [], invoice: docs.get(s.id)?.invoice || null })),
-    match: matchOf(doc, { billed, invoices, bills, allBills }),
+    match: matchOf(doc, { billed, invoices, bills, allBills, notComing }),
     openInvoices: invoices.filter((i) => !i.purchaseId).map((i) => ({ id: String(i._id), number: i.number, date: i.date || null, amount: i.amount ?? null })),
     money,
-    items: doc.items.map((i) => ({ ...i, id: String(i._id), _id: undefined, billed: billed.get(String(i._id)) || 0 })),
+    // notComing: what is closed with the vendor as not coming (not to come, not on the way); toCome: what is still expected.
+    items: doc.items.map((i) => ({ ...i, id: String(i._id), _id: undefined, billed: billed.get(String(i._id)) || 0, notComing: closedShort(i, notComing), toCome: stillToCome(i, notComing) })),
     requests: reqs.map((r) => ({ id: String(r._id), number: r.number, status: r.status, requestedByName: r.requestedByName })),
     receipts: receipts.map((r) => ({
       id: String(r._id), number: r.number, receivedAt: r.receivedAt, receivedByName: r.receivedByName, challanNo: r.challanNo,

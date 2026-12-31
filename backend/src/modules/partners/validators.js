@@ -10,7 +10,7 @@ const { id, optId, str, optStr, ymd, rupees, optPhone, optEmail } = fields;
 const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'];
 const positiveRupees = rupees.refine((v) => v > 0, 'Amount must be greater than zero');
 const gstRate = z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate');
-const date = z.coerce.date();
+const date = fields.when;
 const serial = z.string().trim().min(3, 'A serial number has at least 3 characters').max(80);
 const page = {
   page: z.coerce.number().int().min(1).max(10000).default(1),

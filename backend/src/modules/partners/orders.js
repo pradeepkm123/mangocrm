@@ -108,6 +108,9 @@ async function returnViews(ctx, list) {
   const names = await partnerNames(ctx.tenantId, list.flatMap((r) => [r.buyerId, r.sellerId]));
   const sales = await TradeTransfer.find({ tenantId: ctx.tenantId, _id: { $in: list.map((r) => r.transferId) } }).select('number').lean();
   const sale = new Map(sales.map((s) => [String(s._id), s.number]));
+  // The company’s credit note, by its number (a partner reads only the credit notes made out to it).
+  const cnIds = list.map((r) => r.creditNoteId).filter(Boolean);
+  const cnNo = new Map((cnIds.length ? await BillingDoc.find({ tenantId: ctx.tenantId, _id: { $in: cnIds } }).select('number').lean() : []).map((d) => [String(d._id), d.number]));
   // Staff: the units of a shortage still to decide that are in the company's stock again (a stock audit
   // found them), so they are credited, never said delivered; once decided, those it found then.
   const open = ctx.partner ? [] : list.filter((r) => r.kind === 'shortage' && r.state === 'requested');
@@ -120,7 +123,7 @@ async function returnViews(ctx, list) {
     buyer: { id: String(r.buyerId), name: names.get(String(r.buyerId))?.name || '—' },
     seller: r.sellerId ? { id: String(r.sellerId), name: names.get(String(r.sellerId))?.name || '—' } : { id: null, name: ctx.tenantName || 'The company' },
     lines: r.lines.map((l) => ({ productId: idOf(l.productId), name: l.name, qty: l.qty, rate: l.rate, gstRate: l.gstRate, total: l.total, serials: l.serials || [] })),
-    hasCreditNote: Boolean(r.creditNoteId),
+    hasCreditNote: Boolean(r.creditNoteId), creditNoteNumber: cnNo.get(String(r.creditNoteId)) || null,
     found: foundOf(r),
   }));
 }

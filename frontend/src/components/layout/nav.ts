@@ -56,6 +56,23 @@ export type NavItem = {
   /** Extra visibility rule for the menu only, e.g. "My Jobs" is shown to technicians (their role is, or works like, Technician). */
   when?: (p: Profile) => boolean
   badge?: NavBadge
+  /**
+   * File this page under another menu entry: the `to` of a top-level entry, e.g. '/partners'. The sidebar draws
+   * it as a sub-item of that entry (a group that opens and closes). A person who cannot see the parent entry
+   * still gets the page, standing on its own. Only one level: a parent has no parent.
+   */
+  parent?: string
+}
+
+/** One top-level row of the sidebar: an entry and the pages filed under it (see `parent`). */
+export type NavRow = { item: NavItem; children: NavItem[] }
+
+/** Group the visible entries for the sidebar. Order is kept; a child follows its parent. */
+export function navTree(items: NavItem[]): NavRow[] {
+  const paths = new Set(items.map((n) => n.to))
+  return items
+    .filter((n) => !n.parent || !paths.has(n.parent))
+    .map((item) => ({ item, children: items.filter((c) => c.parent === item.to) }))
 }
 
 /** "99+" style text for a badge count. */

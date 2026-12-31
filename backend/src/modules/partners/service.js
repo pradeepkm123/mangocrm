@@ -86,7 +86,8 @@ export async function vendorAccess(ctx, vendorId) {
   const tp = await TradePartner.findOne({ tenantId: ctx.tenantId, vendorId: v._id }).lean();
   const logins = tp ? await User.find({ tenantId: ctx.tenantId, tradePartnerId: tp._id }).sort({ createdAt: 1 }).lean() : [];
   return {
-    vendor: { id: String(v._id), name: v.name },
+    // blocked: it cannot be given a login (addVendorLogin refuses it), so the screen does not offer one.
+    vendor: { id: String(v._id), name: v.name, blocked: v.active === false },
     partner: tp ? { id: String(tp._id), status: tp.status, createdAt: tp.createdAt } : null,
     logins: logins.map(loginView),
     canManage: isSuperAdmin(ctx),
@@ -162,7 +163,8 @@ export const loginsOf = async (ctx, tpId) => (await User.find({ tenantId: ctx.te
 export async function addVendorLogin(ctx, vendorId, input) {
   superAdminOnly(ctx);
   const v = await vendorOf(ctx, vendorId);
-  if (v.active === false) throw ApiError.conflict('This vendor is archived. Make it active first.');
+  // Inactive is blocked (billing-plus vendorStatus): an archived vendor is not found at all.
+  if (v.active === false) throw ApiError.conflict('This vendor is blocked. Put it back in use first.');
   let tp = await TradePartner.findOne({ tenantId: ctx.tenantId, vendorId: v._id });
   if (!tp) {
     if (await User.exists({ email: input.email }).setOptions(X)) throw ApiError.conflict('This email is already registered', { fieldErrors: { email: 'This email is already registered' } });

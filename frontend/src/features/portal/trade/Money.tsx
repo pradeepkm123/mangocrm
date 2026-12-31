@@ -12,7 +12,7 @@ import { Checkbox, Field, Input, Segmented, Select } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
 import { ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { Balance, Statement, Transfer } from '@/features/partners/trade'
-import { Table, money, th, usePage, useTab, type List } from '../ui'
+import { Owed, Table, money, th, usePage, useTab, type List } from '../ui'
 import { ProofFields, emptyProof, proofBody, type Proof } from '@/features/payproof/ProofFields'
 import { PaymentChecksView } from './PaymentChecks'
 
@@ -42,10 +42,11 @@ function Balances() {
   if (sup.error) return <ErrorState error={sup.error} onRetry={sup.refetch} />
   if (!sup.data) return <SkeletonRows />
   return (
-    <div className="grid gap-4 xl:grid-cols-2">
+    <div className="grid grid-cols-1 gap-4 2xl:grid-cols-2">
       <Panel title="You owe">
         <Table
           min={480}
+          stack
           head={
             <tr>
               <th className={th}>To</th>
@@ -63,9 +64,9 @@ function Balances() {
                 </Link>
                 <span className="block text-xs text-faint">{[s.creditDays ? `${s.creditDays} days to pay` : '', s.creditLimit ? `limit ${money(s.creditLimit)}` : ''].filter(Boolean).join(' · ') || 'No credit terms'}</span>
               </td>
-              <td className={`${th} text-right font-bold tabular-nums`}>{money(s.owed)}</td>
-              <td className={`${th} text-right tabular-nums ${s.overdue.amount ? 'font-bold text-bad' : 'text-faint'}`}>{s.overdue.amount ? money(s.overdue.amount) : '—'}</td>
-              <td className={cn(th, 'text-right tabular-nums', s.available !== null && s.available < 0 && 'font-bold text-bad')}>{s.available === null ? '—' : money(s.available)}</td>
+              <td className={`${th} text-right font-bold tabular-nums`} data-label="Owed"><Owed p={s.owed} /></td>
+              <td className={`${th} text-right tabular-nums ${s.overdue.amount ? 'font-bold text-bad' : 'text-faint'}`} data-label="Overdue">{s.overdue.amount ? money(s.overdue.amount) : '—'}</td>
+              <td className={cn(th, 'text-right tabular-nums', s.available !== null && s.available < 0 && 'font-bold text-bad')} data-label="Credit left">{s.available === null ? '—' : money(s.available)}</td>
             </tr>
           ))}
         </Table>
@@ -79,6 +80,7 @@ function Balances() {
           ) : (
             <Table
               min={480}
+              stack
               head={
                 <tr>
                   <th className={th}>Dealer</th>
@@ -96,9 +98,9 @@ function Balances() {
                     </Link>
                     {r.advance > 0 && <span className="block text-xs text-ok">Advance {money(r.advance)}</span>}
                   </td>
-                  <td className={`${th} text-right tabular-nums text-dim`}>{money(r.billed)}</td>
-                  <td className={`${th} text-right font-bold tabular-nums`}>{money(r.balance)}</td>
-                  <td className={`${th} text-right tabular-nums ${r.overdue ? 'font-bold text-bad' : 'text-faint'}`}>{r.overdue ? money(r.overdue) : '—'}</td>
+                  <td className={`${th} text-right tabular-nums text-dim`} data-label="Billed">{money(r.billed)}</td>
+                  <td className={`${th} text-right font-bold tabular-nums`} data-label="Owes"><Owed p={r.balance} /></td>
+                  <td className={`${th} text-right tabular-nums ${r.overdue ? 'font-bold text-bad' : 'text-faint'}`} data-label="Overdue">{r.overdue ? money(r.overdue) : '—'}</td>
                 </tr>
               ))}
             </Table>
@@ -150,9 +152,10 @@ function StatementView() {
       <div className="p-4 pt-0">
         {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : (
           <>
-            <p className="mb-2 text-xs text-dim">Bills add to what is owed; payments, returns and credit notes take it down. A positive balance is owed by the buyer.</p>
+            <p className="mb-2 text-xs text-dim">Bills add to what is owed; payments, returns and credit notes take it down. A positive balance is owed by the buyer; a credit is in the buyer’s favour and comes off what they owe next.{q.data.rows.some((r) => r.kind === 'credit_note' && r.note.startsWith('Return ')) && ' A credit note for a return works the discount and GST out again on the goods sent back, so it can differ from the return’s value by a few paise.'}</p>
             <Table
               min={640}
+              stack
               head={
                 <tr>
                   <th className={th}>Date</th>
@@ -168,7 +171,7 @@ function StatementView() {
                 <td className={`${th} font-semibold`}>Opening balance</td>
                 <td className={th} />
                 <td className={th} />
-                <td className={`${th} text-right font-semibold tabular-nums`}>{money(q.data.opening)}</td>
+                <td className={`${th} text-right font-semibold tabular-nums`} data-label="Balance"><Owed p={q.data.opening} /></td>
               </tr>
               {q.data.rows.map((r, n) => (
                 <tr key={n} className="border-t border-line">
@@ -177,17 +180,17 @@ function StatementView() {
                     <span className="font-semibold">{r.ref}</span>
                     {r.note && <span className="block text-xs text-faint">{r.note}</span>}
                   </td>
-                  <td className={`${th} text-right tabular-nums`}>{r.debit ? money(r.debit) : ''}</td>
-                  <td className={`${th} text-right tabular-nums`}>{r.credit ? money(r.credit) : ''}</td>
-                  <td className={`${th} text-right tabular-nums`}>{money(r.balance)}</td>
+                  <td className={`${th} text-right tabular-nums`} data-label="Billed">{r.debit ? money(r.debit) : ''}</td>
+                  <td className={`${th} text-right tabular-nums`} data-label="Paid / credited">{r.credit ? money(r.credit) : ''}</td>
+                  <td className={`${th} text-right tabular-nums`} data-label="Balance"><Owed p={r.balance} /></td>
                 </tr>
               ))}
               <tr className="border-t border-line font-extrabold">
                 <td className={th} />
                 <td className={th}>Closing balance</td>
-                <td className={`${th} text-right tabular-nums`}>{money(q.data.totals.debit)}</td>
-                <td className={`${th} text-right tabular-nums`}>{money(q.data.totals.credit)}</td>
-                <td className={`${th} text-right tabular-nums`}>{money(q.data.closing)}</td>
+                <td className={`${th} text-right tabular-nums`} data-label="Billed">{money(q.data.totals.debit)}</td>
+                <td className={`${th} text-right tabular-nums`} data-label="Paid / credited">{money(q.data.totals.credit)}</td>
+                <td className={`${th} text-right tabular-nums`} data-label="Balance"><Owed p={q.data.closing} /></td>
               </tr>
             </Table>
           </>
@@ -221,6 +224,7 @@ function PaymentsView() {
           <>
             <Table
               min={640}
+              stack
               head={
                 <tr>
                   <th className={th}>Date</th>
@@ -238,15 +242,15 @@ function PaymentsView() {
                     <span className={x.direction === 'in' ? 'font-bold text-ok' : 'font-bold'}>{x.direction === 'in' ? `From ${x.other}` : `To ${x.other}`}</span>
                     {x.reversedAt && <span className="block text-xs font-semibold text-bad">Reversed: {x.reverseReason || 'not accepted'}</span>}
                   </td>
-                  <td className={`${th} text-[12.5px]`}>
+                  <td className={`${th} text-[12.5px]`} data-label="Against">
                     {x.allocations.map((a) => `${a.number} (${money(a.amount)})`).join(', ') || 'On account'}
                     {x.unallocated > 0 && x.allocations.length > 0 && <span className="block text-xs text-dim">{money(x.unallocated)} as an advance</span>}
                   </td>
-                  <td className={th}>
+                  <td className={th} data-label="Mode">
                     {x.mode}
                     {x.reference && <span className="block text-xs text-faint">{x.reference}</span>}
                   </td>
-                  <td className={cn(th, 'text-right font-bold tabular-nums', x.reversedAt && 'line-through')}>{money(x.amount)}</td>
+                  <td className={cn(th, 'text-right font-bold tabular-nums', x.reversedAt && 'line-through')} data-label="Amount">{money(x.amount)}</td>
                 </tr>
               ))}
             </Table>
@@ -260,6 +264,7 @@ function PaymentsView() {
             <p className="text-[13px] text-dim">No payments to the company recorded yet.</p>
           ) : (
             <Table
+              stack
               head={
                 <tr>
                   <th className={th}>Date</th>
@@ -272,12 +277,12 @@ function PaymentsView() {
               {p.company.map((x) => (
                 <tr key={x.id} className="border-t border-line">
                   <td className={`${th} text-dim`}>{fmtDate(x.paidAt)}</td>
-                  <td className={th}>{x.against || <span className="text-dim">On account</span>}</td>
-                  <td className={th}>
+                  <td className={th} data-label="Against">{x.against || <span className="text-dim">On account</span>}</td>
+                  <td className={th} data-label="Mode">
                     {x.mode}
                     {x.reference && <span className="block text-xs text-faint">{x.reference}</span>}
                   </td>
-                  <td className={`${th} text-right font-bold tabular-nums`}>{money(x.amount)}</td>
+                  <td className={`${th} text-right font-bold tabular-nums`} data-label="Amount">{money(x.amount)}</td>
                 </tr>
               ))}
             </Table>

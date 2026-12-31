@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { requirePerm as P } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { ok } from '../../utils/errors.js';
@@ -6,7 +7,7 @@ import { toCsv } from '../../services/helpers.js';
 import { anyPerm } from '../serviceops/common.js';
 import * as S from './service.js';
 
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').optional();
+const ymd = fields.ymd.optional();
 const text = (n) => z.string().trim().max(n).optional();
 const page = z.coerce.number().int().min(1).max(100_000).default(1);
 const limit = (d) => z.coerce.number().int().min(1).max(100).default(d);

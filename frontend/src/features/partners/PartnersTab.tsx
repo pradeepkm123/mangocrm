@@ -16,7 +16,7 @@ import { VendorWindow } from '@/features/billing/party/PartyWindows'
 import type { Vendor } from '@/features/billing/types'
 import { WarrantyResult } from '@/features/warehouse/WarrantyResult'
 import type { WarrantyCheck } from '@/features/warehouse/types'
-import { ClaimBadge, StateBadge, Table, WarrantyBadge, WarrantyFacts, money, th, type List, type Warranty } from '@/features/portal/ui'
+import { ClaimBadge, Owed, StateBadge, Table, WarrantyBadge, WarrantyFacts, money, th, type List, type Warranty } from '@/features/portal/ui'
 import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
 import { OrderRows, ReturnRows, ShortageDecide } from '@/features/portal/trade/Buying'
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
@@ -172,7 +172,7 @@ function Network() {
   const items = r.data?.items || []
   const vendors = vr.data?.items || []
   const dist = items.filter((x) => x.kind === 'distributor')
-  const tot = items.reduce((a, x) => ({ owes: a.owes + x.owes, overdue: a.overdue + x.overdue, stock: a.stock + x.stock.onHand, claims: a.claims + x.openClaims }), { owes: 0, overdue: 0, stock: 0, claims: 0 })
+  const tot = items.reduce((a, x) => ({ owes: a.owes + Math.max(0, x.owes), overdue: a.overdue + x.overdue, stock: a.stock + x.stock.onHand, claims: a.claims + x.openClaims }), { owes: 0, overdue: 0, stock: 0, claims: 0 })
   const vt = vendors.reduce((a, x) => ({ owe: a.owe + Math.max(0, x.outstanding), overdue: a.overdue + x.overdue.amount, bought: a.bought + x.purchased, bills: a.bills + x.bills, orders: a.orders + x.openOrders, on: a.on + (x.status === 'active' && x.activeLogins > 0 ? 1 : 0) }), { owe: 0, overdue: 0, bought: 0, bills: 0, orders: 0, on: 0 })
   const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
   const openVendor = (x: VendorPartner) => get<Vendor>(`/billing/vendors/${x.vendorId}`).then(setVendor, fail)
@@ -223,7 +223,7 @@ function Network() {
             head={
               <tr>
                 <th className={th}>Partner</th>
-                <th className={`${th} text-right`}>Bought from us</th>
+                <th className={`${th} text-right`} title="Invoices to them, before returns and credited shortages">Billed to them</th>
                 <th className={`${th} text-right`}>Owes us</th>
                 <th className={`${th} text-right`}>Stock</th>
                 <th className={`${th} text-right`}>Their sales</th>
@@ -243,7 +243,7 @@ function Network() {
                 </td>
                 <td className={`${th} text-right tabular-nums`}>{money(x.purchased)}</td>
                 <td className={`${th} text-right tabular-nums`}>
-                  <b className={x.overdue ? 'text-bad' : ''}>{money(x.owes)}</b>
+                  <b className={x.overdue ? 'text-bad' : ''}><Owed p={x.owes} /></b>
                   {x.overdue > 0 && <span className="block text-xs text-bad">{money(x.overdue)} overdue</span>}
                 </td>
                 <td className={`${th} text-right tabular-nums`}>
@@ -442,8 +442,8 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
       ) : (
         <div className="space-y-5">
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-            <KV k="Bought from us" v={money(f.purchased)} />
-            <KV k="Owes us" v={<span className={f.overdue ? 'text-bad' : ''}>{money(f.owes)}{f.overdue ? ` (${money(f.overdue)} overdue)` : ''}</span>} />
+            <KV k="Billed to them (before credits)" v={money(f.purchased)} />
+            <KV k="Owes us" v={<span className={f.overdue ? 'text-bad' : ''}><Owed p={f.owes} />{f.overdue ? ` (${money(f.overdue)} overdue)` : ''}</span>} />
             <KV k="Our credit" v={p.companyCredit.creditLimit ? `${money(p.companyCredit.creditLimit)} · ${p.companyCredit.creditDays} days` : p.companyCredit.creditDays ? `${p.companyCredit.creditDays} days` : 'Not set'} />
             <KV k="Stock with them" v={`${f.stock.onHand}${f.stock.incoming ? ` (+${f.stock.incoming} coming)` : ''}`} />
             <KV k={p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers'} v={p.kind === 'dealer' ? `${money(f.retail.total)} · ${f.retail.n} bills` : `${money(f.sales.total)} · ${f.sales.n}`} />
@@ -531,7 +531,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
                       <span className="block text-xs text-dim">
                         {l.creditDays} days · {l.creditLimit ? `limit ${money(l.creditLimit)}` : 'no limit'}
                         {l.blockOverdue ? ' · overdue stops credit' : ''}
-                        {l.credit ? ` · owes ${money(l.credit.outstanding)}${l.credit.overdue.n ? `, ${money(l.credit.overdue.amount)} overdue` : ''}` : ''}
+                        {l.credit ? ` · ${l.credit.outstanding < 0 ? `credit ${money(-l.credit.outstanding)}` : `owes ${money(l.credit.outstanding)}`}${l.credit.overdue.n ? `, ${money(l.credit.overdue.amount)} overdue` : ''}` : ''}
                       </span>
                       <span className="block text-xs text-faint">
                         Since {fmtDate(l.since)}
@@ -559,7 +559,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
                   <li key={b.partnerId} className="flex items-center justify-between px-3 py-2 text-[13px]">
                     <span>{b.name}</span>
                     <span className="tabular-nums">
-                      <b>{money(b.balance)}</b>
+                      <b><Owed p={b.balance} /></b>
                       {b.overdue > 0 && <span className="ml-2 text-xs text-bad">{money(b.overdue)} overdue</span>}
                     </span>
                   </li>
@@ -1359,7 +1359,7 @@ function Serials() {
       ) : (
         <>
           {s.found ? (
-            <div className="grid gap-4 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <Panel title={<span className="font-mono">{s.unit.serial}</span>}>
                 <p className="font-bold">{s.unit.name}</p>
                 <p className="text-xs text-dim">{[s.unit.brand, s.unit.category].filter(Boolean).join(' · ')}</p>

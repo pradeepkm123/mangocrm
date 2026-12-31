@@ -172,11 +172,13 @@ export function SerialBox({ value, onChange, label, hint, known }: { value: stri
 
 // ------------------------------------------------------------------ receiving
 
-export type ReceiveOrder = { id: string; number: string; items: { id: string; name: string; unit?: string; qty: number; received: number }[]; shipments: Shipment[] }
+/** `notComing`: of what is missing, what is closed with the vendor as not coming; `toCome`: what is still expected (backend orderView). */
+export type ReceiveOrder = { id: string; number: string; items: { id: string; name: string; unit?: string; qty: number; received: number; notComing?: number; toCome?: number }[]; shipments: Shipment[] }
 
 /**
  * What arrived on an order: the quantity per line, optionally its serials and batch, the vendor's
  * dispatch it came with (the serials are compared with its list), and whether it is inspected first.
+ * Goods closed as not coming are not counted as to come, yet can be entered here: they may arrive after all.
  */
 export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (msg: string) => void }) {
   const toCome = order.items.filter((i) => i.received < i.qty)
@@ -189,7 +191,8 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
   const [inspection, setInspection] = useState(false)
   const [challanNo, setChallanNo] = useState('')
   const ship = order.shipments.find((s) => s.id === shipmentId)
-  const lines = toCome.map((i) => ({ i, left: Math.round((i.qty - i.received) * 1000) / 1000, list: unique(scanList(serials[i.id] || '')), n: Number(qty[i.id] || 0) }))
+  // `left`: the most the order takes; `rest`: what is still expected of it, less what is closed as not coming.
+  const lines = toCome.map((i) => { const left = Math.round((i.qty - i.received) * 1000) / 1000; return { i, left, rest: i.toCome ?? left, closed: i.notComing || 0, list: unique(scanList(serials[i.id] || '')), n: Number(qty[i.id] || 0) } })
   // What the vendor listed for a line on any of its dispatches (not received yet): a scanned serial
   // not among them is unexpected. Lines the vendor listed nothing for are not compared.
   const listedFor = (lineId: string) => order.shipments.flatMap((s) => s.lines.filter((l) => l.lineId === lineId).flatMap((l) => l.serials.filter((x) => x.status === 'expected' || x.status === 'missing').map((x) => x.serial)))
@@ -242,15 +245,16 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
           </Select>
         </Field>
       )}
-      {lines.map(({ i, left, list, n }) => (
+      {lines.map(({ i, left, rest, closed, list, n }) => (
         <div key={i.id} className="grid gap-2 border-t border-line pt-2 first:border-0 first:pt-0">
           <div className="grid grid-cols-[minmax(0,1fr)_96px] items-center gap-2">
             <span className="text-[13px]">
-              {i.name} <span className="text-dim">({num(left)} to come)</span>
+              {i.name} <span className="text-dim">({rest > 0 ? `${num(rest)} to come` : 'none to come'}{closed > 0 ? `, ${num(closed)} closed as not coming` : ''})</span>
               {!open[i.id] && <button type="button" className="ml-2 text-xs font-semibold text-accent hover:underline" onClick={() => setOpen({ ...open, [i.id]: true })}>Serial numbers</button>}
             </span>
-            <Input type="number" min={0} max={left} value={qty[i.id] ?? ''} onChange={(e) => setQty({ ...qty, [i.id]: e.target.value })} aria-label={`Received of ${i.name}`} />
+            <Input type="number" min={0} max={left} value={qty[i.id] ?? ''} onChange={(e) => setQty({ ...qty, [i.id]: e.target.value })} aria-label={`Received of ${i.name}`} aria-invalid={n > left + 1e-9 || undefined} />
           </div>
+          {n > left + 1e-9 && <p role="alert" className="text-xs font-semibold text-bad">At most {num(left)} can be received</p>}
           {open[i.id] && (
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_140px]">
               <SerialBox
@@ -269,6 +273,7 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
           )}
         </div>
       ))}
+      {lines.some((x) => x.closed > 0) && <p className="-mt-1 text-xs text-dim">Goods closed with the vendor as not coming are not expected. Enter them only if they arrive after all.</p>}
       {(missing.length > 0 || unexpected.length > 0) && (
         <div className="grid gap-1 rounded-xl bg-warn/10 px-3 py-2 text-[12.5px] text-warn">
           {missing.length > 0 && <p>Listed by the vendor and not scanned ({missing.length}): <span className="font-mono">{few(missing)}</span>. They are counted missing.</p>}

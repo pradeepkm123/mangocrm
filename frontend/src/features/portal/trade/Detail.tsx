@@ -436,7 +436,7 @@ export function TransferBody({ t }: { t: TransferView }) {
   const discounted = t.lines.some((l) => l.discount > 0)
   return (
     <>
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel title="Bill" className="lg:col-span-2">
           <dl className="grid gap-4 sm:grid-cols-3">
             <KV k="From" v={t.seller.name} />
@@ -463,7 +463,7 @@ export function TransferBody({ t }: { t: TransferView }) {
               <dd className="tabular-nums">{money(t.total)}</dd>
             </div>
             <Row k="Paid" v={t.paid} />
-            {t.credited > 0 && <Row k="Returns credited" v={t.credited} />}
+            {t.credited > 0 && <Row k="Returns and shortages credited" v={t.credited} />}
             <div className="flex justify-between font-bold">
               <dt>Balance</dt>
               <dd className={cn('tabular-nums', t.balance > 0 && (t.overdue ? 'text-bad' : 'text-warn'))}>{money(t.balance)}</dd>

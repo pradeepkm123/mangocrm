@@ -12,7 +12,7 @@ import { Field, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { LinesEditor, linesOut, linesProblem, portalCatalog, type Draft, type OrderV, type ReturnV, type Transfer } from '@/features/partners/trade'
-import { Can, ReturnBadge, Table, TradeOrderBadge, money, th, usePage, useTab, type List } from '../ui'
+import { Can, Owed, ReturnBadge, Table, TradeOrderBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
 import { DealerRequests } from './DealerAdd'
 import { usePortalCoupons } from './RewardCoupons'
@@ -25,7 +25,7 @@ type Supplier = {
   /** A distributor: its code; whether it is the dealer's assigned one (else one it still owes); how to reach it. */
   code?: string; assigned?: boolean; phone?: string; email?: string; city?: string
 }
-type CompanyBill = { id: string; type: 'invoice' | 'credit_note'; number: string; date: string; dueDate: string | null; status: string; total: number; paid: number; credited: number; balance: number; overdue: boolean; transferId: string | null }
+type CompanyBill = { id: string; type: 'invoice' | 'credit_note'; number: string; date: string; dueDate: string | null; status: string; total: number; paid: number; credited: number; balance: number; overdue: boolean; transferId: string | null; creditFor: { kind: 'return' | 'shortage'; number: string } | null }
 
 /** What the partner buys: shipments to it, its orders and returns, the company's bills, and (a dealer) its suppliers. */
 export function TradeBuying() {
@@ -96,7 +96,7 @@ function Suppliers() {
                   )}
                 </td>
                 <td className={`${th} text-right tabular-nums`}>
-                  <b className={s.overdue.amount ? 'text-bad' : ''}>{money(s.owed)}</b>
+                  <b className={s.overdue.amount ? 'text-bad' : ''}><Owed p={s.owed} /></b>
                   {s.overdue.amount > 0 && <span className="block text-xs text-bad">{money(s.overdue.amount)} overdue</span>}
                 </td>
                 <td className={`${th} text-right text-[12.5px] tabular-nums`}>
@@ -366,66 +366,69 @@ export function ShortageDecide({ r, credit, busy, onDecide }: { r: ReturnV; cred
 export function ReturnRows({ list, actions, who }: { list: ReturnV[]; actions?: (r: ReturnV) => React.ReactNode; who: 'seller' | 'buyer' }) {
   const reader = who === 'seller' ? 'buyer' : 'seller'
   return (
-    <Table
-      min={660}
-      head={
-        <tr>
-          <th className={th}>Return</th>
-          <th className={th}>{who === 'seller' ? 'To' : 'From'}</th>
-          <th className={th}>Items</th>
-          <th className={th}>Status</th>
-          <th className={`${th} text-right`}>Value</th>
-          <th className={`${th} text-right`} />
-        </tr>
-      }
-    >
-      {list.map((r) => {
-        const short = r.kind === 'shortage'
-        // Units a stock audit found in the company's stock before the note was decided: never delivered, so
-        // credited, also on a note said delivered (only the rest went into the buyer's stock).
-        const found = short ? r.found || [] : []
-        const rest = r.lines.reduce((a, l) => a + l.qty, 0) - found.length
-        return (
-          <tr key={r.id} className="border-t border-line align-top">
-            <td className={th}>
-              <b>{r.number}</b>
-              {short && <Badge tone="warn" className="ml-1.5">Shortage</Badge>}
-              <span className="block text-xs text-faint">
-                {fmtDate(r.createdAt)} · {short ? 'short on' : 'against'} {r.transfer.number}
-              </span>
-            </td>
-            <td className={th}>{who === 'seller' ? r.seller.name : r.buyer.name}</td>
-            <td className={th}>
-              <span className="text-[12.5px]">{r.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')}</span>
-              {r.lines.some((l) => l.serials.length) && <span className="block font-mono text-[11px] text-dim">{r.lines.flatMap((l) => l.serials).join(', ')}</span>}
-              <span className="block text-xs text-dim">“{r.reason}”</span>
-              {short && r.state === 'declined' && r.decidedNote ? (
-                <span className="block text-xs font-semibold text-bad">
-                  {reader === 'buyer' ? `${r.seller.name} says it was delivered` : 'Marked delivered'}: “{r.decidedNote}”
-                </span>
-              ) : (
-                r.decidedNote && <span className="block text-xs font-semibold">{r.decidedNote}</span>
-              )}
-            </td>
-            <td className={th}>
-              <ReturnState r={r} reader={reader} />
-              {r.hasCreditNote && <span className="mt-1 block text-xs text-ok">Credit note issued</span>}
-              {found.length > 0 && (
-                <span className="mt-1 block text-xs text-dim">
-                  Found in the company’s stock{r.state === 'requested' ? ' since' : r.state === 'declined' ? ', so credited' : ''}: {found.join(', ')}
-                </span>
-              )}
-              {short && reader === 'buyer' && r.state === 'requested' && <span className="mt-1 block text-xs text-dim">Kept out of your stock</span>}
-              {short && reader === 'buyer' && r.state === 'declined' && (
-                <span className="mt-1 block text-xs text-dim">{found.length ? `The other ${rest} item${rest === 1 ? ' is' : 's are'} now in your stock` : 'Now in your stock'}</span>
-              )}
-            </td>
-            <td className={`${th} text-right tabular-nums`}>{money(r.amount)}</td>
-            <td className={`${th} text-right`}>{actions?.(r)}</td>
+    <>
+      <Table
+        min={660}
+        head={
+          <tr>
+            <th className={th}>Return</th>
+            <th className={th}>{who === 'seller' ? 'To' : 'From'}</th>
+            <th className={th}>Items</th>
+            <th className={th}>Status</th>
+            <th className={`${th} text-right`}>Value</th>
+            <th className={`${th} text-right`} />
           </tr>
-        )
-      })}
-    </Table>
+        }
+      >
+        {list.map((r) => {
+          const short = r.kind === 'shortage'
+          // Units a stock audit found in the company's stock before the note was decided: never delivered, so
+          // credited, also on a note said delivered (only the rest went into the buyer's stock).
+          const found = short ? r.found || [] : []
+          const rest = r.lines.reduce((a, l) => a + l.qty, 0) - found.length
+          return (
+            <tr key={r.id} className="border-t border-line align-top">
+              <td className={th}>
+                <b>{r.number}</b>
+                {short && <Badge tone="warn" className="ml-1.5">Shortage</Badge>}
+                <span className="block text-xs text-faint">
+                  {fmtDate(r.createdAt)} · {short ? 'short on' : 'against'} {r.transfer.number}
+                </span>
+              </td>
+              <td className={th}>{who === 'seller' ? r.seller.name : r.buyer.name}</td>
+              <td className={th}>
+                <span className="text-[12.5px]">{r.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')}</span>
+                {r.lines.some((l) => l.serials.length) && <span className="block font-mono text-[11px] text-dim">{r.lines.flatMap((l) => l.serials).join(', ')}</span>}
+                <span className="block text-xs text-dim">“{r.reason}”</span>
+                {short && r.state === 'declined' && r.decidedNote ? (
+                  <span className="block text-xs font-semibold text-bad">
+                    {reader === 'buyer' ? `${r.seller.name} says it was delivered` : 'Marked delivered'}: “{r.decidedNote}”
+                  </span>
+                ) : (
+                  r.decidedNote && <span className="block text-xs font-semibold">{r.decidedNote}</span>
+                )}
+              </td>
+              <td className={th}>
+                <ReturnState r={r} reader={reader} />
+                {r.hasCreditNote && <span className="mt-1 block text-xs text-ok">Credit note {r.creditNoteNumber ? `${r.creditNoteNumber} ` : ''}issued</span>}
+                {found.length > 0 && (
+                  <span className="mt-1 block text-xs text-dim">
+                    Found in the company’s stock{r.state === 'requested' ? ' since' : r.state === 'declined' ? ', so credited' : ''}: {found.join(', ')}
+                  </span>
+                )}
+                {short && reader === 'buyer' && r.state === 'requested' && <span className="mt-1 block text-xs text-dim">Kept out of your stock</span>}
+                {short && reader === 'buyer' && r.state === 'declined' && (
+                  <span className="mt-1 block text-xs text-dim">{found.length ? `The other ${rest} item${rest === 1 ? ' is' : 's are'} now in your stock` : 'Now in your stock'}</span>
+                )}
+              </td>
+              <td className={`${th} text-right tabular-nums`}>{money(r.amount)}</td>
+              <td className={`${th} text-right`}>{actions?.(r)}</td>
+            </tr>
+          )
+        })}
+      </Table>
+      {list.some((r) => r.hasCreditNote && r.kind !== 'shortage') && <p className="mt-2 text-xs text-dim">A credit note works the discount and GST out again on the goods sent back, so it can differ from the value shown by a few paise.</p>}
+    </>
   )
 }
 
@@ -537,6 +540,7 @@ function CompanyBills() {
         <>
           <Table
             min={660}
+            stack
             head={
               <tr>
                 <th className={th}>Bill</th>
@@ -553,13 +557,13 @@ function CompanyBills() {
               <tr key={b.id} className="border-t border-line">
                 <td className={th}>
                   {b.transferId ? <Link to={`/portal/buying/${b.transferId}`} className="font-bold hover:text-accent">{b.number}</Link> : <b>{b.number}</b>}
-                  {b.type === 'credit_note' && <span className="block text-xs text-faint">Credit note</span>}
+                  {b.type === 'credit_note' && <span className="block text-xs text-faint">{b.creditFor ? `Credit note · ${b.creditFor.kind === 'shortage' ? 'Shortage' : 'Return'} ${b.creditFor.number}` : 'Credit note'}</span>}
                 </td>
-                <td className={`${th} text-dim`}>{fmtDate(b.date)}</td>
-                <td className={`${th} text-dim`}>{b.dueDate ? fmtDate(b.dueDate) : '—'}</td>
-                <td className={th}>{b.overdue ? <Badge tone="bad">Overdue</Badge> : <Badge tone={b.status === 'Paid' ? 'ok' : b.status === 'Unpaid' ? 'warn' : 'info'}>{b.status}</Badge>}</td>
-                <td className={`${th} text-right tabular-nums`}>{money(b.total)}</td>
-                <td className={`${th} text-right tabular-nums ${b.balance > 0 ? 'font-bold text-warn' : ''}`}>{money(b.balance)}</td>
+                <td className={`${th} text-dim`} data-label="Date">{fmtDate(b.date)}</td>
+                <td className={`${th} text-dim`} data-label="Pay by">{b.dueDate ? fmtDate(b.dueDate) : '—'}</td>
+                <td className={th} data-label="Status">{b.overdue ? <Badge tone="bad">Overdue</Badge> : <Badge tone={b.status === 'Paid' ? 'ok' : b.status === 'Unpaid' ? 'warn' : 'info'}>{b.status}</Badge>}</td>
+                <td className={`${th} text-right tabular-nums`} data-label="Total">{money(b.total)}</td>
+                <td className={`${th} text-right tabular-nums ${b.balance > 0 ? 'font-bold text-warn' : ''}`} data-label="Balance">{money(b.balance)}</td>
                 <td className={`${th} text-right`}>
                   <Button size="icon" variant="ghost" aria-label={`PDF of ${b.number}`} onClick={() => openPdf(`/portal/trade/bills/${b.id}/pdf`)}>
                     <FileDown className="h-4 w-4" />
@@ -568,6 +572,7 @@ function CompanyBills() {
               </tr>
             ))}
           </Table>
+          {q.data.items.some((b) => b.creditFor?.kind === 'return') && <p className="mt-2 text-xs text-dim">A credit note works the discount and GST out again on the goods sent back, so it can differ from the value shown by a few paise.</p>}
           <Pagination page={page} pages={Math.ceil(q.data.total / q.data.limit)} total={q.data.total} onPage={setPage} />
         </>
       )}

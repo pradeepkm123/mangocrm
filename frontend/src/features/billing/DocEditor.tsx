@@ -65,6 +65,9 @@ function DocEditor() {
   const [init] = useState<EditorForm>(() => ({ ...blankForm(againstParam ? 'credit_note' : docTypeOf(sp.get('type'))), leadId: leadParam || '' }))
   const [form, setForm] = useState<EditorForm>(init)
   const [base, setBase] = useState<EditorForm>(init)
+  // The lines as they are now, also between one scan and the next screen (a scanner can be quicker than it): the quantity a scan says.
+  const rowsNow = useRef(form.rows)
+  useEffect(() => { rowsNow.current = form.rows }, [form.rows])
   const set = (p: Partial<EditorForm>) => setForm((f) => ({ ...f, ...p }))
   const load = (p: Partial<EditorForm>) => {
     setForm((f) => ({ ...f, ...p }))
@@ -192,13 +195,19 @@ function DocEditor() {
   }
   // A scanned barcode is one unit: 1 more on the product's line, unless serial numbers are typed under
   // it (its description), when the unit gets a line of its own for its serial.
+  const withScan = (rows: Row[], p: BProduct) => {
+    const same = rows.find((r) => r.productId === p.id && !r.description.trim())
+    if (!same) return { rows: [...rows, rowFromProduct(p, '1')], qty: 1 }
+    const qty = Math.round(((Number(same.qty) || 0) + 1) * 1000) / 1000
+    return { rows: rows.map((r) => (r === same ? { ...r, qty: String(qty) } : r)), qty }
+  }
   const scanProduct = (p: BProduct) => {
     setKnown((m) => new Map(m).set(p.id, p))
-    setForm((f) => {
-      const same = f.rows.find((r) => r.productId === p.id && !r.description.trim())
-      if (same) return { ...f, rows: f.rows.map((r) => (r === same ? { ...r, qty: String(Math.round(((Number(r.qty) || 0) + 1) * 1000) / 1000) } : r)) }
-      return { ...f, rows: [...f.rows, rowFromProduct(p, '1')] }
-    })
+    setForm((f) => ({ ...f, rows: withScan(f.rows, p).rows }))
+    // Said on the screen: the line itself may be below the fold, and a repeat scan only changes its quantity.
+    const seen = withScan(rowsNow.current, p)
+    rowsNow.current = seen.rows
+    toast.success(`${p.name} · qty ${seen.qty}`, { duration: 1500 })
   }
   const updRow = (key: number, p: Partial<Row>) => setForm((f) => ({ ...f, rows: f.rows.map((r) => (r.key === key ? { ...r, ...p } : r)) }))
   const addRow = (r: Row) => {

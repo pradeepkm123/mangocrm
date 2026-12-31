@@ -6,6 +6,7 @@ import { PurchaseOrder, VendorClaim } from '../src/modules/procure/models.js';
 import { AuditLog, Notification } from '../src/models/index.js';
 import { refreshOrderStatus, refreshShortOrders, statusOf } from '../src/modules/procure/service.js';
 import { notComingOf } from '../src/modules/procure/payments.js';
+import { dayText, rupees } from '../src/modules/procure/words.js';
 import { runWithTenant } from '../src/utils/tenantContext.js';
 
 /**
@@ -401,7 +402,7 @@ describe('L2 an order’s status stays right when changes come at the same momen
 describe('L2 an order closed short owes what came, however it is read', () => {
   let org, tenantId, cable, plate;
   const sheetOf = async (id) => ok(await api.get(`${V}/procure/orders/${id}`).set(org.auth));
-  const shape = (m) => ({ total: m.total, billed: m.billed, paid: m.paid, advance: m.advance, balance: m.balance, unbilled: m.unbilled, notComing: m.notComing, state: m.state });
+  const shape = (m) => ({ total: m.total, billed: m.billed, paid: m.paid, advance: m.advance, balance: m.balance, unbilled: m.unbilled, notComing: m.notComing, toRecover: m.toRecover, state: m.state });
   /** The money on the order as every reader of it says it: the sheet, the list, the journey, the vendor's portal sheet and list. */
   const everywhere = async (id, who) => ({
     sheet: shape((await sheetOf(id)).money),
@@ -583,14 +584,14 @@ describe('L2 an order closed short owes what came, however it is read', () => {
     const g = ok(await api.post(`${V}/procure/orders/${o.id}/receive`).set(org.auth).send({ shipmentId: sh.id, items: [{ lineId: o.items[0].id, qty: 9 }] })).receipts[0];
     await close(await claim(o, g));
     // No bill yet: nine are owed, ten are paid.
-    await agree(o.id, v, { paid: 10 * unit, advance: 10 * unit, balance: -unit, unbilled: 9 * unit, state: 'paid' });
+    await agree(o.id, v, { paid: 10 * unit, advance: 10 * unit, balance: -unit, unbilled: 9 * unit, toRecover: unit, state: 'paid' });
     const j = ok(await api.get(`${V}/procure/orders/${o.id}/journey`).set(org.auth));
     expect(j.toRecover).toBe(unit);
     expect(j.stages.find((s) => s.key === 'paid')).toMatchObject({ state: 'done', note: '₹236 paid ahead, to recover from the vendor' });
     expect(msg(await pay(o, 1, 'ADV-MORE'))).toBe('Nothing is owed on ' + o.number);
     // Billed: the same.
     await bill(o, 'AV-1');
-    await agree(o.id, v, { billed: 9 * unit, paid: 10 * unit, advance: unit, balance: -unit, unbilled: 0 });
+    await agree(o.id, v, { billed: 9 * unit, paid: 10 * unit, advance: unit, balance: -unit, unbilled: 0, toRecover: unit });
     expect(ok(await api.get(`${V}/procure/orders/${o.id}/journey`).set(org.auth)).toRecover).toBe(unit);
   });
 
@@ -626,5 +627,90 @@ describe('L2 an order closed short owes what came, however it is read', () => {
     ok(await pay(gone, 100, 'ADV-GONE'), 201);
     ok(await api.post(`${V}/procure/orders/${gone.id}/cancel`).set(org.auth));
     expect((await sheetOf(gone.id)).money).toMatchObject({ billed: 0, paid: 10000, balance: -10000, notComing: 0 });
+  });
+
+  it('an advance that will never pay a bill is to recover for every reader (the sheet, the list, the journey, the vendor’s portal); one held for a bill still to come is not', async () => {
+    const v = await newVendor(org, 'Recover Vendor');
+    const adv = (qty) => api.post(`${V}/procure/orders`).set(org.auth).send({ vendorId: v.vendor.id, terms: 'advance', items: [{ productId: cable.id, qty, unitPrice: 200, gstRate: 18 }] });
+    // Waiting for goods, paid in full ahead: held for the bill that will come, nothing to recover.
+    const waiting = ok(await adv(2), 201);
+    ok(await pay(waiting, (2 * unit) / 100, 'REC-HELD'), 201);
+    await agree(waiting.id, v, { paid: 2 * unit, advance: 2 * unit, balance: 0, toRecover: 0, state: 'paid' });
+    // Cancelled with a part paid ahead: nothing will be billed, so all of it is to recover. Its state stays "paid" (the money tests pin it); the readers say "to recover".
+    const gone = ok(await adv(2), 201);
+    ok(await pay(gone, unit / 100, 'REC-GONE'), 201);
+    await agree(gone.id, v, { paid: unit, advance: unit, balance: unit, toRecover: 0, state: 'due' });
+    ok(await api.post(`${V}/procure/orders/${gone.id}/cancel`).set(org.auth));
+    const m = await agree(gone.id, v, { paid: unit, advance: unit, balance: -unit, toRecover: unit, state: 'paid' });
+    expect(m.toRecover).toBe(unit);
+    const j = ok(await api.get(`${V}/procure/orders/${gone.id}/journey`).set(org.auth));
+    expect(j.toRecover).toBe(m.toRecover);
+    // Received in full and paid exactly (no bill yet): owed what was paid, nothing to recover.
+    const full = ok(await adv(3), 201);
+    ok(await pay(full, (3 * unit) / 100, 'REC-FULL'), 201);
+    ok(await api.post(`${V}/procure/orders/${full.id}/receive`).set(org.auth).send({ items: [{ lineId: full.items[0].id, qty: 3 }] }));
+    await agree(full.id, v, { paid: 3 * unit, balance: 0, toRecover: 0, state: 'paid' });
+  });
+
+  it('goods closed as not coming are not on the way and not to come, on the sheet and in what the receive form is told', async () => {
+    const v = await newVendor(org, 'Closed Vendor');
+    const { o, g, receive } = await order(v, { got: 5 });
+    // Before anything is closed: the five not yet received are on the way and to come.
+    let s = await sheetOf(o.id);
+    expect(s.match.lines[0]).toMatchObject({ dispatched: 10, received: 5, inTransit: 5 });
+    expect(s.items[0]).toMatchObject({ received: 5, notComing: 0, toCome: 5 });
+    // Two of the five closed as not coming with the vendor: three can still come.
+    await close(await claim(o, g, 2));
+    s = await sheetOf(o.id);
+    expect(s.match.lines[0]).toMatchObject({ dispatched: 10, received: 5, inTransit: 3 });
+    expect(s.items[0]).toMatchObject({ received: 5, notComing: 2, toCome: 3 });
+    // The other three arrive: nothing is on the way, nothing to come; the two stay closed (received at most what the order says is still accepted).
+    await receive(3);
+    s = await sheetOf(o.id);
+    expect(s.status).toBe('received');
+    expect(s.match.lines[0]).toMatchObject({ received: 8, inTransit: 0 });
+    expect(s.items[0]).toMatchObject({ received: 8, notComing: 2, toCome: 0 });
+    // Nine of ten came and the tenth is closed: a received order has nothing on the way at all.
+    const nine = await order(v, { got: 9 });
+    await close(await claim(nine.o, nine.g, 1));
+    const n = await sheetOf(nine.o.id);
+    expect(n.status).toBe('received');
+    expect(n.match.lines[0]).toMatchObject({ dispatched: 10, received: 9, inTransit: 0 });
+    expect(n.items[0]).toMatchObject({ notComing: 1, toCome: 0 });
+    // Receiving what was closed but did turn up is still allowed (the form stays), and it is no longer counted as closed.
+    ok(await api.post(`${V}/procure/orders/${nine.o.id}/receive`).set(org.auth).send({ items: [{ lineId: nine.o.items[0].id, qty: 1 }] }));
+    expect((await sheetOf(nine.o.id)).items[0]).toMatchObject({ received: 10, notComing: 0, toCome: 0 });
+  });
+
+  it('the journey writes an amount as the sheet does and a day as "5 Jan 2026"', async () => {
+    const v = await newVendor(org, 'Words Vendor');
+    // ₹424.24 + 18% is ₹500.60 a unit; ten are ₹5,006.03 on the order.
+    const o = ok(await api.post(`${V}/procure/orders`).set(org.auth).send({ vendorId: v.vendor.id, items: [{ productId: plate.id, qty: 10, unitPrice: 424.24, gstRate: 18 }] }), 201);
+    ok(await api.post(`${V}/portal/vendor/orders/${o.id}/accept`).set(v.auth));
+    const sh = ok(await api.post(`${V}/portal/vendor/orders/${o.id}/dispatch`).set(v.auth).send({ carrier: 'Courier', dispatchedOn: '2026-01-05', expectedOn: '2026-01-09', lines: [{ lineId: o.items[0].id, qty: 10 }] })).shipments[0];
+    const g = ok(await api.post(`${V}/procure/orders/${o.id}/receive`).set(org.auth).send({ shipmentId: sh.id, items: [{ lineId: o.items[0].id, qty: 9 }] })).receipts[0];
+    await claim(o, g, 1);
+    const j = ok(await api.get(`${V}/procure/orders/${o.id}/journey`).set(org.auth));
+    const detail = (kind) => j.events.find((e) => e.kind === kind).detail;
+    expect(detail('order')).toMatch(/ · ₹5,006\.03 with GST · \d+ days' credit$/);
+    expect(detail('dispatch')).toContain('10 items · sent 5 Jan 2026 · expected 9 Jan 2026');
+    expect(detail('claim')).toContain('1 item · ₹500.60');
+    expect(JSON.stringify(j.events)).not.toMatch(/₹\d[\d,]*\.\d(?!\d)/);
+  });
+});
+
+describe('procure words', () => {
+  it('writes whole rupees without decimals and the rest with two', () => {
+    expect(rupees(23600)).toBe('₹236');
+    expect(rupees(50060)).toBe('₹500.60');
+    expect(rupees(50006)).toBe('₹500.06');
+    expect(rupees(100000000)).toBe('₹10,00,000');
+    expect(rupees(0)).toBe('₹0');
+    expect(rupees(undefined)).toBe('₹0');
+  });
+  it('writes a day as the sheets do', () => {
+    expect(dayText('2026-12-31')).toBe('31 Dec 2026');
+    expect(dayText('2027-01-05')).toBe('5 Jan 2027');
+    expect(dayText(null)).toBe('');
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Plus, X } from 'lucide-react'
@@ -12,24 +12,34 @@ import { Dialog } from '@/components/ui/dialog'
 import { PhotoPicker } from '@/components/media'
 import { errMsg } from '../../shared'
 import { GST_RATES, refreshBilling, rupeeInput } from '../kit'
-import type { BProduct, Vendor } from '../types'
+import type { BProduct } from '../types'
+import { pickLabel, type VendorProfile } from '../vendor/types'
 import { isService, withGst, type ProductFacets, type ProductX } from './lib'
 import { barcodeProblem } from './scan'
 
 const MAX_SPECS = 30
+/** What an empty value means: the product page shows it as "Yes" (a feature the product simply has). */
+const SPEC_HINT = 'Leave the value empty for a feature the product simply has (shown as Yes).'
 type SpecRow = { key: number; name: string; value: string }
 let specKey = 0
 const specRow = (name = '', value = ''): SpecRow => ({ key: ++specKey, name, value })
 
-/** What is wrong with the specifications as typed (the server's rules), or ''. */
-function specsProblem(rows: SpecRow[]) {
+/** What is wrong with the specifications as typed (the server's rules), or null: the message, and the rows whose name or value it is about. */
+type SpecProblem = { message: string; name: Set<number>; value: Set<number> }
+function specsProblem(rows: SpecRow[]): SpecProblem | null {
   const used = rows.filter((r) => r.name.trim() || r.value.trim())
-  if (used.some((r) => !r.name.trim())) return 'Give each specification a name'
-  if (used.some((r) => /[:;]/.test(r.name))) return 'A specification name cannot have : or ;'
-  if (used.some((r) => r.value.includes(';'))) return 'Use a comma, not ;, in a specification'
-  const names = used.map((r) => r.name.trim().toLowerCase())
-  if (new Set(names).size !== names.length) return 'Each specification name only once'
-  return ''
+  const keys = (list: SpecRow[]) => new Set(list.map((r) => r.key))
+  const none = new Set<number>()
+  const noName = used.filter((r) => !r.name.trim())
+  if (noName.length) return { message: 'Give each specification a name', name: keys(noName), value: none }
+  const badName = used.filter((r) => /[:;]/.test(r.name))
+  if (badName.length) return { message: 'A specification name cannot have : or ;', name: keys(badName), value: none }
+  const badValue = used.filter((r) => r.value.includes(';'))
+  if (badValue.length) return { message: 'Use a comma, not ;, in a specification', name: none, value: keys(badValue) }
+  const nameOf = (r: SpecRow) => r.name.trim().toLowerCase()
+  const repeated = used.filter((r) => used.filter((o) => nameOf(o) === nameOf(r)).length > 1)
+  if (repeated.length) return { message: 'Each specification name only once', name: keys(repeated), value: none }
+  return null
 }
 
 const blank = {
@@ -78,7 +88,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
   const seesVendors = useCan()('vendors.view')
   // The product's own default vendor stays in the list even when it has since been put on hold or blocked.
   const ownVendor = (product as { vendorId?: unknown } | null)?.vendorId
-  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick', ownVendor ? String(ownVendor) : ''], queryFn: () => api<Page<Vendor>>(`/billing/vendors${qs({ status: 'active', limit: 200, include: ownVendor ? String(ownVendor) : undefined })}`), enabled: open && seesVendors, staleTime: 60_000 })
+  const vendors = useQuery({ queryKey: ['billing', 'vendors', 'pick', ownVendor ? String(ownVendor) : ''], queryFn: () => api<Page<VendorProfile>>(`/billing/vendors${qs({ status: 'active', limit: 200, include: ownVendor ? String(ownVendor) : undefined })}`), enabled: open && seesVendors, staleTime: 60_000 })
   useEffect(() => {
     if (!open) return
     setErrors({})
@@ -173,6 +183,9 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
   }
   const barcodeErr = barcodeProblem(v.barcode)
   const specErr = specsProblem(specs)
+  // One message under the list; only the boxes it is about are marked, and the "n of 30" counter stays.
+  const specMsg = specErr?.message || errors.specs
+  const specMsgId = useId()
   const setSpec = (key: number, p: Partial<SpecRow>) => setSpecs((rows) => rows.map((r) => (r.key === key ? { ...r, ...p } : r)))
   return (
     <Dialog
@@ -320,12 +333,30 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         <Field label="Description" error={errors.description} className="sm:col-span-2">
           <Textarea value={v.description} onChange={s('description')} maxLength={1000} />
         </Field>
-        <Field label="Specifications" error={specErr || errors.specs} hint={specs.length ? `${specs.length} of ${MAX_SPECS}` : 'Resolution, lens, capacity… shown on the product and in the product CSV.'} className="sm:col-span-2">
+        <Field label="Specifications" hint={specs.length ? `${specs.length} of ${MAX_SPECS}. ${SPEC_HINT}` : `Resolution, lens, capacity… shown on the product and in the product CSV. ${SPEC_HINT}`} className="sm:col-span-2">
           <div className="grid gap-1.5">
             {specs.map((r, i) => (
               <div key={r.key} className="flex gap-1.5">
-                <Input className="w-2/5 min-w-0" value={r.name} onChange={(e) => setSpec(r.key, { name: e.target.value })} placeholder="Resolution" aria-label={`Specification ${i + 1} name`} maxLength={60} />
-                <Input className="min-w-0 flex-1" value={r.value} onChange={(e) => setSpec(r.key, { value: e.target.value })} placeholder="4 MP" aria-label={`Specification ${i + 1} value`} maxLength={200} />
+                <Input
+                  className="w-2/5 min-w-0"
+                  value={r.name}
+                  onChange={(e) => setSpec(r.key, { name: e.target.value })}
+                  placeholder="Name"
+                  aria-label={`Specification ${i + 1} name`}
+                  aria-invalid={specErr?.name.has(r.key) || undefined}
+                  aria-describedby={specErr?.name.has(r.key) ? specMsgId : undefined}
+                  maxLength={60}
+                />
+                <Input
+                  className="min-w-0 flex-1"
+                  value={r.value}
+                  onChange={(e) => setSpec(r.key, { value: e.target.value })}
+                  placeholder="Value (optional)"
+                  aria-label={`Specification ${i + 1} value`}
+                  aria-invalid={specErr?.value.has(r.key) || undefined}
+                  aria-describedby={specErr?.value.has(r.key) ? specMsgId : undefined}
+                  maxLength={200}
+                />
                 <Button variant="ghost" size="icon" className="shrink-0" onClick={() => setSpecs(specs.filter((x) => x.key !== r.key))} aria-label={`Remove specification ${i + 1}`}>
                   <X className="h-4 w-4" />
                 </Button>
@@ -335,6 +366,11 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
               <Button variant="soft" size="sm" className="w-fit" onClick={() => setSpecs([...specs, specRow()])}>
                 <Plus className="h-4 w-4" /> Add a specification
               </Button>
+            )}
+            {specMsg && (
+              <p id={specMsgId} role="alert" className="text-xs font-semibold text-bad">
+                {specMsg}
+              </p>
             )}
           </div>
         </Field>
@@ -362,7 +398,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
           <Field label="Usually bought from">
             <Select value={v.vendorId} onChange={(e) => setV({ ...v, vendorId: e.target.value })}>
               <option value="">No usual vendor</option>
-              {(vendors.data?.data || []).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              {(vendors.data?.data || []).map((x) => <option key={x.id} value={x.id}>{pickLabel(x)}</option>)}
             </Select>
           </Field>
         )}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import mongoose from 'mongoose';
 import { Vendor, Purchase } from '../billing-plus/model.js';
 import { SerialUnit } from '../partners/model.js';
@@ -61,7 +62,7 @@ export const CL = {
     inspection: z.boolean().optional(),
     challanNo: z.string().trim().max(60).optional(),
     note: z.string().trim().max(500).optional(),
-    receivedAt: z.coerce.date().optional(),
+    receivedAt: fields.when.optional(),
   }),
   // The debit note: the claim's value with GST, unless another amount (rupees, with GST) is agreed.
   debitNote: z.object({

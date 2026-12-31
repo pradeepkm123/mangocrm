@@ -13,6 +13,7 @@ import * as customers from './customer.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 import { emitEvent } from '../jobs/events.js';
 import { coordsFromMapsLink } from '../utils/maps.js';
+import { isRealDay } from '../validators/index.js';
 import { recordPeopleChanged } from '../modules/chat/service.js';
 
 // Technicians (scope "own") see tickets where they are technician or helper.
@@ -69,7 +70,6 @@ export const TABS = [
 /** Pipeline columns, in work order. */
 export const STAGES = ['new', 'assigned', 'in_progress', 'pending', 'billing', 'payment', 'resolved', 'cancelled'];
 export const PERIODS = ['today', 'week', 'month', 'last_month', 'year', 'custom', 'all'];
-const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 /** The stage key of one ticket (the same rules as the tab filters). */
 export function stageOf(s) {
@@ -88,7 +88,7 @@ export function periodRange(q) {
   const p = PERIODS.includes(q.period) ? q.period : 'all';
   if (p === 'all') return null;
   if (p === 'custom') {
-    if (!YMD.test(q.from || '') || !YMD.test(q.to || '') || q.from > q.to) throw ApiError.badRequest('Pick a from and to date for a custom period');
+    if (!isRealDay(q.from) || !isRealDay(q.to) || q.from > q.to) throw ApiError.badRequest('Pick a from and to date for a custom period');
     return resolveRange({ range: 'custom', from: q.from, to: q.to });
   }
   if (p === 'last_month') {

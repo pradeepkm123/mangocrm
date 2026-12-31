@@ -1,4 +1,4 @@
-import { createContext, forwardRef, useContext, useId, useState, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
+import { createContext, forwardRef, useContext, useEffect, useId, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
@@ -82,24 +82,60 @@ export function Field({ label, error, hint, children, className, htmlFor }: { la
   )
 }
 
-/** Segmented control (reference uses these for priority and view switches). */
-/** `disabled` on an option: shown but not pickable from here (e.g. a step the flow does not allow yet). */
-export function Segmented<T extends string>({ value, onChange, options, className, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode; disabled?: boolean }[]; className?: string; /** The group's accessible name. */ label?: string }) {
+/**
+ * Segmented control (reference uses these for priority and view switches).
+ * `disabled` on an option: shown but not pickable from here (e.g. a step the flow does not allow yet).
+ * A control wider than its space scrolls inside itself (a phone must not scroll the whole page sideways).
+ */
+export function Segmented<T extends string>({ value, onChange, options, className, label, tabs }: {
+  value: T
+  onChange: (v: T) => void
+  options: { value: T; label: ReactNode; disabled?: boolean }[]
+  className?: string
+  /** The group's accessible name. */
+  label?: string
+  /** The control switches a page's tabs: it reads as a tab list, with one tab stop and the arrow keys, Home and End moving between tabs. */
+  tabs?: boolean
+}) {
+  const group = useRef<HTMLDivElement>(null)
+  const picked = options.findIndex((o) => o.value === value)
+  // A strip wider than its space opens with the chosen option in view (scrollLeft, not scrollIntoView, which can scroll the page too).
+  useEffect(() => {
+    const box = group.current
+    const on = box?.querySelectorAll<HTMLElement>(tabs ? '[role="tab"]' : '[role="radio"]')[picked]
+    if (!box || !on || box.scrollWidth <= box.clientWidth) return
+    if (on.offsetLeft < box.scrollLeft) box.scrollLeft = on.offsetLeft - 4
+    else if (on.offsetLeft + on.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = on.offsetLeft + on.offsetWidth - box.clientWidth + 4
+  }, [picked, tabs])
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!tabs || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    // The tabs that can be opened from here, as positions in `options`.
+    const open = options.map((o, i) => (!o.disabled || i === picked ? i : -1)).filter((i) => i >= 0)
+    const at = open.indexOf(picked)
+    const to = e.key === 'ArrowRight' ? open[(at + 1) % open.length] : e.key === 'ArrowLeft' ? open[(at - 1 + open.length) % open.length] : e.key === 'Home' ? open[0] : e.key === 'End' ? open[open.length - 1] : undefined
+    if (to === undefined) return
+    e.preventDefault()
+    onChange(options[to].value)
+    group.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[to]?.focus()
+  }
   return (
-    <div className={cn('inline-flex rounded-xl border border-line bg-s2 p-1', className)} role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="radio"
-          aria-checked={value === o.value}
-          disabled={o.disabled && value !== o.value}
-          onClick={() => onChange(o.value)}
-          className={cn('flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-dim transition disabled:cursor-not-allowed disabled:opacity-45', value === o.value && 'bg-surface text-fg shadow-panel')}
-        >
-          {o.label}
-        </button>
-      ))}
+    <div ref={group} className={cn('inline-flex max-w-full overflow-x-auto rounded-xl border border-line bg-s2 p-1 scrollbar-thin', className)} role={tabs ? 'tablist' : 'radiogroup'} aria-label={label} onKeyDown={onKeyDown}>
+      {options.map((o, i) => {
+        const on = value === o.value
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role={tabs ? 'tab' : 'radio'}
+            {...(tabs ? { 'aria-selected': on, tabIndex: on || (picked < 0 && i === 0) ? 0 : -1 } : { 'aria-checked': on })}
+            disabled={o.disabled && !on}
+            onClick={() => onChange(o.value)}
+            className={cn('flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-dim transition disabled:cursor-not-allowed disabled:opacity-45', on && 'bg-surface text-fg shadow-panel')}
+          >
+            {o.label}
+          </button>
+        )
+      })}
     </div>
   )
 }

@@ -7,7 +7,7 @@ import { useAuth } from '@/store/auth'
 import { Field, Input } from '@/components/ui/form'
 import { Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { Balance, Transfer } from '@/features/partners/trade'
-import { StateBadge, Table, Tile, money, th, usePortalCan } from '../ui'
+import { Owed, StateBadge, Table, Tile, money, th, usePortalCan } from '../ui'
 
 /** Fields the login's role may not see come back null (staff.js trimTradeSummary). */
 type Summary = {
@@ -39,7 +39,8 @@ const monthName = (m: string) => new Date(`${m}-01T12:00:00+05:30`).toLocaleDate
 export function TransferRows({ list, side, base }: { list: Transfer[]; side: 'buy' | 'sell'; base: string }) {
   return (
     <Table
-      min={620}
+      min={540}
+      stack
       head={
         <tr>
           <th className={th}>Bill</th>
@@ -59,16 +60,16 @@ export function TransferRows({ list, side, base }: { list: Transfer[]; side: 'bu
             </Link>
             <span className="block text-xs text-faint">{t.items} item{t.items === 1 ? '' : 's'}</span>
           </td>
-          <td className={th}>{side === 'buy' ? t.seller.name : t.buyer.name}</td>
-          <td className={`${th} text-dim`}>
+          <td className={th} data-label={side === 'buy' ? 'From' : 'To'}>{side === 'buy' ? t.seller.name : t.buyer.name}</td>
+          <td className={`${th} text-dim`} data-label="Date">
             {fmtDate(t.date)}
             {t.dueDate && t.state !== 'cancelled' && <span className={`block text-xs ${t.overdue ? 'font-bold text-bad' : 'text-faint'}`}>due {fmtDate(t.dueDate)}</span>}
           </td>
-          <td className={th}>
+          <td className={th} data-label="Status">
             <StateBadge s={t.state} />
           </td>
-          <td className={`${th} text-right tabular-nums`}>{money(t.total)}</td>
-          <td className={`${th} text-right tabular-nums ${t.balance > 0 ? 'font-bold text-warn' : ''}`}>{money(t.balance)}</td>
+          <td className={`${th} text-right tabular-nums`} data-label="Total">{money(t.total)}</td>
+          <td className={`${th} text-right tabular-nums ${t.balance > 0 ? 'font-bold text-warn' : ''}`} data-label="Balance">{money(t.balance)}</td>
         </tr>
       ))}
     </Table>
@@ -85,13 +86,19 @@ export function TradeHome() {
   const s = q.data
   const dist = s.kind === 'distributor'
   const c = s.company
+  // What it owes is only what it owes: a supplier it is in credit with (a shortage credited after the bill was paid, an advance)
+  // is shown as a credit with that supplier and takes nothing off what it owes the others. The same for its dealers.
+  const owing = [...(c ? [{ name: c.name, owed: c.owed }] : []), ...s.suppliers.map((x) => ({ name: x.name, owed: x.balance }))]
+  const owe = owing.reduce((a, x) => a + Math.max(0, x.owed), 0)
+  const credits = owing.filter((x) => x.owed < 0).map((x) => `Credit with ${x.name} ${money(-x.owed)}`)
+  const dealersOwe = s.receivables.reduce((a, x) => a + Math.max(0, x.balance), 0)
   return (
     <div className="page-in">
       <PageHeader kicker={dist ? 'Distributor portal' : 'Dealer portal'} title="Overview" subtitle={`${name || ''}: your buying, stock, selling and money in one place.`} />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {s.owe !== null && <Tile label="You owe" value={money(Math.max(0, s.owe))} tone={(s.overdueOwe || 0) > 0 ? 'bad' : s.owe > 0 ? 'warn' : undefined} sub={(s.overdueOwe || 0) > 0 ? `${money(s.overdueOwe || 0)} overdue` : 'Nothing overdue'} to="/portal/money" />}
+        {s.owe !== null && <Tile label="You owe" value={money(owe)} tone={(s.overdueOwe || 0) > 0 ? 'bad' : owe > 0 ? 'warn' : undefined} sub={[(s.overdueOwe || 0) > 0 ? `${money(s.overdueOwe || 0)} overdue` : 'Nothing overdue', ...credits].join(' · ')} to="/portal/money" />}
         {dist ? (
-          s.owed !== null && <Tile label="Dealers owe you" value={money(Math.max(0, s.owed))} tone={(s.overdueOwed || 0) > 0 ? 'bad' : undefined} sub={(s.overdueOwed || 0) > 0 ? `${money(s.overdueOwed || 0)} overdue` : `${s.receivables.length} dealer${s.receivables.length === 1 ? '' : 's'}`} to="/portal/money" />
+          s.owed !== null && <Tile label="Dealers owe you" value={money(dealersOwe)} tone={(s.overdueOwed || 0) > 0 ? 'bad' : undefined} sub={(s.overdueOwed || 0) > 0 ? `${money(s.overdueOwed || 0)} overdue` : `${s.receivables.length} dealer${s.receivables.length === 1 ? '' : 's'}`} to="/portal/money" />
         ) : (
           s.retail30 && <Tile label="Retail, last 30 days" value={money(s.retail30.total)} sub={`${s.retail30.n} bill${s.retail30.n === 1 ? '' : 's'}`} to="/portal/selling" />
         )}
@@ -111,7 +118,7 @@ export function TradeHome() {
         {dist && s.shortagesToMe != null && <Tile label="Shortages to decide" value={s.shortagesToMe} tone={s.shortagesToMe ? 'warn' : undefined} sub="Reported missing by your dealers when they received" to="/portal/selling?tab=returns&kind=shortage" />}
         {s.openClaims !== null && <Tile label="Warranty claims" value={s.openClaims + (s.claimsToMe || 0)} tone={s.claimsToMe ? 'warn' : undefined} sub={dist && s.claimsToMe ? `${s.claimsToMe} from your dealers to look at` : `${s.openClaims} of yours open`} to="/portal/warranty?tab=claims" />}
       </div>
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-4 2xl:grid-cols-2">
         {can('buying.view') && <Panel title="Latest purchases" actions={<Link to="/portal/buying" className="text-xs font-bold text-accent">All purchases</Link>}>
           {s.recentBuys.length ? <TransferRows list={s.recentBuys} side="buy" base="/portal/buying" /> : <Empty title="No purchases yet">Stock billed to you shows here.</Empty>}
         </Panel>}
@@ -126,13 +133,13 @@ export function TradeHome() {
               {c && (
                 <li className="flex items-center justify-between py-2.5 text-[13.5px]">
                   <b>{c.name}</b>
-                  <span className={`tabular-nums ${c.overdue.amount ? 'font-bold text-bad' : ''}`}>{money(c.owed)}</span>
+                  <span className={`tabular-nums ${c.overdue.amount ? 'font-bold text-bad' : ''}`}><Owed p={c.owed} /></span>
                 </li>
               )}
               {s.suppliers.map((x) => (
                 <li key={x.partnerId} className="flex items-center justify-between py-2.5 text-[13.5px]">
                   <b>{x.name}</b>
-                  <span className={`tabular-nums ${x.overdue ? 'font-bold text-bad' : ''}`}>{money(x.balance)}</span>
+                  <span className={`tabular-nums ${x.overdue ? 'font-bold text-bad' : ''}`}><Owed p={x.balance} /></span>
                 </li>
               ))}
             </ul>
@@ -172,7 +179,7 @@ function ReportsPanel() {
       ) : !r.months.length ? (
         <Empty title="Nothing in this period">{`From ${fmtDate(r.from)} to ${fmtDate(r.to)}.`}</Empty>
       ) : (
-        <div className="grid gap-5 lg:grid-cols-[3fr_2fr]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           <div>
             <p className="mb-2 flex gap-4 text-xs text-dim">
               <span className="inline-flex items-center gap-1.5"><i className="inline-block h-2.5 w-2.5 rounded-sm bg-[#4a6fd1]" aria-hidden /> Bought</span>
@@ -180,6 +187,7 @@ function ReportsPanel() {
             </p>
             <Table
               min={420}
+              stack
               head={
                 <tr>
                   <th className={th}>Month</th>
@@ -192,12 +200,12 @@ function ReportsPanel() {
               {r.months.map((m) => (
                 <tr key={m.month} className="border-t border-line">
                   <td className={`${th} font-semibold`}>{monthName(m.month)}</td>
-                  <td className={`${th} w-1/3`}>
+                  <td className={`${th} w-1/3 max-sm:hidden!`}>
                     <span className="block h-1.5 rounded-full bg-[#4a6fd1]" style={{ width: `${(m.bought / peak) * 100}%` }} title={`Bought ${money(m.bought)}`} />
                     <span className="mt-1 block h-1.5 rounded-full bg-[#2e9e6a]" style={{ width: `${(m.sold / peak) * 100}%` }} title={`${r.soldLabel} ${money(m.sold)}`} />
                   </td>
-                  <td className={`${th} text-right tabular-nums`}>{money(m.bought)}</td>
-                  <td className={`${th} text-right tabular-nums`}>
+                  <td className={`${th} text-right tabular-nums`} data-label="Bought">{money(m.bought)}</td>
+                  <td className={`${th} text-right tabular-nums`} data-label={r.soldLabel}>
                     {money(m.sold)}
                     <span className="block text-xs text-faint">{m.sales} bill{m.sales === 1 ? '' : 's'}</span>
                   </td>

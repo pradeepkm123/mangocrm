@@ -112,7 +112,7 @@ function SerialLookup() {
       ) : !u ? (
         <SkeletonRows rows={5} />
       ) : (
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
           <Panel title={<span className="font-mono">{u.serial}</span>} className="lg:col-span-1">
             <p className="font-bold">{u.name}</p>
             <p className="mt-1 text-[13px] text-dim">{STATUS[u.status] || u.status}</p>

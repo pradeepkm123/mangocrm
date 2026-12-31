@@ -8,6 +8,6 @@ import type { ModuleDef } from '@/modules'
  * a person may open.
  */
 export default {
-  nav: [{ order: 94.5, to: '/network-reports', label: 'Reports centre', icon: FileBarChart, kicker: 'The whole network', perm: ['reports.view'], feature: 'billing' }],
+  nav: [{ order: 94.5, to: '/network-reports', label: 'Reports centre', icon: FileBarChart, kicker: 'The whole network', perm: ['reports.view'], feature: 'billing', parent: '/partners' }],
   routes: [{ path: '/network-reports', perm: ['reports.view'], feature: 'billing', element: lazy(() => import('./ReportsCentre')) }],
 } satisfies ModuleDef

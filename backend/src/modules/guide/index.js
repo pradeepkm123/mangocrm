@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import rateLimit from 'express-rate-limit';
 import env from '../../config/env.js';
 import { validate } from '../../middleware/common.js';
@@ -9,7 +10,7 @@ import { MODES, LANGS } from './model.js';
 
 const KEY = z.string().trim().min(3).max(200).regex(/^[a-z-]+:[A-Za-z0-9:_-]+$/, 'Unknown recommendation');
 const WALK_ID = z.string().trim().min(2).max(60).regex(/^[a-z0-9-]+$/);
-const YMD = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const YMD = fields.ymd;
 
 const limiter = rateLimit({
   windowMs: 60_000, limit: env.isTest ? 10000 : 120, standardHeaders: 'draft-7', legacyHeaders: false,

@@ -552,8 +552,12 @@ export async function tradeBalances(ctx, side, partnerId) {
   const key = side === 'seller' ? 'sellerId' : 'buyerId';
   const other = side === 'seller' ? 'buyerId' : 'sellerId';
   const now = new Date();
+  // One filter key per side: a buyer's purchases leave out the company's own sales (no partner seller),
+  // and a second `sellerId` key here would replace the seller filter and sum every distributor's sales.
+  const f = { tenantId: ctx.tenantId, [key]: partnerId, state: { $ne: 'cancelled' } };
+  if (side !== 'seller') f.sellerId = { $ne: null };
   const [sales, adv] = await Promise.all([
-    TradeTransfer.find({ tenantId: ctx.tenantId, [key]: partnerId, sellerId: { $ne: null }, state: { $ne: 'cancelled' } }).select('sellerId buyerId totals paid credited dueDate').lean(),
+    TradeTransfer.find(f).select('sellerId buyerId totals paid credited dueDate').lean(),
     TradePayment.aggregate([{ $match: { tenantId: ctx.tenantId, [key]: partnerId, reversedAt: null } }, { $group: { _id: `$${other}`, t: { $sum: '$unallocated' } } }]),
   ]);
   const m = new Map();

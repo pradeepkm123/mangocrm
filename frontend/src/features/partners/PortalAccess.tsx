@@ -11,7 +11,7 @@ import { Badge } from '@/components/ui/misc'
 import { ResetTwoFactor } from '@/features/auth/TwoFactor'
 
 type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor?: boolean }
-type Access = { vendor: { id: string; name: string }; partner: { id: string; status: 'active' | 'disabled' } | null; logins: Login[]; canManage: boolean }
+type Access = { vendor: { id: string; name: string; blocked?: boolean }; partner: { id: string; status: 'active' | 'disabled' } | null; logins: Login[]; canManage: boolean }
 type Invite = { emailDelivered: boolean; devInviteLink?: string }
 
 const STATUS: Record<Login['status'], [string, 'ok' | 'warn' | 'neutral']> = { active: ['Active', 'ok'], invited: ['Invited', 'warn'], disabled: ['Off', 'neutral'] }
@@ -68,13 +68,14 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
             <Power className="h-4 w-4" /> {off ? 'Switch on' : 'Switch off'}
           </Button>
         )}
-        {a.canManage && !off && !adding && (
+        {a.canManage && !off && !adding && !a.vendor.blocked && (
           <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
             <UserPlus className="h-4 w-4" /> Give a login
           </Button>
         )}
       </div>
       <p className="mt-1 text-xs text-dim">People at this vendor sign in to see the orders you send them, their bills, your payments and their statement. They see nothing else.</p>
+      {a.canManage && a.vendor.blocked && <p className="mt-1 text-xs font-semibold text-warn">This vendor is blocked, so it cannot be given a login. Put it back in use first.</p>}
       {adding && (
         <form
           className="mt-3 grid gap-3 rounded-xl border border-line bg-s2 p-3 sm:grid-cols-3"

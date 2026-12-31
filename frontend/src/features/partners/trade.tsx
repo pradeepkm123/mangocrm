@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/form'
 import { errMsg } from '@/features/shared'
 import { money, serialsOf, type Warranty } from '@/features/portal/ui'
-import { SerialTextarea, isGtin, lookupIn, maybeBarcode, sameCode } from '@/features/billing/product/scan'
+import { SerialTextarea, barcodeProblem, isGtin, lookupIn, maybeBarcode, sameCode } from '@/features/billing/product/scan'
 
 /**
  * The distributor and dealer network's shared shapes and the line editor used to send stock, sell
@@ -34,6 +34,8 @@ export type OrderV = { id: string; number: string; state: string; createdAt: str
 export type ReturnV = {
   id: string; number: string; kind?: ReturnKind; state: string; amount: number; reason: string; createdAt: string; decidedAt: string | null; decidedNote: string
   transfer: { id: string; number: string }; buyer: Ref; seller: Ref; lines: { productId: string | null; name: string; qty: number; rate: number; discountPct?: number; gstRate: number; total: number; serials: string[] }[]; hasCreditNote: boolean
+  /** The company’s credit note for it, once issued. */
+  creditNoteNumber?: string | null
   /** A shortage's serial numbers found in the company's stock since it was reported (a stock audit): credited, never said delivered. Staff see them while it waits. */
   found?: string[]
 }
@@ -112,9 +114,14 @@ export function linesProblem(rows: Draft[], { rates = true, serials = true, stoc
   return ''
 }
 
+/** Why a number the size of a barcode is not one (a wrong check digit: a misread scan), or '' for any other text, which may be a name. */
+const misread = (code: string) => (/^\d[\d\s-]*$|^\d+(\.\d+)?E\+\d+$/i.test(code) && code.replace(/[\s-]/g, '').length >= 8 ? barcodeProblem(code) : '')
+
 /**
  * Picks a product by search. A barcode scanned in (a keyboard-wedge scanner types the code and presses
- * Enter) picks its product at once: `onScan` when given (a scan may add one more), else `onPick`.
+ * Enter) picks its product at once: `onScan` when given (a scan may add one more), else `onPick`. A scan
+ * that matches nothing (a misread number, a code no product has) says so and clears the box, so the next
+ * scan starts clean; a name typed and sent with Enter stays while it finds something.
  */
 export function ProductSearch({ search, onPick, onScan, stock }: { search: (q: string) => Promise<Pick[]>; onPick: (p: Pick) => void; onScan?: (p: Pick) => void; stock?: boolean }) {
   const [q, setQ] = useState('')
@@ -129,21 +136,28 @@ export function ProductSearch({ search, onPick, onScan, stock }: { search: (q: s
   const r = useQuery({ queryKey: ['partners', 'pick', search === portalCatalog ? 'portal' : 'staff', deb], queryFn: () => search(deb), enabled: open, staleTime: 30_000 })
   const scan = async () => {
     const code = q.trim()
-    if (!maybeBarcode(code)) return
-    let hit: Pick | undefined
+    // Only the scanned code is cleared: the next scan may already be typing into the box.
+    const clear = () => setQ((cur) => (cur.trim() === code ? '' : cur))
+    const wrong = misread(code)
+    if (!wrong && !maybeBarcode(code)) return
+    let found: Pick[]
     try {
-      hit = (await search(code)).find((p) => sameCode(p.barcode, code))
+      found = await search(code)
     } catch (e) {
       errMsg(e)
       return
     }
-    // Only the scanned code is cleared: the next scan may already be typing into the box.
-    const clear = () => setQ((cur) => (cur.trim() === code ? '' : cur))
+    const hit = found.find((p) => sameCode(p.barcode, code))
     if (hit) {
       const { onPick: pick, onScan: scanned } = latest.current
       ;(scanned ?? pick)(hit)
       clear()
-    } else if (isGtin(code)) {
+    } else if (wrong) {
+      // A number the size of a barcode with a wrong check digit is a misread scan, unless it finds something else (a numeric SKU).
+      if (found.length) return
+      toast.error(wrong)
+      clear()
+    } else if (isGtin(code) || !found.length) {
       toast.error(`No product has the barcode ${code}`)
       clear()
     }

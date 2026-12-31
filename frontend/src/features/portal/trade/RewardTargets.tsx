@@ -43,7 +43,7 @@ export function MyTargets() {
     <div className="grid gap-4">
       <Panel title="Your targets">
         {open.length ? <ul className="grid gap-3 lg:grid-cols-2">{open.map(card)}</ul> : <p className="text-[13px] text-dim">No target is open for you now.</p>}
-        <p className="mt-3 text-xs text-dim">Sales count once they are dispatched, and accepted returns come off. The bonus is added once, when the period ends.</p>
+        <p className="mt-3 text-xs text-dim">Sales count once they are dispatched, and accepted returns and credited shortages come off. The bonus is added once, when the period ends.</p>
       </Panel>
       {past.length > 0 && (
         <Panel title="Ended">

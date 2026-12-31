@@ -122,20 +122,26 @@ function evenTicks(data: TrendRow[], x: string) {
   return data.filter((_, i) => (data.length - 1 - i) % step === 0).map((d) => d[x])
 }
 
-/** Visually hidden data table: the chart's screen-reader twin. */
+/**
+ * Visually hidden data table: the chart's screen-reader twin. A table ignores the 1px box of `sr-only`
+ * and keeps its natural width, which made the page scroll sideways on a phone; so the table sits in a
+ * hidden 1px box that clips it.
+ */
 export function SrTable({ caption, columns, rows }: { caption: string; columns: string[]; rows: (string | number)[][] }) {
   return (
-    <table className="sr-only">
-      <caption>{caption}</caption>
-      <thead>
-        <tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr>
-      </thead>
-      <tbody>
-        {rows.map((r, i) => (
-          <tr key={i}>{r.map((v, j) => (j === 0 ? <th key={j} scope="row">{v}</th> : <td key={j}>{v}</td>))}</tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="sr-only">
+      <table>
+        <caption>{caption}</caption>
+        <thead>
+          <tr>{columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>{r.map((v, j) => (j === 0 ? <th key={j} scope="row">{v}</th> : <td key={j}>{v}</td>))}</tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   )
 }
 
@@ -185,10 +191,10 @@ export function TrendLines({ data, x, series, xLabel = String, format = String, 
       {series.length > 1 && <div className="mb-2"><LineLegend series={series} /></div>}
       <div role="img" aria-label={ariaLabel} style={{ height }}>
         <ResponsiveContainer>
-          <LineChart data={withX(data, x)} margin={{ top: 8, right: 20, left: -16, bottom: 0 }}>
+          <LineChart data={withX(data, x)} margin={{ top: 8, right: 20, left: 0, bottom: 0 }}>
             <CartesianGrid vertical={false} stroke="var(--grid)" />
             <XAxis dataKey={x} tick={axis} axisLine={false} tickLine={false} tickFormatter={(v) => xLabel(String(v))} ticks={evenTicks(data, x)} interval={0} tickMargin={6} />
-            <YAxis tick={axis} axisLine={false} tickLine={false} allowDecimals={false} tickFormatter={(v) => format(Number(v))} width={44} />
+            <YAxis tick={axis} axisLine={false} tickLine={false} allowDecimals={false} tickFormatter={(v) => format(Number(v))} width={52} />
             <Tooltip cursor={{ stroke: 'var(--faint)', strokeWidth: 1 }} content={(p) => <TrendTip active={p.active} payload={p.payload as readonly TipEntry[]} series={series} format={format} xLabel={xLabel} x={x} />} />
             {series.map((s) => (
               <Line key={s.key} dataKey={s.key} name={s.label} type="linear" stroke={s.color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dot={false}

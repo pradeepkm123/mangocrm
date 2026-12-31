@@ -115,7 +115,7 @@ export function AskQuotesDialog({ open, from, onClose, onSent }: { open: boolean
               </div>
             ))}
             {/* Added after a barcode lookup: onto the lines as they are then. */}
-            <ProductAdder bos={false} onAdd={(p, qty) => setLines((ls) => [...ls, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1' }])} onAddText={(name, qty) => setLines((ls) => [...ls, { name, qty: qty || '1' }])} />
+            <ProductAdder bos={false} into="request" price="cost" onAdd={(p, qty) => setLines((ls) => [...ls, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1' }])} onAddText={(name, qty) => setLines((ls) => [...ls, { name, qty: qty || '1' }])} />
           </div>
         )}
         <div className="grid gap-3 sm:grid-cols-2">

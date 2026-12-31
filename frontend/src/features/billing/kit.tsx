@@ -169,9 +169,10 @@ export function DateRange({ value, onChange, allowAll, className }: { value: Ran
 export function Stat({ label, value, sub, tone, className }: { label: ReactNode; value: ReactNode; sub?: ReactNode; tone?: 'ok' | 'bad' | 'warn'; className?: string }) {
   return (
     <div className={cn('min-w-0 rounded-2xl border border-line bg-surface p-4', className)}>
-      <div className="truncate text-[11.5px] font-bold uppercase tracking-wider text-faint">{label}</div>
-      <div className={cn('mt-1 truncate text-[22px] font-extrabold tabular-nums tracking-tight', tone === 'ok' && 'text-ok', tone === 'bad' && 'text-bad', tone === 'warn' && 'text-warn')}>{value}</div>
-      {sub && <div className="mt-0.5 truncate text-xs text-dim">{sub}</div>}
+      {/* Nothing is cut off with an ellipsis: a long label takes a second line, and an amount is smaller on a phone and wraps as a last resort. */}
+      <div className="line-clamp-2 break-words text-[11.5px] font-bold uppercase tracking-wider text-faint">{label}</div>
+      <div className={cn('mt-1 break-words text-[18px] font-extrabold tabular-nums tracking-tight sm:text-[22px]', tone === 'ok' && 'text-ok', tone === 'bad' && 'text-bad', tone === 'warn' && 'text-warn')}>{value}</div>
+      {sub && <div className="mt-0.5 break-words text-xs text-dim">{sub}</div>}
     </div>
   )
 }

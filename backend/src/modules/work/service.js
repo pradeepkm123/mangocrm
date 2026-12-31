@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { Task, User, Lead, Customer, Service } from '../../models/index.js';
 import { HrProfile, LeaveRequest, Attendance } from '../hr/models.js';
 import { ProfileCorrection } from './models.js';
@@ -28,7 +29,7 @@ export const S = {
     .refine((v) => v.department !== undefined || v.skills !== undefined || v.note, { message: 'Say what should be corrected', path: ['note'] }),
   decide: z.object({ apply: z.boolean(), note: z.string().trim().max(500).optional() }),
   suggest: z.object({
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    date: fields.ymd.optional(),
     title: z.string().max(300).optional(),
     kind: z.enum(['lead', 'customer', 'service']).optional(),
     id: id.optional(),

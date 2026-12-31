@@ -108,7 +108,7 @@ function DataTable({ table, minCols }: { table: Omit<Table, 'title'>; minCols?: 
             ) : (
               <tr key={row.id ? `${row.id}-${i}` : i} className={cn('border-b border-line/60', row.bold && 'bg-s2/50 font-bold', row.muted && 'text-dim')}>
                 {cols.map((c, ci) => (
-                  <td key={c.key} className={cn('px-2 py-1.5', right(c) && 'text-right tabular-nums', ci === 0 && row.indent && 'pl-7 text-dim')}>
+                  <td key={c.key} className={cn('px-2 py-1.5', right(c) && 'text-right tabular-nums', c.type === 'date' && 'whitespace-nowrap', ci === 0 && row.indent && 'pl-7 text-dim')}>
                     {ci === linkAt && row.link ? (
                       <Link to={row.link} className="text-accent hover:underline print:text-inherit">
                         {cell(c.type, row[c.key])}

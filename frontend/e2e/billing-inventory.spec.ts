@@ -60,7 +60,7 @@ test('Products: chips, product window with service tickets and stock history, ne
     await test.step('a product with materials on tickets: tiles, service ticket totals, stock history, and a ticket opens', async () => {
       await openProducts(page)
       const search = page.waitForResponse(withQuery('/products', { q: 'CAT6' }))
-      await page.getByLabel('Search name, SKU, brand, HSN…').fill('CAT6')
+      await page.getByLabel('Search or scan: name, SKU, brand, HSN, barcode…').fill('CAT6')
       await search
       const detail = page.waitForResponse((r) => /\/api\/v1\/billing\/products\/[0-9a-f]{24}\/detail/.test(r.url()) && r.ok())
       await page.getByRole('row', { name: /CAT6 Cable/ }).first().click()
@@ -101,6 +101,18 @@ test('Products: chips, product window with service tickets and stock history, ne
       await form.getByText('Track stock for this product').click()
       await form.getByLabel('Opening stock').fill('3')
       await form.getByLabel('Low-stock alert at').fill('5')
+      // A specification row with a value and no name marks only itself; the "n of 30" counter stays and the message is under the list.
+      await form.getByRole('button', { name: 'Add a specification' }).click()
+      await form.getByLabel('Specification 1 name').fill('Night vision')
+      await form.getByRole('button', { name: 'Add a specification' }).click()
+      await form.getByLabel('Specification 2 value').fill('4 MP')
+      await expect(form.getByText('Give each specification a name')).toBeVisible()
+      await expect(form.getByText('2 of 30')).toBeVisible()
+      await expect(form.getByLabel('Specification 2 name')).toHaveAttribute('aria-invalid', 'true')
+      for (const other of ['Specification 1 name', 'Specification 1 value', 'Specification 2 value']) await expect(form.getByLabel(other)).not.toHaveAttribute('aria-invalid', 'true')
+      await expect(form.getByRole('button', { name: 'Save' })).toBeDisabled()
+      await form.getByLabel('Specification 2 name').fill('Resolution')
+      await expect(form.getByText('Give each specification a name')).toBeHidden()
       const saved = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/products' && r.request().method() === 'POST')
       await form.getByRole('button', { name: 'Save' }).click()
       const p = (await (await saved).json()).data as { id: string; price: number; priceGross: number; priceInclGst: boolean }
@@ -127,7 +139,7 @@ test('Products: chips, product window with service tickets and stock history, ne
 
     await test.step('Stock in and Stock out on the new product, with notes', async () => {
       const search = page.waitForResponse(withQuery('/billing/inventory', { q: name }))
-      await page.getByLabel('Search item, SKU, brand…').fill(name)
+      await page.getByLabel('Search or scan: item, SKU, brand, barcode…').fill(name)
       await search
       const row = page.getByRole('row', { name: new RegExp(name) })
       await row.getByRole('button', { name: `Stock in ${name}` }).click()

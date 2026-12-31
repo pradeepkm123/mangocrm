@@ -660,6 +660,8 @@ describe('J3 a shortage at receipt changes stock', () => {
     const cn = await BillingDoc.findOne({ tenantId, type: 'credit_note', againstDocId: s1.invoice.id }).lean();
     expect(cn).toMatchObject({ status: expect.any(String), totals: { grandTotal: 485505 } });
     expect(String((await ReturnNote.findOne({ tenantId, _id: note1._id }).lean()).creditNoteId)).toBe(String(cn._id));
+    // The returns list names the credit note, not only that there is one.
+    expect(done.creditNoteNumber).toBe(cn.number);
     // None of it arrived, none of it comes back: the company's stock and the distributor's stand.
     expect(await companyStock(cam)).toBe(before.cam);
     expect(await companyStock(cable)).toBe(before.cable);
@@ -686,6 +688,11 @@ describe('J3 a shortage at receipt changes stock', () => {
     expect(after.rows.filter((x) => x.kind === 'credit_note').map((x) => [x.ref, x.note, x.credit])).toEqual([
       [cn.number, `Shortage ${note1.number}: did not arrive on ${s1.number}`, 485505], [cn2.number, `Return ${ret.number} against ${s1.number}`, cn2.totals.grandTotal],
     ]);
+
+    // The company’s bills say what each credit note is for; an invoice is for nothing of the kind.
+    const bills = ok(await api.get(`${V}/portal/trade/bills`).set(D.auth)).items;
+    expect(bills.filter((x) => x.type === 'credit_note').map((x) => [x.number, x.creditFor]).sort()).toEqual([[cn.number, { kind: 'shortage', number: note1.number }], [cn2.number, { kind: 'return', number: ret.number }]].sort());
+    expect(bills.filter((x) => x.type === 'invoice').every((x) => x.creditFor === null)).toBe(true);
 
     // The missing report: written off.
     expect((await missingRow(note1)).map((x) => [x.name, x.writtenOff, x.pending, x.state])).toEqual([['Dome Camera', 1, 0, 'Credited, written off'], ['Cable roll', 4, 0, 'Credited, written off']]);

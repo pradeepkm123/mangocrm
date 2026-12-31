@@ -171,6 +171,7 @@ export default function InventoryTab() {
       { key: 'status', header: 'Status', cell: (p) => (p.stockState ? <Badge tone={STATE[p.stockState].tone}>{STATE[p.stockState].label}</Badge> : null) },
       { key: 'buy', header: 'Purchase price', className: 'text-right', cell: (p) => <PriceCell net={p.purchasePrice} rate={p.gstRate} typed={p.purchaseInclGst ? p.purchaseGross : null} /> },
       { key: 'sale', header: 'Sale price', className: 'text-right', cell: (p) => <PriceCell net={p.price} rate={p.gstRate} typed={p.priceInclGst ? p.priceGross : null} /> },
+      { key: 'barcode', header: 'Barcode', hidden: true, cell: (p) => (p.barcode ? <span className="whitespace-nowrap font-mono text-xs">{p.barcode}</span> : '—') },
       { key: 'alert', header: 'Alert at', className: 'text-right', hidden: true, cell: (p) => <span className="tabular-nums text-dim">{p.lowStockAt || 0}</span> },
       { key: 'value', header: 'Value at cost', className: 'text-right', hidden: true, cell: (p) => <span className="tabular-nums">{money(p.value)}</span> },
       { key: 'updated', header: 'Last updated', cell: (p) => <span className="whitespace-nowrap text-xs text-dim">{p.updatedAt ? fmtDate(p.updatedAt) : '—'}</span> },
@@ -252,7 +253,7 @@ export default function InventoryTab() {
                   onRowClick={counting ? undefined : (p) => setDetail(p.id)}
                   toolbar={
                     <div className="flex w-full flex-wrap items-end gap-2">
-                      <SearchBox value={f.q} onChange={(q) => set({ q })} placeholder="Search item, SKU, brand…" />
+                      <SearchBox value={f.q} onChange={(q) => set({ q })} placeholder="Search or scan: item, SKU, brand, barcode…" />
                       <Field label="Category" className="w-48">
                         <Select value={f.category} onChange={(e) => set({ category: e.target.value })} aria-label="Category">
                           <option value="">All categories</option>

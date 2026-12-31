@@ -89,12 +89,16 @@ export async function companyBills(ctx, q) {
   ]);
   const links = await TradeTransfer.find({ tenantId: ctx.tenantId, buyerId: p.id, invoiceId: { $in: rows.map((d) => d._id) } }).select('invoiceId').lean();
   const tr = new Map(links.map((x) => [String(x.invoiceId), String(x._id)]));
+  // What a credit note is for: a shortage credited (J3) or a return accepted, with the note’s own number.
+  const cnIds = rows.filter((d) => d.type === 'credit_note').map((d) => d._id);
+  const why = new Map((cnIds.length ? await ReturnNote.find({ tenantId: ctx.tenantId, buyerId: p.id, creditNoteId: { $in: cnIds } }).select('number kind creditNoteId').lean() : []).map((n) => [String(n.creditNoteId), { kind: n.kind || 'return', number: n.number }]));
   const now = new Date();
   return {
     items: rows.map((d) => ({
       id: String(d._id), type: d.type, number: d.number, date: d.date, dueDate: d.dueDate || null, status: d.status, total: d.totals?.grandTotal || 0,
       paid: d.amountPaid || 0, credited: d.amountCredited || 0, balance: d.type === 'invoice' ? due(d) : 0,
       overdue: d.type === 'invoice' && due(d) > 0 && d.dueDate && d.dueDate < now, transferId: tr.get(String(d._id)) || null,
+      creditFor: why.get(String(d._id)) || null,
     })),
     total, page: q.page || 1, limit,
   };

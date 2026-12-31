@@ -234,7 +234,7 @@ export function KV({ k, v }: { k: ReactNode; v: ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">{k}</dt>
-      <dd className="mt-0.5 truncate text-[13.5px] font-semibold">{v || '—'}</dd>
+      <dd className="mt-0.5 break-words text-[13.5px] font-semibold">{v || '—'}</dd>
     </div>
   )
 }

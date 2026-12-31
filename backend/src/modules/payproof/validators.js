@@ -39,7 +39,7 @@ export const V = {
   portalList: z.object({ ...page, side: z.enum(['mine', 'to_me']).optional(), state: z.enum(CHECK_STATES).optional() }),
   report: z.object({
     to: z.union([z.literal('company'), id]),
-    amount: positiveRupees, mode: z.enum(MODES), reference: optStr(120), date: z.coerce.date().optional(),
+    amount: positiveRupees, mode: z.enum(MODES), reference: optStr(120), date: fields.when.optional(),
     proofFileIds: z.array(id).max(5).optional(), docIds: z.array(id).max(50).optional(), transferIds: z.array(id).max(50).optional(), note: optStr(500),
   }).refine((b) => !b.date || b.date <= new Date(Date.now() + 864e5), { message: 'The payment date cannot be in the future', path: ['date'] }),
 };

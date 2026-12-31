@@ -36,6 +36,9 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
   const [bankTouched, setBankTouched] = useState(false)
   const [removeBank, setRemoveBank] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  // Every message about the bank details (the server groups them under one key), shown together.
+  const [bankErrors, setBankErrors] = useState<string[]>([])
+  const bankErrId = useId()
   // A vendor with portal access decides its own credit limit (backend procure/credit.js).
   const credit = useQuery({
     queryKey: ['billing', 'vendor-credit', vendor?.id],
@@ -49,6 +52,7 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
   useEffect(() => {
     if (!open) return
     setErrors({})
+    setBankErrors([])
     setBrand('')
     setBankTouched(false)
     setRemoveBank(false)
@@ -120,7 +124,17 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
       onOpenChange(false)
     },
     onError: (e) => {
-      if (e instanceof ApiError) setErrors(e.fieldErrors())
+      if (e instanceof ApiError) {
+        setErrors(e.fieldErrors())
+        const bank = e.details?.fieldErrors?.bank
+        const list = bank === undefined ? [] : Array.isArray(bank) ? bank : [String(bank)]
+        setBankErrors(list)
+        // Only the bank section is wrong: it has no highlighted box, so say where to look instead.
+        if (list.length && Object.keys(e.fieldErrors()).every((k) => k === 'bank')) {
+          toast.error('Please check the bank details')
+          return
+        }
+      }
       errMsg(e)
     },
   })
@@ -225,7 +239,6 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
           <p id={`${listId}-bank`} className="text-xs text-dim sm:col-span-2">
             The account number is kept encrypted and shown as its last four digits. A change is told to the Super Admins and the staff who pay vendors.
           </p>
-          {errors.bank && <p className="text-[12.5px] font-semibold text-bad sm:col-span-2">{errors.bank}</p>}
           {removeBank ? (
             <p className="text-[13px] sm:col-span-2">The bank details are removed when you save.</p>
           ) : (
@@ -234,10 +247,10 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
                 <Input value={v.holder} onChange={b('holder')} maxLength={120} autoComplete="off" />
               </Field>
               <Field label="Account number" hint={saved ? `${saved.accountMasked} saved: leave blank to keep it` : '9 to 18 digits'}>
-                <Input inputMode="numeric" value={v.accountNo} onChange={(e) => { setBankTouched(true); setV({ ...v, accountNo: e.target.value.replace(/[^0-9 ]/g, '').slice(0, 22) }) }} autoComplete="off" />
+                <Input inputMode="numeric" aria-describedby={bankErrors.length ? bankErrId : undefined} value={v.accountNo} onChange={(e) => { setBankTouched(true); setV({ ...v, accountNo: e.target.value.replace(/[^0-9 ]/g, '').slice(0, 22) }) }} autoComplete="off" />
               </Field>
               <Field label="IFSC" hint="Like HDFC0001234">
-                <Input value={v.ifsc} onChange={b('ifsc', true)} maxLength={11} autoComplete="off" />
+                <Input aria-describedby={bankErrors.length ? bankErrId : undefined} value={v.ifsc} onChange={b('ifsc', true)} maxLength={11} autoComplete="off" />
               </Field>
               <Field label="Bank">
                 <Input value={v.bankName} onChange={b('bankName')} maxLength={80} />
@@ -246,9 +259,14 @@ export function VendorForm({ vendor, open, onOpenChange, onSaved }: { vendor: Ve
                 <Input value={v.branch} onChange={b('branch')} maxLength={120} />
               </Field>
               <Field label="UPI ID (optional)">
-                <Input value={v.upiId} onChange={b('upiId')} maxLength={120} placeholder="name@bank" autoComplete="off" />
+                <Input aria-describedby={bankErrors.length ? bankErrId : undefined} value={v.upiId} onChange={b('upiId')} maxLength={120} placeholder="name@bank" autoComplete="off" />
               </Field>
             </>
+          )}
+          {bankErrors.length > 0 && (
+            <div id={bankErrId} role="alert" className="grid gap-0.5 text-[12.5px] font-semibold text-bad sm:col-span-2">
+              {bankErrors.map((m) => <p key={m}>{m}</p>)}
+            </div>
           )}
           {saved && <Checkbox className="sm:col-span-2" checked={removeBank} onChange={setRemoveBank} label="Remove the bank details" />}
         </fieldset>

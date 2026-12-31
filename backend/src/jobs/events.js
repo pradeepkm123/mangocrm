@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { BusinessEvent } from '../models/index.js';
 import { logger } from '../utils/logger.js';
-import { runWithTenant } from '../utils/tenantContext.js';
+import { asCompany, runWithTenant } from '../utils/tenantContext.js';
 
 /**
  * Business events, kept in MongoDB until every listener has handled them (an outbox).
@@ -34,7 +34,9 @@ export function emitEvent(name, ctx, payload = {}) {
   if (!ctx?.tenantId) return;
   const listened = listenersFor(name).length > 0;
   const now = new Date();
-  const p = BusinessEvent.create({
+  // The outbox is the company's: an event a trade partner's portal request causes (a distributor passing a claim
+  // on) is saved as the company, else the partner guard refuses it and the listeners never hear of it.
+  const p = asCompany(() => BusinessEvent.create({
     tenantId: ctx.tenantId,
     name,
     userId: ctx.userId || null,
@@ -42,7 +44,7 @@ export function emitEvent(name, ctx, payload = {}) {
     key: key || undefined,
     // With nobody listening the event is history only.
     ...(listened ? {} : { status: 'done', doneAt: now }),
-  })
+  }))
     .then((e) => { if (listened) setImmediate(() => dispatchOne(e._id).catch((err) => logger.error({ err, name }, 'event dispatch failed'))); })
     .catch((err) => { if (err?.code !== 11000) logger.error({ err, name }, 'event not recorded'); });
   pending.add(p);
@@ -55,8 +57,14 @@ export const eventsSaved = () => Promise.all([...pending]);
 const asEvent = (e) => ({ ...(e.payload || {}), name: e.name, tenantId: String(e.tenantId), userId: e.userId ? String(e.userId) : null, at: e.createdAt.toISOString(), eventId: String(e._id) });
 const backoff = (tries) => Math.min(30 * 60_000, 15_000 * 2 ** (tries - 1));
 
-/** Hands one saved event to its listeners, if no one else is doing so. True when it ran. */
-export async function dispatchOne(id) {
+/**
+ * Hands one saved event to its listeners, if no one else is doing so. True when it ran. Always as the company: the
+ * dispatch is started by the request that caused the event, which may be a trade partner's (the partner guard
+ * refuses the outbox to a portal request).
+ */
+export const dispatchOne = (id) => asCompany(() => dispatchAsCompany(id));
+
+async function dispatchAsCompany(id) {
   const now = new Date();
   const lockId = crypto.randomBytes(8).toString('hex');
   const e = await BusinessEvent.findOneAndUpdate(

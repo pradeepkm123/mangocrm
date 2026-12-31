@@ -19,6 +19,7 @@ import { ProductSearch, staffProducts, type Pick } from './trade'
  * figure opens the bills, retail bills or stock behind it. Only what is recorded in MangoFlo.
  */
 type Flow = { qty: number; value: number; bills: number; inTransit?: number }
+const billsOf = (n: number) => `${n} bill${n === 1 ? '' : 's'}`
 type Holds = { onHand: number; reserved: number; incoming: number }
 /** returnedTo… are goods sent back; shortFrom… goods that did not arrive and were credited (J3): neither is in the stock held. */
 type DealerRow = { id: string; name: string; code: string; status: string | null; fromDistributor: Flow | null; returnedToDistributor: number; shortFromDistributor: number; fromCompany: Flow; shortFromCompany: number; toCustomers: Flow; holds: Holds }
@@ -122,10 +123,10 @@ export default function Downstream() {
       {main.isError ? <ErrorState error={main.error} onRetry={() => main.refetch()} /> : !d || !t ? <SkeletonRows rows={8} /> : (
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <Stat label="Company → distributors" value={units(t.soldToDistributors.qty)} sub={`${money(t.soldToDistributors.value)} · ${t.soldToDistributors.bills} bills`} />
-            <Stat label="Company → dealers" value={units(t.soldToDealersDirect.qty)} sub={`${money(t.soldToDealersDirect.value)} · ${t.soldToDealersDirect.bills} bills`} />
-            <Stat label="Distributors → dealers" value={units(t.distributorsToDealers.qty)} sub={`${money(t.distributorsToDealers.value)} · ${t.distributorsToDealers.bills} bills`} />
-            <Stat label="Dealers → end customers" value={units(t.dealersToCustomers.qty)} sub={`${money(t.dealersToCustomers.value)} · ${t.dealersToCustomers.bills} bills`} />
+            <Stat label="Company → distributors" value={units(t.soldToDistributors.qty)} sub={`${money(t.soldToDistributors.value)} · ${billsOf(t.soldToDistributors.bills)}`} />
+            <Stat label="Company → dealers" value={units(t.soldToDealersDirect.qty)} sub={`${money(t.soldToDealersDirect.value)} · ${billsOf(t.soldToDealersDirect.bills)}`} />
+            <Stat label="Distributors → dealers" value={units(t.distributorsToDealers.qty)} sub={`${money(t.distributorsToDealers.value)} · ${billsOf(t.distributorsToDealers.bills)}`} />
+            <Stat label="Dealers → end customers" value={units(t.dealersToCustomers.qty)} sub={`${money(t.dealersToCustomers.value)} · ${billsOf(t.dealersToCustomers.bills)}`} />
             <Stat label="Held by distributors" value={units(t.atDistributors)} sub="On hand now" />
             <Stat label="Held by dealers" value={units(t.atDealers)} sub="On hand now" />
             <Stat label="On the way" value={units(t.inTransit)} sub="Dispatched, not received" tone={t.inTransit ? 'warn' : undefined} />
@@ -175,7 +176,7 @@ function Figure({ f, onClick, label }: { f: Flow; onClick: () => void; label: st
   return (
     <button type="button" onClick={onClick} className="text-right hover:text-accent" aria-label={label}>
       <span className="block font-bold tabular-nums">{units(f.qty)}</span>
-      <span className="block text-xs text-dim">{money(f.value)} · {f.bills} bill{f.bills === 1 ? '' : 's'}{f.inTransit ? ` · ${num(f.inTransit)} on the way` : ''}</span>
+      <span className="block text-xs text-dim">{money(f.value)} · {billsOf(f.bills)}{f.inTransit ? ` · ${num(f.inTransit)} on the way` : ''}</span>
     </button>
   )
 }
@@ -202,7 +203,16 @@ function DistributorBlock({ d, onOpen, defaultOpen }: { d: DistRow; onOpen: (o: 
           </span>
         </button>
         <Col label="Bought from the company"><Figure f={d.fromCompany} label={`Company sales to ${d.name}`} onClick={() => onOpen({ kind: 'bills', sellerId: 'company', buyerId: d.id, title: `The company to ${d.name}` })} /></Col>
-        <Col label="Sold to its dealers"><span className="block text-right font-bold tabular-nums">{d.toDealers.qty ? units(d.toDealers.qty) : '—'}</span>{d.toDealers.qty > 0 && <span className="block text-right text-xs text-dim">{money(d.toDealers.value)} · {d.toDealers.bills} bills</span>}</Col>
+        <Col label="Sold to its dealers">
+          {d.toDealers.qty ? (
+            <span className="block text-right">
+              <span className="block font-bold tabular-nums">{units(d.toDealers.qty)}</span>
+              <span className="block text-xs text-dim">{money(d.toDealers.value)} · {billsOf(d.toDealers.bills)}</span>
+            </span>
+          ) : (
+            <span className="text-faint">—</span>
+          )}
+        </Col>
         <Col label="Holds now"><Held h={d.holds} name={d.name} onClick={() => onOpen({ kind: 'stock', partnerId: d.id, title: `${d.name}: stock` })} /></Col>
       </div>
       {shown && (

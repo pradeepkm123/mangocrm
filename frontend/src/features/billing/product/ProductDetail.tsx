@@ -17,7 +17,7 @@ function Tile({ label, value, children, tone }: { label: string; value: ReactNod
   return (
     <div className="min-w-0 rounded-2xl border border-line bg-surface p-3.5">
       <div className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</div>
-      <div className={cn('mt-1 truncate text-[19px] font-extrabold tabular-nums tracking-tight', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok')}>{value}</div>
+      <div className={cn('mt-1 break-words text-[19px] font-extrabold tabular-nums tracking-tight', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok')}>{value}</div>
       {children && <div className="mt-0.5 space-y-0.5 text-xs text-dim">{children}</div>}
     </div>
   )
@@ -28,7 +28,7 @@ function PriceTile({ label, p }: { label: string; p: PriceInfo }) {
     <Tile label={label} value={p.without ? `${money(p.withGst)}` : '—'}>
       {p.without ? (
         <>
-          <span className="block truncate">
+          <span className="block break-words">
             {money(p.without)} without GST + GST {money(p.gst)}
           </span>
           <span className="block text-faint">Saved as {p.savedWithGst ? 'with' : 'without'} GST</span>

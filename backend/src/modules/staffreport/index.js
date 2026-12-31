@@ -1,10 +1,11 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { requirePerm as P } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { ok } from '../../utils/errors.js';
 import { report, person, history } from './service.js';
 
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-01');
+const ymd = fields.day('Use a date like 2026-12-01');
 const range = z.object({ from: ymd.optional(), to: ymd.optional() });
 const params = z.object({ userId: z.string().regex(/^[a-f0-9]{24}$/i, 'Unknown person') });
 

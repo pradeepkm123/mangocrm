@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { User } from '../../models/index.js';
 import { can } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
@@ -11,7 +12,7 @@ import { askKnowledge } from './knowledge.js';
 const objectId = z.string().regex(/^[a-f\d]{24}$/i);
 const todo = z.object({
   title: z.string().trim().min(2).max(300),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  date: fields.ymd,
   assigneeId: objectId,
   type: z.enum(['Task', 'Call', 'Meeting', 'Follow-up']).default('Task'),
   related: z.object({ kind: z.enum(['lead', 'customer', 'service']), id: objectId }).nullable().optional(),

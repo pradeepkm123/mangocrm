@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { clean, complete } from '../guide/ai.js';
 import { OUTCOMES } from './model.js';
@@ -12,7 +13,7 @@ import { PURPOSE_LABEL } from './brief.js';
  * instructions.
  */
 
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const ymd = fields.ymd;
 const opt = (s) => s.nullable().optional().catch(null);
 const text = (n) => opt(z.string().trim().max(n * 2).transform((v) => v.slice(0, n) || null));
 

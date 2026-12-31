@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import mongoose from 'mongoose';
 import { DispatchSerial, VendorInvoice } from './models.js';
 import { Purchase } from '../billing-plus/model.js';
@@ -7,6 +8,8 @@ import { ApiError } from '../../utils/errors.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { localDate } from '../../services/helpers.js';
 import { assertFiles, linkFiles, loadFiles, saveFile } from '../../services/files.service.js';
+import { stillToCome } from './payments.js';
+import { rupees as money } from './words.js';
 
 /**
  * What comes with a dispatch (docs/VENDOR_SCM_PLAN.md, phase 3): the quantity per order line, the
@@ -17,7 +20,7 @@ import { assertFiles, linkFiles, loadFiles, saveFile } from '../../services/file
  */
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const ymd = fields.ymd;
 const serial = z.string().trim().min(1).max(80);
 const r3 = (n) => Math.round(n * 1000) / 1000;
 
@@ -184,7 +187,6 @@ export async function billNoTaken(ctx, vendorId, billNo) {
   return bills.find((b) => invoiceKey(b.billNo) === key) || null;
 }
 
-const money = (p) => `₹${(p / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const valueOf = (items) => items.reduce((a, i) => {
   const t = Math.round(i.qty * i.unitPrice);
   return a + t + Math.round((t * (i.gstRate ?? 18)) / 100);
@@ -194,9 +196,10 @@ const valueOf = (items) => items.reduce((a, i) => {
  * Order against dispatch, receipt, the vendor's invoices and the bills (the three-way match), per line
  * and in money, with what does not agree. Null for an order with no dispatch lines and no invoice.
  * `bills`: the ones the reader is shown (named in the issues); `allBills`: every branch's, for the
- * amount billed.
+ * amount billed. `notComing`: the goods closed as not coming (payments.js notComingOf): they are not on
+ * the way, whatever the dispatches listed.
  */
-export function matchOf(o, { billed, invoices, bills, allBills = bills }) {
+export function matchOf(o, { billed, invoices, bills, allBills = bills, notComing = new Map() }) {
   const sent = dispatchedOf(o);
   const listed = (o.shipments || []).some((s) => s.lines?.length);
   if (!listed && !invoices.length) return null;
@@ -208,7 +211,7 @@ export function matchOf(o, { billed, invoices, bills, allBills = bills }) {
     const b = billed.get(k) || 0;
     if (listed && rcv > d + 1e-9) issues.push(`${i.name}: ${rcv} received but ${d} dispatched by the vendor`);
     if (b > rcv + 1e-9) issues.push(`${i.name}: ${b} billed but ${rcv} received`);
-    return { lineId: k, name: i.name, unit: i.unit || '', ordered: i.qty, dispatched: d, received: rcv, billed: b, inTransit: Math.max(0, r3(d - rcv)) };
+    return { lineId: k, name: i.name, unit: i.unit || '', ordered: i.qty, dispatched: d, received: rcv, billed: b, inTransit: Math.min(Math.max(0, r3(d - rcv)), stillToCome(i, notComing)) };
   });
   const dispatched = valueOf(o.items.map((i) => ({ qty: sent.get(String(i._id)) || 0, unitPrice: i.unitPrice, gstRate: i.gstRate })));
   const invoiced = invoices.reduce((a, x) => a + (x.amount || 0), 0);

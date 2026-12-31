@@ -68,7 +68,7 @@ export default function VendorsTab() {
         return (
           <div className="min-w-0">
             <b className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="truncate">{v.name}</span>
+              <button type="button" title={v.name} className="max-w-full cursor-pointer truncate text-left hover:underline" onClick={(e) => { e.stopPropagation(); setOpen({ id: v.id, tab: 'overview' }) }}>{v.name}</button>
               {st !== 'active' && <Badge tone={STATUS_TONE[st]}>{STATUS_LABEL[st]}</Badge>}
               {v.docs?.expired ? <Badge tone="bad">{v.docs.expired} document{v.docs.expired === 1 ? '' : 's'} expired</Badge> : v.docs?.expiring ? <Badge tone="warn">{v.docs.expiring} expiring</Badge> : null}
             </b>

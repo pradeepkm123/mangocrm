@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ClipboardList, FileQuestion, IndianRupee, PackageCheck, PackageOpen, Plus, Receipt, Send, ShoppingCart, Trash2, Truck } from 'lucide-react'
 import { get, post } from '@/lib/api'
-import { fmtDate } from '@/lib/utils'
+import { cn, fmtDate } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -28,12 +28,13 @@ import { OrderJourney } from './OrderJourney'
  */
 type Line = { productId?: string; name: string; unit?: string; qty: number; note?: string }
 type Req = { id: string; number: string; items: Line[]; reason?: string; neededBy?: string; status: 'pending' | 'approved' | 'rejected' | 'ordered' | 'cancelled'; source: 'person' | 'rule'; requestedBy?: string; requestedByName?: string; decidedByName?: string; decisionNote?: string; vendorId?: string; orderId?: string | null; createdAt: string }
-type OLine = { id: string; productId?: string; name: string; unit?: string; qty: number; unitPrice: number; gstRate: number; warrantyMonths?: number; received: number; billed?: number }
+/** `notComing`: of what is missing, what is closed with the vendor as not coming; `toCome`: what is still expected (backend procure/service.js orderView). */
+type OLine = { id: string; productId?: string; name: string; unit?: string; qty: number; unitPrice: number; gstRate: number; warrantyMonths?: number; received: number; billed?: number; notComing?: number; toCome?: number }
 type Terms = 'credit' | 'advance' | 'on_delivery'
 type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
 /** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
-/** `payable`: what this reader may pay of the balance (someone held to a branch: not another branch's bills). */
-type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; payable?: number; notComing?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
+/** `payable`: what this reader may pay of the balance (someone held to a branch: not another branch's bills). `toRecover`: paid beyond what the order owes once nothing more will be billed on it (the vendor owes it back). */
+type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; payable?: number; notComing?: number; toRecover?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
 /** Order against the vendor's dispatches and invoices, the goods received and the bills (backend procure/dispatch.js matchOf). */
 type Match = {
   lines: { lineId: string; name: string; unit: string; ordered: number; dispatched: number; received: number; billed: number; inTransit: number }[]
@@ -67,14 +68,19 @@ const VENDOR_TONE: Record<VendorState, Tone> = { sent: 'warn', accepted: 'info',
 const VENDOR_LABEL: Record<VendorState, string> = { sent: 'Waiting for vendor', accepted: 'Vendor accepted', declined: 'Vendor declined', dispatched: 'Dispatched' }
 const MONEY_TONE: Record<OrderMoney['state'], Tone> = { none: 'neutral', paid: 'ok', overdue: 'bad', due: 'warn', not_due: 'neutral' }
 const MONEY_LABEL: Record<OrderMoney['state'], string> = { none: '', paid: 'Paid', overdue: 'Payment overdue', due: 'Payment due', not_due: 'Not due yet' }
+/** An order's money as a badge: paid ahead on an order that will be billed no further is to recover, not "Paid". */
+function MoneyBadge({ m }: { m: OrderMoney }) {
+  if ((m.toRecover || 0) > 0) return <Badge tone="warn">To recover</Badge>
+  return m.state === 'none' ? null : <Badge tone={MONEY_TONE[m.state]}>{MONEY_LABEL[m.state]}</Badge>
+}
 const termsText = (t: Terms, days: number) => (t === 'advance' ? 'Advance: paid in full before dispatch' : t === 'on_delivery' ? 'On delivery: paid in full when it arrives' : `Credit${days ? `: ${days} days after the bill` : ''}`)
 /** The vendor's answer matters while goods are still to come (or it declined). */
 const showVendor = (o: Order) => o.vendorState === 'declined' || o.vendorState === 'dispatched' || o.status === 'open' || o.status === 'partly_received'
 const lineText = (items: Line[]) => items.map((i) => `${i.qty} ${i.unit || ''} ${i.name}`.replace(/\s+/g, ' ')).join(', ')
 
 type View = 'reorder' | 'requests' | 'quotes' | 'orders' | 'receipts' | 'claims'
-/** The view a link asks for (?po=, ?pr=, ?rfq=, ?grn=, ?claim=, ?view=quotes, receipts or claims), if any. */
-const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') ? 'orders' : sp.get('claim') || sp.get('view') === 'claims' ? 'claims' : sp.get('grn') || sp.get('view') === 'receipts' ? 'receipts' : sp.get('rfq') || sp.get('view') === 'quotes' ? 'quotes' : sp.get('pr') ? 'requests' : null)
+/** The view a link asks for (?po=, ?pr=, ?rfq=, ?grn=, ?claim=, ?view=orders, quotes, receipts or claims), if any. */
+const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') || sp.get('view') === 'orders' ? 'orders' : sp.get('claim') || sp.get('view') === 'claims' ? 'claims' : sp.get('grn') || sp.get('view') === 'receipts' ? 'receipts' : sp.get('rfq') || sp.get('view') === 'quotes' ? 'quotes' : sp.get('pr') ? 'requests' : null)
 
 export default function BuyingTab() {
   const can = useCan()
@@ -278,6 +284,17 @@ function RequestsView({ focus }: { focus: string | null }) {
   )
 }
 
+/**
+ * An order line's boxes: stacked in two columns on a phone (the item's name on its own row, every line
+ * labelled), one row on a wider screen with the labels over the first line only (the columns line up).
+ * The GST box is as wide as its rate is read in.
+ */
+const LINE_COLS = 'grid-cols-2 sm:grid-cols-[minmax(0,1fr)_64px_92px_84px_72px]'
+const LINE_COLS_REMOVE = 'grid-cols-2 sm:grid-cols-[minmax(0,1fr)_64px_92px_84px_72px_36px]'
+const lineBox = (i: number, wide?: boolean) => cn(i > 0 && 'sm:[&>label]:hidden', wide && 'col-span-2 sm:col-span-1')
+const lineRow = (i: number, cols: string) => cn('grid items-end gap-2', i > 0 && 'max-sm:border-t max-sm:border-line max-sm:pt-2', cols)
+const GST_RATES = [0, 5, 12, 18, 28]
+
 /** A purchase order to a vendor for an approved request: the vendor, and the price of each line. */
 function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void }) {
   const qc = useQueryClient()
@@ -302,6 +319,7 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
       onOpenChange={(o) => !o && onClose()}
       title={`Order for ${from?.number || ''}`}
       description="The agreed price of each line, before GST."
+      className="max-w-2xl"
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!vendorId || isHeld(vendor)} loading={m.isPending} onClick={() => m.mutate()}>Make the order</Button></>}
     >
       <div className="grid gap-3">
@@ -313,16 +331,16 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
         </Field>
         {isHeld(vendor) && <p className="-mt-1 text-xs text-warn">{heldNote(vendor)} Choose another vendor.</p>}
         {lines.map((l, i) => (
-          <div key={i} className="grid grid-cols-[minmax(0,1fr)_64px_92px_68px_72px] items-end gap-2">
-            <Field label={i === 0 ? 'Item' : undefined}><Input value={l.name} disabled aria-label={`Item ${i + 1}`} /></Field>
-            <Field label={i === 0 ? 'Qty' : undefined}><Input type="number" min={0} value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: Number(e.target.value) } : x)))} aria-label={`Quantity of ${l.name}`} /></Field>
-            <Field label={i === 0 ? 'Price ₹' : undefined}><Input inputMode="decimal" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value.replace(/[^0-9.]/g, '') } : x)))} aria-label={`Price of ${l.name}`} /></Field>
-            <Field label={i === 0 ? 'GST %' : undefined}>
-              <Select value={l.gstRate} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, gstRate: Number(e.target.value) } : x)))} aria-label={`GST of ${l.name}`}>
-                {[0, 5, 12, 18, 28].map((g) => <option key={g} value={g}>{g}</option>)}
+          <div key={i} className={lineRow(i, LINE_COLS)}>
+            <Field label="Item" className={lineBox(i, true)}><Input value={l.name} disabled title={l.name} aria-label={`Item ${i + 1}`} /></Field>
+            <Field label="Qty" className={lineBox(i)}><Input type="number" min={0} value={l.qty} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, qty: Number(e.target.value) } : x)))} aria-label={`Quantity of ${l.name}`} /></Field>
+            <Field label="Price ₹" className={lineBox(i)}><Input inputMode="decimal" value={l.price} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, price: e.target.value.replace(/[^0-9.]/g, '') } : x)))} aria-label={`Price of ${l.name}`} /></Field>
+            <Field label="GST %" className={lineBox(i)}>
+              <Select className="pl-2.5 pr-6" value={l.gstRate} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, gstRate: Number(e.target.value) } : x)))} aria-label={`GST of ${l.name}`}>
+                {GST_RATES.map((g) => <option key={g} value={g}>{g}</option>)}
               </Select>
             </Field>
-            <Field label={i === 0 ? 'Warranty mo' : undefined}><Input inputMode="numeric" value={l.warranty} placeholder={vendor?.warrantyMonths != null ? String(vendor.warrantyMonths) : '—'} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, warranty: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) } : x)))} aria-label={`The vendor's warranty on ${l.name}, in months`} /></Field>
+            <Field label="Warranty mo" className={lineBox(i)}><Input inputMode="numeric" value={l.warranty} placeholder={vendor?.warrantyMonths != null ? String(vendor.warrantyMonths) : '—'} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, warranty: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) } : x)))} aria-label={`The vendor's warranty on ${l.name}, in months`} /></Field>
           </div>
         ))}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -363,7 +381,7 @@ function OrdersView({ focus }: { focus: string | null }) {
                     <b className="text-[14px]">{o.number}</b>
                     <Badge tone={PO_TONE[o.status]}>{PO_LABEL[o.status]}</Badge>
                     {showVendor(o) && <Badge tone={VENDOR_TONE[o.vendorState]}>{VENDOR_LABEL[o.vendorState]}</Badge>}
-                    {o.money && o.money.state !== 'none' && <Badge tone={MONEY_TONE[o.money.state]}>{MONEY_LABEL[o.money.state]}</Badge>}
+                    {o.money && <MoneyBadge m={o.money} />}
                   </span>
                   <span className="block text-[12.5px] text-dim">
                     {o.vendorSnapshot?.name} · {fmtDate(o.date)}{o.expectedAt ? ` · expected ${fmtDate(o.expectedAt)}` : ''} · {o.items.length} line{o.items.length === 1 ? '' : 's'} · {termsText(o.terms, o.creditDays).split(':')[0]}
@@ -372,6 +390,7 @@ function OrdersView({ focus }: { focus: string | null }) {
                 <span className="text-right">
                   <b className="block tabular-nums">{money(o.totals.grandTotal)}</b>
                   {o.money && o.money.balance > 0 && o.money.paid > 0 && <span className="block text-xs text-dim">{money(o.money.balance)} to pay</span>}
+                  {!!o.money?.toRecover && <span className="block text-xs text-dim">{money(o.money.toRecover)} to recover</span>}
                 </span>
               </button>
             </li>
@@ -437,21 +456,23 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
         <div className="grid gap-2">
           <b className="text-[13px]">Items</b>
           {lines.map((l, i) => (
-            <div key={i} className="grid grid-cols-[minmax(0,1fr)_64px_92px_68px_72px_36px] items-end gap-2">
-              <Field label={i === 0 ? 'Item' : undefined}><Input value={l.name} disabled={Boolean(l.productId)} onChange={(e) => set(i, { name: e.target.value })} aria-label={`Item ${i + 1}`} /></Field>
-              <Field label={i === 0 ? 'Qty' : undefined}><Input type="number" min={0} value={l.qty} onChange={(e) => set(i, { qty: e.target.value })} aria-label={`Quantity of ${l.name}`} /></Field>
-              <Field label={i === 0 ? 'Price ₹' : undefined}><Input inputMode="decimal" value={l.price} onChange={(e) => set(i, { price: e.target.value.replace(/[^0-9.]/g, '') })} aria-label={`Price of ${l.name}`} /></Field>
-              <Field label={i === 0 ? 'GST %' : undefined}>
-                <Select value={l.gstRate} onChange={(e) => set(i, { gstRate: Number(e.target.value) })} aria-label={`GST of ${l.name}`}>
-                  {[0, 5, 12, 18, 28].map((g) => <option key={g} value={g}>{g}</option>)}
+            <div key={i} className={lineRow(i, LINE_COLS_REMOVE)}>
+              <Field label="Item" className={lineBox(i, true)}><Input value={l.name} disabled={Boolean(l.productId)} title={l.name} onChange={(e) => set(i, { name: e.target.value })} aria-label={`Item ${i + 1}`} /></Field>
+              <Field label="Qty" className={lineBox(i)}><Input type="number" min={0} value={l.qty} onChange={(e) => set(i, { qty: e.target.value })} aria-label={`Quantity of ${l.name}`} /></Field>
+              <Field label="Price ₹" className={lineBox(i)}><Input inputMode="decimal" value={l.price} onChange={(e) => set(i, { price: e.target.value.replace(/[^0-9.]/g, '') })} aria-label={`Price of ${l.name}`} /></Field>
+              <Field label="GST %" className={lineBox(i)}>
+                <Select className="pl-2.5 pr-6" value={l.gstRate} onChange={(e) => set(i, { gstRate: Number(e.target.value) })} aria-label={`GST of ${l.name}`}>
+                  {GST_RATES.map((g) => <option key={g} value={g}>{g}</option>)}
                 </Select>
               </Field>
-              <Field label={i === 0 ? 'Warranty mo' : undefined}><Input inputMode="numeric" value={l.warranty} placeholder={vendor?.warrantyMonths != null ? String(vendor.warrantyMonths) : '—'} onChange={(e) => set(i, { warranty: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} aria-label={`The vendor's warranty on ${l.name}, in months`} /></Field>
-              <Button size="icon" variant="ghost" aria-label={`Remove ${l.name}`} onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></Button>
+              <Field label="Warranty mo" className={lineBox(i)}><Input inputMode="numeric" value={l.warranty} placeholder={vendor?.warrantyMonths != null ? String(vendor.warrantyMonths) : '—'} onChange={(e) => set(i, { warranty: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} aria-label={`The vendor's warranty on ${l.name}, in months`} /></Field>
+              <Button size="icon" variant="ghost" className="col-span-2 justify-self-end sm:col-span-1 sm:justify-self-auto" aria-label={`Remove ${l.name}`} onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></Button>
             </div>
           ))}
           <ProductAdder
             bos={false}
+            into="order"
+            price="cost"
             // Added after a barcode lookup: onto the lines as they are then, not as they were when Enter was pressed.
             onAdd={(p, qty) => setLines((ls) => [...ls, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1', price: p.purchasePrice ? String(p.purchasePrice / 100) : '', gstRate: p.gstRate ?? 18, warranty: '' }])}
             onAddText={(name, qty) => setLines((ls) => [...ls, { name, qty: qty || '1', price: '', gstRate: 18, warranty: '' }])}
@@ -526,11 +547,13 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
   // What this reader may pay: a bill filed under another branch is paid there (backend payments.js).
   const owed = Math.max(0, Math.min(mny.balance, mny.payable ?? mny.balance))
   const elsewhere = Math.max(0, mny.balance) - owed
+  // Paid beyond what it owes once nothing more will be billed on it: the vendor owes it back (backend orderMoney toRecover).
+  const recover = mny.toRecover || 0
   return (
     <section aria-label="Payment" className="grid gap-2 rounded-[18px] border border-card-line p-3">
       <div className="flex flex-wrap items-center gap-2">
         <b className="text-[13.5px]">Payment</b>
-        {mny.state !== 'none' && <Badge tone={MONEY_TONE[mny.state]}>{MONEY_LABEL[mny.state]}</Badge>}
+        <MoneyBadge m={mny} />
         <span className="flex-1" />
         {can('purchases.edit') && owed > 0 && d.status !== 'cancelled' && !paying && (
           <Button size="sm" variant="secondary" onClick={() => { setF({ amount: String(owed / 100), mode: 'Bank transfer', paidAt: '' }); setProof(emptyProof()); setPaying(true) }}><IndianRupee className="h-4 w-4" /> Pay</Button>
@@ -540,10 +563,18 @@ function OrderPay({ d, onPaid }: { d: Order; onPaid: () => void }) {
       <div className="grid grid-cols-3 gap-2 text-[13px]">
         <span>Order <b className="block tabular-nums">{money(mny.billed > mny.total ? mny.billed : mny.total)}</b></span>
         <span>Paid <b className="block tabular-nums">{money(mny.paid)}</b></span>
-        <span>{mny.balance < 0 ? 'Paid ahead' : 'To pay'} <b className={`block tabular-nums ${mny.state === 'overdue' ? 'text-bad' : ''}`}>{money(Math.abs(mny.balance))}</b></span>
+        <span>{recover > 0 ? 'To recover' : mny.balance < 0 ? 'Paid ahead' : 'To pay'} <b className={`block tabular-nums ${mny.state === 'overdue' || recover > 0 ? 'text-bad' : ''}`}>{money(Math.abs(mny.balance))}</b></span>
       </div>
       {!!mny.notComing && d.status !== 'cancelled' && <p className="text-xs text-dim">{money(mny.notComing)} of the order is not coming (closed with the vendor), so it is not owed.</p>}
-      {mny.advance > 0 && <p className="text-xs text-dim">{money(mny.advance)} paid ahead is held on this order and pays the vendor’s bill when you record it.</p>}
+      {mny.advance > 0 && (
+        <p className="text-xs text-dim">
+          {recover <= 0
+            ? `${money(mny.advance)} paid ahead is held on this order and pays the vendor’s bill when you record it.`
+            : mny.advance > recover
+              ? `${money(mny.advance)} paid ahead is held on this order: ${money(mny.advance - recover)} pays the vendor’s bill when you record it, and ${money(recover)} is to recover from the vendor.`
+              : `${money(recover)} was paid ahead and will not be billed: it is to recover from the vendor.`}
+        </p>
+      )}
       {elsewhere > 0 && d.status !== 'cancelled' && <p className="text-xs text-dim">{money(elsewhere)} of this is on a bill filed under another branch and is paid there.</p>}
       {paying && (
         <form className="grid gap-2 sm:grid-cols-4" onSubmit={(e) => { e.preventDefault(); pay.mutate() }}>
@@ -617,20 +648,23 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
     <Dialog open={Boolean(id)} onOpenChange={(x) => !x && onClose()} title={d ? `${d.number} · ${d.vendorSnapshot?.name || ''}` : 'Purchase order'} description={d ? `${PO_LABEL[d.status]} · ${money(d.totals.grandTotal)} with GST` : undefined} className="max-w-2xl" footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
       {!d ? <SkeletonRows rows={3} /> : (
         <div className="grid gap-4">
-          <table className="w-full text-[13px]">
-            <thead><tr className="text-left text-[11px] uppercase tracking-wider text-faint"><th className="py-1">Item</th><th className="py-1 text-right">Ordered</th>{d.match && <th className="py-1 text-right">Dispatched</th>}<th className="py-1 text-right">Received</th><th className="py-1 text-right">Billed</th></tr></thead>
-            <tbody>
-              {d.items.map((i) => (
-                <tr key={i.id} className="border-t border-line">
-                  <td className="py-1.5">{i.name} <span className="text-dim">@ {money(i.unitPrice)}{i.warrantyMonths != null ? ` · ${i.warrantyMonths} mo vendor warranty` : ''}</span></td>
-                  <td className="py-1.5 text-right tabular-nums">{i.qty}</td>
-                  {d.match && <td className="py-1.5 text-right tabular-nums">{sent.get(i.id) || 0}</td>}
-                  <td className="py-1.5 text-right tabular-nums">{i.received}</td>
-                  <td className="py-1.5 text-right tabular-nums">{i.billed || 0}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {/* Scrolls sideways on a phone rather than running its headers together. */}
+          <div className="-mx-1 overflow-x-auto px-1">
+            <table className="w-full text-[13px]">
+              <thead><tr className="text-left text-[11px] uppercase tracking-wider text-faint"><th className="min-w-[8rem] py-1 pr-2">Item</th><th className="px-1.5 py-1 text-right">Ordered</th>{d.match && <th className="px-1.5 py-1 text-right">Dispatched</th>}<th className="px-1.5 py-1 text-right">Received</th><th className="py-1 pl-1.5 text-right">Billed</th></tr></thead>
+              <tbody>
+                {d.items.map((i) => (
+                  <tr key={i.id} className="border-t border-line">
+                    <td className="py-1.5 pr-2">{i.name} <span className="block text-dim sm:inline">@ {money(i.unitPrice)}{i.warrantyMonths != null ? ` · ${i.warrantyMonths} mo vendor warranty` : ''}</span></td>
+                    <td className="px-1.5 py-1.5 text-right tabular-nums">{i.qty}</td>
+                    {d.match && <td className="px-1.5 py-1.5 text-right tabular-nums">{sent.get(i.id) || 0}</td>}
+                    <td className="px-1.5 py-1.5 text-right tabular-nums">{i.received}</td>
+                    <td className="py-1.5 pl-1.5 text-right tabular-nums">{i.billed || 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <p className="text-[12.5px] text-dim">
             {d.requests?.length ? <>From {d.requests.map((r) => r.number).join(', ')}{d.receipts?.length ? ' · ' : ''}</> : null}
             {d.receipts?.length ? (

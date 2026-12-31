@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { Vendor, Purchase, VendorPayment } from '../billing-plus/model.js';
 import { PurchaseOrder, CreditLimitRequest, VendorNote, VendorClaim } from './models.js';
 import { TradePartner } from '../partners/model.js';
@@ -26,7 +27,7 @@ import { changed, number, vendorOf } from './service.js';
  */
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const ymd = fields.ymd;
 const amount = z.coerce.number().positive('Enter an amount').max(1e9).transform((v) => Math.round(v * 100));
 
 export const CS = {

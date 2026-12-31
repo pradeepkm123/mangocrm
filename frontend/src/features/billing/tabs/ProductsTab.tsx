@@ -88,6 +88,7 @@ export default function ProductsTab() {
     },
     { key: 'type', header: 'Type', cell: (p) => (isService(p) ? <Badge tone="info">Service</Badge> : <Badge tone="accent">Product</Badge>) },
     { key: 'hsn', header: 'HSN/SAC', cell: (p) => p.hsn || '—', hidden: true },
+    { key: 'barcode', header: 'Barcode', cell: (p) => (p.barcode ? <span className="whitespace-nowrap font-mono text-xs">{p.barcode}</span> : '—'), hidden: true },
     {
       key: 'price',
       header: 'Sale price',
@@ -169,7 +170,7 @@ export default function ProductsTab() {
             onRowClick={(p) => setDetail(p.id)}
             toolbar={
               <div className="flex w-full flex-wrap items-end gap-2">
-                <SearchBox value={f.q} onChange={(q) => set({ q })} placeholder="Search name, SKU, brand, HSN…" />
+                <SearchBox value={f.q} onChange={(q) => set({ q })} placeholder="Search or scan: name, SKU, brand, HSN, barcode…" />
                 <Field label="Show" className="w-36">
                   <Select value={f.active} onChange={(e) => set({ active: e.target.value })}>
                     <option value="">All</option>

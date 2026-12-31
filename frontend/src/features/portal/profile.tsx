@@ -10,7 +10,7 @@ import { money } from './ui'
 /**
  * The vendor's own record as the company keeps it (backend partners/vendor-profile.js), read only: no
  * page, button or route changes any of it, the company does. The credit terms and the bank details come
- * back null for a role without "Money: see"; the bank account number only ever as its last four digits;
+ * back null for a role without "Money: see" (the page says they are not shown to it); the bank account number only ever as its last four digits;
  * documents without their files, and a cancelled cheque without its number. The reason staff wrote when
  * they held or blocked the vendor is a note for staff and is not sent: the page says to ask the company.
  */
@@ -33,7 +33,7 @@ export function PortalProfile() {
   return (
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Your profile" subtitle={`Your details as ${company} keeps them. They are shown here to read; to correct one, tell ${company}.`} />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Your business" actions={<Badge tone={STATUS_TONE[p.status]}>{STATUS_LABEL[p.status]}</Badge>}>
           <dl className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
             <KV k="Name" v={p.name} />
@@ -59,7 +59,7 @@ export function PortalProfile() {
           )}
         </Panel>
 
-        {p.credit && (
+        {p.credit ? (
           <div className="grid content-start gap-4">
             <Panel title="Credit you give us">
               <dl className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
@@ -79,9 +79,11 @@ export function PortalProfile() {
               ) : (
                 <p className="text-[13px] text-dim">We have no bank details of yours on record.</p>
               )}
-              <p className="mt-3 text-xs text-faint">The account number is shown by its last four digits only.</p>
+              {p.bank && <p className="mt-3 text-xs text-faint">The account number is shown by its last four digits only.</p>}
             </Panel>
           </div>
+        ) : (
+          <p className="rounded-xl border border-line px-3 py-2 text-[13px] text-dim lg:self-start">Credit and bank details are not shown to your role. They are shown to roles with money access.</p>
         )}
       </div>
 

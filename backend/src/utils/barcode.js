@@ -173,7 +173,8 @@ export function closestReading(rows, keys) {
 /**
  * What to tell someone whose barcode text had its hyphens or spaces taken out because the digits are a
  * valid barcode number (a numbered label such as "2024-0004" is also a valid EAN-8, 20240004), or ''.
- * `typed` is the text as sent, `kept` what normalBarcode made of it.
+ * `typed` is the text as sent, `kept` what normalBarcode made of it. Worded in the present tense: the same
+ * sentence is shown on an import's preview (nothing saved yet), on its result and on the saved product.
  */
 export function barcodeNote(typed, kept) {
   const t = String(typed ?? '').trim();
@@ -181,7 +182,7 @@ export function barcodeNote(typed, kept) {
   const digits = t.replace(/[\s-]/g, '').length;
   const kind = digits === 8 && kept.length === 12 ? 'UPC-E' : digits === 14 ? 'GTIN-14' : GTIN[digits] || 'barcode';
   const what = /-/.test(t) ? (/\s/.test(t) ? 'hyphens and spaces' : 'hyphens') : 'spaces';
-  return `This barcode was saved as ${kept}: the digits of "${t}" are a valid ${kind} number, so the ${what} were taken out. To keep it as typed, add a letter to it (for example "L-${t}").`;
+  return `This barcode is kept as ${kept}: the digits of "${t}" are a valid ${kind} number, so the ${what} are taken out. To keep it as typed, add a letter to it (for example "L-${t}").`;
 }
 
 /**

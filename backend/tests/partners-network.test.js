@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import mongoose from 'mongoose';
 import { useTestApp, api, newOrg, addMember, setOrgPlan } from './helpers.js';
-import { BillingDoc, Notification, Product, AuditLog } from '../src/models/index.js';
+import { BillingDoc, Notification, Product, AuditLog, BusinessEvent } from '../src/models/index.js';
+import { eventsSaved } from '../src/jobs/events.js';
 import { TradePartner, TradeTransfer, TradePayment, StockBalance, SerialUnit, SerialEvent, RetailSale, WarrantyClaim, WarrantyPolicy } from '../src/modules/partners/model.js';
 import { WarrantyCase } from '../src/modules/serviceops/model.js';
 import { activateDue } from '../src/modules/partners/warranty.js';
@@ -320,6 +321,13 @@ describe('partner network phases 3 to 8: distributors and dealers', () => {
     expect(ok(await api.get(`${V}/portal/trade/claims?side=to_me`).set(D.auth)).total).toBe(1);
     expect((await api.post(`${V}/portal/trade/claims/${claim.id}/forward`).set(R1.auth).send({})).status).toBe(403);
     expect(ok(await api.post(`${V}/portal/trade/claims/${claim.id}/forward`).set(D.auth).send({ note: 'Board fault' }))).toMatchObject({ state: 'forwarded', with: { id: null } });
+    // The step is recorded for the listeners and handed to them (a customer's service request follows its claim)
+    // although a distributor's portal request caused it.
+    await eventsSaved();
+    const forwarded = { tenantId, name: 'partner.claim_changed', 'payload.claimId': claim.id, 'payload.state': 'forwarded' };
+    expect(await BusinessEvent.exists(forwarded)).toBeTruthy();
+    for (let i = 0; i < 80 && !(await BusinessEvent.exists({ ...forwarded, status: 'done' })); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await BusinessEvent.findOne(forwarded).lean()).toMatchObject({ status: 'done', handled: ['mypages:claim'] });
 
     expect(ok(await api.get(`${V}/partners/claims?side=to_me`).set(support.auth)).items.map((c) => c.id)).toEqual([claim.id]);
     const acc = ok(await api.post(`${V}/partners/claims/${claim.id}/accept`).set(support.auth).send({}));

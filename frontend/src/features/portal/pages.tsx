@@ -20,7 +20,7 @@ type Bill = { id: string; number: string; billNo: string; date: string; dueDate:
 type Terms = 'credit' | 'advance' | 'on_delivery'
 type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
 /** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
-type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
+type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; toRecover?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
 type OrderRow = {
   id: string; number: string; date: string; expectedAt: string | null; status: string; total: number; lines: number; received: 'all' | 'part' | 'none'
   /** The vendor's answer to the order, and how the company pays for it. */
@@ -176,7 +176,7 @@ export function PortalHome() {
           />
         ) : null}
       </div>
-      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
         {can('orders.view') && <Panel title="Latest orders" actions={<Link to="/portal/orders" className="text-xs font-bold text-accent">All orders</Link>}>
           {s.recentOrders.length ? <OrderRows orders={s.recentOrders} /> : <Empty title="No orders yet">Purchase orders we send you show here.</Empty>}
         </Panel>}
@@ -285,7 +285,12 @@ function OrderPayment({ o }: { o: OrderView }) {
           <dd className={cn('tabular-nums', m.state === 'overdue' ? 'text-bad' : m.balance > 0 && 'text-warn')}>{money(Math.abs(m.balance))}</dd>
         </div>
       </dl>
-      {m.advance > 0 && <p className="mt-2 text-xs text-dim">{money(m.advance)} we paid ahead is held on this order and is set against your bill when we record it.</p>}
+      {m.advance > 0 && (m.toRecover ? (
+        // Nothing more will be billed on this order (cancelled, or everything came): what was paid ahead beyond its value is to come back.
+        <p className="mt-2 text-xs text-dim">We paid {money(m.advance)} ahead. {money(m.toRecover)} of it is more than this order now comes to, so we will ask you to return it or set it against a later bill.</p>
+      ) : (
+        <p className="mt-2 text-xs text-dim">{money(m.advance)} we paid ahead is held on this order and is set against your bill when we record it.</p>
+      ))}
     </Panel>
   )
 }
@@ -307,7 +312,7 @@ export function PortalOrder() {
         <AnswerBadge o={o} />
       </div>
       <OrderAnswer o={o} onFail={onFail} />
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel title="Order" className="lg:col-span-2">
           <dl className="grid gap-4 sm:grid-cols-3">
             <KV k="Order date" v={fmtDate(o.date)} />
@@ -354,11 +359,11 @@ export function PortalOrder() {
           ))}
         </Table>
       </Panel>
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <OrderDispatches o={o} onFail={onFail} />
         <OrderPayment o={o} />
       </div>
-      <div className="mt-4 grid gap-4 lg:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Goods received">
           {o.receipts.length ? (
             <ul className="divide-y divide-line">
@@ -419,7 +424,7 @@ export function PortalBill() {
           <FileDown className="h-4 w-4" /> PDF
         </Button>
       </div>
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel title="Bill" className="lg:col-span-2">
           <dl className="grid gap-4 sm:grid-cols-3">
             <KV k="Your bill no." v={b.billNo} />
@@ -645,7 +650,7 @@ export function PortalAccount() {
   return (
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Account & password" subtitle={`Your login to the partner portal of ${me.company.name}, for ${me.partner.name}.`} />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Your details">
           <form
             className="space-y-3"

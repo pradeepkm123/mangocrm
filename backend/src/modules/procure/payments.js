@@ -29,10 +29,16 @@ export function notComingOf(claims = []) {
   return notComing;
 }
 
+/** What of an order line's missing quantity is closed as not coming (never more than is missing). */
+export function closedShort(line, notComing) {
+  const left = Math.max(0, r3(r2(line.qty || 0) - r2(line.received || 0)));
+  return Math.min(left, notComing.get(String(line._id)) || 0);
+}
+
 /** What is still to come on an order line: ordered less received, less what is not coming (never below 0). */
 export function stillToCome(line, notComing) {
   const left = Math.max(0, r3(r2(line.qty || 0) - r2(line.received || 0)));
-  return Math.max(0, r3(left - Math.min(left, notComing.get(String(line._id)) || 0)));
+  return Math.max(0, r3(left - closedShort(line, notComing)));
 }
 
 /**
@@ -128,7 +134,7 @@ const payable = (b) => b.status !== 'Cancelled' && (b.amountPaid || 0) < (b.tota
 const payableBy = (b, home) => !b.branchId || String(b.branchId) === home;
 
 /**
- * Per order id: { terms, creditDays, total, billed, paid, advance, balance, dueOn, state, unbilled, notComing }.
+ * Per order id: { terms, creditDays, total, billed, paid, advance, balance, dueOn, state, unbilled, notComing, toRecover }.
  * What is owed is the order's total while goods are still to come (or all came and nothing is billed),
  * less what is closed as not coming when some of it is, and what was billed once it is cancelled or billed.
  * An order whose shortage was closed as not coming
@@ -140,6 +146,9 @@ const payableBy = (b, home) => !b.branchId || String(b.branchId) === home;
  * payments against it, the vendor's portal, credit exposure).
  * `unbilled`: what it will still owe once billed (0 once its bills are what it owes): credit exposure.
  * `notComing`: what the goods closed as not coming are worth, which it does not owe.
+ * `toRecover`: what was paid beyond what it owes once nothing more will come on it (cancelled, or all in with
+ * the rest closed as not coming): the vendor owes it back. Its `state` stays "paid" then; every screen says
+ * "to recover" instead (the sheet, the list and the journey), never "paid ahead" for a bill that will not come.
  * `payable`: what this reader may pay against it: for someone held to a branch, what is owed less what is
  * open on its bills filed under another branch (those are paid there: payAgainstOrder); else all of it.
  * `all`: its records read in every branch (orderReads), for the checks before paying it.
@@ -170,12 +179,15 @@ export async function orderMoney(tenantId, orders, { session, all = false } = {}
   const whole = new Set();
   const ahead = new Map();
   const lost = new Map();
+  // `allIn`: the orders nothing more will come on, with something received (an order read with no lines is none).
+  const allIn = new Set();
   for (const o of orders) {
     const k = String(o._id);
-    if (!claimsOf.has(k)) continue;
     const items = o.items || itemsOf.get(k) || [];
     const mine = bills.filter((b) => String(b.orderId) === k);
-    const pr = progressOf({ items }, claimsOf.get(k), mine);
+    const pr = progressOf({ items }, claimsOf.get(k) || [], mine);
+    if (o.status !== 'cancelled' && pr.allIn) allIn.add(k);
+    if (!claimsOf.has(k)) continue;
     lost.set(k, notComingValue(items, claimsOf.get(k)));
     if (pr.allIn && pr.billedAll) whole.add(k);
     else if (pr.closed && pr.short > 0) ahead.set(k, unbilledValue(items, mine));
@@ -208,7 +220,10 @@ export async function orderMoney(tenantId, orders, { session, all = false } = {}
         : dueOn && dueOn < today && terms !== 'advance' ? 'overdue'
           : dueOn ? 'due'
             : 'not_due';
-    out.set(k, { terms, creditDays: o.creditDays || 0, total, billed, paid, advance, balance, dueOn, state, unbilled: Math.max(0, base - billed), notComing: lost.get(k) || 0, payable: Math.max(0, balance - elsewhere) });
+    // Nothing more will be billed on it (cancelled, or all in with the rest closed as not coming) and more was
+    // paid than it owes (an advance): the vendor owes the rest back, so it is not "paid" nor held for a bill.
+    const toRecover = (o.status === 'cancelled' || allIn.has(k)) && balance < 0 ? -balance : 0;
+    out.set(k, { terms, creditDays: o.creditDays || 0, total, billed, paid, advance, balance, dueOn, state, unbilled: Math.max(0, base - billed), notComing: lost.get(k) || 0, toRecover, payable: Math.max(0, balance - elsewhere) });
   }
   return out;
 }

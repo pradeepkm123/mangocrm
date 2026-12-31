@@ -189,6 +189,17 @@ describe('K1 the vendor profile: PAN, bank account, brands', () => {
     expect(await AuditLog.countDocuments({ tenantId, entityId: v.id, action: 'vendor.bank' })).toBe(before + 1);
   });
 
+  it('says every problem of the bank details at once, so the form can show them together (the account number, the IFSC, the UPI ID)', async () => {
+    const v = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Many Mistakes Co' }), 201);
+    const bad = await api.patch(`${V}/billing/vendors/${v.id}`).set(org.auth).send({ bank: { holder: 'Many Mistakes Co', accountNo: '1234', ifsc: 'HDFC1001234', upiId: 'bad' } });
+    expect(bad.status).toBe(422);
+    const said = fieldErrors(bad).bank;
+    expect(said).toHaveLength(3);
+    expect(said.join(' | ')).toMatch(/account number is 9 to 18 digits.*IFSC.*UPI/);
+    // Nothing was saved.
+    expect(ok(await api.get(`${V}/billing/vendors/${v.id}`).set(org.auth)).bank).toBeNull();
+  });
+
   it('spells the brands as the products do, and offers the products’ brands', async () => {
     ok(await api.post(`${V}/products`).set(org.auth).send({ name: 'Dome camera', price: 1800, gstRate: 18, brand: 'Hikvision' }), 201);
     ok(await api.post(`${V}/products`).set(org.auth).send({ name: 'Bullet camera', price: 2200, gstRate: 18, brand: 'CP Plus' }), 201);
@@ -275,6 +286,36 @@ describe('K1 a vendor on hold or blocked', () => {
 });
 
 // ------------------------------------------------------------------------------------------------
+describe('K1 a login for a vendor that is on hold or blocked', () => {
+  let org;
+  const login = (vendorId, n) => api.post(`${V}/partners/vendor/${vendorId}/logins`).set(org.auth).send({ name: `Person ${n}`, email: `standing-login-${n}-${Date.now()}@example.com` });
+
+  beforeAll(async () => {
+    org = await newOrg('Vendor standing login org');
+    await setOrgPlan(org, 'enterprise');
+  });
+
+  it('is refused for a blocked vendor in words that say it is blocked (it is not archived), and still given while it is on hold', async () => {
+    const v = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Standing Login Vendor' }), 201);
+    ok(await api.post(`${V}/billing/vendors/${v.id}/status`).set(org.auth).send({ status: 'on_hold', reason: 'Late deliveries' }));
+    ok(await login(v.id, 1), 201);
+    // The vendor's access page is told whether the vendor is blocked, so it can hide "Give a login" (not shown while on hold).
+    expect(ok(await api.get(`${V}/partners/vendor/${v.id}`).set(org.auth)).vendor).toMatchObject({ id: v.id, blocked: false });
+
+    ok(await api.post(`${V}/billing/vendors/${v.id}/status`).set(org.auth).send({ status: 'blocked', reason: 'Fake invoices' }));
+    expect(ok(await api.get(`${V}/partners/vendor/${v.id}`).set(org.auth)).vendor).toMatchObject({ id: v.id, blocked: true });
+    const refused = await login(v.id, 2);
+    expect(refused.status).toBe(409);
+    expect(msg(refused)).toBe('This vendor is blocked. Put it back in use first.');
+
+    // Put back in use: the login is given.
+    ok(await api.post(`${V}/billing/vendors/${v.id}/status`).set(org.auth).send({ status: 'active' }));
+    expect(ok(await api.get(`${V}/partners/vendor/${v.id}`).set(org.auth)).vendor.blocked).toBe(false);
+    ok(await login(v.id, 3), 201);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------
 describe('K1 a vendor’s documents', () => {
   let org, tenantId, vendor, editor, viewer;
   const base = Date.now();
@@ -329,6 +370,28 @@ describe('K1 a vendor’s documents', () => {
     const pan = all.find((d) => d.kind === 'pan');
     expect(ok(await api.delete(`${V}/billing/vendors/${vendor.id}/documents/${pan.id}`).set(editor.auth))).toHaveLength(3);
     expect((await AuditLog.findOne({ tenantId, entityId: vendor.id, action: 'vendor.document.remove' }).lean()).summary).toBe('Removed the PAN card of Paper Vendor');
+  });
+
+  it('refuses an expiry that is not a day on the calendar (30 February, month 13), on adding and on changing; a leap day is fine', async () => {
+    const f = ok(await upload(editor), 201);
+    const add = (expiresOn) => api.post(`${V}/billing/vendors/${vendor.id}/documents`).set(editor.auth).send({ kind: 'other', expiresOn, fileId: f.id });
+    const before = ok(await api.get(`${V}/billing/vendors/${vendor.id}/documents`).set(editor.auth)).length;
+    for (const bad of ['2027-02-30', '2027-13-45', '2027-04-31', '2027-02-29', '2027-00-10']) {
+      const r = await add(bad);
+      expect(r.status, bad).toBe(422);
+      expect(fieldErrors(r).expiresOn, bad).toEqual(['Enter a real date']);
+    }
+    // A date that does not even look like one is told once, as before.
+    expect(fieldErrors(await add('31/12/2027')).expiresOn).toEqual(['Use YYYY-MM-DD']);
+    expect(ok(await api.get(`${V}/billing/vendors/${vendor.id}/documents`).set(editor.auth))).toHaveLength(before);
+
+    const made = ok(await add('2028-02-29'), 201);
+    const doc = made.find((d) => d.expiresOn === '2028-02-29');
+    expect(doc).toBeTruthy();
+    const changed = await api.patch(`${V}/billing/vendors/${vendor.id}/documents/${doc.id}`).set(editor.auth).send({ expiresOn: '2027-02-30' });
+    expect(changed.status).toBe(422);
+    expect(fieldErrors(changed).expiresOn).toEqual(['Enter a real date']);
+    expect(ok(await api.patch(`${V}/billing/vendors/${vendor.id}/documents/${doc.id}`).set(editor.auth).send({ expiresOn: null })).find((d) => d.id === doc.id).expiresOn).toBeNull();
   });
 
   it('tells the vendor editors once a day of documents expiring within 30 days or expired, once per document for each', async () => {
@@ -770,5 +833,69 @@ describe('K1 phase J leftovers: an order with nothing more to come; a bill in an
     const second = ok(await api.post(`${V}/procure/orders/${o.id}/bill`).set(org.auth).send({ billNo: 'LV-INV-7' }), 201).bill;
     expect((await sheet()).openInvoices).toEqual([]);
     expect(String((await VendorInvoice.findOne({ tenantId, orderId: o.id }).lean()).purchaseId)).toBe(second.id);
+  });
+});
+
+// ------------------------------------------------------------------------------------------------
+describe('K1 a vendor’s own notes, and the total of its debit and credit notes', () => {
+  let org, editor;
+  const NOTE = 'Slow payer: ring before ordering';
+
+  beforeAll(async () => {
+    org = await newOrg('Vendor notes org');
+    await setOrgPlan(org, 'enterprise');
+    editor = await member(org, 'Notes editor', ['vendors.view', 'vendors.edit']);
+  });
+
+  const listed = async (who, id) => ok(await api.get(`${V}/billing/vendors`).query({ q: 'Noted Vendor' }).set(who.auth)).find((x) => x.id === id);
+
+  it('keeps the notes the company wrote in the vendor and in the list, whatever debit or credit notes there are; the total of those notes has a key of its own', async () => {
+    const v = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Noted Vendor', notes: NOTE }), 201);
+    // No bill, no note yet: the notes are still the text (they came back as the number 0).
+    expect(ok(await api.get(`${V}/billing/vendors/${v.id}`).set(org.auth))).toMatchObject({ notes: NOTE, noteTotal: 0, balance: 0 });
+    expect((await listed(org, v.id)).notes).toBe(NOTE);
+
+    const bill = ok(await api.post(`${V}/billing/purchases`).set(org.auth).send({ vendorId: v.id, billNo: 'NV-1', items: [{ name: 'Lot', qty: 1, unitPrice: 10000, gstRate: 0 }] }), 201);
+    const dn = ok(await api.post(`${V}/procure/vendor-notes`).set(org.auth).send({ vendorId: v.id, kind: 'debit_note', purchaseId: bill.id, taxable: 500, gstRate: 18, reason: 'Two units damaged' }), 201);
+    expect(dn.status).toBe('approved'); // the Super Admin's own note needs no one else's approval
+
+    // 500 plus 18% GST = ₹590 of notes: a figure of its own, and the balance takes it off.
+    const one = ok(await api.get(`${V}/billing/vendors/${v.id}`).set(org.auth));
+    expect(one).toMatchObject({ notes: NOTE, noteTotal: 59000, purchased: 1000000, paid: 0, balance: 1000000 - 59000 });
+    const row = await listed(org, v.id);
+    expect(row).toMatchObject({ notes: NOTE, noteTotal: 59000, balance: 1000000 - 59000 });
+    expect((await listed(editor, v.id)).notes).toBe(NOTE);
+  });
+
+  it('a save that does not send the notes leaves them, and one that sends them changes them', async () => {
+    // Its own vendor, with a bill and a debit note, so this test does not rely on the one before it.
+    const v = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Noted Vendor Two', notes: NOTE }), 201);
+    const bill = ok(await api.post(`${V}/billing/purchases`).set(org.auth).send({ vendorId: v.id, billNo: 'NV-2', items: [{ name: 'Lot', qty: 1, unitPrice: 10000, gstRate: 0 }] }), 201);
+    ok(await api.post(`${V}/procure/vendor-notes`).set(org.auth).send({ vendorId: v.id, kind: 'debit_note', purchaseId: bill.id, taxable: 500, gstRate: 18, reason: 'Two units damaged' }), 201);
+    const same = ok(await api.patch(`${V}/billing/vendors/${v.id}`).set(editor.auth).send({ phone: '9840011223' }));
+    expect(same).toMatchObject({ phone: '9840011223', notes: NOTE });
+    expect((await Vendor.findOne({ tenantId: org.user.tenantId, _id: v.id }).lean()).notes).toBe(NOTE);
+    // What the edit form sends back after a plain open and save is what it was given: the text.
+    const given = ok(await api.get(`${V}/billing/vendors/${v.id}`).set(org.auth));
+    expect(ok(await api.patch(`${V}/billing/vendors/${v.id}`).set(editor.auth).send({ notes: given.notes })).notes).toBe(NOTE);
+    expect(ok(await api.patch(`${V}/billing/vendors/${v.id}`).set(editor.auth).send({ notes: 'Pays within a week now' })).notes).toBe('Pays within a week now');
+    expect(ok(await api.get(`${V}/billing/vendors/${v.id}`).set(org.auth))).toMatchObject({ notes: 'Pays within a week now', noteTotal: 59000 });
+  });
+});
+
+// ------------------------------------------------------------------------------------------------
+describe('K1 the vendor’s statement and payments, asked for a day that is not on the calendar', () => {
+  it('are refused with 422 (an end date in month 13 was a server error); real days, a leap day too, still work', async () => {
+    const org = await newOrg('Vendor days org');
+    await setOrgPlan(org, 'enterprise');
+    const v = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Calendar Vendor' }), 201);
+    for (const q of ['from=2027-02-30', 'to=2027-13-45', 'from=2027-04-31&to=2027-05-01']) {
+      const r = await api.get(`${V}/billing/ledger/vendor/${v.id}?${q}`).set(org.auth);
+      expect(r.status, q).toBe(422);
+      expect(JSON.stringify(fieldErrors(r)), q).toContain('Enter a real date');
+      expect((await api.get(`${V}/billing/vendor-payments?${q}&vendorId=${v.id}`).set(org.auth)).status, q).toBe(422);
+    }
+    ok(await api.get(`${V}/billing/ledger/vendor/${v.id}?from=2028-02-29&to=2028-03-31`).set(org.auth));
+    ok(await api.get(`${V}/billing/vendor-payments?from=2028-02-29&to=2028-03-31&vendorId=${v.id}`).set(org.auth));
   });
 });

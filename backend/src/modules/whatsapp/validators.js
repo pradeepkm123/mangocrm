@@ -153,7 +153,7 @@ export const campaign = {
     name: optStr(120),
     ratePerMinute: z.coerce.number().int().min(1).max(120).optional(),
     when: z.enum(['now', 'later']).default('now'),
-    scheduledAt: z.coerce.date().optional(),
+    scheduledAt: fields.when.optional(),
   })
     .refine(messageChosen, { message: 'Choose an approved template or write the message', path: ['templateId'] })
     .refine((v) => v.when !== 'later' || v.scheduledAt, { message: 'Pick the date and time to send', path: ['scheduledAt'] }),
@@ -164,6 +164,6 @@ export const campaign = {
 };
 
 export const optOut = { create: z.object({ phone: z.string().trim().min(6).max(24), note: optStr(200) }), list: z.object({ q: optStr(30), page: z.coerce.number().optional() }) };
-export const usage = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/).optional() });
+export const usage = z.object({ month: fields.month.optional() });
 export const people = z.object({ numberId: id });
 

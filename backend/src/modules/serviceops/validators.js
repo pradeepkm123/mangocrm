@@ -115,7 +115,7 @@ export const warranty = {
   photos: z.object({ fileIds: z.array(id).min(1).max(8) }),
   voice: z.object({ fileIds: z.array(id).min(1).max(5) }),
   gstin: z.object({ gstin: z.string().trim().toUpperCase().max(15) }),
-  customerPayment: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), receivedAt: z.coerce.date().optional(), accountId: optId }),
+  customerPayment: z.object({ amount: positive, mode: z.enum(MODES), reference: optStr(120), receivedAt: fields.when.optional(), accountId: optId }),
   partnerPayment: z.object({ amount: positive, mode: z.enum(MODES).optional(), reference: optStr(120), paidOn: ymd, note: optStr(300), caseId: optId, accountId: optId }),
   partner: { create: z.object(partnerBase), update: z.object({ ...partnerBase, active: z.boolean() }).partial() },
 };
@@ -142,7 +142,7 @@ export const ops = {
   // Profile → Issue types / Job types: add one choice, or (admins) remove one. Length per list is checked in the service.
   typeKind: z.object({ kind: z.enum(['issue', 'job']) }),
   typeName: z.object({ name: str(100).min(1) }),
-  crew: z.object({ month: z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM').optional() }),
+  crew: z.object({ month: fields.month.optional() }),
   report: z.object({
     all: reportFor(['auto']),
     branches: z.record(z.string().regex(/^[a-f0-9]{24}$/, 'Unknown branch'), reportFor(['inherit', 'auto'])).optional(),

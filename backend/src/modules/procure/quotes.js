@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import mongoose from 'mongoose';
 import { PurchaseRequest, PurchaseOrder, VendorQuote } from './models.js';
 import { Product } from '../../models/index.js';
@@ -22,7 +23,7 @@ import { HELD, changed, createOrder, decideRequest, lineTotals, number, products
  */
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const ymd = fields.ymd;
 const qty = z.coerce.number().positive().max(1e6);
 const rupees = z.coerce.number().min(0).max(1e9).transform((v) => Math.round(v * 100));
 const r3 = (n) => Math.round(n * 1000) / 1000;

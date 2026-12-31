@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import { cn, inr } from '@/lib/utils'
@@ -21,6 +21,9 @@ export function Can({ perm, children }: { perm: string; children: ReactNode }) {
 /** The partner portal's small shared pieces. Money from the server is integer paise. */
 export const money = (p?: number | null) => (Number(p) < 0 ? `−${inr(-Number(p), { decimals: true })}` : inr(p, { decimals: true }))
 
+/** What is owed, or below zero the credit held instead ('₹1,180.00 credit'): never a negative debt. */
+export const Owed = ({ p }: { p?: number | null }) => (Number(p) < 0 ? <span className="text-ok">{money(-Number(p))} credit</span> : <>{money(p)}</>)
+
 export type List<T> = { items: T[]; total: number; page: number; limit: number }
 
 export function Back({ to, children }: { to: string; children: ReactNode }) {
@@ -35,8 +38,8 @@ export function Tile({ label, value, tone, sub, to }: { label: string; value: Re
   const body = (
     <>
       <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
-      <p className={cn('mt-1 text-[22px] font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
-      {sub && <p className="mt-0.5 truncate text-xs text-dim">{sub}</p>}
+      <p className={cn('mt-1 break-words text-[19px] font-extrabold tabular-nums sm:text-[22px]', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
+      {sub && <p className="mt-0.5 text-xs text-dim">{sub}</p>}
     </>
   )
   const cls = 'block rounded-panel border border-card-line bg-surface px-4 py-3.5 shadow-panel'
@@ -51,13 +54,50 @@ export function Tile({ label, value, tone, sub, to }: { label: string; value: Re
 
 export const th = 'px-3 py-2'
 
-export function Table({ head, children, min = 560 }: { head: ReactNode; children: ReactNode; min?: number }) {
+/** What `stack` does below the small breakpoint: each row becomes a small card, a cell with a data-label showing it (floated left) before its value (an empty cell goes). */
+const STACK = [
+  'max-sm:block max-sm:[&_thead]:hidden max-sm:[&_tbody]:block max-sm:[&_tr]:block max-sm:[&_tr]:py-1.5 max-sm:[&_td]:block',
+  'max-sm:[&_td[data-label]]:flow-root max-sm:[&_td[data-label]]:text-right',
+  'max-sm:[&_td[data-label]]:before:float-left max-sm:[&_td[data-label]]:before:mr-3 max-sm:[&_td[data-label]]:before:text-left max-sm:[&_td[data-label]]:before:content-[attr(data-label)] max-sm:[&_td[data-label]]:before:text-xs max-sm:[&_td[data-label]]:before:font-bold max-sm:[&_td[data-label]]:before:text-faint',
+  'max-sm:[&_td:empty]:hidden!',
+].join(' ')
+
+/**
+ * A table that scrolls sideways inside its own box. While columns lie off an edge it says so (a fade
+ * at the edge and a line under the table), so an amount never hides unnoticed. A table of amounts that
+ * must read on a phone sets `stack` and gives its cells a data-label: below the small breakpoint it is
+ * then a list of small cards and nothing scrolls.
+ */
+export function Table({ head, children, min = 560, stack = false }: { head: ReactNode; children: ReactNode; min?: number; stack?: boolean }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [more, setMore] = useState(false)
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const look = () => setMore(el.scrollWidth - el.clientWidth - el.scrollLeft > 4)
+    look()
+    el.addEventListener('scroll', look, { passive: true })
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(look)
+    ro?.observe(el)
+    if (el.firstElementChild) ro?.observe(el.firstElementChild)
+    return () => {
+      el.removeEventListener('scroll', look)
+      ro?.disconnect()
+    }
+  }, [])
   return (
-    <div className="overflow-x-auto rounded-xl border border-line">
-      <table className="w-full text-[13px]" style={{ minWidth: min }}>
-        <thead className="bg-s2 text-left text-xs font-bold text-dim">{head}</thead>
-        <tbody>{children}</tbody>
-      </table>
+    // min-w-0 / max-w-full: as a grid or flex item the table's own minimum width must not stretch its track (the scroll box is inside).
+    <div className="min-w-0 max-w-full">
+      <div className="relative">
+        <div ref={box} className="overflow-x-auto rounded-xl border border-line">
+          <table className={cn('w-full text-[13px]', stack ? 'sm:min-w-(--table-min)' : 'min-w-(--table-min)', stack && STACK)} style={{ '--table-min': `${min}px` } as CSSProperties}>
+            <thead className="bg-s2 text-left text-xs font-bold text-dim">{head}</thead>
+            <tbody>{children}</tbody>
+          </table>
+        </div>
+        {more && <span aria-hidden className="pointer-events-none absolute inset-y-px right-px w-10 rounded-r-xl bg-gradient-to-l from-surface to-transparent" />}
+      </div>
+      {more && <p className="mt-1.5 px-1 text-xs text-dim">Scroll sideways to see every column.</p>}
     </div>
   )
 }

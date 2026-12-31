@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { fields } from '../../validators/index.js';
 import { VENDOR_DOC_KINDS, VENDOR_STATUS } from './model.js';
 
-const { id, optId, str, optStr, optEmail, optPhone, ymd, rupees } = fields;
+const { id, optId, str, optStr, optEmail, optPhone, ymd, when, rupees } = fields;
 
 const MODES = ['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other'];
 /** Signed rupee amount → integer paise (opening balances may be negative). */
@@ -12,7 +12,7 @@ const positiveRupees = rupees.refine((v) => v > 0, 'Amount must be greater than 
 const proofFileIds = z.array(id).max(5).optional();
 const gstin = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined));
 const gstRate = z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate');
-const date = z.coerce.date();
+const date = when;
 
 export const range = z.object({ from: ymd.optional(), to: ymd.optional() });
 export const idParam = z.object({ id });

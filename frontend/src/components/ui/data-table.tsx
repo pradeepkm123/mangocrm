@@ -41,17 +41,27 @@ type Props<T extends { id: string }> = {
 export function DataTable<T extends { id: string }>({ id, rows, columns, loading, onRowClick, selectable, selected, onSelectedChange, sort, onSort, empty, toolbar }: Props<T>) {
   const storageKey = `cols:${id}`
   const [hidden, setHidden] = useState<Set<string>>(() => {
+    const byDefault = columns.filter((c) => c.hidden).map((c) => c.key)
     try {
-      const s = localStorage.getItem(storageKey)
-      if (s) return new Set(JSON.parse(s))
+      const raw = localStorage.getItem(storageKey)
+      if (raw) {
+        // Saved as { hidden, seen }: "seen" is every column the person has been offered. A column added later that starts hidden stays
+        // hidden until they turn it on (else it would appear for everyone who had saved a choice). The older format is a bare list of
+        // hidden columns: its seen columns are the ones that were shown by default.
+        const saved = JSON.parse(raw) as string[] | { hidden: string[]; seen: string[] }
+        const list = Array.isArray(saved) ? saved : saved.hidden
+        const seen = new Set(Array.isArray(saved) ? columns.filter((c) => !c.hidden).map((c) => c.key) : saved.seen)
+        return new Set([...list, ...byDefault.filter((k) => !seen.has(k))])
+      }
     } catch {
       /* ignore */
     }
-    return new Set(columns.filter((c) => c.hidden).map((c) => c.key))
+    return new Set(byDefault)
   })
+  const seenKeys = columns.map((c) => c.key).join("|")
   useEffect(() => {
-    localStorage.setItem(storageKey, JSON.stringify([...hidden]))
-  }, [hidden, storageKey])
+    localStorage.setItem(storageKey, JSON.stringify({ hidden: [...hidden], seen: seenKeys.split("|") }))
+  }, [hidden, storageKey, seenKeys])
 
   const visible = useMemo(() => columns.filter((c) => !hidden.has(c.key)), [columns, hidden])
   const allIds = rows?.map((r) => r.id) || []
@@ -101,7 +111,8 @@ export function DataTable<T extends { id: string }>({ id, rows, columns, loading
       ) : !rows?.length ? (
         empty || <Empty title="Nothing here yet" />
       ) : (
-        <div className="max-h-[calc(100vh-260px)] overflow-auto rounded-2xl border border-line scrollbar-thin">
+        // scroll-pt: a row focused by Tab or Shift+Tab is scrolled clear of the sticky header (WCAG 2.4.11)
+        <div className="max-h-[calc(100vh-260px)] scroll-pt-11 overflow-auto rounded-2xl border border-line scrollbar-thin">
           <table className="w-full border-collapse text-left text-[13px]">
             <thead className="sticky top-0 z-10 bg-s2">
               <tr>
@@ -129,7 +140,21 @@ export function DataTable<T extends { id: string }>({ id, rows, columns, loading
             </thead>
             <tbody className="bg-surface">
               {rows.map((r) => (
-                <tr key={r.id} onClick={() => onRowClick?.(r)} className={cn('border-t border-line transition-colors', onRowClick && 'cursor-pointer hover:bg-hover/60', selected?.has(r.id) && 'bg-tint')}>
+                <tr
+                  key={r.id}
+                  onClick={() => onRowClick?.(r)}
+                  // A clickable row opens from the keyboard too. Only a key pressed on the row itself counts, so Enter and Space
+                  // still work on the buttons, links and checkboxes inside it. The row keeps its table role: a button or link role
+                  // would hide those inner controls from a screen reader.
+                  tabIndex={onRowClick ? 0 : undefined}
+                  onKeyDown={onRowClick ? (e) => {
+                    if (e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return
+                    e.preventDefault()
+                    onRowClick(r)
+                  } : undefined}
+                  // The focus ring is drawn inside the row (important: the global :focus-visible rule is unlayered), as the scroll box would clip it outside.
+                  className={cn('border-t border-line transition-colors', onRowClick && 'cursor-pointer hover:bg-hover/60 focus-visible:bg-hover/60 focus-visible:-outline-offset-2!', selected?.has(r.id) && 'bg-tint')}
+                >
                   {selectable && (
                     <td className="px-3 py-2.5">
                       <Checkbox checked={!!selected?.has(r.id)} onChange={(v) => toggle(r.id, v)} />

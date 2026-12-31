@@ -4,6 +4,7 @@ import { assertId } from '../../middleware/auth.js';
 import { Purchase, VendorPayment } from '../billing-plus/model.js';
 import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, VendorQuote, VendorClaim, VendorNote } from './models.js';
 import { moneyOf, orderReads, progressOf } from './payments.js';
+import { dayText, rupees } from './words.js';
 import { branchLocked } from '../../utils/tenantContext.js';
 
 /**
@@ -66,17 +67,17 @@ export async function orderJourney(ctx, id) {
   }
   if (quote) {
     add(quote.createdAt, 'quote', `Quotation asked: ${quote.number}`, batch.length ? `Also asked: ${batch.map((q) => `${q.vendorSnapshot?.name || 'a vendor'} (${QUOTE_WORD[q.status] || q.status})`).join(', ')}` : '', `/billing?tab=buying&rfq=${quote._id}`, quote.createdByName || '');
-    if (quote.quotedAt) add(quote.quotedAt, 'quote', `${po.vendorSnapshot?.name || 'The vendor'} quoted${quote.revision ? ` (revision ${quote.revision})` : ''}`, [quote.totals?.grandTotal != null && `₹${(quote.totals.grandTotal / 100).toLocaleString('en-IN')} with GST`, quote.deliveryDays != null && `delivery in ${plural(quote.deliveryDays, 'day')}`, quote.validUntil && `valid until ${quote.validUntil}`].filter(Boolean).join(' · '), null, quote.quotedByName || '');
+    if (quote.quotedAt) add(quote.quotedAt, 'quote', `${po.vendorSnapshot?.name || 'The vendor'} quoted${quote.revision ? ` (revision ${quote.revision})` : ''}`, [quote.totals?.grandTotal != null && `${rupees(quote.totals.grandTotal)} with GST`, quote.deliveryDays != null && `delivery in ${plural(quote.deliveryDays, 'day')}`, quote.validUntil && `valid until ${dayText(quote.validUntil)}`].filter(Boolean).join(' · '), null, quote.quotedByName || '');
     if (quote.decidedAt) add(quote.decidedAt, 'quote', `Quote ${quote.number} accepted`, quote.decisionNote || '', null, quote.decidedByName || '');
   }
-  add(po.createdAt, 'order', `Purchase order ${po.number} sent`, `${lineNames(po.items)} · ₹${((po.totals?.grandTotal || 0) / 100).toLocaleString('en-IN')} with GST · ${po.terms === 'advance' ? 'advance' : po.terms === 'on_delivery' ? 'paid on delivery' : `${po.creditDays || 0} days' credit`}`, null, maker?.name || '');
+  add(po.createdAt, 'order', `Purchase order ${po.number} sent`, `${lineNames(po.items)} · ${rupees(po.totals?.grandTotal)} with GST · ${po.terms === 'advance' ? 'advance' : po.terms === 'on_delivery' ? 'paid on delivery' : `${po.creditDays || 0} days' credit`}`, null, maker?.name || '');
   if (po.acceptedAt) add(po.acceptedAt, 'vendor', `${po.vendorSnapshot?.name || 'The vendor'} accepted the order`);
   if (po.declinedAt) add(po.declinedAt, 'vendor', `${po.vendorSnapshot?.name || 'The vendor'} declined the order`, po.vendorNote || '');
   const invoiceOf = new Map(invoices.map((i) => [String(i._id), i]));
   for (const s of po.shipments || []) {
     const inv = s.invoiceId ? invoiceOf.get(String(s.invoiceId)) : null;
     const qty = (s.lines || []).reduce((a, l) => a + (l.qty || 0), 0);
-    add(s.at, 'dispatch', `Dispatched by ${s.carrier}${s.trackingNo ? `, ${s.trackingNo}` : ''}`, [qty && plural(qty, 'item'), s.dispatchedOn && `sent ${s.dispatchedOn}`, s.expectedOn && `expected ${s.expectedOn}`, inv && `invoice ${inv.number}${inv.amount != null ? ` (₹${(inv.amount / 100).toLocaleString('en-IN')})` : ''}`, s.note].filter(Boolean).join(' · '), null, s.byName || '');
+    add(s.at, 'dispatch', `Dispatched by ${s.carrier}${s.trackingNo ? `, ${s.trackingNo}` : ''}`, [qty && plural(qty, 'item'), s.dispatchedOn && `sent ${dayText(s.dispatchedOn)}`, s.expectedOn && `expected ${dayText(s.expectedOn)}`, inv && `invoice ${inv.number}${inv.amount != null ? ` (${rupees(inv.amount)})` : ''}`, s.note].filter(Boolean).join(' · '), null, s.byName || '');
   }
   for (const g of receipts) {
     const extra = [g.challanNo && `challan ${g.challanNo}`, g.missing?.length && `${g.missing.length} listed but not in the goods`, g.unexpected?.length && `${g.unexpected.length} not on the vendor's list`, g.inspection && (g.state === 'inspecting' ? 'being inspected' : 'inspected')].filter(Boolean);
@@ -85,17 +86,17 @@ export async function orderJourney(ctx, id) {
     for (const step of g.inspections || []) add(step.at, 'inspection', `Inspected on ${g.number}`, [step.passed && `${step.passed} passed`, step.damaged && `${step.damaged} damaged`, step.note].filter(Boolean).join(' · '), null, step.byName || '');
   }
   for (const c of claims) {
-    add(c.createdAt, 'claim', `${CLAIM_WORD[c.kind]} ${c.number}`, `${plural(qtyOf(c.lines), 'item')}${c.amount ? ` · ₹${(c.amount / 100).toLocaleString('en-IN')}` : ''}${c.note ? ` · ${c.note}` : ''}`, `/billing?tab=buying&claim=${c._id}`, c.createdByName || '');
+    add(c.createdAt, 'claim', `${CLAIM_WORD[c.kind]} ${c.number}`, `${plural(qtyOf(c.lines), 'item')}${c.amount ? ` · ${rupees(c.amount)}` : ''}${c.note ? ` · ${c.note}` : ''}`, `/billing?tab=buying&claim=${c._id}`, c.createdByName || '');
     for (const h of (c.history || []).slice(1)) add(h.at, 'claim', `${c.number}: ${h.action}`, h.note || '', null, h.byName || (h.by === 'vendor' ? po.vendorSnapshot?.name : '') || '');
   }
-  for (const n of notes) if (n.approvedAt) add(n.approvedAt, 'note', `Debit note ${n.number} approved`, n.amount ? `₹${(n.amount / 100).toLocaleString('en-IN')}` : '');
+  for (const n of notes) if (n.approvedAt) add(n.approvedAt, 'note', `Debit note ${n.number} approved`, n.amount ? rupees(n.amount) : '');
   for (const b of bills) {
     if (seen && !seen.has(String(b._id))) add(b.createdAt || b.date, 'bill', 'Billed in another branch', b.status === 'Cancelled' ? 'cancelled' : '');
-    else add(b.createdAt || b.date, 'bill', `Bill ${b.number} recorded`, [b.billNo && `vendor's bill ${b.billNo}`, `₹${((b.totals?.grandTotal || 0) / 100).toLocaleString('en-IN')}`, b.status === 'Cancelled' && 'cancelled'].filter(Boolean).join(' · '), `/billing/purchases/${b._id}`);
+    else add(b.createdAt || b.date, 'bill', `Bill ${b.number} recorded`, [b.billNo && `vendor's bill ${b.billNo}`, rupees(b.totals?.grandTotal), b.status === 'Cancelled' && 'cancelled'].filter(Boolean).join(' · '), `/billing/purchases/${b._id}`);
   }
   for (const p of payments) {
     const bill = p.purchaseId ? shownBills.find((b) => String(b._id) === String(p.purchaseId)) : null;
-    add(p.paidAt, 'payment', p.kind === 'note' ? `Settled by a ${p.mode === 'Credit note' ? 'credit' : 'debit'} note` : `Paid ₹${(p.amount / 100).toLocaleString('en-IN')}`, [p.kind === 'note' && `₹${(p.amount / 100).toLocaleString('en-IN')}`, p.kind !== 'note' && p.mode, p.reference, bill ? `on ${bill.number}` : p.purchaseId ? 'on a bill in another branch' : 'as advance on the order'].filter(Boolean).join(' · '));
+    add(p.paidAt, 'payment', p.kind === 'note' ? `Settled by a ${p.mode === 'Credit note' ? 'credit' : 'debit'} note` : `Paid ${rupees(p.amount)}`, [p.kind === 'note' && rupees(p.amount), p.kind !== 'note' && p.mode, p.reference, bill ? `on ${bill.number}` : p.purchaseId ? 'on a bill in another branch' : 'as advance on the order'].filter(Boolean).join(' · '));
   }
   events.sort((a, b) => a.at - b.at);
 
@@ -114,12 +115,11 @@ export async function orderJourney(ctx, id) {
   const step = (key, label, done, at, current = false, note = '') => ({ key, label, state: done ? 'done' : cancelled ? 'stopped' : current ? 'current' : 'waiting', at: at || null, note });
   const firstOf = (kind) => events.find((e) => e.kind === kind)?.at || null;
   const lastOf = (kind) => [...events].reverse().find((e) => e.kind === kind)?.at || null;
-  const rupees = (p) => `₹${(p / 100).toLocaleString('en-IN')}`;
   const receivedNote = received > 0 && received < ordered ? [`${received} of ${ordered}`, short && `${short} not coming`].filter(Boolean).join(', ') : '';
   // Nothing more will come on it (cancelled, or all in, the rest closed as not coming) so what it is owed
   // is final (its bills, and what has arrived and is not billed yet: orderMoney), and more was paid than
-  // that (an advance): the vendor owes the rest back.
-  const toRecover = (cancelled || allIn) && money && money.balance < 0 ? -money.balance : 0;
+  // that (an advance): the vendor owes the rest back. Worked out once for every reader, in orderMoney.
+  const toRecover = money?.toRecover || 0;
   const stages = [
     ...(reqs.length ? [step('request', 'Requested', true, firstOf('request'))] : []),
     ...(quote ? [step('quote', 'Quoted', Boolean(quote.quotedAt), quote.quotedAt)] : []),

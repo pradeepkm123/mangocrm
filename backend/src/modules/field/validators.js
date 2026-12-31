@@ -9,7 +9,7 @@ const accuracy = z.coerce.number().min(0).max(100000).optional();
 const gps = { lat, lng, accuracy };
 const photoIds = z.array(id).max(6).optional();
 const km = z.coerce.number().min(0).max(3000);
-const month = z.string().regex(/^\d{4}-\d{2}$/, 'Use YYYY-MM');
+const month = fields.month;
 const target = z.object({ kind: z.enum(['customer', 'lead']), id });
 
 const DAY = 864e5;

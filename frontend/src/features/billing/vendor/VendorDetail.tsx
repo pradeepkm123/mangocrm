@@ -40,10 +40,11 @@ const QUOTE_LABEL: Record<Quote['status'], [string, Tone]> = { sent: ['Waiting f
 
 function Tile({ label, value, tone, sub }: { label: string; value: ReactNode; tone?: 'bad' | 'ok' | 'warn'; sub?: ReactNode }) {
   return (
-    <div className="rounded-2xl border border-line bg-s2 px-3 py-2.5">
+    <div className="min-w-0 rounded-2xl border border-line bg-s2 px-3 py-2.5">
       <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
-      <p className={cn('mt-0.5 text-lg font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
-      {sub && <p className="truncate text-xs text-dim">{sub}</p>}
+      <p className={cn('mt-0.5 break-words text-lg font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
+      {/* A sub line can carry money (Includes opening ₹…): it wraps, it is never cut. */}
+      {sub && <p className="break-words text-xs text-dim">{sub}</p>}
     </div>
   )
 }
@@ -98,7 +99,7 @@ export function VendorDetail({ vendorId, initialTab = 'overview', onClose }: { v
         {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !v ? <SkeletonRows rows={5} /> : (
           <div className="grid gap-4">
             <div className="overflow-x-auto">
-              <Segmented label="Vendor page" value={shown} onChange={setTab} options={tabs} />
+              <Segmented tabs label="Vendor page" value={shown} onChange={setTab} options={tabs} />
             </div>
             {shown === 'overview' && <Overview v={v} onEdit={() => setEditing(true)} onPay={() => setPaying(true)} onStanding={() => setStanding(true)} go={go} />}
             {shown === 'orders' && <OrdersTab vendorId={id} go={go} />}
@@ -249,7 +250,11 @@ function StandingDialog({ v, open, onClose }: { v: VendorProfile; open: boolean;
     >
       <div className="grid gap-3">
         <Segmented label="Standing" value={status} onChange={setStatus} options={[{ value: 'active', label: 'Active' }, { value: 'on_hold', label: 'On hold' }, { value: 'blocked', label: 'Blocked' }]} />
-        {needsReason && <Field label="Why"><Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} autoFocus /></Field>}
+        {needsReason && (
+          <Field label="Why" hint="Required, at least 3 characters. Only your staff see this.">
+            <Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} autoFocus aria-required />
+          </Field>
+        )}
       </div>
     </Dialog>
   )

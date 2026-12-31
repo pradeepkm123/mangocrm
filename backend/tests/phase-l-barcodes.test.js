@@ -80,8 +80,13 @@ describe('L3 the barcode helpers', () => {
 
   it('tells what taking the separators out did, only when it did', () => {
     const note = (typed) => barcodeNote(typed, normalBarcode(typed));
-    expect(note('2024-0004')).toMatch(/saved as 20240004.*valid EAN-8 number.*hyphens were taken out.*add a letter/);
-    expect(note('590 1234 12345 7')).toMatch(/saved as 5901234123457.*EAN-13.*spaces/);
+    expect(note('2024-0004')).toMatch(/is kept as 20240004.*valid EAN-8 number.*hyphens are taken out.*add a letter/);
+    expect(note('590 1234 12345 7')).toMatch(/is kept as 5901234123457.*EAN-13.*spaces/);
+    // The same sentence is shown before anything is saved (an import's preview) and after: no "was saved" / "were taken out".
+    for (const typed of ['2024-0004', '590 1234 12345 7', '2024 0004', '0 36000-29145 2']) {
+      expect(note(typed)).toMatch(/^This barcode is kept as /);
+      expect(note(typed)).not.toMatch(/\bsaved\b|\bwas\b|\bwere\b/);
+    }
     expect(note('2024-0001')).toBe(''); // not a barcode number: kept as typed
     expect(note('20240004')).toBe(''); // nothing taken out
     expect(note('L-2024-0004')).toBe('');
@@ -506,14 +511,14 @@ describe('L3 hyphens or spaces taken out of a barcode say so, and never block th
   it('warns with the saved product when a numbered label whose digits are an EAN-8 loses its hyphens', async () => {
     const made = ok(await A.post('/products', { name: 'Numbered label', price: 10, barcode: '2024-0004' }), 201);
     expect(made.barcode).toBe('20240004');
-    expect(made.warning).toMatch(/saved as 20240004.*"2024-0004".*valid EAN-8 number.*hyphens were taken out.*add a letter.*L-2024-0004/);
+    expect(made.warning).toMatch(/is kept as 20240004.*"2024-0004".*valid EAN-8 number.*hyphens are taken out.*add a letter.*L-2024-0004/);
     // The warning is for this save only.
     expect(ok(await A.get(`/billing/products/${made.id}/detail`)).product).not.toHaveProperty('warning');
     expect(ok(await A.get('/products?q=Numbered label'))[0]).not.toHaveProperty('warning');
     expect(ok(await A.patch(`/products/${made.id}`, { price: 11 }))).not.toHaveProperty('warning');
     // Typed again with the hyphens on an edit: the same warning; a letter keeps them.
     const again = ok(await A.patch(`/products/${made.id}`, { barcode: '2024-0004' }));
-    expect(again.warning).toMatch(/saved as 20240004/);
+    expect(again.warning).toMatch(/is kept as 20240004/);
     const kept = ok(await A.patch(`/products/${made.id}`, { barcode: 'L-2024-0004' }));
     expect(kept.barcode).toBe('L-2024-0004');
     expect(kept).not.toHaveProperty('warning');
@@ -522,7 +527,7 @@ describe('L3 hyphens or spaces taken out of a barcode say so, and never block th
   it('warns for spaces too, and not for what needs no telling', async () => {
     const spaced = ok(await A.post('/products', { name: 'Printed spaced', price: 10, barcode: '590 1234 12345 7' }), 201);
     expect(spaced.barcode).toBe('5901234123457');
-    expect(spaced.warning).toMatch(/spaces were taken out/);
+    expect(spaced.warning).toMatch(/spaces are taken out/);
     // A label that is no barcode number is kept as typed, with nothing to say; so is a bare number and a cleared barcode.
     const label = ok(await A.post('/products', { name: 'Plain label', price: 10, barcode: '2024-0001' }), 201);
     expect(label.barcode).toBe('2024-0001');
@@ -548,11 +553,13 @@ describe('L3 hyphens or spaces taken out of a barcode say so, and never block th
     const csv = 'Name,SKU,Selling price,Barcode\nCSV label,CL-1,10,2024-0011\nCSV plain,CL-2,10,2024-0002\n';
     const pv = ok(await A.post('/billing/import/products/preview', { csv }));
     expect(pv.rows.map((r) => r.action)).toEqual(['create', 'create']);
-    expect(pv.rows[0].notes).toEqual([expect.stringMatching(/saved as 20240011.*EAN-8.*hyphens were taken out/)]);
+    // Nothing is saved yet by a preview, so the note must not say it was.
+    expect(pv.rows[0].notes).toEqual([expect.stringMatching(/is kept as 20240011.*EAN-8.*hyphens are taken out/)]);
+    expect(pv.rows[0].notes[0]).not.toMatch(/\bsaved\b|\bwas\b|\bwere\b/);
     expect(pv.rows[1].notes).toEqual([]);
     const done = ok(await A.post('/billing/import/products/commit', { csv }));
     expect(done).toMatchObject({ created: 2, invalid: 0 });
-    expect(done.notes).toEqual([{ row: 2, message: expect.stringMatching(/saved as 20240011/) }]);
+    expect(done.notes).toEqual([{ row: 2, message: pv.rows[0].notes[0] }]); // the same sentence reads right under "Saved, with a note"
     expect(ok(await A.get('/products/barcode?code=20240011')).name).toBe('CSV label');
     expect(ok(await A.get('/products/barcode?code=2024-0002')).name).toBe('CSV plain');
   });

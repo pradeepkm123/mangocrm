@@ -52,7 +52,7 @@ export function TradeRewards() {
       {tab === 'targets' && <MyTargets />}
       {tab === 'points' && (
         <>
-          <div className="mb-4 grid gap-4 lg:grid-cols-2">
+          <div className="mb-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel title="Your tier">
               <TierProgress s={v} basis={v.tierBasis} />
               {v.tier.benefits.length > 0 && <ul className="mt-3 list-inside list-disc text-[13px] text-dim">{v.tier.benefits.map((b) => <li key={b}>{b}</li>)}</ul>}

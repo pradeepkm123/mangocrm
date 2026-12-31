@@ -94,7 +94,12 @@ export function NetworkFigures({ params, rangeLabel }: { params: Record<string, 
     return (
       <>
         {heading}
-        <Panel><p className="text-[13px] text-dim">The partner network is the whole company’s: choose <b>All branches</b> in the branch switcher to see its figures.</p></Panel>
+        <Panel>
+          {/* The branch switcher is the Super Admin's alone: anyone else is held to their branch (the API ignores a branch they send). */}
+          {profile?.role.key === 'tenant_admin'
+            ? <p className="text-[13px] text-dim">The partner network is the whole company’s: choose <b>All branches</b> in the branch switcher to see its figures.</p>
+            : <p className="text-[13px] text-dim">The partner network is the whole company’s, so its figures are not shown for an account limited to one branch.</p>}
+        </Panel>
       </>
     )
   }
@@ -103,7 +108,7 @@ export function NetworkFigures({ params, rangeLabel }: { params: Record<string, 
     s && <Kpi key="sold" icon={<Send className="h-5 w-5" />} tone="ok" label={`Sold to the network ${rangeLabel}`} value={inrShort(s.toNetwork.amount)} sub={`${n(s.toNetwork.n, 'sale')} · distributors ${inrShort(s.toNetwork.distributors.v)} · dealers ${inrShort(s.toNetwork.dealers.v)}`} to="/partners?view=sales" />,
     r && <Kpi key="owed" icon={<IndianRupee className="h-5 w-5" />} tone="warn" label="Partners owe us" value={inrShort(r.total)} sub={`${inr(r.overdue)} overdue · ${n(r.overdueInvoices, 'invoice')}`} to="/partners?view=network" />,
     b && <Kpi key="payable" icon={<Truck className="h-5 w-5" />} tone="bad" label="We owe vendors" value={inrShort(b.payable)} sub={`${inr(b.overdue)} overdue · ${n(b.overdueBills, 'bill')}`} to="/billing?tab=purchases" />,
-    b && <Kpi key="bought" icon={<ShoppingCart className="h-5 w-5" />} label={`Purchases ${rangeLabel}`} value={inrShort(b.billed)} sub={`${n(b.bills, 'bill')} · ${n(b.openOrders.n, 'open order')}`} to="/billing?tab=buying" />,
+    b && <Kpi key="bought" icon={<ShoppingCart className="h-5 w-5" />} label={`Purchases ${rangeLabel}`} value={inrShort(b.billed)} sub={`${n(b.bills, 'bill')} · ${n(b.openOrders.n, 'open order')}`} to="/billing?tab=buying&view=orders" />,
   ].filter(Boolean)
   const units = st ? (st.company || 0) + (st.distributors || 0) + (st.dealers || 0) : 0
   const counts = [
@@ -144,7 +149,7 @@ export function NetworkFigures({ params, rangeLabel }: { params: Record<string, 
               {s && <Row label="Stock to dispatch" value={s.waiting.toDispatch} sub={`${s.waiting.onTheWay} on the way`} to="/partners?view=sales" />}
               {s && <Row label="Returns to decide" value={s.waiting.returns} to="/partners?view=returns&kind=return" />}
               {s && <Row label="Shortages to decide" value={s.waiting.shortages} sub="Reported missing when a shipment was received" to="/partners?view=returns&kind=shortage" />}
-              {b && <Row label="Purchase orders open" value={inrShort(b.openOrders.amount)} sub={`${n(b.openOrders.n, 'order')} · ${b.openOrders.waitingVendor} waiting for the vendor · ${b.openOrders.dispatched} dispatched`} to="/billing?tab=buying" />}
+              {b && <Row label="Purchase orders open" value={inrShort(b.openOrders.amount)} sub={`${n(b.openOrders.n, 'order')} · ${b.openOrders.waitingVendor} waiting for the vendor · ${b.openOrders.dispatched} dispatched`} to="/billing?tab=buying&view=orders" />}
             </ul>
           </Panel>
         )}

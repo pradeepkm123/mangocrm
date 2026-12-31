@@ -9,15 +9,21 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/form'
 import type { BProduct } from '../types'
 import type { ProductX } from '../product/lib'
-import { isGtin, maybeBarcode, productByBarcode, sameCode } from '../product/scan'
+import { barcodeProblem, isGtin, maybeBarcode, productByBarcode, sameCode } from '../product/scan'
+
+/** Digits of an EAN-8, UPC-A or EAN-13's length whose check digit is wrong: a scan that was misread. */
+const misread = (s: string) => /^\d+$/.test(s) && [8, 12, 13].includes(s.length) && barcodeProblem(s) !== ''
 
 /**
  * Search a product (name, SKU or HSN), set the quantity and add it to the bill.
  * Text that matches no product is added as a free line with that name.
  * A scanned barcode (a keyboard-wedge scanner types it and presses Enter) adds its product: through
- * onScan when given (one unit), else with the quantity typed.
+ * onScan when given (one unit), else with the quantity typed. A number of a barcode's length with a
+ * wrong check digit is a misread scan, never a line's name: it says so and adds nothing.
+ * `into`: what it adds to ("bill", or "order" on a purchase order). `price`: the price each result
+ * shows: the selling price, or the purchase price ("cost") where goods are bought.
  */
-export function ProductAdder({ bos, onAdd, onAddText, onCreate, onScan }: { bos: boolean; onAdd: (p: BProduct, qty: string) => void; onAddText: (name: string, qty: string) => void; onCreate?: (name: string, qty: string) => void; onScan?: (p: BProduct) => void }) {
+export function ProductAdder({ bos, onAdd, onAddText, onCreate, onScan, into = 'bill', price = 'selling' }: { bos: boolean; onAdd: (p: BProduct, qty: string) => void; onAddText: (name: string, qty: string) => void; onCreate?: (name: string, qty: string) => void; onScan?: (p: BProduct) => void; into?: string; price?: 'selling' | 'cost' }) {
   const [q, setQ] = useState('')
   const [dq, setDq] = useState('')
   const [qty, setQty] = useState('1')
@@ -77,6 +83,7 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate, onScan }: { bos:
     const shown = list.find((p) => sameCode((p as ProductX).barcode, name))
     if (shown || !maybeBarcode(name)) {
       if (shown) scanned(shown, qty)
+      else if (misread(name)) toast.error(`${name}: ${barcodeProblem(name)}`)
       else onAddText(name, qty)
       reset()
       return
@@ -129,10 +136,10 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate, onScan }: { bos:
           onKeyDown={onKey}
         />
         {open && (
-          <div id={`${uid}-list`} role="listbox" aria-label="Products" className="absolute inset-x-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-xl border border-line bg-surface p-1 shadow-pop">
+          <div id={`${uid}-list`} role="listbox" aria-label="Products" className="absolute inset-x-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-xl border border-line bg-[var(--surface-opaque)] p-1 shadow-pop">
             {found.isFetching && !found.data && <p className="px-3 py-2 text-xs text-faint">Searching…</p>}
             {found.isError && <p className="px-3 py-2 text-xs text-bad">Could not load products</p>}
-            {found.data && list.length === 0 && <p className="px-3 py-2 text-xs text-faint">{dq ? 'No product matches. Add it to the bill as a line, or create the product.' : 'No products yet'}</p>}
+            {found.data && list.length === 0 && <p className="px-3 py-2 text-xs text-faint">{dq ? `No product matches. Add it to the ${into} as a line${onCreate ? ', or create the product' : ''}.` : 'No products yet'}</p>}
             {list.map((p, i) => (
               <button
                 type="button"
@@ -149,7 +156,7 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate, onScan }: { bos:
                   <span className="block truncate text-xs text-dim">{[p.sku && `SKU ${p.sku}`, p.hsn && `HSN ${p.hsn}`, p.trackStock ? `${p.stock} ${p.unit || ''} in stock` : null].filter(Boolean).join(' · ') || p.category || '—'}</span>
                 </span>
                 <span className="shrink-0 text-right text-xs">
-                  <b className="block tabular-nums text-[13px]">{inr(p.price, { decimals: true })}</b>
+                  {(price === 'selling' || !!p.purchasePrice) && <b className="block tabular-nums text-[13px]">{inr(price === 'cost' ? p.purchasePrice : p.price, { decimals: true })}</b>}
                   {!bos && <span className="text-faint">GST {p.gstRate}%</span>}
                 </span>
               </button>
@@ -165,7 +172,7 @@ export function ProductAdder({ bos, onAdd, onAddText, onCreate, onScan }: { bos:
       <div className="flex gap-2">
         <Input className="w-20 text-right sm:w-24" inputMode="decimal" aria-label="Quantity to add" aria-invalid={!qtyOk || undefined} value={qty} onChange={(e) => setQty(e.target.value.replace(/[^0-9.]/g, ''))} onKeyDown={(e) => e.key === 'Enter' && void add()} />
         <Button className="flex-1 sm:flex-none" onClick={() => void add()} disabled={!q.trim() || !qtyOk}>
-          <Plus className="h-4 w-4" /> Add to bill
+          <Plus className="h-4 w-4" /> Add to {into}
         </Button>
       </div>
     </div>

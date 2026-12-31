@@ -12,9 +12,42 @@ const email = z.string().trim().toLowerCase().email('Enter a valid email').max(1
 const optEmail = email.optional().or(z.literal('').transform(() => undefined));
 const phone = z.string().trim().regex(/^\+?[0-9\s-]{6,20}$/, 'Enter a valid phone number');
 const optPhone = phone.optional().or(z.literal('').transform(() => undefined));
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+/** Is `s` ("2028-02-29") a day on the calendar: month 1 to 12 and a day that month has (29 February only in a leap year)? */
+export function isRealDay(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s));
+  if (!m) return false;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return day <= (month === 2 && leap ? 29 : DAYS_IN_MONTH[month - 1]);
+}
+/**
+ * A day as YYYY-MM-DD, kept as that text. A day that is not on the calendar (2027-02-30, 2027-13-45) is
+ * refused with 'Enter a real date', not left to roll over to 2 March or to reach the database as an Invalid
+ * Date; each failure is told once (`shape` is told for text that is not written as YYYY-MM-DD, and then
+ * nothing more is checked).
+ */
+const day = (shape = 'Use YYYY-MM-DD') => z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { message: shape, abort: true }).refine(isRealDay, { message: 'Enter a real date', abort: true });
+const ymd = day();
+/** A month as YYYY-MM (01 to 12). */
+const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Use YYYY-MM');
+/**
+ * A moment (an ISO day or date-time as text, or a timestamp) kept as a Date, like z.coerce.date(). Text that
+ * begins with a day that is not on the calendar is refused with 'Enter a real date': the Date parser would
+ * move 2027-02-30 to 2 March without a word.
+ */
+const when = z.preprocess((v, ctx) => {
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|[T\s])/.test(v) && !isRealDay(v.slice(0, 10))) {
+    ctx.addIssue({ code: 'custom', message: 'Enter a real date' });
+    return z.NEVER;
+  }
+  return v;
+}, z.coerce.date());
+/** `schema`, or '' (what a cleared field sends) turned into `to`; a value that fails says why instead of 'Invalid input'. */
+const orBlank = (schema, to) => z.union([schema, z.literal('').transform(() => to)], { error: (iss) => (iss.code === 'invalid_union' ? iss.errors?.[0]?.[0]?.message : undefined) });
 /** Date of birth: not in the future, '' or null clears it. */
-const dob = ymd.refine((d) => d >= '1900-01-01' && d <= new Date().toISOString().slice(0, 10), 'Enter a real date of birth, not in the future').nullable().or(z.literal('').transform(() => null));
+const dob = orBlank(ymd.refine((d) => d >= '1900-01-01' && d <= new Date().toISOString().slice(0, 10), 'Enter a real date of birth, not in the future').nullable(), null);
 const password = z.string().min(8, 'At least 8 characters').max(128)
   .regex(/[A-Za-z]/, 'Include a letter').regex(/[0-9]/, 'Include a number');
 /** Rupee amount from the client → integer paise. */
@@ -23,7 +56,7 @@ const tags = z.array(str(40)).max(30).optional();
 const custom = z.record(z.string().max(60), z.union([z.string().max(2000), z.number(), z.boolean(), z.null()])).optional();
 
 /** Shared field schemas for feature modules (src/modules/*). */
-export const fields = { id, optId, str, optStr, email, optEmail, phone, optPhone, ymd, password, rupees, tags };
+export const fields = { id, optId, str, optStr, email, optEmail, phone, optPhone, ymd, day, month, when, password, rupees, tags };
 
 export const auth = {
   register: z.object({ organization: str(120).min(2), name: str(100).min(2), email, password, phone: optPhone }),
@@ -85,7 +118,7 @@ const leadBase = {
   value: rupees.optional(),
   priority: z.enum(LEAD_PRIORITIES).optional(),
   stage: z.enum(LEAD_STAGES).optional(),
-  followUp: ymd.optional().or(z.literal('').transform(() => null)).nullable(),
+  followUp: orBlank(ymd.optional(), null).nullable(),
   assigneeId: optId,
   tags,
   custom,
@@ -126,13 +159,13 @@ export const service = {
     kind: z.enum(['Service', 'Job']).optional(), customerId: optId,
     customer: z.object(customerBase).optional(), // create customer inline
     issueType: optStr(300), product: optStr(200), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
-    technicianId: optId, helperId: optId, scheduledAt: z.coerce.date().optional(), address: optStr(500), charges: rupees.optional(), branchId: optId,
+    technicianId: optId, helperId: optId, scheduledAt: when.optional(), address: optStr(500), charges: rupees.optional(), branchId: optId,
     visitMode: z.enum(['onsite', 'carry_in', 'remote']).optional(),
     mapUrl: z.string().trim().max(500).refine(isMapsLink, 'Paste a Google Maps link (https://maps.google.com/… or https://maps.app.goo.gl/…)').optional().or(z.literal('').transform(() => undefined)),
   }).refine((v) => v.customerId || v.customer, { message: 'Choose or create a customer', path: ['customerId'] }),
   update: z.object({
     issueType: optStr(300), product: z.string().trim().max(200).optional(), description: optStr(4000), priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).optional(),
-    scheduledAt: z.coerce.date().optional().nullable(), address: optStr(500), charges: rupees.optional(), discount: rupees.optional(), resolution: optStr(4000), branchId: optId,
+    scheduledAt: when.optional().nullable(), address: optStr(500), charges: rupees.optional(), discount: rupees.optional(), resolution: optStr(4000), branchId: optId,
     visitMode: z.enum(['onsite', 'carry_in', 'remote']).optional(),
   }),
   assign: z.object({ technicianId: optId, helperId: optId }),
@@ -178,7 +211,7 @@ const line = z.object({
 });
 export const billing = {
   create: z.object({
-    type: z.enum(DOC_TYPES), customerId: id, date: z.coerce.date().optional(), dueDate: z.coerce.date().optional().nullable(), validUntil: z.coerce.date().optional().nullable(),
+    type: z.enum(DOC_TYPES), customerId: id, date: when.optional(), dueDate: when.optional().nullable(), validUntil: when.optional().nullable(),
     serviceId: optId, leadId: optId, items: z.array(line).min(1).max(200), extraDiscount: rupees.optional(), notes: optStr(2000), terms: optStr(4000), interState: z.boolean().optional(),
     // Challans / credit notes: issue immediately (stock moves) instead of saving a draft.
     issue: z.boolean().optional(),
@@ -202,7 +235,7 @@ export const billing = {
   nextNumber: z.object({ type: z.enum(DOC_TYPES), taxMode: z.enum(['gst', 'bos']).optional(), date: ymd.optional() }),
   status: z.object({ status: z.enum(['Sent', 'Issued', 'Approved', 'Rejected', 'Cancelled']) }),
   delivery: z.object({
-    vehicle: optStr(40), driver: optStr(80), driverPhone: optPhone, deliveredTo: optStr(120), deliveredAt: z.coerce.date().optional().nullable(), note: optStr(500),
+    vehicle: optStr(40), driver: optStr(80), driverPhone: optPhone, deliveredTo: optStr(120), deliveredAt: when.optional().nullable(), note: optStr(500),
     photoIds: z.array(id).max(6).optional(), signatureId: optId,
   }),
   convert: z.object({ to: z.enum(['invoice', 'proforma', 'challan']) }),
@@ -212,7 +245,7 @@ billing.update = billing.create.omit({ type: true, againstDocId: true, issue: tr
 export const payment = {
   create: z.object({
     customerId: optId, docId: optId, serviceId: optId, amount: rupees.refine((v) => v > 0, 'Amount must be greater than zero'),
-    mode: z.enum(['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']).optional(), reference: optStr(120), receivedAt: z.coerce.date().optional(), note: optStr(500),
+    mode: z.enum(['Cash', 'UPI', 'Card', 'Bank transfer', 'Cheque', 'Other']).optional(), reference: optStr(120), receivedAt: when.optional(), note: optStr(500),
     accountId: optId, // cash / bank account the money went into (default: by mode)
     proofFileIds: z.array(id).max(5).optional(), // proof of payment (modules/payproof)
   }).refine((v) => v.customerId || v.docId || v.serviceId, { message: 'Link the payment to a customer, document or service', path: ['customerId'] }),

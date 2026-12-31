@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../../validators/index.js';
 import { Task, User } from '../../../models/index.js';
 import { can } from '../../../middleware/auth.js';
 import { ApiError } from '../../../utils/errors.js';
@@ -9,7 +10,7 @@ import { MangoDelegation } from '../models.js';
 import { mangoSettings } from '../mango.js';
 import { t, names, plural, shortDate } from './common.js';
 
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const ymd = fields.ymd;
 const FILLER = new Set(['the', 'my', 'our', 'all', 'to', 'team', 'teams', 'staff', 'people', 'members', 'member', 'guys', 'everyone', 'in', 'of', 'department', 'dept', 'whole', 'entire', 'each', 'every', 'and']);
 const singular = (w) => w.replace(/(ies)$/, 'y').replace(/([^s])s$/, '$1');
 

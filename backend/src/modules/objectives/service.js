@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { BillingDoc, Lead, User } from '../../models/index.js';
 import { Branch } from '../branches/index.js';
 import { can, scopeFilter, assertId } from '../../middleware/auth.js';
@@ -15,7 +16,7 @@ import { Objective, MEASURES, MONEY } from './models.js';
 import { progressOf } from './measure.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date');
+const ymd = fields.day('Use a date');
 
 /** Who sets objectives: the people who manage settings or users. */
 export const manages = (ctx) => can(ctx, 'settings.manage') || can(ctx, 'users.manage');

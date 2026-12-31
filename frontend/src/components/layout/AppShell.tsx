@@ -1,17 +1,16 @@
 import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQueries, useQueryClient } from '@tanstack/react-query'
-import { motion, LayoutGroup } from 'motion/react'
+import { LayoutGroup } from 'motion/react'
 import { ChevronDown, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Settings, Sun, Monitor, UserCog, Sparkles } from 'lucide-react'
 import { Sheet } from '@/components/ui/dialog'
 import { cn, APP_NAME } from '@/lib/utils'
 import { api } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
-import { springTab } from '@/lib/motion'
 import { useAuth, useCan } from '@/store/auth'
-import { isDark, useUi } from '@/store/ui'
+import { useUi } from '@/store/ui'
 import { disconnectSocket } from '@/lib/socket'
-import { visibleNav, navLabel, badgeText, NAV, type NavItem } from './nav'
+import { visibleNav, navTree, navLabel, badgeText, NAV, type NavItem } from './nav'
 import { Avatar, SkeletonRows } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel, MenuCheck } from '@/components/ui/menu'
 import { Tip, TipProvider } from '@/components/ui/tooltip'
@@ -23,6 +22,8 @@ import { BackupReminder } from '@/features/backup/Backup'
 import { PageBoundary } from '@/components/PageBoundary'
 import { BranchSwitcher } from '@/features/settings/Branches'
 import { BrandMark, Wordmark } from './Brand'
+import { ActivePill } from './ActivePill'
+import { ThemeSwitch } from './ThemeSwitch'
 
 /** Brand mark. `light` is the white tile used on a dark or brand background. */
 export function Logo({ size = 36, light = false }: { size?: number; light?: boolean }) {
@@ -58,35 +59,56 @@ function NavCount({ n, className }: { n?: number; className?: string }) {
   )
 }
 
-/** The mango pill behind the current entry. Shared layout: it slides from the old entry to the new one. */
-function ActivePill({ id, className }: { id: string; className?: string }) {
-  return (
-    <motion.span
-      layoutId={id}
-      transition={springTab}
-      aria-hidden
-      className={cn(
-        'absolute inset-0 rounded-[inherit] bg-accent bg-[image:var(--accent-grad)] shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_8px_20px_color-mix(in_srgb,var(--accent)_32%,transparent)]',
-        className,
-      )}
-    />
-  )
-}
-
 /** Floating clear-glass sidebar: icons with tooltips, or icons with labels when widened. */
 function Sidebar() {
   const profile = useAuth((s) => s.profile)
   const { pathname } = useLocation()
   const { collapsed, toggleCollapsed } = useUi()
   const items = visibleNav(profile)
+  const rows = navTree(items)
   const badges = useNavBadges(items)
   // Longest matching entry is the active one (so /whatsapp/bulk does not also light up /whatsapp).
   const activeTo = items.filter((n) => pathname === n.to || pathname.startsWith(n.to + '/')).sort((a, b) => b.to.length - a.to.length)[0]?.to
+  // The group the open page belongs to (its parent entry, or the entry itself when it has children).
+  const activeGroup = rows.find((r) => r.children.length && (r.item.to === activeTo || r.children.some((c) => c.to === activeTo)))?.item.to
+  // A group opens when its page is opened, and the person can close or open it by hand.
+  const [open, setOpen] = useState<Record<string, boolean>>(() => (activeGroup ? { [activeGroup]: true } : {}))
+  const [seenGroup, setSeenGroup] = useState(activeGroup)
+  if (activeGroup !== seenGroup) {
+    setSeenGroup(activeGroup)
+    if (activeGroup) setOpen((o) => ({ ...o, [activeGroup]: true }))
+  }
   const rail = useRef<HTMLElement>(null)
   // Keep the current page's icon visible when the menu scrolls (long menus on short screens).
   useEffect(() => {
     rail.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
-  }, [activeTo, collapsed])
+  }, [activeTo, collapsed, open])
+  const entry = (n: NavItem, child: boolean, hiddenCount = 0, toggle = false) => {
+    const label = navLabel(n, profile)
+    const active = n.to === activeTo
+    const count = (badges.get(n.to) || 0) + hiddenCount
+    // A plain className string: the tooltip trigger merges classes as text, so no function form here.
+    const link = (
+      <Link
+        to={n.to}
+        aria-label={collapsed ? (count ? `${label}, ${badgeSr(n, count)}` : label) : undefined}
+        aria-current={active ? 'page' : undefined}
+        className={cn(
+          'press relative isolate flex shrink-0 items-center rounded-[16px] font-bold',
+          child ? 'h-10 gap-2.5 text-[13px]' : 'h-11 gap-3 text-[13.5px]',
+          collapsed ? (child ? 'mx-auto w-10 justify-center' : 'mx-auto w-11 justify-center') : child ? 'px-3' : 'px-3.5',
+          active ? 'text-accent-fg' : 'text-dim hover:bg-hover hover:text-fg',
+        )}
+      >
+        {active && <ActivePill id="rail-pill" />}
+        <n.icon className={cn('relative z-[1] shrink-0', child ? 'h-[19px] w-[19px]' : 'h-[21px] w-[21px]')} strokeWidth={active ? 2.1 : 1.8} />
+        {!collapsed && <span className="relative z-[1] truncate">{label}</span>}
+        {!collapsed && count ? <span className="sr-only">, {badgeSr(n, count)}</span> : null}
+        <NavCount n={count} className={collapsed ? '!absolute -right-1 -top-1' : toggle ? 'ml-auto mr-7' : 'ml-auto'} />
+      </Link>
+    )
+    return collapsed ? <Tip key={n.to} label={label}>{link}</Tip> : <Fragment key={n.to}>{link}</Fragment>
+  }
   return (
     <aside
       className={cn(
@@ -100,30 +122,37 @@ function Sidebar() {
       </div>
       <LayoutGroup id="rail">
         <nav ref={rail} className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-3 py-2 [scrollbar-width:none]" aria-label="Main">
-          {items.map((n) => {
-            const label = navLabel(n, profile)
-            const active = n.to === activeTo
-            const count = badges.get(n.to)
-            // A plain className string: the tooltip trigger merges classes as text, so no function form here.
-            const link = (
-              <Link
-                to={n.to}
-                aria-label={collapsed ? (count ? `${label}, ${badgeSr(n, count)}` : label) : undefined}
-                aria-current={active ? 'page' : undefined}
-                className={cn(
-                  'press relative isolate flex h-11 shrink-0 items-center gap-3 rounded-[16px] text-[13.5px] font-bold',
-                  collapsed ? 'mx-auto w-11 justify-center' : 'px-3.5',
-                  active ? 'text-accent-fg' : 'text-dim hover:bg-hover hover:text-fg',
+          {rows.map(({ item, children }) => {
+            if (!children.length) return entry(item, false)
+            // The icon-only rail has no chevron, so its groups stay open and every page keeps its icon.
+            const isOpen = collapsed || !!open[item.to]
+            const listId = `nav-group-${item.to.slice(1)}`
+            // A count on a page inside a closed group shows on the group's own row.
+            const hiddenCount = isOpen ? 0 : children.reduce((a, c) => a + (badges.get(c.to) || 0), 0)
+            return (
+              <div key={item.to} className="flex flex-col gap-1.5">
+                <div className="relative">
+                  {entry(item, false, hiddenCount, !collapsed)}
+                  {!collapsed && (
+                    <button
+                      type="button"
+                      onClick={() => setOpen((o) => ({ ...o, [item.to]: !isOpen }))}
+                      aria-expanded={isOpen}
+                      aria-controls={listId}
+                      aria-label={`${isOpen ? 'Hide' : 'Show'} the pages under ${navLabel(item, profile)}`}
+                      className={cn('press absolute right-1.5 top-1/2 z-[2] grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full hover:bg-hover', item.to === activeTo ? 'text-accent-fg' : 'text-faint hover:text-fg')}
+                    >
+                      <ChevronDown className={cn('h-4 w-4 transition-transform duration-200', isOpen && 'rotate-180')} />
+                    </button>
+                  )}
+                </div>
+                {isOpen && (
+                  <div id={listId} className={cn('flex flex-col gap-1', collapsed ? 'items-center' : 'ml-[25px] border-l border-line pl-2')}>
+                    {children.map((c) => entry(c, true))}
+                  </div>
                 )}
-              >
-                {active && <ActivePill id="rail-pill" />}
-                <n.icon className="relative z-[1] h-[21px] w-[21px] shrink-0" strokeWidth={active ? 2.1 : 1.8} />
-                {!collapsed && <span className="relative z-[1] truncate">{label}</span>}
-                {!collapsed && count ? <span className="sr-only">, {badgeSr(n, count)}</span> : null}
-                <NavCount n={count} className={collapsed ? '!absolute -right-1 -top-1' : 'ml-auto'} />
-              </Link>
+              </div>
             )
-            return collapsed ? <Tip key={n.to} label={label}>{link}</Tip> : <Fragment key={n.to}>{link}</Fragment>
           })}
         </nav>
       </LayoutGroup>
@@ -202,29 +231,6 @@ function UserMenu() {
         </MenuItem>
       </MenuContent>
     </Menu>
-  )
-}
-
-/** Light / Dark capsule (System stays available in the account menu). The thumb slides between the two. */
-function ThemeSwitch() {
-  const { theme, setTheme } = useUi()
-  const dark = isDark(theme)
-  return (
-    <LayoutGroup id="theme">
-      <div className="hidden shrink-0 rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] p-1 lg:flex" role="radiogroup" aria-label="Theme">
-        {([['light', Sun, 'Light'], ['dark', Moon, 'Dark']] as const).map(([k, I, l]) => {
-          const on = k === 'dark' ? dark : !dark
-          return (
-            <Tip key={k} label={`${l} theme`}>
-              <button role="radio" aria-checked={on} aria-label={l} onClick={() => setTheme(k)} className={cn('press relative isolate grid h-8 w-9 place-items-center rounded-full', on ? 'text-accent-fg' : 'text-dim hover:text-fg')}>
-                {on && <ActivePill id="theme-pill" />}
-                <I className="relative z-[1] h-4 w-4" />
-              </button>
-            </Tip>
-          )
-        })}
-      </div>
-    </LayoutGroup>
   )
 }
 
@@ -335,6 +341,20 @@ function BottomNav() {
   const hidden = rest.reduce((a, n) => a + (badges.get(n.to) || 0), 0)
   useEffect(() => setMoreOpen(false), [pathname])
   const tab = (active: boolean) => cn('press flex flex-1 flex-col items-center gap-1 py-2 text-[10.5px] font-bold text-faint', active && 'text-accent')
+  const tile = (n: NavItem) => (
+    <NavLink
+      key={n.to}
+      to={n.to}
+      className={({ isActive }) =>
+        cn('press relative flex flex-col items-center gap-1.5 rounded-2xl p-3 text-center text-xs font-bold', isActive ? 'bg-accent bg-[image:var(--accent-grad)] text-accent-fg' : 'bg-surface text-dim ring-1 ring-inset ring-edge hover:bg-hover')
+      }
+    >
+      <n.icon className="h-5 w-5" />
+      {navLabel(n, profile)}
+      {badges.get(n.to) ? <span className="sr-only">, {badgeSr(n, badges.get(n.to)!)}</span> : null}
+      <NavCount n={badges.get(n.to)} className="!absolute right-2 top-2" />
+    </NavLink>
+  )
   return (
     <>
       <LayoutGroup id="bottom">
@@ -366,20 +386,16 @@ function BottomNav() {
       </LayoutGroup>
       <Sheet open={moreOpen} onOpenChange={setMoreOpen} title="All pages">
         <div className="grid grid-cols-3 gap-2">
-          {rest.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              className={({ isActive }) =>
-                cn('press relative flex flex-col items-center gap-1.5 rounded-2xl p-3 text-center text-xs font-bold', isActive ? 'bg-accent bg-[image:var(--accent-grad)] text-accent-fg' : 'bg-surface text-dim ring-1 ring-inset ring-edge hover:bg-hover')
-              }
-            >
-              <n.icon className="h-5 w-5" />
-              {navLabel(n, profile)}
-              {badges.get(n.to) ? <span className="sr-only">, {badgeSr(n, badges.get(n.to)!)}</span> : null}
-              <NavCount n={badges.get(n.to)} className="!absolute right-2 top-2" />
-            </NavLink>
-          ))}
+          {navTree(rest).map(({ item, children }) =>
+            children.length ? (
+              // A page with pages filed under it (Partners): one tinted box, the page first and its pages after it.
+              <div key={item.to} role="group" aria-label={navLabel(item, profile)} className="col-span-3 grid grid-cols-3 gap-2 rounded-3xl bg-[color-mix(in_srgb,var(--text)_5%,transparent)] p-2 ring-1 ring-inset ring-edge">
+                {[item, ...children].map(tile)}
+              </div>
+            ) : (
+              tile(item)
+            ),
+          )}
         </div>
       </Sheet>
     </>

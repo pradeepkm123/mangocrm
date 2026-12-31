@@ -79,12 +79,13 @@ export async function vendorBalances(ctx, vendorIds = null, { before } = {}) {
   const out = new Map();
   const row = (id) => {
     const k = String(id);
-    if (!out.has(k)) out.set(k, { opening: 0, purchased: 0, bills: 0, paid: 0, notes: 0, balance: 0 });
+    // noteTotal is the debit and credit notes (not 'notes': the row is spread over the vendor, whose own notes text must stay).
+    if (!out.has(k)) out.set(k, { opening: 0, purchased: 0, bills: 0, paid: 0, noteTotal: 0, balance: 0 });
     return out.get(k);
   };
   for (const v of vendors) row(v._id).opening = v.openingBalance || 0;
   for (const b of bills) Object.assign(row(b._id), { purchased: b.total, bills: b.n });
-  for (const p of pays) row(p._id.v)[p._id.note ? 'notes' : 'paid'] += p.total;
-  for (const r of out.values()) r.balance = r.opening + r.purchased - r.paid - r.notes;
+  for (const p of pays) row(p._id.v)[p._id.note ? 'noteTotal' : 'paid'] += p.total;
+  for (const r of out.values()) r.balance = r.opening + r.purchased - r.paid - r.noteTotal;
   return out;
 }

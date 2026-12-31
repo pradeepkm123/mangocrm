@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import mongoose from 'mongoose';
 import { Vendor } from '../billing-plus/model.js';
 import { SerialUnit } from '../partners/model.js';
@@ -21,7 +22,7 @@ import { asCompany } from '../../utils/tenantContext.js';
  */
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A date as YYYY-MM-DD');
+const ymd = fields.day('A date as YYYY-MM-DD');
 export const ST = {
   list: z.object({
     from: ymd.optional(),

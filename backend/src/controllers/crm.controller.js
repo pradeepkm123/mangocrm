@@ -6,6 +6,7 @@ import * as billing from '../services/billing.service.js';
 import { ok } from '../utils/errors.js';
 import { lookupGstin } from '../modules/serviceops/gstin.js';
 import { ApiError } from '../utils/errors.js';
+import { isRealDay } from '../validators/index.js';
 
 const csv = (res, name, body) => {
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -75,7 +76,7 @@ export const task = {
   day: async (req, res) => ok(res, await tasks.day(req.ctx, req.query)),
   days: async (req, res) => {
     const { from, to, userId } = req.query;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw ApiError.badRequest('from and to are required (YYYY-MM-DD)');
+    if (!isRealDay(from) || !isRealDay(to)) throw ApiError.badRequest('from and to are required (YYYY-MM-DD)');
     return ok(res, await tasks.days(req.ctx, { from, to, userId }));
   },
   create: async (req, res) => ok(res, await tasks.create(req.ctx, req.body), undefined, 201),

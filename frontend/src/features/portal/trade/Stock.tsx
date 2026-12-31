@@ -13,7 +13,7 @@ type StockRow = { productId: string; name: string; onHand: number; reserved: num
 type Unit = { serial: string; name: string; status: string; receivedAt: string | null; soldAt: string | null; warranty: Warranty; customer: string }
 /** One supplier's price to this partner (phase H1): the company's, and a dealer's distributor's; tiers: lower prices from larger quantities. */
 type Offer = { from: 'company' | 'distributor'; supplier: string; price: number; list: string | null; until: string | null; tiers: { minQty: number; price: number }[] }
-type CatalogItem = { id: string; name: string; sku: string; hsn: string; unit: string; price: number; gstRate: number; brand: string; category: string; available: number; prices?: Offer[] }
+type CatalogItem = { id: string; name: string; sku: string; hsn: string; unit: string; price: number; gstRate: number; brand: string; category: string; barcode: string; available: number; prices?: Offer[] }
 
 const UNIT: Record<string, [string, 'ok' | 'warn' | 'info' | 'neutral' | 'bad']> = {
   in_stock: ['In stock', 'ok'],
@@ -204,12 +204,13 @@ function Catalog() {
   return (
     <>
       <div className="mb-3 flex">
-        <SearchInput value={q} onChange={(v) => { setQ(v); setPage(1) }} placeholder="Search name, SKU, brand or category" />
+        <SearchInput value={q} onChange={(v) => { setQ(v); setPage(1) }} placeholder="Search name, SKU, barcode, brand or category" />
       </div>
       {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No product found" /> : (
         <>
           <Table
             min={820}
+            stack
             head={
               <tr>
                 <th className={th}>Product</th>
@@ -226,12 +227,13 @@ function Catalog() {
                 <td className={th}>
                   <b>{p.name}</b>
                   <span className="block text-xs text-faint">{[p.sku, p.hsn && `HSN ${p.hsn}`].filter(Boolean).join(' · ')}</span>
+                  {p.barcode && <span className="block text-xs text-faint">Barcode {p.barcode}</span>}
                 </td>
-                <td className={`${th} text-dim`}>{[p.brand, p.category].filter(Boolean).join(' · ') || '—'}</td>
-                <td className={`${th} text-right tabular-nums`}>{money(p.price)}</td>
-                <td className={th}><Offers offers={p.prices || []} /></td>
-                <td className={`${th} text-right tabular-nums`}>{p.gstRate}%</td>
-                <td className={`${th} text-right tabular-nums ${p.available > 0 ? 'font-bold text-ok' : 'text-faint'}`}>{p.available}</td>
+                <td className={`${th} text-dim`} data-label="Brand / category">{[p.brand, p.category].filter(Boolean).join(' · ') || '—'}</td>
+                <td className={`${th} text-right tabular-nums`} data-label="List price">{money(p.price)}</td>
+                <td className={th} data-label="Your price"><Offers offers={p.prices || []} /></td>
+                <td className={`${th} text-right tabular-nums`} data-label="GST">{p.gstRate}%</td>
+                <td className={`${th} text-right tabular-nums ${p.available > 0 ? 'font-bold text-ok' : 'text-faint'}`} data-label="With you">{p.available}</td>
               </tr>
             ))}
           </Table>

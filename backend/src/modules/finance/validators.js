@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { fields } from '../../validators/index.js';
 import { REQUEST_STATES, CHANGE_KINDS, ACTION_SOURCES, PRIORITIES } from './model.js';
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
-const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A date as YYYY-MM-DD');
+const ymd = fields.day('A date as YYYY-MM-DD');
 const flag = z.enum(['true', 'false']).transform((v) => v === 'true');
 const page = z.coerce.number().int().min(1).max(10000).optional();
 const limit = z.coerce.number().int().min(1).max(100).optional();

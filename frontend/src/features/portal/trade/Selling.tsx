@@ -12,7 +12,7 @@ import { Checkbox, Field, Input, Segmented, Select } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { CouponBox, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, portalCatalog, useCouponCheck, type Credit, type Draft, type OrderV, type RetailV, type Transfer } from '@/features/partners/trade'
-import { Back, Can, Row, Table, WarrantyBadge, money, th, usePage, useTab, type List } from '../ui'
+import { Back, Can, Owed, Row, Table, WarrantyBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
 import { MyReturns, OrderRows } from './Buying'
 import { AddDealerDialog, DealerLoginsDialog, SentRequests } from './DealerAdd'
@@ -124,7 +124,7 @@ async function draftsOfOrder(o: OrderV): Promise<Draft[]> {
 function CreditNote({ c }: { c: Credit }) {
   return (
     <p className={`rounded-lg px-3 py-2 text-xs ${c.blocked ? 'bg-[color-mix(in_srgb,var(--bad)_10%,transparent)] font-semibold text-bad' : 'bg-s2 text-dim'}`}>
-      Owes you {money(c.outstanding)}
+      {c.outstanding < 0 ? `In credit with you by ${money(-c.outstanding)}` : `Owes you ${money(c.outstanding)}`}
       {c.creditLimit ? ` of a ${money(c.creditLimit)} limit` : ' (no limit set)'}
       {c.creditDays ? ` · ${c.creditDays} days to pay` : ''}
       {c.overdue.n ? ` · ${c.overdue.n} overdue (${money(c.overdue.amount)})` : ''}
@@ -276,7 +276,7 @@ function Dealers() {
               {d.active && d.registeredByMe && <span className="block text-xs text-dim">Registered by you</span>}
               {d.active && d.blockOverdue && <span className="block text-xs text-dim">Overdue stops new credit</span>}
             </td>
-            <td className={`${th} text-right font-bold tabular-nums`}>{money(d.credit.outstanding)}</td>
+            <td className={`${th} text-right font-bold tabular-nums`}><Owed p={d.credit.outstanding} /></td>
             <td className={`${th} text-right tabular-nums ${d.credit.overdue.n ? 'font-bold text-bad' : 'text-faint'}`}>{d.credit.overdue.n ? money(d.credit.overdue.amount) : '—'}</td>
             <td className={`${th} text-right tabular-nums`}>{d.creditLimit ? money(d.creditLimit) : '—'}</td>
             <td className={`${th} text-right tabular-nums`}>{d.creditDays || '—'}</td>
@@ -529,7 +529,7 @@ export function TradeRetailPage() {
     <div className="page-in">
       <Back to="/portal/selling">Selling</Back>
       <h1 className="mb-4 text-[26px] font-extrabold tracking-tight">{s.number}</h1>
-      <div className="grid gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel title="Customer" className="lg:col-span-2">
           <dl className="grid gap-4 sm:grid-cols-3">
             <KV k="Name" v={s.customer.name} />
