@@ -18,7 +18,7 @@ import { WarrantyResult } from '@/features/warehouse/WarrantyResult'
 import type { WarrantyCheck } from '@/features/warehouse/types'
 import { ClaimBadge, StateBadge, Table, WarrantyBadge, WarrantyFacts, money, th, type List, type Warranty } from '@/features/portal/ui'
 import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
-import { OrderRows, ReturnRows } from '@/features/portal/trade/Buying'
+import { OrderRows, ReturnRows, ShortageDecide } from '@/features/portal/trade/Buying'
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
 import { ResetTwoFactor } from '@/features/auth/TwoFactor'
 import { TransferRows } from '@/features/portal/trade/Overview'
@@ -1076,6 +1076,20 @@ function Orders({ onSend }: { onSend: (o: OrderV) => void }) {
   )
 }
 
+/**
+ * What crediting a shortage does, for the confirm. Units a stock audit found in the company's stock
+ * since it was reported never left: they are credited and stay in that stock, not written off.
+ */
+function creditWords(x: ReturnV) {
+  const found = x.found || []
+  const items = x.lines.reduce((a, l) => a + l.qty, 0)
+  const head = `A credit note of ${money(x.amount)} is issued against ${x.transfer.number}'s invoice, so ${x.buyer.name} owes that much less.`
+  const tail = 'No stock moves (it left at dispatch), and reward points earned on them are taken back.'
+  if (!found.length) return `${head} The goods are written off as not delivered. ${tail}`
+  const which = `${found.join(', ')} ${found.length === 1 ? 'was' : 'were'} found in the company's stock since it was reported and stay${found.length === 1 ? 's' : ''} there`
+  return `${head} ${which}${found.length < items ? '; the rest is written off as not delivered' : ', so nothing is written off'}. ${tail}`
+}
+
 function Returns() {
   const qc = useQueryClient()
   const can = useCan()
@@ -1085,27 +1099,47 @@ function Returns() {
   const r = useQuery({ queryKey: ['partners', 'returns', state, page], queryFn: () => get<List<ReturnV>>(`/partners/returns${qs({ state: state || undefined, page, limit: 25 })}`), placeholderData: keepPreviousData })
   const decide = useMutation({
     mutationFn: ({ x, accept, note }: { x: ReturnV; accept: boolean; note?: string }) => post(`/partners/returns/${x.id}/decide`, { accept, note }),
-    onSuccess: (_d, v) => { toast.success(v.accept ? 'Accepted: a credit note is issued against the invoice' : 'Declined; they are told'); refresh(qc) },
+    onSuccess: (_d, v) => {
+      toast.success(
+        v.x.kind === 'shortage'
+          ? v.accept
+            ? `Shortage ${v.x.number} credited: a credit note is issued against the invoice`
+            : v.x.found?.length
+              ? `${v.x.number}: marked delivered, so the rest is in ${v.x.buyer.name}'s stock; ${v.x.found.join(', ')} found in our stock ${v.x.found.length === 1 ? 'is' : 'are'} credited. They are told`
+              : `${v.x.number}: marked delivered, so the goods are in ${v.x.buyer.name}'s stock; they are told`
+          : v.accept ? 'Accepted: a credit note is issued against the invoice' : 'Declined; they are told',
+      )
+      refresh(qc)
+    },
     onError: fail,
   })
   return (
     <Panel>
       <Segmented className="mb-3" label="Returns" value={state || 'all'} onChange={(v) => { setState(v === 'all' ? '' : v); setPage(1) }} options={[{ value: 'requested', label: 'To decide' }, { value: 'accepted', label: 'Accepted' }, { value: 'all', label: 'All' }]} />
-      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No returns here" /> : (
+      {r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !r.data.items.length ? <Empty title="No returns here">Returns partners ask for, and what they report missing when they receive the company's stock, show here.</Empty> : (
         <>
           <ReturnRows
             list={r.data.items}
             who="buyer"
             actions={(x) =>
               x.state === 'requested' && !x.seller.id && can('billing.edit') && can('billing.create') ? (
-                <div className="flex justify-end gap-1">
-                  <Button size="sm" variant="ghost" onClick={async () => { const c = await confirm({ title: `Decline return ${x.number}?`, reason: { label: 'Reason (they see it)', required: true }, confirm: 'Decline', danger: true }); if (c.ok) decide.mutate({ x, accept: false, note: c.reason }) }}>
-                    Decline
-                  </Button>
-                  <Button size="sm" onClick={async () => { if ((await confirm({ title: `Accept return ${x.number}?`, body: `A credit note of ${money(x.amount)} is issued against ${x.transfer.number} and the goods leave ${x.buyer.name}'s stock.`, confirm: 'Accept' })).ok) decide.mutate({ x, accept: true }) }}>
-                    Accept
-                  </Button>
-                </div>
+                x.kind === 'shortage' ? (
+                  <ShortageDecide
+                    r={x}
+                    busy={decide.isPending && decide.variables?.x.id === x.id}
+                    credit={creditWords(x)}
+                    onDecide={(accept, note) => decide.mutate({ x, accept, note })}
+                  />
+                ) : (
+                  <div className="flex justify-end gap-1">
+                    <Button size="sm" variant="ghost" onClick={async () => { const c = await confirm({ title: `Decline return ${x.number}?`, reason: { label: 'Reason (they see it)', required: true }, confirm: 'Decline', danger: true }); if (c.ok) decide.mutate({ x, accept: false, note: c.reason }) }}>
+                      Decline
+                    </Button>
+                    <Button size="sm" onClick={async () => { if ((await confirm({ title: `Accept return ${x.number}?`, body: `A credit note of ${money(x.amount)} is issued against ${x.transfer.number} and the goods leave ${x.buyer.name}'s stock.`, confirm: 'Accept' })).ok) decide.mutate({ x, accept: true }) }}>
+                      Accept
+                    </Button>
+                  </div>
+                )
               ) : null
             }
           />
@@ -1232,6 +1266,20 @@ function ResolveDialog({ c, onOpenChange, onDone }: { c: ClaimV | null; onOpenCh
 
 const UNIT_LABEL: Record<string, string> = { in_stock: 'In stock', in_transit: 'On the way', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Back with us', inspection: 'Waiting for inspection', quarantined: 'In quarantine', vendor_returned: 'Sent back to the vendor', missing: 'Missing from a warehouse' }
 
+/**
+ * A unit's status for staff. Missing is either lost from a warehouse, or reported short by a partner
+ * when it received a sale (J3): its last such step says which (a stock audit's 'found' or 'lost' after
+ * an old shortage means the warehouse's), and whether the shortage was credited.
+ */
+function unitLabel(s: Extract<StaffSerial, { found: true }>) {
+  const u = s.unit
+  if (u.status !== 'missing') return UNIT_LABEL[u.status] || u.status
+  const last = [...s.events].reverse().find((e) => ['missing', 'written_off', 'found', 'lost'].includes(e.kind))
+  if (last?.kind === 'missing' && u.to) return `Did not arrive at ${u.to}: shortage waiting for the seller`
+  if (last?.kind === 'written_off') return `Did not arrive${last.other ? ` at ${last.other}` : ''}: shortage credited, written off`
+  return UNIT_LABEL.missing
+}
+
 const INSPECTION: Record<string, string> = { pending: 'Waiting for inspection', passed: 'Passed', damaged: 'Damaged' }
 
 /** Staff: the vendor, order, dispatch and receipt a unit came on, and the vendor's warranty on it. */
@@ -1295,7 +1343,7 @@ function Serials() {
                 <p className="font-bold">{s.unit.name}</p>
                 <p className="text-xs text-dim">{[s.unit.brand, s.unit.category].filter(Boolean).join(' · ')}</p>
                 <dl className="mt-3 grid grid-cols-2 gap-3">
-                  <KV k="Status" v={UNIT_LABEL[s.unit.status] || s.unit.status} />
+                  <KV k="Status" v={unitLabel(s)} />
                   <KV k="With" v={s.unit.owner || 'Us'} />
                   {s.unit.to && <KV k="Going to" v={s.unit.to} />}
                   {s.unit.customer && <KV k="Customer" v={[s.unit.customer.name, s.unit.customer.phone].filter(Boolean).join(' · ')} />}

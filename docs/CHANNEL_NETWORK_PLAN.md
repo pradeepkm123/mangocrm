@@ -26,6 +26,7 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | G | Finance: every credit relationship on one page, credit increase requests by distributors and dealers, receivables, payables, aging, finance dashboard, action centre | Built and committed: G1 (credit accounts, requests, history), G2 (dashboard, aging) and G3 (action centre) |
 | H | Price lists by partner type, quantity slabs and campaign; a distributor's own dealer prices; downstream sales monitoring; warehouses with racks, transfers and stock audits; the reports centre | Built and committed: H1 (price lists), H2 (downstream sales), H3 (warehouses) and H4 (reports centre) |
 | I | End-customer pages, partner staff roles, conversations between allowed parties, two-factor sign-in, the 4-month warranty rule option | built and committed |
+| J | One lifecycle page per purchase order, one replacement register for partner and vendor claims, a shortage at a partner's receipt that changes stock | built |
 
 ## What exists, against the corrected brief
 
@@ -35,19 +36,19 @@ The names in the briefs are examples only: Leo Pvt. Ltd., Parthi Distributor, Ma
 | 1.2 Privacy | The partner guard holds every portal query to the partner's own records; a dealer never sees its distributor's other dealers | Built in phase A (the supplier list, the add-dealer answers) |
 | 7.4 / 8.2 Dealer registration | Only the Super Admin adds partners | Built in phase A |
 | 3 Vendors | Vendors with logins, credit account, quotes, orders, dispatch with serials, payments | PAN, bank, brands, documents and status on the vendor; the detail tabs |
-| 4 Purchasing | Requests → quotes → orders → dispatch → receipt → bill | A serial's life from the vendor's order built in phase E4; still missing: one lifecycle page per order |
-| 5 Warehouse | One company stock figure; partner stock by owner | Inspection on receipt and quarantine built in phase E1; still missing: warehouses with racks, transfers between warehouses, stock audits |
-| 6 Products | Catalogue, price list file, serial register from the first partner sale | Specs, images, barcode, reorder level, reward points; price lists by partner type and slab |
-| 9 Sales | Company → distributor / dealer sales, distributor → dealer, dealer → customer, all linked; dispatch and receipt with serial scans | Vendor sales-through built in phase E3; still missing: a downstream monitoring page |
-| 10 Finance | Credit per relationship, statements, spread payments, advances, vendor notes | One page of every credit account; increase requests from distributors and dealers; aging; finance dashboard |
-| 11 Returns | Returns between partners, warranty claims | Shortage and damage claims to vendors built in phase E2; still missing: one replacement register for partner and vendor claims |
-| 12 Warranty | Policies by model / category / brand, grace period, daily start job, claims | The vendor's warranty on received units built in phase E4; still missing: the brief's rule: start 4 months after the dealer's purchase, not moved by the retail sale |
-| 13 Rewards | — | All of it |
-| 14–16 Portals | Vendor, distributor and dealer portals | Rewards, coupons, gifts, targets, credit requests, add dealer |
-| 17 End customers | Public service report page | Warranty check, product registration, service request and tracking |
-| 18 Reports | Billing, staff, partner reports | The 20 network reports in one place |
-| 19 Notifications | Rules engine, portal notices | The brief's 14 events |
-| 20 Security | Roles, sessions, login history, audit log, encryption of secrets | Partner staff roles, two-factor sign-in |
+| 4 Purchasing | Requests → quotes → orders → dispatch → receipt → bill | A serial's life from the vendor's order built in phase E4; one lifecycle page per order built in phase J1 |
+| 5 Warehouse | One company stock figure; partner stock by owner | Inspection on receipt and quarantine built in phase E1; warehouses with racks, transfers between warehouses and stock audits built in phase H3 |
+| 6 Products | Catalogue, price list file, serial register from the first partner sale | Specs, images, barcode, reorder level; reward points by product built as point rules in phase F1; price lists by partner type and slab built in phase H1 |
+| 9 Sales | Company → distributor / dealer sales, distributor → dealer, dealer → customer, all linked; dispatch and receipt with serial scans | Vendor sales-through built in phase E3; the downstream monitoring page built in phase H2; a shortage reported at a partner's receipt built in phase J3 |
+| 10 Finance | Credit per relationship, statements, spread payments, advances, vendor notes | Built in phase G: every credit account on one page and increase requests from distributors and dealers (G1), aging and the finance dashboard (G2) |
+| 11 Returns | Returns between partners, warranty claims | Shortage and damage claims to vendors built in phase E2; one replacement register for partner and vendor claims built in phase J2 |
+| 12 Warranty | Policies by model / category / brand, grace period, daily start job, claims | The vendor's warranty on received units built in phase E4; the brief's rule (start 4 months after the dealer's purchase, not moved by the retail sale) built in phase I1 |
+| 13 Rewards | — | Built in phase F |
+| 14–16 Portals | Vendor, distributor and dealer portals | Built: add dealer (phase A), rewards, gifts, coupons and targets (phase F), credit requests (phase G1) |
+| 17 End customers | Public service report page | Built in phase I4 |
+| 18 Reports | Billing, staff, partner reports | The 20 network reports built in phase H4; the replacement register (phase J2) makes 21 |
+| 19 Notifications | Rules engine, portal notices | Built in phase I5 |
+| 20 Security | Roles, sessions, login history, audit log, encryption of secrets | Built: partner staff roles (phase I3), two-factor sign-in (phase I2) |
 | Customer CRM | Customers, WhatsApp inbox and bulk campaigns, email, birthday wishes | Built in phase C |
 | Payment proof | Payments record mode and reference | Built in phase B |
 
@@ -736,7 +737,117 @@ Phase I adds to them, in five parts, each committed on its own.
     - **Warranty activated:**
       - At a retail sale, the customer is told on their pages, if they have signed in there.
       - At a receipt where the dealer_purchase months have already passed, the dealer is told, as the 6-hourly job tells it.
-  - **Not done:** a shortage at receipt does not yet change stock. The receipt still takes the whole shipment, and the report records what was missing for the supplier to put right.
+  - **A shortage at receipt now changes stock** (phase J3). The buyer marks what did not arrive when it receives the shipment. That stays out of its stock, and the seller credits it or says it was delivered. Report a problem stays for damage and for what is found after the receipt, and still changes no stock.
+
+### Phase J: one page per purchase order, one replacement register, and shortages at a partner's receipt (brief sections 4, 9, 11 and 19.1)
+
+**What exists and stays as it is:**
+- Purchase requests, vendor quotations, purchase orders, the vendor's dispatch, goods receipts with inspection, shortage and damage claims to vendors with their replacement receipts, debit notes, purchase bills and vendor payments (VENDOR_SCM_PLAN phases 1–5, phase E).
+- Distributors' and dealers' warranty claims, closed by a repair or a replacement.
+- Returns between partners (`ReturnNote`), decided by the seller: a credit note against the company's invoice, or a credit on a distributor's sale.
+- Report a problem on a shipment's page (I5), which records a shortage or damage in the conversation about it.
+
+Phase J closes three gaps the earlier phases left. Its tests are in `backend/tests/phase-j.test.js` (32: 14 for J1, 2 for J2 and 16 for J3).
+
+**J1: one lifecycle page per purchase order** (4) **(built).** Code: `backend/src/modules/procure/journey.js` (orderJourney) and the route `GET /procure/orders/:id/journey` (`purchases.view`) in `procure/index.js`. In `procure/payments.js`: progressOf (how far the goods have come, line by line), notComingOf and stillToCome (goods closed as not coming), orderReads (the branches an order's records are read in) and orderMoney (what is owed, and its `unbilled`). Also billedOf, onOrder and payOrder in `procure/service.js`, billNoTaken in `procure/dispatch.js`, and committed credit in `procure/credit.js` and `finance/credit.js`. Screens: Order journey in a purchase order's window (Billing › Buying; `frontend/src/features/billing/tabs/OrderJourney.tsx`, shown in `BuyingTab.tsx` OrderSheet). Tests: 14 in `phase-j.test.js`, 4 of them across branches.
+- **The order's whole life on one page,** in the order it happened, each step linked to where it was recorded:
+  - the purchase requests it came from, and their approval;
+  - the quotation asked, the other vendors asked for the same request (in any round) or at the same time and what each answered, the vendor's quote and its acceptance;
+  - the order sent (its lines, the total with GST and the terms), and the vendor's acceptance or refusal;
+  - each dispatch: carrier, tracking number, items, dates and the vendor's invoice;
+  - each goods receipt (a replacement for a claim is named as one), with the serials the vendor listed that did not come and those not on its list, and each inspection step;
+  - each shortage and damage claim with its history, and the debit notes approved;
+  - the bills, and every payment: on a bill, as an advance on the order, or settled by a note.
+- **The stages:** Requested and Quoted (when the order came from them), Ordered, Accepted by the vendor, Dispatched, Received, Billed and Paid. Each is done, in progress, waiting or stopped, with its date and a note.
+- **The money:** ordered, billed, paid, and to pay or paid ahead, with the due date and its state (paid, payment due, overdue, not due yet), as Buying works it out. Open claims with the vendor are counted and link to Claims.
+- **Decisions made while building it:**
+  - Nothing is stored: the page is read from the records each time, and it is read only. Each step names who did it, where the record keeps it.
+  - "Also asked" names other vendors only. It never names the order's own vendor (asked in an earlier round), nor a quote that became another order.
+  - Quantities are compared as they are kept, an order's to 2 places and a claim's to 3, so parts received and billed add up: 0.1 and 0.7 received are the 0.8 ordered.
+  - Received is done when everything expected is in, and says "9 of 14" while part is. A shortage claim closed as not coming lowers what is expected ("9 of 10, 1 not coming"), so Received is done once the rest has come. Only what is still missing counts as not coming: goods that came after the claim was closed are not counted twice.
+  - Billed counts the order lines of its bills that are not cancelled, as Buying does. It is in progress while anything received is not billed yet, and done when everything expected is in and billed. More than one stage can be in progress at once: an order partly received and partly billed has both Received and Billed in progress, and Paid too once something is paid on it.
+  - **What is owed is the same for every reader.** Once nothing more is to come and all of it is billed, what is owed is the bills, not the whole order. orderMoney works this out for the order sheet and the order list, the journey, payments against the order, the vendor's portal and the vendor's credit. Committed credit is its `unbilled`: what the order will still owe once billed, which is nothing once its bills are what it owes. Goods closed as not coming are not counted as on order when reorder quantities are worked out (onOrder).
+  - Money paid ahead on an order that will be billed no further (cancelled, or all in and billed) is not "paid": the Paid stage says "₹X paid ahead, to recover from the vendor", and the money says "To recover". A cancelled order stops every stage it had not reached.
+  - **Branches.** The order is read by its id, which crosses branches. So its receipts, claims, bills and payments are read whichever branch the Super Admin is viewing: they are filed under the order's branch, or under the receiver's when the order has none. Someone held to a branch is shown only their own branch's records and the shared ones.
+    - What decides what may be done is read in every branch: what is left to bill (when billing and receiving), what is still owed and the open bills (when paying), and the advance (when a bill takes it). So a payment for a billed order always reaches its bill and is never held as an advance.
+    - Nothing is billed or paid twice for records the reader does not see. Billing again is refused (409), and paying a bill filed under another branch than the payer's is refused (403, "You can only work in your own branch").
+    - A vendor's bill number is recorded once, whichever branch filed it.
+  - Access: `purchases.view`. Another company's order, or a missing one, is not found; a malformed id is refused (422); vendor logins are refused.
+  - Each state has its own icon and word, so it never rests on colour alone. The latest 4 steps show first, and the earlier ones on asking. A step's title links only where Buying opens what it names: a request (marked and scrolled into view), a quote group, a receipt or a claim (their windows), a bill (its page). Buying now follows every link it is sent, including one to the address already shown.
+  - It refreshes as the order moves: its query key starts with `billing`, the entity procure's realtime event names.
+- **Not done:**
+  - An order's own status stays "partly received" when a shortage is closed as not coming: the status says what came. What is owed follows the rule above.
+  - Someone held to a branch sees nothing billed on the journey and the order sheet when another branch filed the bill, because what they are shown stays narrowed to their branch. Billing again (409) and paying it (403) are still refused, so nothing is done twice, but the screens can look inconsistent to them.
+  - Committed credit for an order with goods closed as not coming still counts those goods (the order's total less its bills) until the rest is in and billed. Then it counts nothing.
+  - A link to a request older than the latest 100 opens the requests with nothing marked.
+
+**J2: one replacement register** (11) **(built).** Code: the report `replacements` in `backend/src/modules/netreports/reports.js` (Problems); screens: Reports centre › Replacements, drawn from the report's own columns, with no new screen code; tests: 2 in `phase-j.test.js`, and `netreports.test.js` counts 21 reports.
+- **Every unit given in place of another, in one list:**
+  - **From the network** (`warranty.view`): distributors' and dealers' warranty claims closed by a replacement in the period. The claim, the serial replaced and the one given for it, who asked, the customer, and the warranty the new unit carries: to a date, fresh or the rest of the old one, or not started yet.
+  - **From vendors** (`purchases.view`): replacements received in the period against shortage and damage claims. The claim and its receipt, the product and units, what was short or damaged (its serials, else "Goods short" or "Damaged goods"), what came instead (its serials, else how many without), and the vendor. Each row links to the claim.
+- **Cards:** units replaced, those on warranty claims and those from vendors, all counted in units.
+- **Decisions made while building it:**
+  - Either permission opens the report; each part shows only with its own, and the note says what is left out. With neither, it is not listed and is refused.
+  - "Replaced by" is the company for a warranty claim: only its warranty desk closes a claim by a replacement. "Asked by" is the partner that raised it, or "Dealer X, via Distributor D" when it came through the distributor that supplied it.
+  - Filters: the period, a partner, a product (or brand or category), and a serial number, which matches the old unit or the new one. A partner holds the claims to those it raised or supplied. Vendors' replacements are the company's own purchases, so they are left out when a partner is chosen, and the note says so.
+  - It is the twenty-first report, printed and exported like the others.
+
+**J3: a shortage at a partner's receipt changes stock** (9, 11, 19.1) **(built).** Code: `backend/src/modules/partners/trade.js` (receiveTransfer, and assertCompanyUnits, which keeps a unit on a shortage still to be decided from being sent), `orders.js` (returnLines, takenBy, foundFor, decideShortage, creditAgainstInvoice), `common.js` (takeIn), `model.js` (`ReturnNote.kind`, return or shortage; `ReturnNote.foundSerials`; the sale line on each note line; the serial events `missing`, `written_off`, `found` and `lost`), `validators.js`, `services/billing.service.js` (a credit note's round-off worked out by the server), `stores/audits.js` (decideAudit: units found and lost). Where shortages are counted: the statements in `partners/trade.js` and `portal.js`, `partners/downstream.js` (`CREDITED` and `creditedLines`, shared with the reports through `netreports/kit.js`), `partners/warranty.js` (a unit's status for partners), `rewards/engine.js` (onReturn), `finance/actions.js`, `netreports/reports.js` and `portal.js`. Screens: Receive on a shipment's page in the portal (`frontend/src/features/portal/trade/Detail.tsx`, ReceiveDialog), the returns lists in the portal (`Buying.tsx`, with ShortageDecide) and Partners › Returns for staff (`PartnersTab.tsx`), a unit's status (`PartnersTab.tsx`, `portal/trade/Warranty.tsx`), Downstream sales (`Downstream.tsx`). Tests: 16 in `phase-j.test.js`, 1 of them across branches.
+- **Receiving with a shortage.** A distributor or dealer receiving a shipment (from the company, or a dealer from its distributor) switches on "Something is missing" and marks what did not arrive: the serial numbers, or how many of goods without them, with a reason if it wants. The body is `{ serials?, short?: [{ productId, qty, serials? }], shortReason? }`.
+  - In one transaction: the shipment is received; each product's stock takes only what arrived; the missing units are `missing`, still headed to the buyer, each with a `missing` event; the rest come into the buyer's stock as at any receipt; and a shortage note is made (series SH, waiting for the seller), for the goods at the sale's price, coupon discount and GST, with the reason or "Did not arrive".
+  - Then the seller is told: a distributor in its portal, the company through its staff with `billing.edit`. It is audited (`partner.shortage`), and the "received" notice says how many were short and gives the note's number.
+  - Refused, with nothing changed: everything marked missing (nothing arrived: leave it on the way and report it); a serial both scanned and marked missing; a serial not on the sale, or more units than it has; a serial not on its way to this buyer on this sale (409).
+  - A scan that leaves serial numbers out offers to report them as missing. The dialog shows what the shortage is worth "about", at the bill's prices; the server works it out exactly.
+- **The seller decides,** on the same list as returns: the company with `billing.edit` and `billing.create`, a distributor for its own sales with `selling.manage`. One transaction, once: a second decision is refused (409).
+  - **Credit the shortage.** The company issues a credit note against the sale's invoice, at its prices, coupon discount and GST, to the paisa (or what is left on the invoice, when only rounding is in the way), moving no stock. A distributor's sale has its credited amount raised by the note's. The units still missing stay missing, no longer headed to the buyer, each with a `written_off` event. A unit found since it was reported (below) stays where it is and is not written off. The reward points earned on them come back ("Did not arrive").
+  - **It was delivered** (the reason is required, and the buyer sees it). The units go into the buyer's stock as received on the day the shipment was, its stock goes up by the quantity, and the bill stands.
+    - Units found in the company's stock since the shortage was reported were not delivered. In the same transaction they are credited as an accepted shortage's are: a credit note to the paisa against the invoice ("Not delivered (found in our stock)"), or a credit on the distributor's sale, and their reward points come back. Only the rest goes into the buyer's stock.
+    - The note is still said delivered (`declined`), and keeps the units found (`foundSerials`) and their credit note.
+    - A note whose units were all found is refused: "Credit the shortage instead".
+  - Either way the buyer is told, with the units found and what is credited for them. It is audited (`partner.shortage_credit` or `partner.shortage_decline`, and `billing.create` for a credit note).
+- **Found since it was reported:**
+  - When a stock audit of a company warehouse is approved, a unit marked missing that it counted (one a partner reported short, or one an earlier audit missed) is back in stock there, headed to no one, with a `found` event. A unit it expected and did not count is marked missing, with a `lost` event. Both are the company's own steps: no partner is on either side, so no partner reads them (partners/scopes.js).
+  - A unit on a shortage counts as found when it is the company's again and no longer on its way to the buyer on that sale, wherever it is now: on the shelf, on a move between the company's warehouses, or missed by a later count. Either way the buyer never got it on that sale.
+  - Staff see the units found on a note still to be decided; once it is decided, both sides see them. The confirmations to credit the note or to say it was delivered say what happens to them.
+  - While the note waits, the company cannot sell or dispatch a unit on it. It is refused (409) with "On shortage SH/…, still to be decided:", the serial numbers, and "Decide it first". So the points the unit earned on its last sale come back before a new sale earns any.
+- **Where it shows:**
+  - The returns lists (`?kind=return|shortage`) and a shipment's Returns panel: a Shortage badge, "short on" the sale, the units found, and its state for each side. The buyer sees Waiting for the seller (kept out of your stock), Credited, or Seller says delivered (now in your stock, with the seller's reason). The seller sees To decide, Credited or Said delivered.
+  - Statements: a "Shortage" row between partners ("Did not arrive on" the sale). In the portal, the company's credit note is named as the shortage or return it is for, including one for the units found on a shortage said delivered.
+  - Staff reports:
+    - Company sales and distributor-to-dealer sales show the units short and the shortages credited (columns, a card and a note, only when there are any), and net value is the sales less returns and shortages. Of a shortage said delivered, only its units found count, as credited.
+    - Serial number movement shows missing and written off, and a stock audit's steps as "Found in a stock audit" and "Not found in a stock audit".
+    - Missing products lists partners' shortages to those who may also see billing (`billing.view`), one row per note line. Waiting is still missing, credited is written off, and delivered is found ("Found, delivered or replaced"). Units found in the company's stock are found, not written off: "Credited, found in the company's stock", "Credited: 1 found in the company's stock, 1 written off", or "Said delivered: in stock; 1 found in the company's stock, credited".
+  - Portal reports:
+    - Returns and shortages, with a Kind column. A note said delivered with units found reads "Said delivered; 1 found in X's stock, credited", X being the seller.
+    - Purchases and sales show shortages apart.
+    - Product movement has "Did not arrive, credited", taken off the change and the units in. It counts the units found and credited on a note said delivered, so the movement matches what the buyer holds.
+  - Downstream sales show credited shortages apart from returns, the units found and credited included. The action centre lists them under "Returns and shortages from partners".
+  - A unit's status:
+    - To the buyer and the seller it reads "Did not arrive" while the unit is missing on its way to them, and while it is on one of their shortages still to be decided, even once a stock audit has found it. Once credited it stays so to the buyer until a stock audit counts it or misses it; then it is the company's own matter, and the buyer sees "Passed on".
+    - For a missing unit, staff see what its latest missing, written off, found or lost step says: a shortage waiting for the seller, or credited and written off, else "Missing from a warehouse".
+- **Decisions made while building it:**
+  - A credited shortage counts with returns in the sales reports and the statement, because its credit takes the sale back. So do the units found and credited on one said delivered. One waiting, or the units said delivered, never lower a sale.
+  - Crediting moves no stock: the seller's left at dispatch, and none reached the buyer.
+  - A shortage said delivered frees its quantity for a later ordinary return, except its units found and credited: only waiting and credited notes, and those units, count against what can come back. A unit found is refused on a return ("already on a shortage note"); one delivered can be returned.
+  - Each note line keeps the sale line it came off, so its price and its reward points are that line's. With a product on two lines, units with serial numbers are priced on their own line, and the others come off the first line first. A serial already on a note is refused, saying whether a return or a shortage has it.
+  - A unit said delivered counts its grace period from the shipment's receipt, not from the decision. If that period has already ended, its warranty starts on the day it ended, and the buyer is told.
+  - Saying it was delivered needs each serial to be still missing on its way to this buyer on this sale, or found; otherwise it is refused (409, "No longer missing"). Crediting is always possible.
+  - **One invoice's credit notes are rounded together** (creditAgainstInvoice):
+    - The sale's credit notes together credit what their goods are worth, rounded to the rupee, as the invoice was. Each return's credit note credits the goods credited so far, rounded, less what the earlier notes credited. Four units at ₹500.60 returned one at a time are credited ₹501, ₹500, ₹501 and ₹500: ₹2,002, the invoice, not 4 × ₹501.
+    - A shortage is credited to the paisa, so its credit note equals the note.
+    - The sale's last units (nothing of it left to return or credit) take what is left on the invoice when only rounding is in the way (under ₹2), so the invoice is credited in full. A credit over what is left by under ₹2 also takes what is left. Over by more (a credit note made by hand took it, say), it is refused as it always was ("₹X can still be credited"), and nothing moves.
+    - The difference is the credit note's own round-off, under ₹2, shown as such. A note that credits ₹1 or more below its goods' worth, by rounding alone (its own, or what the earlier notes credited above their goods' worth, given back), takes it as a discount on its total. Anything else is not rounding: the note is valued as it is.
+    - Only the server works out that round-off (`roundBy` in `services/billing.service.js`). It is not an input of the API: createDoc drops it, and the route's Zod schema drops unknown keys. An edit keeps it while the note is still not rounded and its goods come to the same (only its notes edited, say); an edit that changes the goods drops it.
+    - The invoice and the sale's credit notes are read in every branch, so a return decided by someone held to a branch is rounded with credit notes filed under another.
+  - The statement between partners reads accepted notes only. A partner seller's units are never found (stock audits count the company's warehouses), so it misses no credit.
+  - Shortage numbers run per buyer, like return numbers, so two buyers can both have SH/2026-27/0001. Reports show the buyer and the seller beside the number.
+- **Not done:**
+  - The dashboard's "Returns to decide" counts waiting shortages with the returns; both are decided on the same list.
+  - A purchases sales target (`rewards/targets.js`) takes off accepted notes only. So the units found and credited on a shortage said delivered still count towards the buyer's target.
+  - In the portal's Returns and shortages report, the "Accepted or credited amount" card sums accepted notes only. The credit on a note said delivered with units found shows in its state, not in the card, and the row's "Amount with GST" is the note's full amount.
+  - Once a shortage with units found is decided, its buyer sees those units as "Passed on", as it sees a unit a stock audit has counted: there is no "credited" step for the buyer. The portal's returns list also still says "Now in your stock" under such a note, beside the units found.
+  - A unit on a shortage that is no longer the company's when the note is decided (it reached a partner another way) is neither missing nor found. So saying the note was delivered is refused (409, "No longer missing"), as before; it can still be credited.
+  - When staff edit a credit note that carries the server's round-off, the editor's preview leaves the round-off out, so it can differ from what is saved by under ₹2. An edit that changes its goods drops the round-off, and the new total may then be refused as more than is left on the invoice.
 
 ## Rules every phase keeps
 

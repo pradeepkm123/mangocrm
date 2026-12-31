@@ -6,7 +6,7 @@ import { escapeRegex } from '../../utils/query.js';
 import { ymdBounds } from '../billing-plus/util.js';
 import { Purchase, Vendor } from '../billing-plus/model.js';
 import { TradePartner, TradeLink, TradeTransfer, ReturnNote, RetailSale, StockBalance, SerialUnit, SerialEvent, WarrantyClaim } from '../partners/model.js';
-import { VendorClaim } from '../procure/models.js';
+import { VendorClaim, GoodsReceipt } from '../procure/models.js';
 import { StoreTransfer, StockAudit, Warehouse } from '../stores/model.js';
 import { RewardEntry, RewardAccount, RewardOrder, RewardGift, RewardCoupon, RewardCouponUse, RewardTarget } from '../rewards/model.js';
 import { targetViews, amountText } from '../rewards/targets.js';
@@ -14,11 +14,11 @@ import { creditAccounts } from '../finance/credit.js';
 import { aging } from '../finance/aging.js';
 import {
   oid, SOLD, T, M, N, P, D, section, sum, totalsOf, ymd, pct, byId, daysSince,
-  productScope, linesIn, hasLine, lineOk, productInfo, filterLine,
+  productScope, linesIn, hasLine, lineOk, productInfo, filterLine, CREDITED, creditedLines,
 } from './kit.js';
 
 /**
- * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's twenty reports
+ * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's twenty-one reports
  * on its whole network, each for a period and, where it applies, a partner, a vendor, a product, a
  * brand or a category. Each is held to the permission of the page its figures come from; the list
  * shows only those a person may open, and a file of one also needs reports.export (index.js).
@@ -43,6 +43,7 @@ export const REPORTS = [
   def('missing', 'Missing products', 'Problems', ['inventory.view'], ['date', 'product']),
   def('damaged', 'Damaged products', 'Problems', ['inventory.view'], ['date', 'product']),
   def('warranty', 'Warranty', 'Problems', ['warranty.view'], ['date', 'partner', 'product'], { partnerKinds: NETWORK }),
+  def('replacements', 'Replacements', 'Problems', [], ['date', 'partner', 'product', 'serial'], { any: ['warranty.view', 'purchases.view'], partnerKinds: NETWORK }),
   def('service', 'Service', 'Problems', ['services.view'], ['date', 'product']),
   def('loyalty', 'Loyalty points', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: NETWORK }),
   def('gifts', 'Gift distribution', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: NETWORK }),
@@ -82,6 +83,16 @@ const lineValue = { $ifNull: ['$lines.taxable', { $multiply: ['$lines.qty', '$li
 // A return line's value before GST: the units at the sale's rate, less its discount.
 const returnValue = { $multiply: ['$lines.qty', { $ifNull: ['$lines.rate', 0] }, { $subtract: [1, { $divide: [{ $ifNull: ['$lines.discountPct', 0] }, 100] }] }] };
 const SIGN = { $cond: [{ $eq: ['$type', 'credit_note'] }, -1, 1] };
+// A shortage reported at a receipt (J3), as against a return: credited, it takes the sale back as a
+// return does, but its goods never arrived, so it is shown apart. Older notes have no kind: returns.
+const IS_SHORT = { $eq: ['$kind', 'shortage'] };
+const SHORT_COLUMNS = [N('shortQty', 'Units short, credited'), M('short', 'Shortages before GST')];
+const SHORT_NOTE = (seller) => `Shortages are goods that did not arrive, counted (at the price they were sold at) once ${seller} credited them, in the period it did; of a shortage said delivered, the units a stock audit found in the company’s stock first, which were credited.`;
+/** Credited notes (CREDITED) grouped with `short` in their _id: the returns and the shortages, each by key. */
+const splitBack = (rows, key) => ({
+  backBy: new Map(rows.filter((r) => !r._id.short).map((r) => [key(r), r])),
+  shortBy: new Map(rows.filter((r) => r._id.short).map((r) => [key(r), r])),
+});
 const nameOf = (p) => (p ? (p.code ? `${p.name} (${p.code})` : p.name) : '—');
 const KIND = { distributor: 'Distributor', dealer: 'Dealer', vendor: 'Vendor', company: 'Company' };
 
@@ -183,22 +194,23 @@ async function companySales(ctx, b, q, ids, kind) {
       },
     ]),
     ReturnNote.aggregate([
-      { $match: { ...t, sellerId: null, buyerId: { $in: pids }, state: 'accepted', decidedAt: range(b) } },
+      { $match: { ...t, sellerId: null, buyerId: { $in: pids }, ...CREDITED, decidedAt: range(b) } },
+      ...creditedLines,
       { $unwind: '$lines' },
       ...linesIn(ids),
-      { $group: { _id: { b: '$buyerId', p: '$lines.productId' }, name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } },
+      { $group: { _id: { b: '$buyerId', p: '$lines.productId', short: IS_SHORT }, name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } },
     ]),
   ]);
   const info = await productInfo(ctx, [...sold, ...back].map((r) => r._id.p));
   const pBy = byId(partners);
   const key = (r) => `${r._id.b}:${r._id.p}`;
-  const backBy = new Map(back.map((r) => [key(r), r]));
+  const { backBy, shortBy } = splitBack(back, key);
   const lines = new Map();
-  for (const r of sold) lines.set(key(r), { s: r, r: backBy.get(key(r)) });
-  for (const r of back) if (!lines.has(key(r))) lines.set(key(r), { s: null, r });
+  for (const r of sold) lines.set(key(r), { s: r, r: backBy.get(key(r)), sh: shortBy.get(key(r)) });
+  for (const r of back) if (!lines.has(key(r))) lines.set(key(r), { s: null, r: backBy.get(key(r)), sh: shortBy.get(key(r)) });
   const byPartner = new Map();
-  for (const { s, r } of lines.values()) {
-    const x = s || r;
+  for (const { s, r, sh } of lines.values()) {
+    const x = s || r || sh;
     const k = String(x._id.b);
     if (!byPartner.has(k)) byPartner.set(k, { bills: new Set(), children: [] });
     const g = byPartner.get(k);
@@ -206,24 +218,27 @@ async function companySales(ctx, b, q, ids, kind) {
     const p = info.get(String(x._id.p));
     const value = s?.value || 0;
     const returned = Math.round(r?.value || 0);
+    const short = Math.round(sh?.value || 0);
     g.children.push({
       id: String(x._id.p), name: x.name, brand: p?.brand || '', bills: s?.bills.length || 0, qty: s?.qty || 0, value: Math.round(value), tax: s?.tax || 0,
-      transit: s?.transit || 0, returnedQty: r?.qty || 0, returned, net: Math.round(value) - returned,
+      transit: s?.transit || 0, returnedQty: r?.qty || 0, returned, shortQty: sh?.qty || 0, short, net: Math.round(value) - returned - short,
     });
   }
-  const columns = [T('name', `${KIND[kind]} / product`), T('brand', 'Brand'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('tax', 'GST'), N('transit', 'On the way'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST'), M('net', 'Net value')];
-  const keys = ['qty', 'value', 'tax', 'transit', 'returnedQty', 'returned', 'net'];
+  const keys = ['qty', 'value', 'tax', 'transit', 'returnedQty', 'returned', 'shortQty', 'short', 'net'];
   const groups = [...byPartner.entries()].map(([k, g]) => ({ head: { id: k, name: nameOf(pBy.get(k)), bills: g.bills.size }, children: g.children.sort((a, c) => c.value - a.value) })).sort((a, c) => sum(c.children, 'net') - sum(a.children, 'net'));
   const flat = groups.flatMap((g) => g.children);
   const bills = new Set(sold.flatMap((r) => r.bills.map(String)));
   const totals = { bills: bills.size, ...totalsOf(flat, keys) };
+  const shorts = totals.shortQty > 0;
+  const columns = [T('name', `${KIND[kind]} / product`), T('brand', 'Brand'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('tax', 'GST'), N('transit', 'On the way'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST'), ...(shorts ? SHORT_COLUMNS : []), M('net', 'Net value')];
   return {
     columns, rows: grouped(groups, keys), totals, scope: await scopeWords(ctx, q, { partner }),
     cards: [
       { label: `${KIND[kind]}s bought`, value: groups.filter((g) => g.head.bills).length, type: 'num' },
       { label: 'Units', value: totals.qty, type: 'num' }, { label: 'Value before GST', value: totals.value, type: 'money' }, { label: 'Returns before GST', value: totals.returned, type: 'money' },
+      ...(shorts ? [{ label: 'Shortages credited before GST', value: totals.short, type: 'money' }] : []),
     ],
-    notes: 'A sale counts from its dispatch (a packed sale is only kept aside); “on the way” is dispatched and not yet received. Returns are those accepted in the period, at the price they were sold at.',
+    notes: `A sale counts from its dispatch (a packed sale is only kept aside); “on the way” is dispatched and not yet received. Returns are those accepted in the period, at the price they were sold at.${shorts ? ` ${SHORT_NOTE('the company')}` : ''}`,
   };
 }
 
@@ -232,7 +247,7 @@ async function distributorDealer(ctx, b, q, ids) {
   const match = { tenantId: oid(ctx.tenantId), sellerId: { $ne: null }, date: range(b) };
   if (partner?.kind === 'distributor') match.sellerId = partner._id;
   if (partner?.kind === 'dealer') match.buyerId = partner._id;
-  const rmatch = { tenantId: oid(ctx.tenantId), sellerId: match.sellerId, ...(match.buyerId ? { buyerId: match.buyerId } : {}), state: 'accepted', decidedAt: range(b) };
+  const rmatch = { tenantId: oid(ctx.tenantId), sellerId: match.sellerId, ...(match.buyerId ? { buyerId: match.buyerId } : {}), ...CREDITED, decidedAt: range(b) };
   const [sold, back] = await Promise.all([
     TradeTransfer.aggregate([
       { $match: { ...match, state: { $in: SOLD } } },
@@ -245,34 +260,36 @@ async function distributorDealer(ctx, b, q, ids) {
         },
       },
     ]),
-    ReturnNote.aggregate([{ $match: rmatch }, { $unwind: '$lines' }, ...linesIn(ids), { $group: { _id: { s: '$sellerId', b: '$buyerId' }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } }]),
+    ReturnNote.aggregate([{ $match: rmatch }, ...creditedLines, { $unwind: '$lines' }, ...linesIn(ids), { $group: { _id: { s: '$sellerId', b: '$buyerId', short: IS_SHORT }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } }]),
   ]);
   const names = await asNames(ctx, [...sold, ...back].flatMap((r) => [r._id.s, r._id.b]));
   const key = (r) => `${r._id.s}:${r._id.b}`;
-  const backBy = new Map(back.map((r) => [key(r), r]));
-  const pairs = new Map(sold.map((r) => [key(r), { s: r, r: backBy.get(key(r)) }]));
-  for (const r of back) if (!pairs.has(key(r))) pairs.set(key(r), { s: null, r });
+  const { backBy, shortBy } = splitBack(back, key);
+  const pairs = new Map(sold.map((r) => [key(r), { s: r, r: backBy.get(key(r)), sh: shortBy.get(key(r)) }]));
+  for (const r of back) if (!pairs.has(key(r))) pairs.set(key(r), { s: null, r: backBy.get(key(r)), sh: shortBy.get(key(r)) });
   const byDist = new Map();
-  for (const { s, r } of pairs.values()) {
-    const x = s || r;
+  for (const { s, r, sh } of pairs.values()) {
+    const x = s || r || sh;
     const k = String(x._id.s);
     if (!byDist.has(k)) byDist.set(k, { bills: new Set(), children: [] });
     const g = byDist.get(k);
     (s?.bills || []).forEach((id) => g.bills.add(String(id)));
     const value = Math.round(s?.value || 0);
     const returned = Math.round(r?.value || 0);
-    g.children.push({ id: String(x._id.b), name: nameOf(names.get(String(x._id.b))), bills: s?.bills.length || 0, qty: s?.qty || 0, value, tax: s?.tax || 0, transit: s?.transit || 0, returnedQty: r?.qty || 0, returned, net: value - returned });
+    const short = Math.round(sh?.value || 0);
+    g.children.push({ id: String(x._id.b), name: nameOf(names.get(String(x._id.b))), bills: s?.bills.length || 0, qty: s?.qty || 0, value, tax: s?.tax || 0, transit: s?.transit || 0, returnedQty: r?.qty || 0, returned, shortQty: sh?.qty || 0, short, net: value - returned - short });
   }
-  const columns = [T('name', 'Distributor / dealer'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('tax', 'GST'), N('transit', 'On the way'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST'), M('net', 'Net value')];
-  const keys = ['qty', 'value', 'tax', 'transit', 'returnedQty', 'returned', 'net'];
+  const keys = ['qty', 'value', 'tax', 'transit', 'returnedQty', 'returned', 'shortQty', 'short', 'net'];
   const groups = [...byDist.entries()].map(([k, g]) => ({ head: { id: k, name: nameOf(names.get(k)), bills: g.bills.size }, children: g.children.sort((a, c) => c.net - a.net) })).sort((a, c) => sum(c.children, 'net') - sum(a.children, 'net'));
   const flat = groups.flatMap((g) => g.children);
   const bills = new Set(sold.flatMap((r) => r.bills.map(String)));
   const totals = { bills: bills.size, ...totalsOf(flat, keys) };
+  const shorts = totals.shortQty > 0;
+  const columns = [T('name', 'Distributor / dealer'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('tax', 'GST'), N('transit', 'On the way'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST'), ...(shorts ? SHORT_COLUMNS : []), M('net', 'Net value')];
   return {
     columns, rows: grouped(groups, keys), totals, scope: await scopeWords(ctx, q, { partner }),
     cards: [{ label: 'Distributors selling', value: groups.length, type: 'num' }, { label: 'Dealers buying', value: flat.filter((r) => r.bills).length, type: 'num' }, { label: 'Units', value: totals.qty, type: 'num' }, { label: 'Value before GST', value: totals.value, type: 'money' }],
-    notes: 'Distributors’ invoices to their dealers, as recorded in MangoFlo, from their dispatch. Returns are those accepted in the period.',
+    notes: `Distributors’ invoices to their dealers, as recorded in MangoFlo, from their dispatch. Returns are those accepted in the period.${shorts ? ` ${SHORT_NOTE('the distributor')}` : ''}`,
   };
 }
 const asNames = (ctx, ids) => partnerNamesWithCode(ctx, ids);
@@ -335,6 +352,8 @@ const EVENT = {
   sent: 'Sent', received: 'Received', sold: 'Sold to a customer', returned: 'Returned', warranty_started: 'Warranty started', warranty_auto: 'Warranty started (grace ended)',
   claim: 'Warranty claim', claim_closed: 'Claim closed', replaced: 'Replaced', purchased: 'Bought from the vendor', inspected: 'Inspected', quarantined: 'Quarantined',
   vendor_claim: 'Vendor claim', returned_to_vendor: 'Returned to the vendor',
+  missing: 'Did not arrive (reported short)', written_off: 'Written off (shortage credited)',
+  found: 'Found in a stock audit', lost: 'Not found in a stock audit',
 };
 const UNIT = { in_transit: 'On the way', in_stock: 'In stock', sold: 'Sold', with_service: 'With service', replaced: 'Replaced', returned: 'Returned', inspection: 'Under inspection', quarantined: 'Quarantined', vendor_returned: 'Returned to the vendor', missing: 'Missing' };
 const MOVES_MAX = 3000;
@@ -363,14 +382,14 @@ async function serialMovement(ctx, b, q, ids) {
     const u = uBy.get(String(e.unitId));
     return {
       id: String(e._id), date: ymd(e.at), serial: e.serial, name: u?.name || '—', event: EVENT[e.kind] || e.kind, party: who(e.partnerId),
-      other: e.otherId || ['sent', 'received', 'returned'].includes(e.kind) ? who(e.otherId) : '', ref: e.ref?.number || '', status: UNIT[u?.status] || '',
+      other: e.otherId || ['sent', 'received', 'returned', 'missing', 'written_off'].includes(e.kind) ? who(e.otherId) : '', ref: e.ref?.number || '', status: UNIT[u?.status] || '',
     };
   });
   const count = (k) => list.filter((e) => e.kind === k).length;
   return {
     columns, rows, totals: null, scope: await scopeWords(ctx, q, { partner }),
     cards: [{ label: 'Events', value: list.length, type: 'num' }, { label: 'Serial numbers', value: new Set(list.map((e) => e.serial)).size, type: 'num' }, { label: 'Sent', value: count('sent'), type: 'num' }, { label: 'Sold to customers', value: count('sold'), type: 'num' }],
-    notes: `Each serial number’s events in the period, newest first: bought, inspected, sent, received, sold, returned, claimed and replaced.${cut ? ` Only the latest ${MOVES_MAX} are shown: choose a shorter period, a product or a partner.` : ''} Moves between the company’s own warehouses are on the Warehouses page.`,
+    notes: `Each serial number’s events in the period, newest first: bought, inspected, sent, received (or reported missing at the receipt, then written off or delivered), sold, returned, claimed and replaced, and the company’s stock audits finding a unit or not.${cut ? ` Only the latest ${MOVES_MAX} are shown: choose a shorter period, a product or a partner.` : ''} Moves between the company’s own warehouses are on the Warehouses page.`,
   };
 }
 
@@ -625,20 +644,34 @@ async function warehouseNames(ctx, ids) {
   return byId(list.length ? await Warehouse.find({ tenantId: ctx.tenantId, _id: { $in: list.map(oid) } }).select('name code').lean() : []);
 }
 
+// A shortage a distributor or dealer reported when receiving a sale (J3), as its seller decided it.
+const SHORT_STATE = { requested: 'Waiting for the seller', accepted: 'Credited, written off', declined: 'Said delivered: in stock' };
+
+/** "a", "a and b", "a, b and c". */
+const inWords = (parts) => (parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`);
+
 async function missing(ctx, b, q, ids) {
   const t = { tenantId: ctx.tenantId };
   const ok = lineOk(ids);
   const vendors = can(ctx, 'purchases.view');
-  const [transfers, audits, claims] = await Promise.all([
+  // Partners' shortages are their purchases from the company or a distributor: shown with billing.view.
+  const network = can(ctx, 'billing.view');
+  const [transfers, audits, claims, shortages] = await Promise.all([
     StoreTransfer.find({ ...t, state: { $in: ['short', 'received', 'closed'] }, receivedAt: range(b), ...hasLine(ids) }).sort({ receivedAt: 1 }).lean(),
     StockAudit.find({ ...t, state: 'approved', decidedAt: range(b), ...hasLine(ids) }).sort({ decidedAt: 1 }).lean(),
     vendors ? VendorClaim.find({ ...t, kind: 'shortage', createdAt: range(b), ...hasLine(ids) }).sort({ createdAt: 1 }).lean() : [],
+    network ? ReturnNote.find({ ...t, kind: 'shortage', createdAt: range(b), ...hasLine(ids) }).sort({ createdAt: 1 }).lean() : [],
   ]);
-  const [wh, vendorRows] = await Promise.all([
+  const [wh, vendorRows, names, sales] = await Promise.all([
     warehouseNames(ctx, [...transfers.flatMap((x) => [x.fromId, x.toId]), ...audits.map((a) => a.warehouseId)]),
     claims.length ? Vendor.find({ ...t, _id: { $in: [...new Set(claims.map((c) => String(c.vendorId)))].map(oid) } }).setOptions({ withDeleted: true }).select('name').lean() : [],
+    asNames(ctx, shortages.flatMap((n) => [n.sellerId, n.buyerId])),
+    shortages.length ? TradeTransfer.find({ ...t, _id: { $in: shortages.map((n) => n.transferId) } }).select('number').lean() : [],
   ]);
   const vName = byId(vendorRows);
+  const saleNo = byId(sales);
+  const company = ctx.tenantName || 'The company';
+  const who = (id) => (id ? nameOf(names.get(String(id))) : company);
   const rows = [];
   for (const x of transfers) {
     for (const l of x.lines.filter(ok)) {
@@ -669,14 +702,38 @@ async function missing(ctx, b, q, ids) {
       });
     }
   }
+  // Reported when the sale was received: waiting for the seller, credited (written off) or said delivered.
+  // A unit a stock audit found in the company's stock before the note was decided (foundSerials) is
+  // credited but not lost: found, not written off.
+  for (const n of shortages) {
+    const sale = saleNo.get(String(n.transferId))?.number;
+    const foundSet = new Set(n.foundSerials || []);
+    n.lines.forEach((l, i) => {
+      if (!ok(l)) return;
+      const found = (l.serials || []).filter((s) => foundSet.has(s)).length;
+      let state = SHORT_STATE[n.state] || n.state;
+      if (found && n.state === 'accepted') state = found >= l.qty ? 'Credited, found in the company’s stock' : `Credited: ${found} found in the company’s stock, ${l.qty - found} written off`;
+      if (found && n.state === 'declined') state = `Said delivered: in stock; ${found} found in the company’s stock, credited`;
+      rows.push({
+        id: `${n._id}:${i}`, ...(n.sellerId ? {} : { link: '/partners?view=returns' }), date: ymd(n.createdAt),
+        source: `Delivery ${who(n.sellerId)} → ${who(n.buyerId)}`, ref: sale ? `${n.number} · ${sale}` : n.number, name: l.name, short: l.qty,
+        resolved: n.state === 'declined' ? l.qty : n.state === 'accepted' ? found : 0, writtenOff: n.state === 'accepted' ? l.qty - found : 0, pending: n.state === 'requested' ? l.qty : 0, state,
+      });
+    });
+  }
   rows.sort((a, c) => a.date.localeCompare(c.date));
   const keys = ['short', 'resolved', 'writtenOff', 'pending'];
   const totals = totalsOf(rows, keys);
+  const resolvedLabel = network ? 'Found, delivered or replaced' : 'Found or replaced';
+  const where = ['on transfers between warehouses (when received)', 'on approved stock audits'];
+  if (vendors) where.push('on vendors’ deliveries (shortage claims)');
+  if (network) where.push('on deliveries to distributors and dealers (reported when received: written off once the seller credits them, in stock if it says they were delivered, found if a stock audit counted them in the company’s stock first)');
+  const hidden = [!vendors && 'Vendors’ shortages are shown to those who may see purchases.', !network && 'Distributors’ and dealers’ shortages are shown to those who may see billing.'].filter(Boolean);
   return {
-    columns: [D('date', 'Date'), T('source', 'Where'), T('ref', 'Reference'), T('name', 'Product'), N('short', 'Short'), N('resolved', 'Found or replaced'), N('writtenOff', 'Written off or settled'), N('pending', 'Still missing'), T('state', 'State')],
+    columns: [D('date', 'Date'), T('source', 'Where'), T('ref', 'Reference'), T('name', 'Product'), N('short', 'Short'), N('resolved', resolvedLabel), N('writtenOff', 'Written off or settled'), N('pending', 'Still missing'), T('state', 'State')],
     rows, totals, scope: await scopeWords(ctx, q),
-    cards: [{ label: 'Units short', value: totals.short, type: 'num' }, { label: 'Still missing', value: totals.pending, type: 'num' }, { label: 'Found or replaced', value: totals.resolved, type: 'num' }],
-    notes: `Shortages found in the period: on transfers between warehouses (when received), on approved stock audits${vendors ? ' and on vendors’ deliveries (shortage claims)' : ''}.${vendors ? '' : ' Vendors’ shortages are shown to those who may see purchases.'}`,
+    cards: [{ label: 'Units short', value: totals.short, type: 'num' }, { label: 'Still missing', value: totals.pending, type: 'num' }, { label: resolvedLabel, value: totals.resolved, type: 'num' }],
+    notes: [`Shortages found in the period: ${inWords(where)}.`, ...hidden].join(' '),
   };
 }
 
@@ -776,6 +833,89 @@ async function warranty(ctx, b, q, ids) {
     }],
     cards: [{ label: 'Under warranty now', value: totals.active, type: 'num' }, { label: 'Warranty ended', value: totals.expired, type: 'num' }, { label: 'Not started yet', value: totals.waiting, type: 'num' }, { label: 'Claims open', value: claims.filter((c) => ['raised', 'forwarded', 'accepted'].includes(c.state)).length, type: 'num' }],
     notes: 'Warranties of serial numbers now: under warranty, ended, or not started (not sold to a customer and its grace time not over). Claims are those raised in the period.',
+  };
+}
+
+/**
+ * The replacement register (docs/CHANNEL_NETWORK_PLAN.md J2; the brief's 11): every unit given in
+ * place of another, in one list. The network's warranty claims closed by a replacement (warranty.view:
+ * the unit, the one given for it, who raised the claim and the distributor it came through, the
+ * customer, the warranty the new unit carries; the company's warranty desk always gives the new unit),
+ * and the vendors' replacements received against shortage and damage claims (purchases.view: what was
+ * short or damaged, what came instead, on which receipt, from which vendor).
+ */
+async function replacements(ctx, b, q, ids) {
+  const t = { tenantId: ctx.tenantId };
+  const network = can(ctx, 'warranty.view');
+  const vendors = can(ctx, 'purchases.view');
+  const partner = await partnerOf(ctx, q.partnerId);
+  const rx = q.serial ? new RegExp(escapeRegex(q.serial.trim().toUpperCase())) : null;
+  const pidOk = (pid) => !ids || ids.some((x) => String(x) === String(pid));
+  const company = ctx.tenantName || 'The company';
+  const rows = [];
+  if (network) {
+    const cf = { ...t, outcome: 'replaced', closedAt: range(b) };
+    if (partner) cf.$or = [{ partnerId: partner._id }, { supplierId: partner._id }];
+    const claims = await WarrantyClaim.find(cf).sort({ closedAt: 1 }).limit(3000).lean();
+    const [olds, fresh, names] = await Promise.all([
+      SerialUnit.find({ ...t, _id: { $in: claims.map((c) => c.unitId) } }).select('productId').lean(),
+      SerialUnit.find({ ...t, serial: { $in: claims.map((c) => c.replacementSerial).filter(Boolean) } }).select('serial productId warranty').lean(),
+      asNames(ctx, claims.flatMap((c) => [c.partnerId, c.supplierId])),
+    ]);
+    const oldBy = byId(olds);
+    const freshBy = new Map(fresh.map((u) => [u.serial, u]));
+    for (const c of claims) {
+      const nu = freshBy.get(c.replacementSerial);
+      if (!pidOk(oldBy.get(String(c.unitId))?.productId || nu?.productId)) continue;
+      if (rx && !rx.test(c.serial) && !rx.test(c.replacementSerial || '')) continue;
+      const w = nu?.warranty;
+      const raiser = nameOf(names.get(String(c.partnerId)));
+      rows.push({
+        id: String(c._id), date: ymd(c.closedAt), source: 'Warranty claim', ref: c.number, name: c.name || '—', qty: 1, old: c.serial, fresh: c.replacementSerial || '',
+        // Raised by the holder, through the distributor that supplied it (who forwards it); only the
+        // company's warranty desk closes a claim by a replacement.
+        raisedBy: c.supplierId ? `${raiser}, via ${nameOf(names.get(String(c.supplierId)))}` : raiser, by: company,
+        customer: c.customer?.name || '',
+        warranty: w?.endsAt ? `To ${ymd(w.endsAt)}${w.startedBy === 'replacement' ? ' (fresh)' : ' (the rest of the old one)'}` : w?.months ? 'Not started yet' : '',
+      });
+    }
+  }
+  // A vendor's replacements are the company's own purchases: not a partner's.
+  if (vendors && !partner) {
+    const receipts = await GoodsReceipt.find({ ...t, claimId: { $ne: null }, receivedAt: range(b), ...hasLine(ids, 'items') }).sort({ receivedAt: 1 }).limit(3000).lean();
+    const claims = byId(receipts.length ? await VendorClaim.find({ ...t, _id: { $in: receipts.map((g) => g.claimId) } }).lean() : []);
+    const vendorRows = receipts.length ? await Vendor.find({ ...t, _id: { $in: [...new Set(receipts.map((g) => String(g.vendorId)))].map(oid) } }).setOptions({ withDeleted: true }).select('name').lean() : [];
+    const vName = byId(vendorRows);
+    for (const g of receipts) {
+      const c = claims.get(String(g.claimId));
+      for (const i of g.items) {
+        if (!pidOk(i.productId)) continue;
+        const was = (c?.lines || []).find((l) => String(l.lineId) === String(i.lineId));
+        const old = (was?.serials || []).join(', ');
+        const fresh = (i.serials || []).join(', ');
+        if (rx && !rx.test(old) && !rx.test(fresh)) continue;
+        rows.push({
+          id: `${g._id}:${i.lineId}`, link: `/billing?tab=buying&claim=${g.claimId}`, date: ymd(g.receivedAt), source: c?.kind === 'damage' ? 'Damage claim to a vendor' : 'Shortage claim to a vendor',
+          ref: `${c?.number || '—'} · ${g.number}`, name: i.name, qty: i.qty, old: old || (c?.kind === 'damage' ? 'Damaged goods' : 'Goods short'), fresh: fresh || `${i.qty} without serials`,
+          raisedBy: company, by: vName.get(String(g.vendorId))?.name || 'The vendor', customer: '', warranty: '',
+        });
+      }
+    }
+  }
+  rows.sort((a, c) => a.date.localeCompare(c.date));
+  const totals = totalsOf(rows, ['qty']);
+  // Units, like the total: a warranty claim is one unit, a vendor's receipt line as many as came.
+  const fromNetwork = rows.filter((x) => x.source === 'Warranty claim').reduce((a, x) => a + x.qty, 0);
+  return {
+    columns: [D('date', 'Date'), T('source', 'Kind'), T('ref', 'Reference'), T('name', 'Product'), N('qty', 'Units'), T('old', 'Replaced'), T('fresh', 'Given instead'), T('raisedBy', 'Asked by'), T('by', 'Replaced by'), T('customer', 'Customer'), T('warranty', 'Warranty of the new unit')],
+    rows, totals, scope: await scopeWords(ctx, q, { partner }),
+    cards: [{ label: 'Units replaced', value: totals.qty, type: 'num' }, ...(network ? [{ label: 'On warranty claims', value: fromNetwork, type: 'num' }] : []), ...(vendors ? [{ label: 'From vendors', value: totals.qty - fromNetwork, type: 'num' }] : [])],
+    notes: [
+      network && 'Warranty claims from distributors and dealers closed by a replacement in the period: the unit, the one given for it and the warranty it carries.',
+      vendors && (partner ? 'Vendors’ replacements are the company’s own purchases: shown without a partner chosen.' : 'Vendors’ replacements received in the period against shortage and damage claims.'),
+      !network && 'Warranty claims are shown to those who may see warranty.',
+      !vendors && 'Vendors’ replacements are shown to those who may see purchases.',
+    ].filter(Boolean).join(' '),
   };
 }
 
@@ -958,7 +1098,7 @@ const builders = {
   serial_movement: serialMovement,
   channel_inventory: channelInventory,
   stock_aging: stockAging,
-  credit, payables, receivables, profitability, missing, damaged, warranty, service, loyalty, gifts, coupons, targets,
+  credit, payables, receivables, profitability, missing, damaged, warranty, replacements, service, loyalty, gifts, coupons, targets,
 };
 // Reports of how things stand now: the period does not apply.
 const NOW = new Set(['channel_inventory', 'stock_aging', 'credit', 'payables', 'receivables']);

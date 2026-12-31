@@ -15,7 +15,8 @@ import { RewardSettings, RewardRule, RewardCampaign, RewardAward, RewardEntry, R
  *  - They count once the sale is fully paid (or at once, by the setting): `settle` checks waiting
  *    awards (after a payment, on reading the points, and every 10 minutes).
  *  - A sale paid and then owing again (a payment rejected) holds its points again; a cancelled
- *    invoice drops or takes them back; an accepted return takes back the returned units' points.
+ *    invoice drops or takes them back; an accepted return (or a credited shortage) takes back the
+ *    points of the units returned (or that did not arrive).
  * Every function here works as the company: a distributor's portal request (its dispatch, its
  * decision on a return) changes its dealer's points, which the partner guard would not allow.
  */
@@ -383,30 +384,44 @@ export async function tell(ctx, partnerId, kind, pts, number) {
 /**
  * Inside an accepted return's transaction: the returned units' points come back. By serial number;
  * for a line without serials, in proportion to the quantity returned. Points still waiting for them
- * are dropped; counted ones are taken back in one entry.
+ * are dropped; counted ones are taken back in one entry. The same for a credited shortage (J3): the
+ * goods that did not arrive earn nothing.
+ * A note line names the sale line it came off (`line`); an older one, its product's lines in order.
+ * One note may take from one award twice (the same product on two of its lines): what it took so far
+ * counts, and each award is written once, with all of it.
  */
 export async function onReturn(ctx, r, t, session) {
+  const short = r.kind === 'shortage';
   return asCompany(async () => {
     const awards = await RewardAward.find({ tenantId: ctx.tenantId, transferId: t._id, live: true }).session(session);
     if (!awards.length) return null;
     const serials = new Set(r.lines.flatMap((l) => l.serials || []));
-    const hits = [];
-    for (const a of awards.filter((x) => x.serial && serials.has(x.serial))) hits.push({ a, back: a.points - a.back, take: 1, full: true });
+    const took = new Map(); // award id → { a, take: units of it back on this note }
+    const hit = (a, take) => {
+      const h = took.get(String(a._id)) || { a, take: 0 };
+      h.take += take;
+      took.set(String(a._id), h);
+    };
+    for (const a of awards.filter((x) => x.serial && serials.has(x.serial))) hit(a, 1);
     for (const rl of r.lines) {
       let q = rl.qty - (rl.serials?.length || 0);
-      for (let i = 0; q > 0 && i < t.lines.length; i++) {
-        if (!same(t.lines[i].productId, rl.productId)) continue;
+      const lines = Number.isInteger(rl.line) ? [rl.line] : t.lines.map((_, i) => i);
+      for (const i of lines) {
+        if (q <= 0) break;
+        if (!t.lines[i] || !same(t.lines[i].productId, rl.productId)) continue;
         const group = awards.filter((x) => !x.serial && x.line === i);
         if (!group.length) continue;
-        const take = Math.min(group[0].qty - group[0].returnedQty, q);
+        const take = Math.min(...group.map((a) => a.qty - a.returnedQty - (took.get(String(a._id))?.take || 0)), q);
         if (take <= 0) continue;
         q -= take;
-        for (const a of group) {
-          const returned = a.returnedQty + take;
-          hits.push({ a, back: Math.round((a.points * returned) / a.qty) - a.back, take, full: returned >= a.qty });
-        }
+        for (const a of group) hit(a, take);
       }
     }
+    const hits = [...took.values()].map(({ a, take }) => {
+      if (a.serial) return { a, back: a.points - a.back, take: 1, full: true };
+      const returned = a.returnedQty + take;
+      return { a, back: Math.round((a.points * returned) / a.qty) - a.back, take, full: returned >= a.qty };
+    });
     if (!hits.length) return null;
     let fromCounted = 0;
     let fromWaiting = 0;
@@ -431,9 +446,9 @@ export async function onReturn(ctx, r, t, session) {
       }
       await RewardEntry.create([{
         tenantId: ctx.tenantId, partnerId: t.buyerId, kind: 'taken_back', points: -fromCounted, balance: acc.available, qualifying: -fromCounted,
-        text: `Returned products: ${r.number} against ${t.number}`, ref: { transferId: t._id, number: t.number, returnId: r._id, returnNumber: r.number },
+        text: short ? `Did not arrive: ${r.number} on ${t.number}` : `Returned products: ${r.number} against ${t.number}`, ref: { transferId: t._id, number: t.number, returnId: r._id, returnNumber: r.number },
         serials: sers.length ? [...new Set(sers)] : undefined, items: [...byLine.values()].map((x) => ({ name: x.name, qty: x.qty, points: x.points })),
-        approval: { how: 'Taken back when the return was accepted', at: new Date() },
+        approval: { how: short ? 'Taken back when the shortage was credited' : 'Taken back when the return was accepted', at: new Date() },
       }], { session });
     }
     return { partnerId: t.buyerId, takenBack: fromCounted, dropped: fromWaiting, number: r.number };

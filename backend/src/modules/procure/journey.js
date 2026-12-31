@@ -1,0 +1,124 @@
+import { User } from '../../models/index.js';
+import { ApiError } from '../../utils/errors.js';
+import { assertId } from '../../middleware/auth.js';
+import { Purchase, VendorPayment } from '../billing-plus/model.js';
+import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, VendorQuote, VendorClaim, VendorNote } from './models.js';
+import { moneyOf, orderReads, progressOf } from './payments.js';
+
+/**
+ * One purchase order's whole journey on one page (docs/CHANNEL_NETWORK_PLAN.md J1; the brief's 4):
+ * the requests it came from, the quotes asked for it, the order and the vendor's answer, each
+ * dispatch and its invoice, each receipt and inspection, the shortage and damage claims, the bills
+ * and every payment, in the order they happened. The stages say how far it has gone. Read only:
+ * every step is recorded where it happens, and each links there.
+ */
+const QUOTE_WORD = { sent: 'asked', quoted: 'quoted', accepted: 'accepted', not_chosen: 'not chosen', rejected: 'turned down', declined: 'declined by the vendor', cancelled: 'withdrawn' };
+const CLAIM_WORD = { shortage: 'Shortage claim', damage: 'Damage claim' };
+const qtyOf = (items) => items.reduce((a, i) => a + (i.qty || 0), 0);
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+export async function orderJourney(ctx, id) {
+  const t = { tenantId: ctx.tenantId };
+  const po = await PurchaseOrder.findOne({ ...t, _id: assertId(id) }).lean();
+  if (!po) throw ApiError.notFound('Purchase order not found');
+  // The order's own records whichever branch the Super Admin is viewing (the order was read by its id,
+  // which crosses branches). Someone held to a branch reads its own and the shared ones only: an order
+  // with no branch can have records filed under another branch (the receiver's).
+  const all = orderReads();
+  const [reqs, quote, receipts, claims, bills, invoices, maker] = await Promise.all([
+    po.requestIds?.length ? PurchaseRequest.find({ ...t, _id: { $in: po.requestIds } }).lean() : [],
+    po.quoteId ? VendorQuote.findOne({ ...t, _id: po.quoteId }).lean() : null,
+    GoodsReceipt.find({ ...t, orderId: po._id }).setOptions(all).sort({ receivedAt: 1 }).lean(),
+    VendorClaim.find({ ...t, orderId: po._id }).setOptions(all).sort({ createdAt: 1 }).lean(),
+    Purchase.find({ ...t, orderId: po._id }).setOptions(all).sort({ date: 1 }).lean(),
+    VendorInvoice.find({ ...t, orderId: po._id }).lean(),
+    po.createdBy ? User.findOne({ ...t, _id: po.createdBy }).select('name').lean() : null,
+  ]);
+  // The other vendors asked for the same request (in any round), or at the same time without one, as
+  // the Quotes page groups them: not this order's own vendor (asked in an earlier round), nor a quote
+  // that became another order (one cancelled before this round, or a later one). And the payments on
+  // the order or its bills.
+  const peers = quote?.requestId ? { requestId: quote.requestId } : quote?.batchId ? { batchId: quote.batchId } : null;
+  const [batch, payments, notes] = await Promise.all([
+    peers ? VendorQuote.find({ ...t, ...peers, _id: { $ne: quote._id }, vendorId: { $ne: quote.vendorId }, orderId: { $in: [null, po._id] } }).sort({ createdAt: 1 }).select('number vendorSnapshot status').lean() : [],
+    VendorPayment.find({ ...t, $or: [{ orderId: po._id }, ...(bills.length ? [{ purchaseId: { $in: bills.map((b) => b._id) } }] : [])] }).setOptions(all).sort({ paidAt: 1 }).lean(),
+    claims.some((c) => c.noteId) ? VendorNote.find({ ...t, _id: { $in: claims.map((c) => c.noteId).filter(Boolean) } }).lean() : [],
+  ]);
+
+  const events = [];
+  const add = (at, kind, title, detail = '', link = null, by = '') => at && events.push({ at: new Date(at), kind, title, detail, link, by });
+  const lineNames = (items) => items.map((i) => `${i.qty} ${i.name}`).join(', ');
+
+  for (const r of reqs) {
+    add(r.createdAt, 'request', `Purchase request ${r.number}`, lineNames(r.items) + (r.reason ? ` · ${r.reason}` : ''), `/billing?tab=buying&pr=${r._id}`, r.source === 'rule' ? 'A reorder rule' : r.requestedByName || '');
+    if (r.decidedAt && r.status !== 'cancelled') add(r.decidedAt, 'request', `${r.number} ${r.status === 'rejected' ? 'turned down' : 'approved'}`, r.decisionNote || '', null, r.decidedByName || '');
+  }
+  if (quote) {
+    add(quote.createdAt, 'quote', `Quotation asked: ${quote.number}`, batch.length ? `Also asked: ${batch.map((q) => `${q.vendorSnapshot?.name || 'a vendor'} (${QUOTE_WORD[q.status] || q.status})`).join(', ')}` : '', `/billing?tab=buying&rfq=${quote._id}`, quote.createdByName || '');
+    if (quote.quotedAt) add(quote.quotedAt, 'quote', `${po.vendorSnapshot?.name || 'The vendor'} quoted${quote.revision ? ` (revision ${quote.revision})` : ''}`, [quote.totals?.grandTotal != null && `₹${(quote.totals.grandTotal / 100).toLocaleString('en-IN')} with GST`, quote.deliveryDays != null && `delivery in ${plural(quote.deliveryDays, 'day')}`, quote.validUntil && `valid until ${quote.validUntil}`].filter(Boolean).join(' · '), null, quote.quotedByName || '');
+    if (quote.decidedAt) add(quote.decidedAt, 'quote', `Quote ${quote.number} accepted`, quote.decisionNote || '', null, quote.decidedByName || '');
+  }
+  add(po.createdAt, 'order', `Purchase order ${po.number} sent`, `${lineNames(po.items)} · ₹${((po.totals?.grandTotal || 0) / 100).toLocaleString('en-IN')} with GST · ${po.terms === 'advance' ? 'advance' : po.terms === 'on_delivery' ? 'paid on delivery' : `${po.creditDays || 0} days' credit`}`, null, maker?.name || '');
+  if (po.acceptedAt) add(po.acceptedAt, 'vendor', `${po.vendorSnapshot?.name || 'The vendor'} accepted the order`);
+  if (po.declinedAt) add(po.declinedAt, 'vendor', `${po.vendorSnapshot?.name || 'The vendor'} declined the order`, po.vendorNote || '');
+  const invoiceOf = new Map(invoices.map((i) => [String(i._id), i]));
+  for (const s of po.shipments || []) {
+    const inv = s.invoiceId ? invoiceOf.get(String(s.invoiceId)) : null;
+    const qty = (s.lines || []).reduce((a, l) => a + (l.qty || 0), 0);
+    add(s.at, 'dispatch', `Dispatched by ${s.carrier}${s.trackingNo ? `, ${s.trackingNo}` : ''}`, [qty && plural(qty, 'item'), s.dispatchedOn && `sent ${s.dispatchedOn}`, s.expectedOn && `expected ${s.expectedOn}`, inv && `invoice ${inv.number}${inv.amount != null ? ` (₹${(inv.amount / 100).toLocaleString('en-IN')})` : ''}`, s.note].filter(Boolean).join(' · '), null, s.byName || '');
+  }
+  for (const g of receipts) {
+    const extra = [g.challanNo && `challan ${g.challanNo}`, g.missing?.length && `${g.missing.length} listed but not in the goods`, g.unexpected?.length && `${g.unexpected.length} not on the vendor's list`, g.inspection && (g.state === 'inspecting' ? 'being inspected' : 'inspected')].filter(Boolean);
+    const forClaim = g.claimId ? claims.find((c) => String(c._id) === String(g.claimId)) : null;
+    add(g.receivedAt, 'receipt', `${forClaim ? `Replacement for ${forClaim.number} received` : 'Goods received'}: ${g.number}`, [lineNames(g.items), ...extra].join(' · '), `/billing?tab=buying&grn=${g._id}`, g.receivedByName || '');
+    for (const step of g.inspections || []) add(step.at, 'inspection', `Inspected on ${g.number}`, [step.passed && `${step.passed} passed`, step.damaged && `${step.damaged} damaged`, step.note].filter(Boolean).join(' · '), null, step.byName || '');
+  }
+  for (const c of claims) {
+    add(c.createdAt, 'claim', `${CLAIM_WORD[c.kind]} ${c.number}`, `${plural(qtyOf(c.lines), 'item')}${c.amount ? ` · ₹${(c.amount / 100).toLocaleString('en-IN')}` : ''}${c.note ? ` · ${c.note}` : ''}`, `/billing?tab=buying&claim=${c._id}`, c.createdByName || '');
+    for (const h of (c.history || []).slice(1)) add(h.at, 'claim', `${c.number}: ${h.action}`, h.note || '', null, h.byName || (h.by === 'vendor' ? po.vendorSnapshot?.name : '') || '');
+  }
+  for (const n of notes) if (n.approvedAt) add(n.approvedAt, 'note', `Debit note ${n.number} approved`, n.amount ? `₹${(n.amount / 100).toLocaleString('en-IN')}` : '');
+  for (const b of bills) add(b.createdAt || b.date, 'bill', `Bill ${b.number} recorded`, [b.billNo && `vendor's bill ${b.billNo}`, `₹${((b.totals?.grandTotal || 0) / 100).toLocaleString('en-IN')}`, b.status === 'Cancelled' && 'cancelled'].filter(Boolean).join(' · '), `/billing/purchases/${b._id}`);
+  for (const p of payments) {
+    const bill = p.purchaseId ? bills.find((b) => String(b._id) === String(p.purchaseId)) : null;
+    add(p.paidAt, 'payment', p.kind === 'note' ? `Settled by a ${p.mode === 'Credit note' ? 'credit' : 'debit'} note` : `Paid ₹${(p.amount / 100).toLocaleString('en-IN')}`, [p.kind === 'note' && `₹${(p.amount / 100).toLocaleString('en-IN')}`, p.kind !== 'note' && p.mode, p.reference, bill ? `on ${bill.number}` : 'as advance on the order'].filter(Boolean).join(' · '));
+  }
+  events.sort((a, b) => a.at - b.at);
+
+  // Line by line, rounded as the quantities are kept (payments.js progressOf, which orderMoney also
+  // uses for what is owed): a shortage closed as not coming is no longer expected, so the order is all
+  // in once the rest has come; billed is what its bills (not cancelled) took of its lines.
+  const pr = progressOf(po, claims, bills);
+  const { received, ordered, short } = pr;
+  const cancelled = po.status === 'cancelled';
+  const allIn = !cancelled && pr.allIn;
+  // All in and billed owes its bills, as a billed order does (orderMoney works it out).
+  const money = await moneyOf(ctx.tenantId, po);
+  // A cancelled order stops every stage it had not reached.
+  const step = (key, label, done, at, current = false, note = '') => ({ key, label, state: done ? 'done' : cancelled ? 'stopped' : current ? 'current' : 'waiting', at: at || null, note });
+  const firstOf = (kind) => events.find((e) => e.kind === kind)?.at || null;
+  const lastOf = (kind) => [...events].reverse().find((e) => e.kind === kind)?.at || null;
+  const rupees = (p) => `₹${(p / 100).toLocaleString('en-IN')}`;
+  const receivedNote = received > 0 && received < ordered ? [`${received} of ${ordered}`, short && `${short} not coming`].filter(Boolean).join(', ') : '';
+  // Nothing more will be billed on it (cancelled, or all in and billed) and more was paid than its
+  // bills (an advance): the vendor owes the rest back.
+  const toRecover = (cancelled || (allIn && pr.billedAll)) && money && money.balance < 0 ? -money.balance : 0;
+  const stages = [
+    ...(reqs.length ? [step('request', 'Requested', true, firstOf('request'))] : []),
+    ...(quote ? [step('quote', 'Quoted', Boolean(quote.quotedAt), quote.quotedAt)] : []),
+    step('order', 'Ordered', true, po.createdAt),
+    step('accepted', 'Accepted by the vendor', Boolean(po.acceptedAt) || po.vendorState === 'dispatched' || received > 0, po.acceptedAt, po.vendorState === 'sent', po.declinedAt ? 'Declined' : ''),
+    step('dispatched', 'Dispatched', (po.shipments || []).length > 0 || received > 0, firstOf('dispatch'), po.vendorState === 'accepted' && !received),
+    step('received', 'Received', allIn, lastOf('receipt'), received > 0 && !pr.allIn, receivedNote),
+    // Billing is under way once anything received is not billed yet.
+    step('billed', 'Billed', pr.billed > 0 && pr.billedAll && allIn, lastOf('bill'), received > 0 && !pr.billedAll),
+    step('paid', 'Paid', !cancelled && money?.state === 'paid', lastOf('payment'), (money?.paid || 0) > 0 && money?.state !== 'paid',
+      toRecover ? `${rupees(toRecover)} paid ahead, to recover from the vendor` : money?.state === 'overdue' ? 'Overdue' : ''),
+  ];
+  const openClaims = claims.filter((c) => ['open', 'acknowledged', 'disputed'].includes(c.state)).length;
+  return {
+    order: { id: String(po._id), number: po.number, status: po.status, vendor: po.vendorSnapshot?.name || '', date: po.date },
+    stages, money: money || null, toRecover, openClaims,
+    events: events.map((e) => ({ ...e, at: e.at.toISOString() })),
+  };
+}

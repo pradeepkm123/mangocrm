@@ -7,6 +7,7 @@ import { IS, getReceipt, inspectReceipt, listReceipts } from './inspect.js';
 import { CS, applyCreditToBills, approveNote, cancelNote, createNote, getNote, listNotes, raiseCreditRequest, vendorCredit, withdrawCreditRequest } from './credit.js';
 import { vendorStockFlow } from './sales.js';
 import { CL, cancelClaim, closeShort, getClaim, listClaims, raiseClaim, receiveReplacement, returnToVendor, settleByNote } from './claims.js';
+import { orderJourney } from './journey.js';
 
 const anyOf = (...perms) => {
   const mw = (req, _res, next) => (perms.some((p) => req.ctx?.permissions.has(p)) ? next() : next(ApiError.forbidden(`Missing permission: one of ${perms.join(', ')}`)));
@@ -39,6 +40,7 @@ export default {
 
     r.get('/procure/orders', P('purchases.view'), validate({ query: S.list }), async (req, res) => ok(res, await listOrders(req.ctx, req.valid.query)));
     r.post('/procure/orders', P('purchases.create'), validate({ body: S.order }), async (req, res) => ok(res, await createOrder(req.ctx, req.body), undefined, 201));
+    r.get('/procure/orders/:id/journey', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await orderJourney(req.ctx, req.params.id)));
     r.get('/procure/orders/:id', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getOrder(req.ctx, req.params.id)));
     r.post('/procure/orders/:id/cancel', P('purchases.edit'), validate({ params: S.idParam }), async (req, res) => ok(res, await cancelOrder(req.ctx, req.params.id)));
     r.post('/procure/orders/:id/receive', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: S.receive }), async (req, res) => ok(res, await receive(req.ctx, req.params.id, req.body)));

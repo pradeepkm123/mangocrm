@@ -25,11 +25,15 @@ export type Transfer = {
   shipment: Shipment; buyerRef: string; note: string; creditOverride: { at: string; reason: string } | null; lines?: Line[]
   coupon: { code: string; name: string; discount: number } | null
 }
-export type TransferView = Transfer & { lines: Line[]; returns: { id: string; number: string; state: string; amount: number; createdAt: string }[]; mine: { seller: boolean; buyer: boolean } }
+/** A return the buyer asks for, or a shortage it reported at the receipt (J3): the seller credits it or says it was delivered. */
+export type ReturnKind = 'return' | 'shortage'
+export type TransferView = Transfer & { lines: Line[]; returns: { id: string; number: string; kind?: ReturnKind; state: string; amount: number; createdAt: string }[]; mine: { seller: boolean; buyer: boolean } }
 export type OrderV = { id: string; number: string; state: string; createdAt: string; note: string; decidedNote: string; decidedAt: string | null; buyer: Ref & { kind: string | null }; seller: Ref; lines: { productId: string; name: string; qty: number }[]; items: number; transferId: string | null; couponCode: string }
 export type ReturnV = {
-  id: string; number: string; state: string; amount: number; reason: string; createdAt: string; decidedAt: string | null; decidedNote: string
+  id: string; number: string; kind?: ReturnKind; state: string; amount: number; reason: string; createdAt: string; decidedAt: string | null; decidedNote: string
   transfer: { id: string; number: string }; buyer: Ref; seller: Ref; lines: { productId: string | null; name: string; qty: number; rate: number; discountPct?: number; gstRate: number; total: number; serials: string[] }[]; hasCreditNote: boolean
+  /** A shortage's serial numbers found in the company's stock since it was reported (a stock audit): credited, never said delivered. Staff see them while it waits. */
+  found?: string[]
 }
 export type ClaimV = {
   id: string; number: string; serial: string; name: string; state: string; outcome: string | null; replacementSerial: string; problem: string

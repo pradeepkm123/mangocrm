@@ -10,7 +10,7 @@ import { openPdf } from '@/features/billing/kit'
 import { Button } from '@/components/ui/button'
 import { Field, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
-import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows } from '@/components/ui/misc'
+import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { LinesEditor, linesOut, linesProblem, portalCatalog, type Draft, type OrderV, type ReturnV, type Transfer } from '@/features/partners/trade'
 import { Can, ReturnBadge, Table, TradeOrderBadge, money, th, usePage, useTab, type List } from '../ui'
 import { TransferRows } from './Overview'
@@ -305,7 +305,66 @@ function NewOrderDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
   )
 }
 
+/** A shortage reported at the receipt (J3), as its buyer or its seller sees it. */
+const SHORTAGE: Record<'buyer' | 'seller', Record<string, [string, Tone]>> = {
+  buyer: { requested: ['Waiting for the seller', 'info'], accepted: ['Credited', 'ok'], declined: ['Seller says delivered', 'bad'] },
+  seller: { requested: ['To decide', 'warn'], accepted: ['Credited', 'ok'], declined: ['Said delivered', 'neutral'] },
+}
+export const ShortageBadge = ({ s, reader }: { s: string; reader: 'buyer' | 'seller' }) => <Badge tone={SHORTAGE[reader][s]?.[1] || 'neutral'}>{SHORTAGE[reader][s]?.[0] || s}</Badge>
+
+/** Where a return or a shortage stands, for whoever reads it. */
+export const ReturnState = ({ r, reader }: { r: { kind?: string; state: string }; reader: 'buyer' | 'seller' }) =>
+  r.kind === 'shortage' ? <ShortageBadge s={r.state} reader={reader} /> : <ReturnBadge s={r.state} />
+
+const itemsOf = (r: ReturnV) => {
+  const n = r.lines.reduce((a, l) => a + l.qty, 0)
+  return `${n} item${n === 1 ? '' : 's'}`
+}
+
+/**
+ * The seller's two answers to a shortage (J3): credit it (`credit` says what that does for this
+ * seller), or say it was delivered, with why, which the buyer sees; the goods then count as received.
+ * Units found in the company's stock since (`r.found`, staff only) were not delivered: they are
+ * credited either way, and a note of nothing else can only be credited.
+ */
+export function ShortageDecide({ r, credit, busy, onDecide }: { r: ReturnV; credit: string; busy: boolean; onDecide: (accept: boolean, note?: string) => void }) {
+  const confirm = useConfirm()
+  const found = r.found || []
+  const items = r.lines.reduce((a, l) => a + l.qty, 0)
+  const allFound = found.length > 0 && found.length >= items
+  const rest = items - found.length
+  return (
+    <div className="flex justify-end gap-1">
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy || allFound}
+        title={allFound ? 'Everything on it was found in the company’s stock since it was reported: credit it' : undefined}
+        onClick={async () => {
+          const c = await confirm({
+            title: `Say ${r.number} was delivered?`,
+            body: found.length
+              ? `${found.join(', ')} ${found.length === 1 ? 'was' : 'were'} found in the company's stock since it was reported, so ${found.length === 1 ? 'it is' : 'they are'} credited, not delivered. The other ${rest} item${rest === 1 ? '' : 's'} go into ${r.buyer.name}'s stock as received and the bill stands for them.`
+              : `The ${itemsOf(r)} go into ${r.buyer.name}'s stock as received and the bill stands.`,
+            reason: { label: 'Say why: the buyer sees it', required: true },
+            confirm: 'It was delivered',
+            danger: true,
+          })
+          if (c.ok && c.reason) onDecide(false, c.reason)
+        }}
+      >
+        It was delivered
+      </Button>
+      <Button size="sm" loading={busy} onClick={async () => { if ((await confirm({ title: `Credit shortage ${r.number}?`, body: credit, confirm: 'Credit the shortage' })).ok) onDecide(true) }}>
+        Credit the shortage
+      </Button>
+    </div>
+  )
+}
+
+/** Returns and shortages. `who`: the other side's column, so the reader is the other one. */
 export function ReturnRows({ list, actions, who }: { list: ReturnV[]; actions?: (r: ReturnV) => React.ReactNode; who: 'seller' | 'buyer' }) {
+  const reader = who === 'seller' ? 'buyer' : 'seller'
   return (
     <Table
       min={660}
@@ -320,29 +379,42 @@ export function ReturnRows({ list, actions, who }: { list: ReturnV[]; actions?: 
         </tr>
       }
     >
-      {list.map((r) => (
-        <tr key={r.id} className="border-t border-line align-top">
-          <td className={th}>
-            <b>{r.number}</b>
-            <span className="block text-xs text-faint">
-              {fmtDate(r.createdAt)} · against {r.transfer.number}
-            </span>
-          </td>
-          <td className={th}>{who === 'seller' ? r.seller.name : r.buyer.name}</td>
-          <td className={th}>
-            <span className="text-[12.5px]">{r.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')}</span>
-            {r.lines.some((l) => l.serials.length) && <span className="block font-mono text-[11px] text-dim">{r.lines.flatMap((l) => l.serials).join(', ')}</span>}
-            <span className="block text-xs text-dim">“{r.reason}”</span>
-            {r.decidedNote && <span className="block text-xs font-semibold">{r.decidedNote}</span>}
-          </td>
-          <td className={th}>
-            <ReturnBadge s={r.state} />
-            {r.hasCreditNote && <span className="mt-1 block text-xs text-ok">Credit note issued</span>}
-          </td>
-          <td className={`${th} text-right tabular-nums`}>{money(r.amount)}</td>
-          <td className={`${th} text-right`}>{actions?.(r)}</td>
-        </tr>
-      ))}
+      {list.map((r) => {
+        const short = r.kind === 'shortage'
+        return (
+          <tr key={r.id} className="border-t border-line align-top">
+            <td className={th}>
+              <b>{r.number}</b>
+              {short && <Badge tone="warn" className="ml-1.5">Shortage</Badge>}
+              <span className="block text-xs text-faint">
+                {fmtDate(r.createdAt)} · {short ? 'short on' : 'against'} {r.transfer.number}
+              </span>
+            </td>
+            <td className={th}>{who === 'seller' ? r.seller.name : r.buyer.name}</td>
+            <td className={th}>
+              <span className="text-[12.5px]">{r.lines.map((l) => `${l.name} × ${l.qty}`).join(', ')}</span>
+              {r.lines.some((l) => l.serials.length) && <span className="block font-mono text-[11px] text-dim">{r.lines.flatMap((l) => l.serials).join(', ')}</span>}
+              <span className="block text-xs text-dim">“{r.reason}”</span>
+              {short && r.state === 'declined' && r.decidedNote ? (
+                <span className="block text-xs font-semibold text-bad">
+                  {reader === 'buyer' ? `${r.seller.name} says it was delivered` : 'Marked delivered'}: “{r.decidedNote}”
+                </span>
+              ) : (
+                r.decidedNote && <span className="block text-xs font-semibold">{r.decidedNote}</span>
+              )}
+            </td>
+            <td className={th}>
+              <ReturnState r={r} reader={reader} />
+              {r.hasCreditNote && <span className="mt-1 block text-xs text-ok">Credit note issued</span>}
+              {short && (r.found?.length || 0) > 0 && <span className="mt-1 block text-xs text-dim">Found in the company’s stock{r.state === 'requested' ? ' since' : ''}: {(r.found || []).join(', ')}</span>}
+              {short && reader === 'buyer' && r.state === 'requested' && <span className="mt-1 block text-xs text-dim">Kept out of your stock</span>}
+              {short && reader === 'buyer' && r.state === 'declined' && <span className="mt-1 block text-xs text-dim">Now in your stock</span>}
+            </td>
+            <td className={`${th} text-right tabular-nums`}>{money(r.amount)}</td>
+            <td className={`${th} text-right`}>{actions?.(r)}</td>
+          </tr>
+        )
+      })}
     </Table>
   )
 }
@@ -354,12 +426,25 @@ export function MyReturns({ side }: { side: 'mine' | 'to_me' }) {
   const q = useQuery({ queryKey: ['portal', 'trade', 'returns', side, page], queryFn: () => get<List<ReturnV>>(`/portal/trade/returns${qs({ side, page, limit: 25 })}`), placeholderData: keepPreviousData })
   const decide = useMutation({
     mutationFn: ({ r, accept, note }: { r: ReturnV; accept: boolean; note?: string }) => post(`/portal/trade/returns/${r.id}/decide`, { accept, note }),
-    onSuccess: (_x, v) => { toast.success(v.accept ? 'Return accepted: the goods are back in your stock' : 'Return declined'); qc.invalidateQueries({ queryKey: ['portal', 'trade'] }) },
+    onSuccess: (_x, v) => {
+      toast.success(
+        v.r.kind === 'shortage'
+          ? v.accept ? `Shortage ${v.r.number} credited to ${v.r.buyer.name}` : `${v.r.number}: marked delivered, so the goods are in ${v.r.buyer.name}'s stock`
+          : v.accept ? 'Return accepted: the goods are back in your stock' : 'Return declined',
+      )
+      qc.invalidateQueries({ queryKey: ['portal', 'trade'] })
+    },
     onError: fail,
   })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows />
-  if (!q.data.items.length) return <Empty title="No returns">{side === 'mine' ? 'Open a purchase you received and choose Return goods.' : 'Returns your dealers ask for show here.'}</Empty>
+  if (!q.data.items.length) {
+    return (
+      <Empty title="No returns">
+        {side === 'mine' ? 'Open a purchase you received and choose Return goods. What you report missing when you receive a shipment shows here too.' : 'Returns your dealers ask for, and what they report missing when they receive your shipments, show here.'}
+      </Empty>
+    )
+  }
   return (
     <>
       <ReturnRows
@@ -367,14 +452,25 @@ export function MyReturns({ side }: { side: 'mine' | 'to_me' }) {
         who={side === 'mine' ? 'seller' : 'buyer'}
         actions={(r) =>
           side === 'to_me' && r.state === 'requested' ? (
-            <div className="flex justify-end gap-1">
-              <Button size="sm" variant="ghost" onClick={async () => { const c = await confirm({ title: `Decline return ${r.number}?`, reason: { label: 'Reason (the dealer sees it)', required: true }, confirm: 'Decline', danger: true }); if (c.ok) decide.mutate({ r, accept: false, note: c.reason }) }}>
-                Decline
-              </Button>
-              <Button size="sm" onClick={async () => { if ((await confirm({ title: `Accept return ${r.number}?`, body: `${money(r.amount)} is credited to ${r.buyer.name} and the goods come back into your stock.`, confirm: 'Accept' })).ok) decide.mutate({ r, accept: true }) }}>
-                Accept
-              </Button>
-            </div>
+            <Can perm="selling.manage">
+              {r.kind === 'shortage' ? (
+                <ShortageDecide
+                  r={r}
+                  busy={decide.isPending && decide.variables?.r.id === r.id}
+                  credit={`${money(r.amount)} is credited to ${r.buyer.name} on ${r.transfer.number}, off what they owe you. The ${itemsOf(r)} are written off as not delivered: your stock does not change (it left at dispatch), and reward points earned on them are taken back.`}
+                  onDecide={(accept, note) => decide.mutate({ r, accept, note })}
+                />
+              ) : (
+                <div className="flex justify-end gap-1">
+                  <Button size="sm" variant="ghost" onClick={async () => { const c = await confirm({ title: `Decline return ${r.number}?`, reason: { label: 'Reason (the dealer sees it)', required: true }, confirm: 'Decline', danger: true }); if (c.ok) decide.mutate({ r, accept: false, note: c.reason }) }}>
+                    Decline
+                  </Button>
+                  <Button size="sm" onClick={async () => { if ((await confirm({ title: `Accept return ${r.number}?`, body: `${money(r.amount)} is credited to ${r.buyer.name} and the goods come back into your stock.`, confirm: 'Accept' })).ok) decide.mutate({ r, accept: true }) }}>
+                    Accept
+                  </Button>
+                </div>
+              )}
+            </Can>
           ) : null
         }
       />

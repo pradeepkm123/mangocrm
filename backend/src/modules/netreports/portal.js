@@ -8,7 +8,7 @@ import { portalCredit } from '../finance/credit.js';
 import { RewardAccount, RewardEntry, RewardOrder } from '../rewards/model.js';
 import {
   oid, SOLD, T, M, N, P, D, section, sum, totalsOf, ymd, byId, daysSince, pct,
-  productScope, linesIn, hasLine, lineOk, filterLine,
+  productScope, linesIn, hasLine, lineOk, filterLine, CREDITED, creditedLines,
 } from './kit.js';
 
 /**
@@ -27,7 +27,7 @@ export const PORTAL_REPORTS = [
   { key: 'credit', title: 'Credit utilisation', kinds: both, filters: [] },
   { key: 'collections', title: 'Outstanding collections', kinds: both, filters: ['partner'], dealerFilters: [] },
   { key: 'movement', title: 'Product movement', kinds: both, filters: ['date', 'product'] },
-  { key: 'returns', title: 'Returns', kinds: both, filters: ['date', 'partner', 'product'] },
+  { key: 'returns', title: 'Returns and shortages', kinds: both, filters: ['date', 'partner', 'product'] },
   { key: 'rewards', title: 'Rewards', kinds: both, filters: ['date'] },
 ];
 const shown = (p) => (d) => ({ key: d.key, title: p.kind === 'dealer' && d.dealerTitle ? d.dealerTitle : d.title, filters: (p.kind === 'dealer' && d.dealerFilters) || d.filters });
@@ -36,6 +36,16 @@ const range = (b) => (b.from ? { $gte: b.from, $lt: b.to } : { $lt: b.to });
 const lineValue = { $ifNull: ['$lines.taxable', { $multiply: ['$lines.qty', '$lines.rate'] }] };
 const returnValue = { $multiply: ['$lines.qty', { $ifNull: ['$lines.rate', 0] }, { $subtract: [1, { $divide: [{ $ifNull: ['$lines.discountPct', 0] }, 100] }] }] };
 const companyName = (ctx) => ctx.tenantName || 'The company';
+// A shortage reported at a receipt (J3), as against a return: credited, it takes the sale back as a
+// return does, but its goods never arrived, so it is shown apart. Older notes have no kind: returns.
+const IS_SHORT = { $eq: ['$kind', 'shortage'] };
+const NOT_SHORT = { kind: { $ne: 'shortage' } };
+const SHORT_COLUMNS = [N('shortQty', 'Units short, credited'), M('short', 'Shortages before GST')];
+/** Credited notes (CREDITED) grouped with `short` in their _id: the returns and the shortages, each by key. */
+const splitBack = (rows, key) => ({
+  backBy: new Map(rows.filter((r) => !r._id.short).map((r) => [key(r), r])),
+  shortBy: new Map(rows.filter((r) => r._id.short).map((r) => [key(r), r])),
+});
 
 /** The reports this partner has, and what its filters offer: who it deals with and the products it holds or held. */
 export async function portalReportList(ctx) {
@@ -98,35 +108,36 @@ async function purchases(ctx, p, b, q, ids) {
       },
     ]),
     ReturnNote.aggregate([
-      { $match: { ...t, buyerId: oid(p.id), ...sellerMatch, state: 'accepted', decidedAt: range(b) } },
-      { $unwind: '$lines' }, ...linesIn(ids),
-      { $group: { _id: { s: '$sellerId', p: '$lines.productId' }, name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } },
+      { $match: { ...t, buyerId: oid(p.id), ...sellerMatch, ...CREDITED, decidedAt: range(b) } },
+      ...creditedLines, { $unwind: '$lines' }, ...linesIn(ids),
+      { $group: { _id: { s: '$sellerId', p: '$lines.productId', short: IS_SHORT }, name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } },
     ]),
   ]);
   const names = await partnerNames(ctx.tenantId, [...sold, ...back].map((r) => r._id.s));
   const who = nameIn(names, ctx);
   const key = (r) => `${r._id.s}:${r._id.p}`;
-  const backBy = new Map(back.map((r) => [key(r), r]));
-  const all = new Map(sold.map((r) => [key(r), { s: r, r: backBy.get(key(r)) }]));
-  for (const r of back) if (!all.has(key(r))) all.set(key(r), { s: null, r });
+  const { backBy, shortBy } = splitBack(back, key);
+  const all = new Map(sold.map((r) => [key(r), { s: r, r: backBy.get(key(r)), sh: shortBy.get(key(r)) }]));
+  for (const r of back) if (!all.has(key(r))) all.set(key(r), { s: null, r: backBy.get(key(r)), sh: shortBy.get(key(r)) });
   const by = new Map();
-  for (const { s, r } of all.values()) {
-    const x = s || r;
+  for (const { s, r, sh } of all.values()) {
+    const x = s || r || sh;
     const k = String(x._id.s);
     if (!by.has(k)) by.set(k, { name: who(x._id.s), bills: new Set(), children: [] });
     const g = by.get(k);
     (s?.bills || []).forEach((id) => g.bills.add(String(id)));
-    g.children.push({ name: x.name, bills: s?.bills.length || 0, qty: s?.qty || 0, value: Math.round(s?.value || 0), total: s?.total || 0, transit: s?.transit || 0, returnedQty: r?.qty || 0, returned: Math.round(r?.value || 0) });
+    g.children.push({ name: x.name, bills: s?.bills.length || 0, qty: s?.qty || 0, value: Math.round(s?.value || 0), total: s?.total || 0, transit: s?.transit || 0, returnedQty: r?.qty || 0, returned: Math.round(r?.value || 0), shortQty: sh?.qty || 0, short: Math.round(sh?.value || 0) });
   }
-  const keys = ['qty', 'value', 'total', 'transit', 'returnedQty', 'returned'];
+  const keys = ['qty', 'value', 'total', 'transit', 'returnedQty', 'returned', 'shortQty', 'short'];
   const groups = [...by.values()].map((g) => ({ head: { name: g.name, bills: g.bills.size }, children: g.children.sort((a, c) => c.value - a.value) }));
   const flat = groups.flatMap((g) => g.children);
   const totals = { bills: new Set(sold.flatMap((r) => r.bills.map(String))).size, ...totalsOf(flat, keys) };
+  const shorts = totals.shortQty > 0;
   return {
-    columns: [T('name', 'Supplier / product'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('total', 'With GST'), N('transit', 'On the way'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST')],
+    columns: [T('name', 'Supplier / product'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('total', 'With GST'), N('transit', 'On the way'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST'), ...(shorts ? SHORT_COLUMNS : [])],
     rows: grouped(groups, keys), totals, scope: await words(ctx, q, other),
     cards: [{ label: 'Bills', value: totals.bills, type: 'num' }, { label: 'Units bought', value: totals.qty, type: 'num' }, { label: 'Bought before GST', value: totals.value, type: 'money' }, { label: 'On the way', value: totals.transit, type: 'num' }],
-    notes: 'What you bought in the period, from its dispatch to you; returns are those accepted in it.',
+    notes: `What you bought in the period, from its dispatch to you; returns are those accepted in it.${shorts ? ' Shortages are goods that did not arrive, once your supplier credited them in the period (of a shortage said delivered, the units found in its stock, which it credited).' : ''}`,
   };
 }
 
@@ -156,36 +167,41 @@ async function sales(ctx, p, b, q, ids) {
       { $group: { _id: { b: '$buyerId', p: '$lines.productId' }, name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, value: { $sum: lineValue }, total: { $sum: { $ifNull: ['$lines.total', 0] } }, bills: { $addToSet: '$_id' } } },
     ]),
     ReturnNote.aggregate([
-      { $match: { ...t, sellerId: oid(p.id), ...buyerMatch, state: 'accepted', decidedAt: range(b) } },
-      { $unwind: '$lines' }, ...linesIn(ids),
-      { $group: { _id: { b: '$buyerId', p: '$lines.productId' }, name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } },
+      { $match: { ...t, sellerId: oid(p.id), ...buyerMatch, ...CREDITED, decidedAt: range(b) } },
+      ...creditedLines, { $unwind: '$lines' }, ...linesIn(ids),
+      { $group: { _id: { b: '$buyerId', p: '$lines.productId', short: IS_SHORT }, name: { $first: '$lines.name' }, qty: { $sum: '$lines.qty' }, value: { $sum: returnValue } } },
     ]),
   ]);
   const names = await partnerNames(ctx.tenantId, [...sold, ...back].map((r) => r._id.b));
   const key = (r) => `${r._id.b}:${r._id.p}`;
-  const backBy = new Map(back.map((r) => [key(r), r]));
-  const all = new Map(sold.map((r) => [key(r), { s: r, r: backBy.get(key(r)) }]));
-  for (const r of back) if (!all.has(key(r))) all.set(key(r), { s: null, r });
+  const { backBy, shortBy } = splitBack(back, key);
+  const all = new Map(sold.map((r) => [key(r), { s: r, r: backBy.get(key(r)), sh: shortBy.get(key(r)) }]));
+  for (const r of back) if (!all.has(key(r))) all.set(key(r), { s: null, r: backBy.get(key(r)), sh: shortBy.get(key(r)) });
   const by = new Map();
-  for (const { s, r } of all.values()) {
-    const x = s || r;
+  for (const { s, r, sh } of all.values()) {
+    const x = s || r || sh;
     const k = String(x._id.b);
     if (!by.has(k)) by.set(k, { name: names.get(k)?.name || '—', bills: new Set(), children: [] });
     const g = by.get(k);
     (s?.bills || []).forEach((id) => g.bills.add(String(id)));
     const value = Math.round(s?.value || 0);
     const returned = Math.round(r?.value || 0);
-    g.children.push({ name: x.name, bills: s?.bills.length || 0, qty: s?.qty || 0, value, total: s?.total || 0, returnedQty: r?.qty || 0, returned, net: value - returned });
+    const short = Math.round(sh?.value || 0);
+    g.children.push({ name: x.name, bills: s?.bills.length || 0, qty: s?.qty || 0, value, total: s?.total || 0, returnedQty: r?.qty || 0, returned, shortQty: sh?.qty || 0, short, net: value - returned - short });
   }
-  const keys = ['qty', 'value', 'total', 'returnedQty', 'returned', 'net'];
+  const keys = ['qty', 'value', 'total', 'returnedQty', 'returned', 'shortQty', 'short', 'net'];
   const groups = [...by.values()].map((g) => ({ head: { name: g.name, bills: g.bills.size }, children: g.children.sort((a, c) => c.value - a.value) })).sort((a, c) => sum(c.children, 'net') - sum(a.children, 'net'));
   const flat = groups.flatMap((g) => g.children);
   const totals = { bills: new Set(sold.flatMap((r) => r.bills.map(String))).size, ...totalsOf(flat, keys) };
+  const shorts = totals.shortQty > 0;
   return {
-    columns: [T('name', 'Dealer / product'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('total', 'With GST'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST'), M('net', 'Net value')],
+    columns: [T('name', 'Dealer / product'), N('bills', 'Bills'), N('qty', 'Units'), M('value', 'Value before GST'), M('total', 'With GST'), N('returnedQty', 'Units returned'), M('returned', 'Returns before GST'), ...(shorts ? SHORT_COLUMNS : []), M('net', 'Net value')],
     rows: grouped(groups, keys), totals, scope: await words(ctx, q, other),
-    cards: [{ label: 'Dealers bought', value: groups.length, type: 'num' }, { label: 'Units sold', value: totals.qty, type: 'num' }, { label: 'Sales before GST', value: totals.value, type: 'money' }, { label: 'Returns before GST', value: totals.returned, type: 'money' }],
-    notes: 'Your sales to your dealers in the period, from their dispatch; returns are those accepted in it.',
+    cards: [
+      { label: 'Dealers bought', value: groups.length, type: 'num' }, { label: 'Units sold', value: totals.qty, type: 'num' }, { label: 'Sales before GST', value: totals.value, type: 'money' }, { label: 'Returns before GST', value: totals.returned, type: 'money' },
+      ...(shorts ? [{ label: 'Shortages credited before GST', value: totals.short, type: 'money' }] : []),
+    ],
+    notes: `Your sales to your dealers in the period, from their dispatch; returns are those accepted in it.${shorts ? ' Shortages are goods that did not reach a dealer, once you credited them in the period.' : ''}`,
   };
 }
 
@@ -296,38 +312,46 @@ async function collections(ctx, p, b, q) {
 
 async function movement(ctx, p, b, q, ids) {
   const t = { tenantId: oid(ctx.tenantId) };
-  const flow = (Model, match, field = 'lines') => Model.aggregate([{ $match: { ...t, ...match } }, { $unwind: `$${field}` }, ...linesIn(ids, field), { $group: { _id: `$${field}.productId`, name: { $first: `$${field}.name` }, qty: { $sum: `$${field}.qty` } } }]);
-  const [bought, returnedOut, sold, returnedIn, bal] = await Promise.all([
+  const flow = (Model, match, field = 'lines', pre = []) => Model.aggregate([{ $match: { ...t, ...match } }, ...pre, { $unwind: `$${field}` }, ...linesIn(ids, field), { $group: { _id: `$${field}.productId`, name: { $first: `$${field}.name` }, qty: { $sum: `$${field}.qty` } } }]);
+  const [bought, returnedOut, shortOut, sold, returnedIn, bal] = await Promise.all([
     flow(TradeTransfer, { buyerId: oid(p.id), state: { $in: SOLD }, date: range(b) }),
-    flow(ReturnNote, { buyerId: oid(p.id), state: 'accepted', decidedAt: range(b) }),
+    flow(ReturnNote, { buyerId: oid(p.id), state: 'accepted', ...NOT_SHORT, decidedAt: range(b) }),
+    // Bought (from dispatch) but never arrived, once credited: it never came into the stock. Of a
+    // shortage said delivered, the units found in the company's stock first, credited: they never came either.
+    flow(ReturnNote, { buyerId: oid(p.id), kind: 'shortage', ...CREDITED, decidedAt: range(b) }, 'lines', creditedLines),
     p.kind === 'dealer' ? flow(RetailSale, { dealerId: oid(p.id), date: range(b) }) : flow(TradeTransfer, { sellerId: oid(p.id), state: { $in: SOLD }, date: range(b) }),
-    p.kind === 'dealer' ? [] : flow(ReturnNote, { sellerId: oid(p.id), state: 'accepted', decidedAt: range(b) }),
+    // A shortage it credited brings nothing back into its stock: only returns do.
+    p.kind === 'dealer' ? [] : flow(ReturnNote, { sellerId: oid(p.id), state: 'accepted', ...NOT_SHORT, decidedAt: range(b) }),
     StockBalance.find({ tenantId: ctx.tenantId, partnerId: p.id, ...(ids ? { productId: { $in: ids } } : {}) }).select('productId name onHand incoming').lean(),
   ]);
   const by = new Map();
   const row = (id, name) => {
     const k = String(id);
-    if (!by.has(k)) by.set(k, { name: name || '—', bought: 0, returnedOut: 0, sold: 0, returnedIn: 0, onHand: 0, incoming: 0 });
+    if (!by.has(k)) by.set(k, { name: name || '—', bought: 0, returnedOut: 0, shortOut: 0, sold: 0, returnedIn: 0, onHand: 0, incoming: 0 });
     return by.get(k);
   };
   for (const r of bought) row(r._id, r.name).bought = r.qty;
   for (const r of returnedOut) row(r._id, r.name).returnedOut = r.qty;
+  for (const r of shortOut) row(r._id, r.name).shortOut = r.qty;
   for (const r of sold) row(r._id, r.name).sold = r.qty;
   for (const r of returnedIn) row(r._id, r.name).returnedIn = r.qty;
   for (const r of bal) Object.assign(row(r.productId, r.name), { onHand: r.onHand, incoming: r.incoming });
-  const rows = [...by.values()].map((r) => ({ ...r, net: r.bought - r.returnedOut - r.sold + r.returnedIn })).filter((r) => r.bought || r.returnedOut || r.sold || r.returnedIn || r.onHand || r.incoming).sort((a, c) => c.sold - a.sold || a.name.localeCompare(c.name));
-  const keys = ['bought', 'returnedOut', 'sold', 'returnedIn', 'net', 'onHand', 'incoming'];
+  const rows = [...by.values()].map((r) => ({ ...r, net: r.bought - r.returnedOut - r.shortOut - r.sold + r.returnedIn })).filter((r) => r.bought || r.returnedOut || r.shortOut || r.sold || r.returnedIn || r.onHand || r.incoming).sort((a, c) => c.sold - a.sold || a.name.localeCompare(c.name));
+  const keys = ['bought', 'returnedOut', 'shortOut', 'sold', 'returnedIn', 'net', 'onHand', 'incoming'];
   const totals = totalsOf(rows, keys);
   const dealer = p.kind === 'dealer';
+  const shorts = totals.shortOut > 0;
   return {
-    columns: [T('name', 'Product'), N('bought', 'Bought'), N('returnedOut', 'Returned to supplier'), N('sold', dealer ? 'Sold to customers' : 'Sold to dealers'), ...(dealer ? [] : [N('returnedIn', 'Returned to you')]), N('net', 'Change in the period'), N('onHand', 'On hand now'), N('incoming', 'On the way to you')],
+    columns: [T('name', 'Product'), N('bought', 'Bought'), N('returnedOut', 'Returned to supplier'), ...(shorts ? [N('shortOut', 'Did not arrive, credited')] : []), N('sold', dealer ? 'Sold to customers' : 'Sold to dealers'), ...(dealer ? [] : [N('returnedIn', 'Returned to you')]), N('net', 'Change in the period'), N('onHand', 'On hand now'), N('incoming', 'On the way to you')],
     rows, totals, scope: await words(ctx, q),
-    cards: [{ label: 'Units in', value: totals.bought + totals.returnedIn, type: 'num' }, { label: 'Units out', value: totals.sold + totals.returnedOut, type: 'num' }, { label: 'On hand now', value: totals.onHand, type: 'num' }],
-    notes: 'Units in and out of your stock in the period, product by product: bought (from dispatch), sold, and returns accepted. On hand is now.',
+    cards: [{ label: 'Units in', value: totals.bought - totals.shortOut + totals.returnedIn, type: 'num' }, { label: 'Units out', value: totals.sold + totals.returnedOut, type: 'num' }, { label: 'On hand now', value: totals.onHand, type: 'num' }],
+    notes: `Units in and out of your stock in the period, product by product: bought (from dispatch), sold, and returns accepted.${shorts ? ' Goods that did not arrive count once your supplier credited them; until then they are in what you bought.' : ' Goods reported as not arrived count once your supplier credits them.'} On hand is now.`,
   };
 }
 
 const RETURN_STATE = { requested: 'Waiting', accepted: 'Accepted', declined: 'Declined' };
+// A shortage reported at a receipt (J3): credited by the seller, or said delivered (then in stock).
+const SHORT_STATE = { requested: 'Waiting', accepted: 'Credited', declined: 'Said delivered' };
 
 async function returns(ctx, p, b, q, ids) {
   const other = otherSide(q);
@@ -340,22 +364,33 @@ async function returns(ctx, p, b, q, ids) {
   const ok = lineOk(ids);
   const rows = notes.map((n) => {
     const out = String(n.buyerId) === String(p.id);
+    const short = n.kind === 'shortage';
     const lines = n.lines.filter(ok);
+    // Said delivered, but some of its units had been found in the seller's stock first: those were credited.
+    const found = short && n.state === 'declined' ? lines.flatMap((l) => l.serials || []).filter((s) => (n.foundSerials || []).includes(s)).length : 0;
     return {
-      date: ymd(n.createdAt), number: n.number, direction: out ? 'You returned' : 'Returned to you', other: out ? who(n.sellerId) : who(n.buyerId),
-      qty: sum(lines, 'qty'), amount: ids ? sum(lines, 'total') : n.amount || sum(n.lines, 'total'), state: RETURN_STATE[n.state] || n.state, decided: ymd(n.decidedAt), reason: (n.reason || '').slice(0, 120),
+      date: ymd(n.createdAt), number: n.number, kind: short ? 'Shortage' : 'Return',
+      direction: short ? (out ? 'Did not reach you' : 'Did not reach your dealer') : out ? 'You returned' : 'Returned to you', other: out ? who(n.sellerId) : who(n.buyerId),
+      qty: sum(lines, 'qty'), amount: ids ? sum(lines, 'total') : n.amount || sum(n.lines, 'total'),
+      state: found ? `Said delivered; ${found} found in ${who(n.sellerId)}’s stock, credited` : (short ? SHORT_STATE : RETURN_STATE)[n.state] || n.state, decided: ymd(n.decidedAt), reason: (n.reason || '').slice(0, 120),
     };
   });
-  const accepted = rows.filter((r) => r.state === 'Accepted');
+  // Accepted returns and credited shortages: both took the goods off the sale.
+  const accepted = rows.filter((r, i) => notes[i].state === 'accepted');
+  const shortages = notes.filter((n) => n.kind === 'shortage').length;
   return {
-    columns: [D('date', 'Date'), T('number', 'Number'), T('direction', 'Direction'), T('other', 'With'), N('qty', 'Units'), M('amount', 'Amount with GST'), T('state', 'State'), D('decided', 'Decided'), T('reason', 'Reason')],
+    columns: [D('date', 'Date'), T('number', 'Number'), T('kind', 'Kind'), T('direction', 'Direction'), T('other', 'With'), N('qty', 'Units'), M('amount', 'Amount with GST'), T('state', 'State'), D('decided', 'Decided'), T('reason', 'Reason')],
     rows, totals: { qty: sum(rows, 'qty'), amount: sum(rows, 'amount') }, scope: await words(ctx, q, other),
-    cards: [{ label: 'Returns', value: rows.length, type: 'num' }, { label: 'Accepted', value: accepted.length, type: 'num' }, { label: 'Waiting', value: rows.filter((r) => r.state === 'Waiting').length, type: 'num' }, { label: 'Accepted amount', value: sum(accepted, 'amount'), type: 'money' }],
-    notes: 'Returns asked for in the period, both ways, newest first.',
+    cards: [
+      { label: 'Returns', value: rows.length - shortages, type: 'num' }, ...(shortages ? [{ label: 'Shortages', value: shortages, type: 'num' }] : []),
+      { label: shortages ? 'Accepted or credited' : 'Accepted', value: accepted.length, type: 'num' }, { label: 'Waiting', value: rows.filter((r) => r.state === 'Waiting').length, type: 'num' },
+      { label: shortages ? 'Accepted or credited amount' : 'Accepted amount', value: sum(accepted, 'amount'), type: 'money' },
+    ],
+    notes: 'Returns asked for in the period, and shortages reported when a shipment was received (goods that did not arrive), both ways, newest first.',
   };
 }
 
-const ENTRY = { earned: 'Earned on a sale', taken_back: 'Taken back (return)', held: 'Held while unpaid', released: 'Released', adjusted: 'Adjusted', redeemed: 'Redeemed for a gift', target: 'Target bonus' };
+const ENTRY = { earned: 'Earned on a sale', taken_back: 'Taken back', held: 'Held while unpaid', released: 'Released', adjusted: 'Adjusted', redeemed: 'Redeemed for a gift', target: 'Target bonus' };
 const GIFT_STATE = { requested: 'Requested', approved: 'Approved', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' };
 
 async function rewards(ctx, p, b) {

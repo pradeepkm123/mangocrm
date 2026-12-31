@@ -10,7 +10,7 @@ import { emitEvent } from '../../jobs/events.js';
 import { WarrantyCase } from '../serviceops/model.js';
 import { create as openCase } from '../serviceops/warranty.service.js';
 import { warranty as inventoryWarranty } from '../warehouse/service.js';
-import { TradePartner, TradeTransfer, RetailSale, SerialUnit, SerialEvent, WarrantyPolicy, WarrantyClaim } from './model.js';
+import { TradePartner, TradeTransfer, RetailSale, ReturnNote, SerialUnit, SerialEvent, WarrantyPolicy, WarrantyClaim } from './model.js';
 import { tellPartner } from './notices.js';
 import { Vendor } from '../billing-plus/model.js';
 import { vendorCover, vendorLife } from '../procure/lifecycle.js';
@@ -114,8 +114,21 @@ export async function activateDue({ tenantId, now = new Date() }) {
 
 // ------------------------------------------------------------------ serial search
 
-const unitStatus = (u, p) => {
+/**
+ * `audited`: when a stock audit of the company's last counted the unit or missed it (its 'found' and
+ * 'lost' steps, which no partner reads). `onShort`: the unit is on a shortage of this partner's still to
+ * be decided.
+ */
+const unitStatus = (u, p, events = [], audited = null, onShort = false) => {
   if (!p) return u.status;
+  // Reported missing at a receipt (J3): so to its seller and its buyer, until said delivered, even once a
+  // stock audit found it in the company's stock (its note is still to decide); still so to the buyer
+  // once credited (written off), the seller's unit that never reached it, unless a stock audit has
+  // counted it or missed it since (then it is the company's own matter).
+  if (onShort) return 'missing';
+  const off = [...events].reverse().find((e) => e.kind === 'written_off' && sameId(e.otherId, p.id));
+  const offStill = off && !(audited && new Date(audited) > new Date(off.at));
+  if (u.status === 'missing' && (sameId(u.ownerId, p.id) || sameId(u.toId, p.id) || offStill)) return 'missing';
   if (sameId(u.ownerId, p.id)) return u.status === 'sold' ? 'sold_by_you' : u.status === 'in_transit' ? 'sending' : u.status === 'with_service' ? 'with_service' : 'in_your_stock';
   if (sameId(u.toId, p.id)) return 'coming_to_you';
   return 'passed_on';
@@ -169,13 +182,19 @@ export async function portalSerial(ctx, code) {
   if (serial.length < 3) throw ApiError.badRequest('Type at least 3 characters of the serial number');
   const u = await SerialUnit.findOne({ tenantId: ctx.tenantId, serial }).lean();
   if (!u) throw ApiError.notFound('This serial number is not one of yours');
-  const events = await SerialEvent.find({ tenantId: ctx.tenantId, unitId: u._id }).sort({ at: 1, _id: 1 }).lean();
+  const [events, audited, onShort] = await Promise.all([
+    SerialEvent.find({ tenantId: ctx.tenantId, unitId: u._id }).sort({ at: 1, _id: 1 }).lean(),
+    // The company's own audit steps, read only for the status: never shown to the partner.
+    u.status === 'missing' ? asCompany(() => SerialEvent.findOne({ tenantId: ctx.tenantId, unitId: u._id, kind: { $in: ['found', 'lost'] } }).sort({ at: -1 }).select('at').lean()) : null,
+    // Not its own and not on its way to it: on one of its shortages still to decide (a stock audit found it since).
+    !sameId(u.ownerId, p.id) && !sameId(u.toId, p.id) ? ReturnNote.exists({ tenantId: ctx.tenantId, kind: 'shortage', state: 'requested', 'lines.serials': u.serial, $or: [{ buyerId: p.id }, { sellerId: p.id }] }) : null,
+  ]);
   const names = await partnerNames(ctx.tenantId, events.flatMap((e) => [e.partnerId, e.otherId]));
   const nm = (id) => (id ? (sameId(id, p.id) ? 'You' : names.get(String(id))?.name || '—') : ctx.tenantName || 'The company');
   const holder = sameId(u.ownerId, p.id);
   const claims = await WarrantyClaim.find({ tenantId: ctx.tenantId, unitId: u._id }).sort({ createdAt: -1 }).select('number state outcome createdAt').lean();
   return {
-    serial: u.serial, name: u.name, status: unitStatus(u, p),
+    serial: u.serial, name: u.name, status: unitStatus(u, p, events, audited?.at, Boolean(onShort)),
     warranty: warrantyState(u.warranty),
     // The end customer only to the dealer that sold it.
     customer: holder && u.customer?.name ? u.customer : null,

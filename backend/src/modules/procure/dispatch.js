@@ -173,11 +173,14 @@ export async function linkBillToInvoice(ctx, po, bill) {
   await VendorInvoice.updateOne({ tenantId: ctx.tenantId, orderId: po._id, key: invoiceKey(bill.billNo), purchaseId: null }, { $set: { purchaseId: bill._id } });
 }
 
-/** Another bill of this vendor already has this bill number (not cancelled): it is not taken twice. */
+/**
+ * Another bill of this vendor already has this bill number (not cancelled): it is not taken twice. In
+ * every branch: a vendor's bill numbers are its own across the company, whichever branch filed them.
+ */
 export async function billNoTaken(ctx, vendorId, billNo) {
   if (!billNo) return null;
   const key = invoiceKey(billNo);
-  const bills = await Purchase.find({ tenantId: ctx.tenantId, vendorId, status: { $ne: 'Cancelled' }, billNo: { $exists: true, $ne: '' } }).select('number billNo').lean();
+  const bills = await Purchase.find({ tenantId: ctx.tenantId, vendorId, status: { $ne: 'Cancelled' }, billNo: { $exists: true, $ne: '' } }).setOptions({ allBranches: true }).select('number billNo').lean();
   return bills.find((b) => invoiceKey(b.billNo) === key) || null;
 }
 

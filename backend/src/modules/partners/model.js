@@ -227,17 +227,28 @@ tradePaymentSchema.index({ tenantId: 1, sellerId: 1, paidAt: -1 });
 tradePaymentSchema.index({ tenantId: 1, buyerId: 1, paidAt: -1 });
 export const TradePayment = model('TradePayment', tradePaymentSchema);
 
-/** Goods a buyer sends back to its seller, against one sale. Accepted: stock and money go back. */
+/**
+ * Goods a buyer sends back to its seller, against one sale. Accepted: stock and money go back.
+ * A shortage (J3) is goods reported missing when the sale was received: they never came into the
+ * buyer's stock. Accepted, the seller credits them and they stay missing; declined (the seller says
+ * they were delivered), they go into the buyer's stock as received.
+ */
 const returnNoteSchema = new Schema({
   number: { type: String, required: true },
+  kind: { type: String, enum: ['return', 'shortage'], default: 'return' },
   transferId: { type: ObjectId, ref: 'TradeTransfer', required: true },
   sellerId: { type: ObjectId, ref: 'TradePartner', default: null },
   buyerId: { type: ObjectId, ref: 'TradePartner', required: true },
-  lines: [{ _id: false, productId: { type: ObjectId, ref: 'Product' }, name: String, qty: Number, rate: Number, discountPct: Number, gstRate: Number, total: Number, serials: { type: [String], default: undefined } }],
+  // line: the sale's line it comes off (its index in the sale's lines; none on older notes, which took
+  // a product's first line), so its price and its reward points are that line's.
+  lines: [{ _id: false, line: Number, productId: { type: ObjectId, ref: 'Product' }, name: String, qty: Number, rate: Number, discountPct: Number, gstRate: Number, total: Number, serials: { type: [String], default: undefined } }],
   amount: { type: Number, default: 0 },
   reason: { type: String, trim: true, maxlength: 500 },
   state: { type: String, enum: ['requested', 'accepted', 'declined'], default: 'requested' },
   creditNoteId: { type: ObjectId, ref: 'BillingDoc', default: null }, // the company's credit note
+  // A shortage's units found in the company's stock since it was reported (a stock audit counted them),
+  // as it was decided: credited and still in that stock, never written off or said delivered.
+  foundSerials: { type: [String], default: undefined },
   decidedAt: Date,
   decidedNote: { type: String, trim: true, maxlength: 300 },
   createdBy: { type: ObjectId, ref: 'User' },
@@ -349,7 +360,9 @@ const serialEventSchema = new Schema({
   at: { type: Date, default: Date.now },
   // purchased, inspected, quarantined, vendor_claim and returned_to_vendor: the company's own steps with
   // its vendor (procure/inspect.js, claims.js), with no partner on either side, so no partner ever sees them.
-  kind: { type: String, enum: ['sent', 'received', 'sold', 'returned', 'warranty_started', 'warranty_auto', 'claim', 'claim_closed', 'replaced', 'purchased', 'inspected', 'quarantined', 'vendor_claim', 'returned_to_vendor'], required: true },
+  // found and lost: a stock audit of the company's warehouse counted the unit, or did not (stores/audits.js),
+  // the company's own steps too.
+  kind: { type: String, enum: ['sent', 'received', 'sold', 'returned', 'warranty_started', 'warranty_auto', 'claim', 'claim_closed', 'replaced', 'purchased', 'inspected', 'quarantined', 'vendor_claim', 'returned_to_vendor', 'missing', 'written_off', 'found', 'lost'], required: true },
   partnerId: { type: ObjectId, ref: 'TradePartner', default: null },
   otherId: { type: ObjectId, ref: 'TradePartner', default: null },
   ref: { kind: String, id: ObjectId, number: String },

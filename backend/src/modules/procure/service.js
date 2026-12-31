@@ -14,7 +14,7 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { withLease } from '../../jobs/lease.js';
 import { tellVendorOfOrder } from '../partners/service.js';
 import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
-import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder } from './payments.js';
+import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder, orderReads, notComingOf, stillToCome } from './payments.js';
 import { billNoTaken, linkBillToInvoice, matchOf, shipmentDocs } from './dispatch.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { checkSerials, receiveLine, receiveWhole, saveSerials, serialsOf } from './inspect.js';
@@ -227,9 +227,13 @@ export async function createOrder(ctx, input) {
   return { ...(await orderView(ctx, po)), ...(creditAlert ? { creditAlert } : {}) };
 }
 
-/** What has been billed of each order line, from the order's bills that are not cancelled. */
-async function billedOf(ctx, po) {
-  const bills = await Purchase.find({ tenantId: ctx.tenantId, orderId: po._id, status: { $ne: 'Cancelled' } }).select('number billNo status totals amountPaid orderLines').lean();
+/**
+ * What has been billed of each order line, from the order's bills that are not cancelled: whichever
+ * branch the Super Admin is viewing (as orderMoney reads them). `all`: in every branch, for anyone
+ * (billing it, its status), so goods are never billed twice.
+ */
+async function billedOf(ctx, po, { all = false } = {}) {
+  const bills = await Purchase.find({ tenantId: ctx.tenantId, orderId: po._id, status: { $ne: 'Cancelled' } }).setOptions(orderReads({ all })).select('number billNo status totals amountPaid orderLines').lean();
   const billed = new Map();
   for (const b of bills) for (const l of b.orderLines || []) billed.set(String(l.lineId), r2((billed.get(String(l.lineId)) || 0) + l.qty));
   return { bills, billed };
@@ -324,7 +328,7 @@ export async function payOrder(ctx, poId, input) {
     if (po.status === 'cancelled') throw ApiError.conflict('This order was cancelled');
     // Two payments at once on one order: the second waits for the first (it touches the order too).
     await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: po._id }, { $set: { updatedAt: new Date() } }, { session, timestamps: false });
-    const before = await moneyOf(ctx.tenantId, po, { session });
+    const before = await moneyOf(ctx.tenantId, po, { session, all: true });
     if (input.amount > before.balance) throw ApiError.badRequest(before.balance > 0 ? `Only ${rs(before.balance)} is still owed on ${po.number}` : `Nothing is owed on ${po.number}`);
     const account = await resolveAccount(ctx, { accountId: input.accountId, mode: input.mode }, session);
     const base = {
@@ -412,7 +416,7 @@ export async function receiveGoods(ctx, poId, input, { claim = null, inTxn = nul
       await syncRefStock(ctx, { ref: { kind: 'GoodsReceipt', id: grn._id, label: `${num} (${po.number})` }, kind: 'purchase', want, unitCosts: costs, note: `Goods received on ${po.number}`, session });
     }
     po.receiptIds.push(grn._id);
-    const { billed } = await billedOf(ctx, po);
+    const { billed } = await billedOf(ctx, po, { all: true });
     po.status = statusOf(po, billed);
     await po.save({ session });
     return { po, grn };
@@ -463,7 +467,7 @@ export async function billOrder(ctx, poId, input) {
 async function billOrderNow(ctx, poId, input) {
   const po = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(poId) });
   if (!po) throw ApiError.notFound('Purchase order not found');
-  const { billed } = await billedOf(ctx, po);
+  const { billed } = await billedOf(ctx, po, { all: true });
   const lines = po.items.map((i) => ({ i, qty: r2(i.received - (billed.get(String(i._id)) || 0)) })).filter((x) => x.qty > 0);
   if (!lines.length) throw ApiError.conflict('Nothing has arrived that is not billed yet');
   // The vendor's bill number is recorded once (docs/VENDOR_SCM_PLAN.md, phase 3).
@@ -481,7 +485,7 @@ async function billOrderNow(ctx, poId, input) {
   });
   po.billIds.push(bill._id);
   await linkBillToInvoice(ctx, po, bill); // the vendor's invoice with this number is billed by it
-  const after = await billedOf(ctx, po);
+  const after = await billedOf(ctx, po, { all: true });
   po.status = statusOf(po, after.billed);
   await po.save();
   // What was paid ahead on the order (advance, or paid on delivery before the bill) now pays the bill.
@@ -493,13 +497,20 @@ async function billOrderNow(ctx, poId, input) {
 // ------------------------------------------------------------------------------------------------
 // Reordering
 
-/** What is already asked for or on its way, per product: open requests and undelivered orders. */
+/**
+ * What is already asked for or on its way, per product: open requests and undelivered orders (less
+ * what a shortage closed as not coming with the vendor left out: it is not on its way).
+ */
 export async function onOrder(ctx, productIds) {
   const ids = productIds.map((x) => assertId(String(x)));
   const [reqs, orders] = await Promise.all([
     PurchaseRequest.find({ tenantId: ctx.tenantId, status: { $in: ['pending', 'approved'] }, 'items.productId': { $in: ids } }).select('number items').lean(),
-    PurchaseOrder.find({ tenantId: ctx.tenantId, status: { $in: ['open', 'partly_received'] }, 'items.productId': { $in: ids } }).select('number items').lean(),
+    PurchaseOrder.find({ tenantId: ctx.tenantId, status: { $in: ['open', 'partly_received'] }, 'items.productId': { $in: ids } }).select('number status items').lean(),
   ]);
+  // Only a partly received order can have goods closed as not coming (as orderMoney reads them).
+  const partly = orders.filter((o) => o.status === 'partly_received').map((o) => o._id);
+  const claims = partly.length ? await VendorClaim.find({ tenantId: ctx.tenantId, orderId: { $in: partly }, kind: 'shortage', state: 'settled', settledBy: 'short' }).setOptions(orderReads()).select('orderId kind state settledBy lines.lineId lines.qty lines.replaced').lean() : [];
+  const notComing = notComingOf(claims); // by order line id, unique across orders
   const m = new Map();
   const add = (pid, n, doc) => {
     const k = String(pid);
@@ -509,7 +520,13 @@ export async function onOrder(ctx, productIds) {
     m.set(k, cur);
   };
   for (const r of reqs) for (const i of r.items) if (i.productId && ids.some((x) => same(x, i.productId))) add(i.productId, i.qty, r.number);
-  for (const o of orders) for (const i of o.items) if (i.productId && ids.some((x) => same(x, i.productId)) && i.qty > i.received) add(i.productId, i.qty - i.received, o.number);
+  for (const o of orders) {
+    for (const i of o.items) {
+      if (!i.productId || !ids.some((x) => same(x, i.productId))) continue;
+      const left = stillToCome(i, notComing);
+      if (left > 0) add(i.productId, left, o.number);
+    }
+  }
   return m;
 }
 

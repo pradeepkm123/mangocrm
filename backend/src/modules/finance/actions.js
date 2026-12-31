@@ -88,10 +88,11 @@ export const SOURCES = [
     view: (d, n) => ({ number: d.number, title: `${d.kind === 'damage' ? 'Damage' : 'Shortage'} claim ${d.state === 'disputed' ? 'disputed' : 'acknowledged'} by the vendor`, party: n.get(String(d.vendorId)) || '', amount: d.amount, since: d.answeredAt || d.updatedAt, hint: d.vendorNote || null, link: `/billing?tab=buying&claim=${d._id}` }),
   },
   {
-    key: 'partner_return', label: 'Returns from partners', see: 'billing.view', act: 'billing.edit',
+    // With the shortages partners reported when receiving the company's goods (J3), decided on the same list.
+    key: 'partner_return', label: 'Returns and shortages from partners', see: 'billing.view', act: 'billing.edit',
     model: ReturnNote, filter: () => ({ sellerId: null, state: 'requested' }), sort: { createdAt: 1 },
     names: (ctx, docs) => partnersOf(ctx, docs, 'buyerId'),
-    view: (d, n) => ({ number: d.number, title: lines(d.lines), party: n.get(String(d.buyerId))?.name || '', amount: d.amount, since: d.createdAt, hint: d.reason || null, link: '/partners?view=returns' }),
+    view: (d, n) => ({ number: d.number, title: d.kind === 'shortage' ? `Did not arrive: ${lines(d.lines)}` : lines(d.lines), party: n.get(String(d.buyerId))?.name || '', amount: d.amount, since: d.createdAt, hint: d.reason || null, link: '/partners?view=returns' }),
   },
   {
     key: 'partner_order', label: 'Partner orders to send', see: 'billing.view', act: 'billing.create',

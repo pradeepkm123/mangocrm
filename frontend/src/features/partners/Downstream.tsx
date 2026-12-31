@@ -20,8 +20,9 @@ import { ProductSearch, staffProducts, type Pick } from './trade'
  */
 type Flow = { qty: number; value: number; bills: number; inTransit?: number }
 type Holds = { onHand: number; reserved: number; incoming: number }
-type DealerRow = { id: string; name: string; code: string; status: string | null; fromDistributor: Flow | null; returnedToDistributor: number; fromCompany: Flow; toCustomers: Flow; holds: Holds }
-type DistRow = { id: string; name: string; code: string; status: string; fromCompany: Flow; returnedToCompany: number; toDealers: Flow; holds: Holds; dealers: DealerRow[] }
+/** returnedTo… are goods sent back; shortFrom… goods that did not arrive and were credited (J3): neither is in the stock held. */
+type DealerRow = { id: string; name: string; code: string; status: string | null; fromDistributor: Flow | null; returnedToDistributor: number; shortFromDistributor: number; fromCompany: Flow; shortFromCompany: number; toCustomers: Flow; holds: Holds }
+type DistRow = { id: string; name: string; code: string; status: string; fromCompany: Flow; returnedToCompany: number; shortFromCompany: number; toDealers: Flow; holds: Holds; dealers: DealerRow[] }
 type Downstream = {
   period: { from: string; to: string }
   totals: { soldToDistributors: Flow; soldToDealersDirect: Flow; distributorsToDealers: Flow; dealersToCustomers: Flow; atDistributors: number; atDealers: number; inTransit: number }
@@ -207,6 +208,7 @@ function DistributorBlock({ d, onOpen, defaultOpen }: { d: DistRow; onOpen: (o: 
       {shown && (
         <div className="px-5 pb-5">
           {d.returnedToCompany > 0 && <p className="mb-2 text-xs text-dim">{units(d.returnedToCompany)} returned to the company in this period.</p>}
+          {d.shortFromCompany > 0 && <p className="mb-2 text-xs text-dim">{units(d.shortFromCompany)} bought from the company did not arrive and were credited in this period.</p>}
           {d.dealers.length ? <DealerTable rows={d.dealers} distributorId={d.id} distributorName={d.name} onOpen={onOpen} /> : <p className="text-sm text-dim">No dealers under {d.name}.</p>}
         </div>
       )}
@@ -229,6 +231,8 @@ function DealerTable({ rows, distributorId, distributorName, onOpen }: { rows: D
             <span className="font-semibold">{r.name}</span> {r.status === 'disabled' && <Badge tone="neutral">Disabled</Badge>}
             {r.code && <span className="block text-xs text-dim">{r.code}</span>}
             {r.returnedToDistributor > 0 && <span className="block text-xs text-dim">{units(r.returnedToDistributor)} returned</span>}
+            {r.shortFromDistributor > 0 && <span className="block text-xs text-dim">{units(r.shortFromDistributor)} short from {distributorName || 'its distributor'}, credited</span>}
+            {r.shortFromCompany > 0 && <span className="block text-xs text-dim">{units(r.shortFromCompany)} short from the company, credited</span>}
           </td>
           {distributorId && r.fromDistributor && <td className={`${th} text-right`}><Figure f={r.fromDistributor} label={`${distributorName} to ${r.name}`} onClick={() => onOpen({ kind: 'bills', sellerId: distributorId, buyerId: r.id, title: `${distributorName} to ${r.name}` })} /></td>}
           <td className={`${th} text-right`}><Figure f={r.fromCompany} label={`Company sales to ${r.name}`} onClick={() => onOpen({ kind: 'bills', sellerId: 'company', buyerId: r.id, title: `The company to ${r.name}` })} /></td>

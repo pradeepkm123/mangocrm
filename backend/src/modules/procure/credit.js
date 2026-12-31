@@ -80,8 +80,9 @@ export async function creditOf(ctx, vendorId) {
   ]);
   const b = bal.get(String(v._id)) || { balance: 0 };
   const money = await orderMoney(ctx.tenantId, orders);
-  // Ordered on credit and not billed yet: it will be owed once the vendor bills it.
-  const committed = orders.reduce((a, o) => a + Math.max(0, (o.totals?.grandTotal || 0) - (money.get(String(o._id))?.billed || 0)), 0);
+  // Ordered on credit and not billed yet: it will be owed once the vendor bills it (none of it once its
+  // bills are what it owes: all in and billed, the rest closed as not coming; orderMoney).
+  const committed = orders.reduce((a, o) => a + (money.get(String(o._id))?.unbilled || 0), 0);
   const today = localDate('Asia/Kolkata');
   const dayOf = (d) => (d ? localDate('Asia/Kolkata', new Date(d)) : null);
   const late = open.filter((x) => x.dueDate && dayOf(x.dueDate) < today);

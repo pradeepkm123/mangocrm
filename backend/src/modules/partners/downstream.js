@@ -49,13 +49,67 @@ function transfers(ctx, b, ids, match = {}, byProduct = false) {
     },
   ]);
 }
-/** Accepted returns in the period, by seller and buyer. */
+/** Math.round in an aggregate, for the amounts here (never negative). */
+const round = (x) => ({ $floor: { $add: [x, 0.5] } });
+/**
+ * The notes that took goods off their sale, for the reports (in a $match, then creditedLines before
+ * unwinding the lines): returns accepted, shortages credited (J3), and a shortage said delivered whose
+ * units a stock audit had found in the company's stock first (orders.js decideShortage): those units
+ * (`foundSerials`) were credited, the rest delivered and kept on the sale.
+ */
+export const CREDITED = { $or: [{ state: 'accepted' }, { state: 'declined', kind: 'shortage', 'foundSerials.0': { $exists: true } }] };
+/**
+ * After a $match with CREDITED: a shortage said delivered keeps only its found units, each line cut
+ * to them and valued as the sale priced them, as orders.js takenBy does (the units at the line's
+ * rate, less its coupon discount, plus GST, paise); a line with none of them goes. Others as they are.
+ */
+export const creditedLines = [{
+  $set: {
+    lines: {
+      $cond: [{ $ne: ['$state', 'declined'] }, '$lines', {
+        $filter: {
+          as: 'l',
+          cond: { $gt: ['$$l.qty', 0] },
+          input: {
+            $map: {
+              input: '$lines',
+              as: 'l',
+              in: {
+                $let: {
+                  vars: { f: { $filter: { input: { $ifNull: ['$$l.serials', []] }, as: 's', cond: { $in: ['$$s', { $ifNull: ['$foundSerials', []] }] } } } },
+                  in: {
+                    $let: {
+                      vars: { gross: round({ $multiply: [{ $size: '$$f' }, { $ifNull: ['$$l.rate', 0] }] }) },
+                      in: {
+                        $let: {
+                          vars: { taxable: { $subtract: ['$$gross', round({ $divide: [{ $multiply: ['$$gross', { $ifNull: ['$$l.discountPct', 0] }] }, 100] })] } },
+                          in: { $mergeObjects: ['$$l', { qty: { $size: '$$f' }, serials: '$$f', total: { $add: ['$$taxable', round({ $divide: [{ $multiply: ['$$taxable', { $ifNull: ['$$l.gstRate', 0] }] }, 100] })] } }] },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }],
+    },
+  },
+}];
+
+/**
+ * Accepted returns in the period, by seller and buyer; `short` the shortages credited in it (J3):
+ * goods that did not arrive, counted apart (they were never returned), with the units credited on a
+ * shortage said delivered (found in the company's stock first).
+ */
 function returns(ctx, b, ids) {
   return ReturnNote.aggregate([
-    { $match: { tenantId: oid(ctx.tenantId), state: 'accepted', decidedAt: { $gte: b.from, $lt: b.to } } },
+    { $match: { tenantId: oid(ctx.tenantId), ...CREDITED, decidedAt: { $gte: b.from, $lt: b.to } } },
+    ...creditedLines,
     { $unwind: '$lines' },
     ...lineMatch(ids),
-    { $group: { _id: { s: '$sellerId', b: '$buyerId' }, qty: { $sum: '$lines.qty' }, value: { $sum: { $ifNull: ['$lines.total', 0] } } } },
+    { $group: { _id: { s: '$sellerId', b: '$buyerId', short: { $eq: ['$kind', 'shortage'] } }, qty: { $sum: '$lines.qty' }, value: { $sum: { $ifNull: ['$lines.total', 0] } } } },
   ]);
 }
 /** Dealers' bills to end customers in the period, by dealer (and product). */
@@ -90,7 +144,8 @@ export async function downstream(ctx, q = {}) {
   const [byPair, ret] = await Promise.all([transfers(ctx, b, ids), returns(ctx, b, ids)]);
   const pairKey = (s, x) => `${s ? String(s) : 'company'}>${String(x)}`;
   const pairs = new Map(byPair.map((g) => [pairKey(g._id.s, g._id.b), g]));
-  const back = new Map(ret.map((g) => [pairKey(g._id.s, g._id.b), g]));
+  const back = new Map(ret.filter((g) => !g._id.short).map((g) => [pairKey(g._id.s, g._id.b), g]));
+  const short = new Map(ret.filter((g) => g._id.short).map((g) => [pairKey(g._id.s, g._id.b), g]));
 
   // Dealers under each distributor: linked ones, and any it sold to in the period.
   const under = new Map(distIds.map((d) => [String(d), new Set()]));
@@ -116,7 +171,9 @@ export async function downstream(ctx, q = {}) {
       id, name: d?.name || '—', code: d?.code || '', status: d?.status || null,
       fromDistributor: distributorId ? flow(pairs.get(pairKey(distributorId, id))) : null,
       returnedToDistributor: distributorId ? back.get(pairKey(distributorId, id))?.qty || 0 : 0,
+      shortFromDistributor: distributorId ? short.get(pairKey(distributorId, id))?.qty || 0 : 0,
       fromCompany: flow(pairs.get(pairKey(null, id))),
+      shortFromCompany: short.get(pairKey(null, id))?.qty || 0,
       toCustomers: flow(toCustomers.get(id)),
       holds: held(holds.get(id)),
     };
@@ -127,7 +184,7 @@ export async function downstream(ctx, q = {}) {
     const toDealers = dealers.reduce((a, r) => add(a, r.fromDistributor), zero());
     return {
       id, name: d.name, code: d.code || '', status: d.status,
-      fromCompany: flow(pairs.get(pairKey(null, id))), returnedToCompany: back.get(pairKey(null, id))?.qty || 0,
+      fromCompany: flow(pairs.get(pairKey(null, id))), returnedToCompany: back.get(pairKey(null, id))?.qty || 0, shortFromCompany: short.get(pairKey(null, id))?.qty || 0,
       toDealers, holds: held(holds.get(id)), dealers,
     };
   }).filter((d) => !q.active || d.fromCompany.qty || d.toDealers.qty || d.holds.onHand);

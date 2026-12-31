@@ -8,6 +8,7 @@ import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, SerialUnit } from './model.js';
 import { tellPartner, rs } from './notices.js';
+import { returnLines } from './orders.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
@@ -16,7 +17,7 @@ import { fillRates } from '../pricing/engine.js';
 import { unitsLeft } from '../stores/split.js';
 import {
   DAY, addDays, idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, buildLines, assertAvailable, assertOwnUnits,
-  bumpStock, bumpOtherStock, addEvents, policyFor, setGrace, startWarranty, moveState, holdUnits, releaseUnits, atCompany, notSendable, totalsOf,
+  bumpStock, bumpOtherStock, addEvents, policyFor, takeIn, tellStaff, moveState, holdUnits, releaseUnits, atCompany, notSendable, totalsOf,
 } from './common.js';
 
 /**
@@ -164,10 +165,20 @@ export async function sendFromCompany(ctx, input) {
   return transferView(ctx, t);
 }
 
-/** Serial numbers the company sends: not already out in the network, nor on another of its sales. */
+/**
+ * Serial numbers the company sends: not already out in the network, nor on another of its sales, nor
+ * on a shortage still to be decided (J3: reported missing at a receipt, then found in the company's
+ * stock by a stock audit). That shortage is decided first, so the unit's points on its last sale come
+ * back before a new sale earns any on it.
+ */
 async function assertCompanyUnits(ctx, lines, { exceptTransfer } = {}) {
   const serials = lines.flatMap((l) => l.serials || []);
   if (!serials.length) return;
+  const open = await ReturnNote.findOne({ tenantId: ctx.tenantId, kind: 'shortage', state: 'requested', 'lines.serials': { $in: serials } }).select('number lines.serials').lean();
+  if (open) {
+    const on = open.lines.flatMap((l) => l.serials || []).filter((s) => serials.includes(s));
+    throw ApiError.conflict(`On shortage ${open.number}, still to be decided: ${on.slice(0, 5).join(', ')}${on.length > 5 ? ` and ${on.length - 5} more` : ''}. Decide it first`);
+  }
   // Units the company holds (in its stock, passed if inspected, or returned to it), or ones new to the
   // register; never one waiting for inspection, in quarantine, or out with a partner.
   const units = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: serials } }).select('serial ownerId status storeTransferId').lean();
@@ -310,16 +321,25 @@ export async function dispatchTransfer(ctx, id, input) {
   return transferView(ctx, t);
 }
 
-/** The buyer marks a shipment received (optionally scanning its serial numbers to check them). */
+/**
+ * The buyer marks a shipment received (optionally scanning its serial numbers to check them). What
+ * did not arrive is listed with it (J3): it stays out of the buyer's stock, its units are missing, and
+ * a shortage note at the sale's price goes to the seller, who credits it or says it was delivered.
+ */
 export async function receiveTransfer(ctx, id, input = {}) {
   const p = me(ctx, 'distributor', 'dealer');
   const t = await TradeTransfer.findOne({ tenantId: ctx.tenantId, _id: assertId(id), buyerId: p.id });
   if (!t) throw ApiError.notFound('Purchase not found');
   if (t.state !== 'dispatched') throw ApiError.conflict(t.state === 'packed' ? 'This has not been dispatched yet' : `This is already ${t.state}`);
   const expected = t.lines.flatMap((l) => l.serials || []);
+  const short = input.short?.length ? returnLines(t, [], { lines: input.short }, { missing: true }) : [];
+  const shortSerials = new Set(short.flatMap((l) => l.serials || []));
+  if (short.length && short.reduce((a, l) => a + l.qty, 0) >= t.lines.reduce((a, l) => a + l.qty, 0)) throw ApiError.badRequest('Nothing arrived? Leave it as dispatched and write to the seller about it');
   if (input.serials?.length) {
     const got = new Set(input.serials.map((s) => String(s).trim().toUpperCase()).filter(Boolean));
-    const missing = expected.filter((s) => !got.has(s));
+    const both = [...got].filter((s) => shortSerials.has(s));
+    if (both.length) throw ApiError.badRequest(`Scanned and reported missing: ${both.slice(0, 5).join(', ')}`);
+    const missing = expected.filter((s) => !got.has(s) && !shortSerials.has(s));
     const extra = [...got].filter((s) => !expected.includes(s));
     if (missing.length || extra.length) {
       throw new ApiError(400, 'SERIAL_MISMATCH', [missing.length && `Not scanned: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ` and ${missing.length - 5} more` : ''}`, extra.length && `Not on this shipment: ${extra.slice(0, 5).join(', ')}`].filter(Boolean).join('. '), { missing, extra });
@@ -330,43 +350,76 @@ export async function receiveTransfer(ctx, id, input = {}) {
   for (const x of products) policies.set(String(x._id), await policyFor(ctx.tenantId, x));
   const now = new Date();
   const started = [];
+  const shortNumber = short.length ? await seriesNumber(ctx, p.id, 'shortage', 'SH') : null;
+  let note = null;
   await withTxn(async (session) => {
     started.length = 0; // a transaction tried again starts over
     await moveState(TradeTransfer, t, 'dispatched', 'received', session); // received once
+    const left = new Map();
+    for (const l of short) left.set(String(l.productId), (left.get(String(l.productId)) || 0) + l.qty);
     t.set('shipment.receivedAt', now);
     t.set('shipment.receivedBy', ctx.userId);
     await t.save({ session });
     const events = [];
+    const marked = new Set();
     for (const l of t.lines) {
-      await bumpStock(ctx.tenantId, p.id, l, { incoming: -l.qty, onHand: l.qty }, session);
+      // Short goods never come into the buyer's stock. Stock is kept by product, so with a product on
+      // two lines it does not matter which line they come off: the product's total is right.
+      const k = String(l.productId);
+      const gone = Math.min(l.qty, left.get(k) || 0);
+      left.set(k, (left.get(k) || 0) - gone);
+      await bumpStock(ctx.tenantId, p.id, l, { incoming: -l.qty, onHand: l.qty - gone }, session);
       if (!l.serials?.length) continue;
       const units = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: l.serials }, toId: p.id, status: 'in_transit' }).session(session);
       for (const u of units) {
-        u.set({ ownerId: p.id, toId: null, status: 'in_stock', receivedAt: now });
-        // Under the brief's rule the months count from the date of the sale to the dealer (12.2).
-        setGrace(u, policies.get(String(l.productId)) || await policyFor(ctx.tenantId, { _id: l.productId }), now, p.kind === 'dealer', t.date);
-        // A sale to the dealer dated that far back (or 0 months): its warranty starts now, on its day.
-        const due = u.warranty?.startRule === 'dealer_purchase' && u.warranty.graceEndsAt && u.warranty.graceEndsAt <= now && startWarranty(u, u.warranty.graceEndsAt, 'grace');
+        const ref = { kind: 'TradeTransfer', id: t._id, number: t.number };
+        if (shortSerials.has(u.serial)) {
+          // Missing: still on its way to the buyer as far as the record goes, until the seller decides.
+          u.set({ status: 'missing' });
+          await asCompany(() => u.save({ session }));
+          marked.add(u.serial);
+          events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, kind: 'missing', partnerId: p.id, otherId: t.sellerId || null, ref, note: `Did not arrive (${shortNumber})`, by: ctx.userId });
+          continue;
+        }
+        // Under the brief's rule the months count from the date of the sale to the dealer (12.2); a sale
+        // dated that far back (or 0 months) starts its warranty now, on its day.
+        const due = takeIn(u, p, policies.get(String(l.productId)) || await policyFor(ctx.tenantId, { _id: l.productId }), now, t.date);
         // The unit changes hands: saved as the company, for this checked shipment's units only.
         await asCompany(() => u.save({ session }));
-        const ref = { kind: 'TradeTransfer', id: t._id, number: t.number };
         events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, kind: 'received', partnerId: p.id, otherId: t.sellerId || null, ref, by: ctx.userId });
         if (due) started.push(u.serial);
         if (due) events.push({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, at: u.warranty.graceEndsAt, kind: 'warranty_auto', partnerId: p.id, ref, note: `${u.warranty.graceMonths} months after the dealer's purchase` });
       }
     }
+    // A unit reported missing is one on its way to the buyer on this sale: the seller decides its note by it.
+    const notHere = [...shortSerials].filter((s) => !marked.has(s));
+    if (notHere.length) throw ApiError.conflict(`Not on its way to you on ${t.number}: ${notHere.slice(0, 5).join(', ')}${notHere.length > 5 ? ` and ${notHere.length - 5} more` : ''}`);
     await addEvents(events, session);
+    if (short.length) {
+      [note] = await ReturnNote.create([{
+        tenantId: ctx.tenantId, number: shortNumber, kind: 'shortage', transferId: t._id, sellerId: t.sellerId || null, buyerId: p.id, lines: short,
+        amount: short.reduce((a, l) => a + l.total, 0), reason: input.shortReason || 'Did not arrive', createdBy: ctx.userId,
+      }], { session });
+    }
   });
-  await audit(ctx, 'partner.receive', { entity: 'TradeTransfer', entityId: t._id, summary: `${p.name} received ${t.number}` });
+  await audit(ctx, 'partner.receive', { entity: 'TradeTransfer', entityId: t._id, summary: `${p.name} received ${t.number}${note ? `, ${note.lines.reduce((a, l) => a + l.qty, 0)} short (${note.number})` : ''}` });
+  if (note) {
+    const n = note.lines.reduce((a, l) => a + l.qty, 0);
+    const notice = { type: 'partner.shortage', title: `Shortage ${note.number} on ${t.number} from ${p.name}`, body: `${n} item${n === 1 ? '' : 's'} did not arrive, worth ${rs(note.amount)}: ${note.reason}. Credit it, or say it was delivered.` };
+    if (t.sellerId) await tellPartner(ctx.tenantId, { _id: t.sellerId }, { ...notice, link: '/portal/selling?tab=returns' });
+    else await tellStaff(ctx.tenantId, 'billing.edit', { ...notice, link: '/billing?tab=partners&view=returns' });
+    await audit(ctx, 'partner.shortage', { entity: 'ReturnNote', entityId: note._id, summary: `${p.name} reported ${n} item${n === 1 ? '' : 's'} short on ${t.number} (${rs(note.amount)})` });
+  }
   // Warranty started at the receipt (19.1, the holder): the dealer's logins hear of it as from the 6-hourly job.
   if (started.length) {
     const list = `${started.slice(0, 4).join(', ')}${started.length > 4 ? ` and ${started.length - 4} more` : ''}`;
     await tellPartner(ctx.tenantId, { _id: p.id }, { type: 'portal.warranty', title: `Warranty started on ${started.length} unit${started.length === 1 ? '' : 's'} in your stock`, body: `The months after your purchase had already passed when ${t.number} arrived: ${list}. Their warranty runs from that day.`, link: '/portal/warranty' });
   }
+  const shortWords = note ? `, ${note.lines.reduce((a, l) => a + l.qty, 0)} item(s) short: see ${note.number}` : '';
   if (t.sellerId) {
-    await tellPartner(ctx.tenantId, { _id: t.sellerId }, { type: 'portal.received', title: `${p.name} received ${t.number}`, body: `The shipment arrived on ${now.toISOString().slice(0, 10)}.`, link: `/portal/selling/${t._id}` });
+    await tellPartner(ctx.tenantId, { _id: t.sellerId }, { type: 'portal.received', title: `${p.name} received ${t.number}`, body: `The shipment arrived on ${now.toISOString().slice(0, 10)}${shortWords}.`, link: `/portal/selling/${t._id}` });
   } else if (t.createdBy) {
-    await asCompany(() => notify(ctx.tenantId, t.createdBy, { type: 'partner.received', title: `${p.name} received ${t.number}`, body: `The stock you sent arrived on ${now.toISOString().slice(0, 10)}.`, link: `/billing?tab=partners&view=sales` }));
+    await asCompany(() => notify(ctx.tenantId, t.createdBy, { type: 'partner.received', title: `${p.name} received ${t.number}`, body: `The stock you sent arrived on ${now.toISOString().slice(0, 10)}${shortWords}.`, link: `/billing?tab=partners&view=sales` }));
   }
   changed(ctx);
   return transferView(ctx, t);
@@ -458,8 +511,8 @@ export const paymentView = (x) => ({
 // ------------------------------------------------------------------ statements and balances
 
 /**
- * Statement of one buyer with one partner seller: sales (debit), payments and accepted returns
- * (credit), with a running balance (what the buyer owes). The same rows for both sides.
+ * Statement of one buyer with one partner seller: sales (debit), payments, accepted returns and
+ * credited shortages (credit), with a running balance (what the buyer owes). The same rows for both sides.
  */
 export async function tradeStatement(ctx, sellerId, buyerId, q = {}) {
   const from = q.from ? new Date(`${q.from}T00:00:00+05:30`) : null;
@@ -468,12 +521,17 @@ export async function tradeStatement(ctx, sellerId, buyerId, q = {}) {
   const [sales, pays, rets] = await Promise.all([
     TradeTransfer.find({ ...t, state: { $ne: 'cancelled' } }).select('number date dueDate totals').lean(),
     TradePayment.find({ ...t, reversedAt: null }).select('amount mode reference paidAt allocations unallocated').lean(),
-    ReturnNote.find({ ...t, state: 'accepted' }).select('number amount decidedAt').lean(),
+    ReturnNote.find({ ...t, state: 'accepted' }).select('number kind amount decidedAt transferId').lean(),
   ]);
+  const saleNo = new Map(sales.map((s) => [String(s._id), s.number]));
+  // A credited shortage takes the goods that did not arrive off the sale, as a return does.
+  const creditRow = (r) => (r.kind === 'shortage'
+    ? { kind: 'shortage', ref: `Shortage ${r.number}`, note: `Did not arrive${saleNo.has(String(r.transferId)) ? ` on ${saleNo.get(String(r.transferId))}` : ''}` }
+    : { kind: 'return', ref: `Return ${r.number}`, note: '' });
   const all = [
     ...sales.map((s) => ({ date: s.date, order: 0, kind: 'sale', ref: s.number, refId: String(s._id), note: s.dueDate ? `Due ${s.dueDate.toISOString().slice(0, 10)}` : '', debit: s.totals?.grandTotal || 0, credit: 0 })),
     ...pays.map((x) => ({ date: x.paidAt, order: 1, kind: 'payment', ref: x.allocations?.length ? `Payment · ${x.allocations.map((a) => a.number).join(', ')}` : 'Payment on account', refId: String(x._id), note: [x.mode, x.reference].filter(Boolean).join(' · '), debit: 0, credit: x.amount })),
-    ...rets.map((r) => ({ date: r.decidedAt, order: 2, kind: 'return', ref: `Return ${r.number}`, refId: String(r._id), note: '', debit: 0, credit: r.amount || 0 })),
+    ...rets.map((r) => ({ date: r.decidedAt, order: 2, ...creditRow(r), refId: String(r._id), debit: 0, credit: r.amount || 0 })),
   ].sort((a, b) => new Date(a.date) - new Date(b.date) || a.order - b.order);
   let bal = 0;
   let opening = 0;
@@ -528,6 +586,7 @@ export async function getTransfer(ctx, id, f) {
   const t = await TradeTransfer.findOne({ tenantId: ctx.tenantId, _id: assertId(id), ...f }).lean();
   if (!t) throw ApiError.notFound('Not found');
   const view = await transferView(ctx, t);
-  const returns = await ReturnNote.find({ tenantId: ctx.tenantId, transferId: t._id }).sort({ createdAt: -1 }).select('number state amount createdAt').lean();
-  return { ...view, returns: returns.map((r) => ({ id: String(r._id), number: r.number, state: r.state, amount: r.amount, createdAt: r.createdAt })), mine: { seller: ctx.partner ? sameId(t.sellerId, ctx.partner.id) : !t.sellerId, buyer: ctx.partner ? sameId(t.buyerId, ctx.partner.id) : false } };
+  // Its returns and the shortage reported at its receipt (J3), told apart by kind.
+  const returns = await ReturnNote.find({ tenantId: ctx.tenantId, transferId: t._id }).sort({ createdAt: -1 }).select('number kind state amount createdAt').lean();
+  return { ...view, returns: returns.map((r) => ({ id: String(r._id), number: r.number, kind: r.kind || 'return', state: r.state, amount: r.amount, createdAt: r.createdAt })), mine: { seller: ctx.partner ? sameId(t.sellerId, ctx.partner.id) : !t.sellerId, buyer: ctx.partner ? sameId(t.buyerId, ctx.partner.id) : false } };
 }

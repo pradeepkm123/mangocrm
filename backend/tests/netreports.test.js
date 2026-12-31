@@ -81,9 +81,9 @@ describe('Reports centre', () => {
     ok(await api.post(`${V}/portal/trade/retail`).set(R1.auth).send({ customer: { name: 'Ravi Kumar', phone: '9840099001' }, lines: [{ productId: cam.id, qty: 1, rate: 3200 }], paid: 1000, mode: 'UPI' }), 201);
   });
 
-  it('lists the twenty reports and every one of them opens', async () => {
+  it('lists the twenty-one reports and every one of them opens', async () => {
     const list = ok(await api.get(`${V}/network-reports`).set(org.auth));
-    expect(list).toHaveLength(20);
+    expect(list).toHaveLength(21);
     expect(list.map((r) => r.key)).toEqual(expect.arrayContaining(['vendor_purchases', 'distributor_sales', 'serial_movement', 'stock_aging', 'profitability', 'missing', 'loyalty', 'targets']));
     for (const r of list) {
       const rep = await run(r.key);
@@ -232,7 +232,7 @@ describe('Reports centre', () => {
     const keys = ok(await api.get(`${V}/network-reports`).set(seller.auth)).map((r) => r.key);
     expect(keys).toEqual(expect.arrayContaining(['distributor_sales', 'end_customer', 'credit', 'receivables', 'serial_movement']));
     expect(keys).not.toEqual(expect.arrayContaining(['vendor_purchases']));
-    for (const k of ['vendor_purchases', 'payables', 'stock_aging', 'warranty', 'loyalty', 'channel_inventory']) expect(keys).not.toContain(k);
+    for (const k of ['vendor_purchases', 'payables', 'stock_aging', 'warranty', 'replacements', 'loyalty', 'channel_inventory']) expect(keys).not.toContain(k);
     const no = await api.get(`${V}/network-reports/vendor_purchases`).set(seller.auth);
     expect(no.status).toBe(403);
     expect(no.body.error.message).toMatch(/purchases\.view/);

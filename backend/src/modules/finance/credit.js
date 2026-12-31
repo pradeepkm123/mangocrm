@@ -166,7 +166,8 @@ export async function vendorAccounts(ctx) {
   const committedBy = new Map();
   for (const o of orders) {
     const k = String(o.vendorId);
-    committedBy.set(k, (committedBy.get(k) || 0) + Math.max(0, (o.totals?.grandTotal || 0) - (money.get(String(o._id))?.billed || 0)));
+    // Not billed yet, as procure/credit.js creditOf counts it (orderMoney's unbilled).
+    committedBy.set(k, (committedBy.get(k) || 0) + (money.get(String(o._id))?.unbilled || 0));
   }
   const lateBy = new Map(late.map((x) => [String(x._id), x]));
   const withPortal = new Set(portal.map((p) => String(p.vendorId)));

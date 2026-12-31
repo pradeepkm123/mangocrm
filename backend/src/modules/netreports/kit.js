@@ -49,6 +49,13 @@ export async function productScope(ctx, q = {}) {
   const rows = await asCompany(() => Product.find(f).setOptions({ withDeleted: true }).select('_id').lean());
   return rows.map((r) => r._id);
 }
+/**
+ * The return and shortage notes that took goods off their sale: in a $match, then creditedLines before
+ * $unwind of the lines (a shortage said delivered counts only its units found in the company's stock,
+ * which were credited).
+ */
+export { CREDITED, creditedLines } from '../partners/downstream.js';
+
 /** In an aggregate after $unwind of `field`: keep only the lines of the products in scope. */
 export const linesIn = (ids, field = 'lines') => (ids ? [{ $match: { [`${field}.productId`]: { $in: ids } } }] : []);
 /** In a find: documents with at least one line of the products in scope. */

@@ -8,7 +8,7 @@ import { moveStock } from '../../services/stock.service.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { buildXlsx } from '../backup/xlsx.js';
-import { SerialUnit } from '../partners/model.js';
+import { SerialEvent, SerialUnit } from '../partners/model.js';
 import { Warehouse, WarehouseStock, StockAudit } from './model.js';
 import { bumpHeld } from './split.js';
 import { IN_STOCK, stockSplit, unitPlace, visible, warehouseOf } from './warehouses.js';
@@ -175,6 +175,8 @@ export async function submitAudit(ctx, id) {
  * A supervisor decides. Approved: each product's difference (counted less expected when counting
  * started) is a stock adjustment, in the warehouse and in the stock; serial numbers expected and not
  * found are marked missing; ones of the company found here from another warehouse are moved here.
+ * Each unit's history says it: 'lost' when not found, 'found' when one marked missing is (the staff's
+ * serial page reads its latest step, so an old shortage written off does not speak for it).
  */
 export async function decideAudit(ctx, id, { approve, note }) {
   const a = await auditOf(ctx, id);
@@ -191,6 +193,8 @@ export async function decideAudit(ctx, id, { approve, note }) {
     d.set({ state: approve ? 'approved' : 'rejected', decidedAt: new Date(), decidedById: ctx.userId, decidedByName: ctx.userName, decisionNote: note });
     if (approve) {
       const ref = { kind: 'StockAudit', id: d._id, label: d.number };
+      const eventRef = { kind: 'StockAudit', id: d._id, number: d.number };
+      const events = []; // units found again, and units not found
       const missing = [];
       const moved = [];
       let stockChange = 0;
@@ -213,14 +217,24 @@ export async function decideAudit(ctx, id, { approve, note }) {
         stockChange += stockQty;
         if (stockQty) await moveStock(ctx, { productId: l.productId, qty: stockQty, kind: 'adjustment', ref, unitCost: l.unitCost, note: `Stock audit ${d.number} of ${w.name}`.slice(0, 300), allowNegative: true, session });
         if (units.length) {
-          await SerialUnit.updateMany({ tenantId: ctx.tenantId, _id: { $in: units.map((u) => u._id) } }, { $set: { status: 'in_stock', warehouseId: unitPlace(w) }, $unset: { bin: 1 } }, { session });
+          // In the company's stock, here: headed to no one (a unit a partner reported short on a sale,
+          // found here, never left; its shortage note is credited, not said delivered).
+          await SerialUnit.updateMany({ tenantId: ctx.tenantId, _id: { $in: units.map((u) => u._id) } }, { $set: { status: 'in_stock', warehouseId: unitPlace(w), toId: null }, $unset: { bin: 1 } }, { session });
           moved.push(...units.map((u) => u.serial));
+          // A unit marked missing before (here or at a partner's receipt) is found: its history says so.
+          events.push(...units.filter((u) => u.status === 'missing').map((u) => ({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, kind: 'found', partnerId: null, otherId: null, ref: eventRef, note: `Found in stock audit ${d.number} of ${w.name}`, by: ctx.userId })));
         }
         if (l.missingSerials.length) {
-          const r = await SerialUnit.updateMany({ tenantId: ctx.tenantId, serial: { $in: l.missingSerials }, ownerId: null, status: { $in: IN_STOCK }, warehouseId: unitPlace(w) }, { $set: { status: 'missing' }, $unset: { bin: 1 } }, { session });
-          if (r.modifiedCount) missing.push(...l.missingSerials);
+          const gone = await SerialUnit.find({ tenantId: ctx.tenantId, serial: { $in: l.missingSerials }, ownerId: null, status: { $in: IN_STOCK }, warehouseId: unitPlace(w) }).select('serial').session(session).lean();
+          if (gone.length) {
+            await SerialUnit.updateMany({ tenantId: ctx.tenantId, _id: { $in: gone.map((u) => u._id) } }, { $set: { status: 'missing' }, $unset: { bin: 1 } }, { session });
+            missing.push(...gone.map((u) => u.serial));
+            events.push(...gone.map((u) => ({ tenantId: ctx.tenantId, unitId: u._id, serial: u.serial, kind: 'lost', partnerId: null, otherId: null, ref: eventRef, note: `Not found in stock audit ${d.number} of ${w.name}`, by: ctx.userId })));
+          }
         }
       }
+      // The company's own steps: no partner on either side, so no partner sees them (partners/scopes.js).
+      if (events.length) await SerialEvent.create(events, { session, ordered: true });
       d.result = { excess: v.totals.excess, shortage: v.totals.shortage, stockChange, value: v.totals.value, missingSerials: missing, movedSerials: moved };
     }
     await d.save({ session });

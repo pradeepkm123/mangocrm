@@ -42,7 +42,8 @@ export const V = {
   loginParam: z.object({ id, userId: id }),
   productParam: z.object({ productId: id }),
   serialParam: z.object({ serial: z.string().trim().min(3).max(80) }),
-  list: z.object({ ...page, state: optStr(30), q: optStr(100), side: z.enum(['mine', 'to_me']).optional() }),
+  // kind: on the lists of returns, returns only or shortages reported at a receipt only (J3).
+  list: z.object({ ...page, state: optStr(30), q: optStr(100), side: z.enum(['mine', 'to_me']).optional(), kind: z.enum(['return', 'shortage']).optional() }),
   network: z.object({ kind: z.enum(['distributor', 'dealer']).optional(), q: optStr(100) }),
   candidates: z.object({ q: optStr(100) }),
   addPartner: z.object({ customerId: id, kind: z.enum(['distributor', 'dealer']) }),
@@ -86,7 +87,12 @@ export const V = {
     courier: optStr(80), docket: optStr(60), challanNo: optStr(60), vehicle: optStr(30), note: optStr(300),
     dispatchedAt: date.optional(), expectedAt: date.optional(),
   }),
-  receive: z.object({ serials: z.array(serial).max(2000).optional() }),
+  receive: z.object({
+    serials: z.array(serial).max(2000).optional(),
+    // What did not arrive (J3): one line per product, with the serial numbers of the units missing.
+    short: z.array(z.object({ productId: id, qty: z.coerce.number().int().min(1).max(10000), serials: z.array(serial).max(2000).optional() })).max(100).optional(),
+    shortReason: optStr(500),
+  }),
 
   // Orders and returns
   order: z.object({

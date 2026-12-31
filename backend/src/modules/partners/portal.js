@@ -113,7 +113,17 @@ export async function statement(ctx, q) {
     if (!p.customerId) throw ApiError.notFound('No account with the company');
     // The company's statement of this partner's own customer record (read as the company, for it only).
     const s = await asCompany(() => customerLedger(ctx, String(p.customerId), q));
-    return { with: { id: 'company', name: ctx.tenantName }, opening: s.opening, rows: s.rows.map((r) => ({ date: r.date, kind: r.kind, ref: r.ref, note: r.note, debit: r.debit, credit: r.credit, balance: r.balance })), closing: s.closing, totals: s.totals, from: s.from, to: s.to };
+    // A credit note for this partner's return or shortage (J3) says which, as the statements between partners do.
+    const cnIds = s.rows.filter((r) => r.kind === 'credit_note' && r.refId).map((r) => assertId(r.refId));
+    const notes = cnIds.length ? await ReturnNote.find({ tenantId: ctx.tenantId, buyerId: p.id, creditNoteId: { $in: cnIds } }).select('number kind transferId creditNoteId').lean() : [];
+    const sales = notes.length ? await TradeTransfer.find({ tenantId: ctx.tenantId, buyerId: p.id, _id: { $in: notes.map((n) => n.transferId) } }).select('number').lean() : [];
+    const saleNo = new Map(sales.map((x) => [String(x._id), x.number]));
+    const forNote = new Map(notes.map((n) => {
+      const sale = saleNo.get(String(n.transferId));
+      return [String(n.creditNoteId), n.kind === 'shortage' ? `Shortage ${n.number}: did not arrive${sale ? ` on ${sale}` : ''}` : `Return ${n.number}${sale ? ` against ${sale}` : ''}`];
+    }));
+    const noteOf = (r) => (r.kind === 'credit_note' && forNote.get(r.refId)) || r.note;
+    return { with: { id: 'company', name: ctx.tenantName }, opening: s.opening, rows: s.rows.map((r) => ({ date: r.date, kind: r.kind, ref: r.ref, note: noteOf(r), debit: r.debit, credit: r.credit, balance: r.balance })), closing: s.closing, totals: s.totals, from: s.from, to: s.to };
   }
   const other = assertId(q.with);
   const link = await TradeLink.findOne({ tenantId: ctx.tenantId, ...(p.kind === 'dealer' ? { dealerId: p.id, distributorId: other } : { distributorId: p.id, dealerId: other }) }).lean();

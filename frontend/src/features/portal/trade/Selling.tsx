@@ -563,8 +563,9 @@ export function TradeRetailPage() {
             </tr>
           }
         >
-          {s.lines.map((l) => (
-            <tr key={l.productId} className="border-t border-line align-top">
+          {/* A bill may have one product on two lines (the API takes them; this page only shows them): keyed by line. */}
+          {s.lines.map((l, i) => (
+            <tr key={`${l.productId}:${i}`} className="border-t border-line align-top">
               <td className={th}>
                 <b>{l.name}</b>
                 {l.serials.length > 0 && <span className="mt-1 block font-mono text-[11.5px] text-dim">{l.serials.join(', ')}</span>}

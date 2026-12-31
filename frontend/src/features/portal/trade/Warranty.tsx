@@ -25,7 +25,10 @@ type PortalSerial = {
 export const EVENT: Record<string, string> = {
   sent: 'Sent', received: 'Received', sold: 'Sold', returned: 'Returned', warranty_started: 'Warranty started', warranty_auto: 'Warranty started (grace ended)',
   claim: 'Warranty claim', claim_closed: 'Claim closed', replaced: 'Replaced',
-  // The company's own steps at a goods receipt (staff only: partners are never sent these).
+  // Reported short when a shipment was received (J3), then credited by the seller.
+  missing: 'Did not arrive (reported short)', written_off: 'Written off: credited as not delivered',
+  // The company's own steps at a goods receipt and a stock audit (staff only: partners are never sent these).
+  found: 'Found in a stock audit', lost: 'Not found in a stock audit',
   purchased: 'Received from the vendor', inspected: 'Passed inspection', quarantined: 'Damaged: in quarantine',
   vendor_claim: 'Damage claimed from the vendor', returned_to_vendor: 'Sent back to the vendor',
   // Before the company held it (staff only, worked out from the purchase order: never stored as events).
@@ -33,6 +36,7 @@ export const EVENT: Record<string, string> = {
 }
 const STATUS: Record<string, string> = {
   in_your_stock: 'In your stock', sold_by_you: 'Sold by you', sending: 'Being sent by you', with_service: 'With the service desk', coming_to_you: 'On its way to you', passed_on: 'Passed on',
+  missing: 'Did not arrive: reported short',
 }
 
 /** The partner's warranty desk: look up a serial number, raise a claim, follow its claims. */

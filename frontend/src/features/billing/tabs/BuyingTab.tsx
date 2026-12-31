@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ClipboardList, FileQuestion, IndianRupee, PackageCheck, PackageOpen, Plus, Receipt, Send, ShoppingCart, Trash2, Truck } from 'lucide-react'
@@ -20,6 +20,7 @@ import { ShipmentDocs, type Shipment } from '@/features/portal/dispatch'
 import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../../payproof/ProofFields'
 import { ReceiptsView, ReceiveForm } from './Receipts'
 import { ClaimsView } from './Claims'
+import { OrderJourney } from './OrderJourney'
 
 /**
  * Buying: what to reorder, purchase requests (asked → approved → ordered), and purchase orders with
@@ -76,11 +77,14 @@ const viewOf = (sp: URLSearchParams): View | null => (sp.get('po') ? 'orders' : 
 export default function BuyingTab() {
   const can = useCan()
   const [sp] = useSearchParams()
+  const { key: at } = useLocation()
   const [view, setView] = useState<View>(viewOf(sp) || 'reorder')
-  // A link followed while this tab is open (a notification, "Open the order") switches the view.
+  // A link followed while this tab is open (a notification, "Open the order", a step of an order's
+  // journey) switches the view; each navigation has its own key, so a link to the address already
+  // shown (after picking another view by hand) still does.
   const asked = viewOf(sp)
-  const [seen, setSeen] = useState(sp.toString())
-  if (sp.toString() !== seen) { setSeen(sp.toString()); if (asked) setView(asked) }
+  const [seen, setSeen] = useState(at)
+  if (at !== seen) { setSeen(at); if (asked) setView(asked) }
   return (
     <div className="space-y-3">
       <Segmented
@@ -217,6 +221,10 @@ function RequestsView({ focus }: { focus: string | null }) {
     onError: errMsg,
   })
   const cancel = useMutation({ mutationFn: (r: Req) => post<Req>(`/procure/requests/${r.id}/cancel`), onSuccess: () => qc.invalidateQueries({ queryKey: ['procure'] }), onError: errMsg })
+  // A link to one request (?pr=, from an order's journey) brings it into view, marked.
+  const focused = useRef<HTMLLIElement>(null)
+  const loaded = Boolean(list.data)
+  useEffect(() => { if (loaded && focus) focused.current?.scrollIntoView({ block: 'center' }) }, [loaded, focus])
   if (list.error) return <ErrorState error={list.error} onRetry={list.refetch} />
   if (!list.data) return <SkeletonRows rows={4} />
   const canAsk = ['purchases.create', 'materials.use', 'inventory.adjust'].some(can)
@@ -227,7 +235,7 @@ function RequestsView({ focus }: { focus: string | null }) {
           {list.data.map((r) => {
             const mine = r.requestedBy === me
             return (
-              <li key={r.id} className={`flex flex-wrap items-start gap-3 px-5 py-3 ${focus === r.id ? 'bg-tint' : ''}`}>
+              <li key={r.id} ref={focus === r.id ? focused : undefined} aria-current={focus === r.id ? 'true' : undefined} className={`flex flex-wrap items-start gap-3 px-5 py-3 ${focus === r.id ? 'bg-tint' : ''}`}>
                 <div className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-2"><b className="text-[14px]">{r.number}</b><Badge tone={REQ_TONE[r.status]}>{REQ_LABEL[r.status]}</Badge>{r.source === 'rule' && <Badge tone="accent">Mango rule</Badge>}</span>
                   <span className="mt-0.5 block text-[13px]">{lineText(r.items)}</span>
@@ -595,7 +603,7 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
   const toCome = d?.items.filter((i) => i.received < i.qty) || []
   const toBill = d?.items.some((i) => i.received > (i.billed || 0))
   return (
-    <Dialog open={Boolean(id)} onOpenChange={(x) => !x && onClose()} title={d ? `${d.number} · ${d.vendorSnapshot?.name || ''}` : 'Purchase order'} description={d ? `${PO_LABEL[d.status]} · ${money(d.totals.grandTotal)} with GST` : undefined} footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
+    <Dialog open={Boolean(id)} onOpenChange={(x) => !x && onClose()} title={d ? `${d.number} · ${d.vendorSnapshot?.name || ''}` : 'Purchase order'} description={d ? `${PO_LABEL[d.status]} · ${money(d.totals.grandTotal)} with GST` : undefined} className="max-w-2xl" footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
       {!d ? <SkeletonRows rows={3} /> : (
         <div className="grid gap-4">
           <table className="w-full text-[13px]">
@@ -630,6 +638,8 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
           {d.bills?.length ? (
             <p className="text-[13px]">Bills: {d.bills.map((b, k) => <span key={b.id}>{k > 0 && ', '}<Link className="font-bold text-accent hover:underline" to={`/billing/purchases/${b.id}`}>{b.number}</Link> ({money(b.grandTotal)}{b.balance ? `, ${money(b.balance)} to pay` : ', paid'})</span>)}</p>
           ) : null}
+          {/* Keyed by the order, so another order starts with only its latest steps shown. */}
+          <OrderJourney key={d.id} id={d.id} />
           {showVendor(d) && <VendorTrack d={d} />}
           {d.match && <OrderMatch m={d.match} />}
           <OrderPay d={d} onPaid={() => { qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }} />

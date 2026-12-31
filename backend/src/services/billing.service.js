@@ -230,6 +230,19 @@ async function buildDoc(ctx, input, existing, settings) {
     // A bill of supply carries no GST on any line.
     return { ...i, gstRate: bos ? 0 : i.gstRate, hsn: i.hsn || p?.hsn || '', unit: i.unit || p?.unit, costPrice: p?.purchasePrice || 0 };
   }), { interState, extraDiscount: input.extraDiscount ?? existing?.extraDiscount ?? 0, charges: charges?.amount || 0, roundOff });
+  // A credit note the server works out (partners/orders.js creditAgainstInvoice) carries its own
+  // round-off, under ₹2, so the notes against one invoice add up as the invoice was rounded. Not an
+  // input of the API. It is kept where an exact total has none of its own (roundOff false gives 0), so an
+  // edit keeps it while the document is still not rounded and its goods come to the same (its notes
+  // edited, say); an edit that changes them rounds as its roundOff says.
+  const had = existing && existing.roundOff === false ? existing.totals?.roundOff || 0 : 0;
+  const by = existing
+    ? (!roundOff && had && Math.abs(had) < 200 && totals.grandTotal === (existing.totals?.grandTotal || 0) - had ? had : 0)
+    : (!roundOff && Number.isInteger(input.roundBy) && Math.abs(input.roundBy) < 200 ? input.roundBy : 0);
+  if (by) {
+    totals.roundOff = by;
+    totals.grandTotal += by;
+  }
   const type = input.type ?? existing?.type;
   return {
     customer, interState, items: lines, totals, taxMode, roundOff,
@@ -514,7 +527,7 @@ export async function createDoc(ctx, input, opts = {}) {
   const fy = fyLabel(date);
   const seq = await nextSeq(ctx.tenantId, seqKey(type, built.taxMode, fy));
   const number = docNumber(type, built.taxMode, fy, seq);
-  const { issue: _issue, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, ...rest } = input;
+  const { issue: _issue, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, roundBy: _roundBy, ...rest } = input;
   // opts.session: part of the caller's transaction (a partner transfer); the caller audits once it commits.
   const run = (fn) => (opts.session ? fn(opts.session) : withTxn(fn));
   const doc = await run(async (session) => {

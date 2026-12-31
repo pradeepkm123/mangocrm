@@ -12,7 +12,7 @@ import { ProductSearch, staffProducts, type Pick } from '@/features/partners/tra
 import { PeriodPicker, ReportActions, ReportView, startRange, type Filter, type NetReport } from './ReportView'
 
 /**
- * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's twenty reports
+ * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's twenty-one reports
  * on its whole network, those this person may open, grouped by what they are about. Each takes the
  * filters it uses (period, partner, vendor, product, brand or category, serial number), prints, and
  * exports as CSV or Excel to those with reports.export.

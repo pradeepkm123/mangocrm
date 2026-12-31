@@ -215,6 +215,20 @@ export function policyFor(tenantId, product) {
 }
 
 /**
+ * A unit arrives at a partner (a receipt, or a shortage its seller said was delivered): it is the
+ * partner's, in its stock, with its grace period from the policy, counted from `receivedAt` (the
+ * receipt; a shortage said delivered arrived with its shipment). A grace period already over by `now`
+ * (the dealer_purchase rule with the months passed, or Option A's for goods said delivered that long
+ * after) starts its warranty on its last day. True when it started.
+ */
+export function takeIn(unit, partner, policy, now, saleDate = null, receivedAt = now) {
+  unit.set({ ownerId: partner.id, toId: null, status: 'in_stock', receivedAt });
+  setGrace(unit, policy, receivedAt, partner.kind === 'dealer', saleDate);
+  const w = unit.warranty;
+  return Boolean(w?.graceEndsAt && w.graceEndsAt <= now && startWarranty(unit, w.graceEndsAt, 'grace'));
+}
+
+/**
  * Gives a unit its policy and, for a dealer, its grace period. Option A counts it from the day the dealer
  * receives the unit; the brief's rule (dealer_purchase, 12.2) from the date of the sale to the dealer.
  */
