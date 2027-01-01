@@ -122,6 +122,33 @@ test.describe('Helper page (staff)', () => {
     await expect(guide.getByRole('link', { name: /^Open / })).toHaveCount(0)
     await expect(guide.getByRole('button', { name: /Show me on screen/ })).toHaveCount(0)
   })
+
+  test('how to create a login for a new vendor, distributor or dealer is a guide of its own, and adding a partner still has its own', async ({ page, problems }) => {
+    void problems
+    await signIn(page, 'admin@demo.local')
+    await page.goto('/helper')
+    const log = page.getByRole('log')
+    await ask(page, 'How Can I Create the new Vendor, Distributor, Dealer Login Portal')
+    const guide = log.getByRole('article', { name: /Create a login for a new distributor, dealer or vendor/ })
+    await expect(guide).toContainText('0 of 6 done', ARRIVES)
+    // Both ways in: a distributor or dealer from Partners, a vendor from Billing, then the invitation.
+    await expect(guide).toContainText('Add a partner')
+    await expect(guide).toContainText('Billing → Vendors')
+    await expect(guide).toContainText('Partner portal')
+    await expect(guide).toContainText('Give a login')
+    await expect(guide).toContainText('Send invitation')
+    await expect(guide).toContainText('Send again')
+    await expect(guide).toContainText('Only the Super Admin gives partner logins')
+    // Said another way, it is the same guide.
+    await ask(page, 'how do i give a dealer a login')
+    await expect(log.getByRole('article', { name: /Create a login for a new distributor, dealer or vendor/ })).toHaveCount(2)
+    // Adding, moving and switching off a partner is the Partners guide.
+    await ask(page, 'how do i add a distributor')
+    await expect(log.getByRole('article', { name: /Add distributors, dealers and vendors, and give them logins/ })).toHaveCount(1)
+    // "Open" goes to the real page.
+    await guide.first().getByRole('link', { name: /^Open Partners/ }).click()
+    await expect(page).toHaveURL(/\/partners/)
+  })
 })
 
 test.describe('Helper page (vendor, distributor and dealer logins)', () => {
