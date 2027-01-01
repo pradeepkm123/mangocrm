@@ -11,6 +11,7 @@ import { tellPartner, rs } from './notices.js';
 import { returnLines } from './orders.js';
 import { sideOf, trackingOf } from './track.js';
 import { onCredit, endOfDay } from '../billing-plus/monthly-credit.js';
+import { creditApproved, NO_CREDIT, noCreditText } from './credit-gate.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
@@ -128,6 +129,11 @@ export async function sendFromCompany(ctx, input) {
   const priced = await fillRates(ctx.tenantId, { sellerId: null, buyer: { id: buyer._id, kind: buyer.kind }, lines: input.lines });
   const { lines } = await buildLines(ctx, priced, { defaultRate: true });
   await assertCompanyUnits(ctx, lines);
+  // A dealer buys on credit only once the company has approved credit for it; until then it pays in full (credit-gate.js).
+  // Nothing said about payment is full payment for such a dealer, and credit (asked for, or a due date after today) is refused.
+  const fullOnly = buyer.kind === 'dealer' && !(await creditApproved(ctx.tenantId, buyer.customerId));
+  if (fullOnly && (input.payment === 'credit' || (input.payment === undefined && onCredit(new Date(), input.dueDate)))) throw new ApiError(409, NO_CREDIT, noCreditText(buyer.name));
+  const payment = input.payment ?? (fullOnly ? 'full' : undefined);
   let order = null;
   if (input.orderId) {
     order = await TradeOrder.findOne({ tenantId: ctx.tenantId, _id: assertId(input.orderId), buyerId: buyer._id, sellerId: null, state: 'sent' });
@@ -147,7 +153,7 @@ export async function sendFromCompany(ctx, input) {
       type: 'invoice', customerId: String(buyer.customerId), saveAs: 'final', notes,
       // Full payment: dated and due the same day, so it is not bought on credit. It is due by the end of that day (India time), so it
       // reads "due today" and is not overdue, nor stops new credit, before the day is over.
-      ...(input.payment === 'full' ? { date: saleDay, dueDate: endOfDay(saleDay) } : { dueDate: input.dueDate }),
+      ...(payment === 'full' ? { date: saleDay, dueDate: endOfDay(saleDay) } : { dueDate: input.dueDate }),
       reference: order ? `Order ${order.number} from ${buyer.name}` : `Stock sent to ${buyer.name}`,
       items: lines.map((l, i) => ({
         productId: String(l.productId), name: l.name, hsn: l.hsn, unit: l.unit, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, ...(pct[i] ? { discountPct: pct[i] } : {}),

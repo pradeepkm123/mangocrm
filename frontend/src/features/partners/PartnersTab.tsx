@@ -22,6 +22,8 @@ import { OrderRows, ReturnRows, ShortageDecide } from '@/features/portal/trade/B
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
 import { ResetTwoFactor } from '@/features/auth/TwoFactor'
 import { TransferRows } from '@/features/portal/trade/Overview'
+import { Worries } from '@/features/portal/stock-bits'
+import { PartnerStock } from './PartnerStock'
 import { SaleRewards } from './SaleRewards'
 import { givenText, useSaleRewards } from './useSaleRewards'
 import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, useCouponCheck, type Balance, type ClaimV, type Credit, type VendorWarranty, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
@@ -45,7 +47,8 @@ type Partner = {
   /** A dealer's one assigned distributor (null: it buys from the company only). */
   distributor?: Ref | null
   purchased: number; owes: number; overdue: number; creditLimit: number; creditDays: number
-  stock: { onHand: number; incoming: number; low: number }; sales: { total: number; n: number }; retail: { total: number; n: number }
+  /** What it holds (onHand: its balance), what it can sell now (available), and how many of its products are low or out (partners/stock-levels.js). */
+  stock: { onHand: number; available: number; incoming: number; low: number; out: number; products: number }; sales: { total: number; n: number }; retail: { total: number; n: number }
   openClaims: number; openOrders: number; openReturns: number
 }
 /** A vendor with portal access (GET /partners/vendors). */
@@ -229,7 +232,7 @@ function Network() {
                 <th className={th}>Partner</th>
                 <th className={`${th} text-right`} title="Invoices to them, before returns and credited shortages">Billed to them</th>
                 <th className={`${th} text-right`}>Owes us</th>
-                <th className={`${th} text-right`}>Stock</th>
+                <th className={`${th} text-right`} title="What they hold, and what of it they can sell now">Stock</th>
                 <th className={`${th} text-right`}>Their sales</th>
                 <th className={`${th} text-right`}>Waiting</th>
               </tr>
@@ -252,7 +255,8 @@ function Network() {
                 </td>
                 <td className={`${th} text-right tabular-nums`}>
                   {x.stock.onHand}
-                  {(x.stock.low > 0 || x.stock.incoming > 0) && <span className="block text-xs text-dim">{[x.stock.low ? `${x.stock.low} low` : '', x.stock.incoming ? `${x.stock.incoming} coming` : ''].filter(Boolean).join(' · ')}</span>}
+                  {(x.stock.onHand > 0 || x.stock.incoming > 0) && <span className="block text-xs text-dim">{[x.stock.onHand > 0 ? `${x.stock.available} available` : '', x.stock.incoming ? `${x.stock.incoming} coming` : ''].filter(Boolean).join(' · ')}</span>}
+                  {(x.stock.low > 0 || x.stock.out > 0) && <span className="mt-0.5 flex justify-end"><Worries low={x.stock.low} out={x.stock.out} /></span>}
                 </td>
                 <td className={`${th} text-right tabular-nums`}>
                   {money(x.kind === 'dealer' ? x.retail.total : x.sales.total)}
@@ -449,7 +453,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
             <KV k="Billed to them (before credits)" v={money(f.purchased)} />
             <KV k="Owes us" v={<span className={f.overdue ? 'text-bad' : ''}><Owed p={f.owes} />{f.overdue ? ` (${money(f.overdue)} overdue)` : ''}</span>} />
             <KV k="Our credit" v={p.companyCredit.creditLimit ? `${money(p.companyCredit.creditLimit)}${p.companyCredit.creditPeriod === 'monthly' ? ` a month (${money(p.companyCredit.boughtThisMonth || 0)} bought this month)` : ''} · ${p.companyCredit.creditDays} days` : p.companyCredit.creditDays ? `${p.companyCredit.creditDays} days` : 'Not set'} />
-            <KV k="Stock with them" v={`${f.stock.onHand}${f.stock.incoming ? ` (+${f.stock.incoming} coming)` : ''}`} />
+            <KV k="Stock with them" v={<>{f.stock.onHand} in hand · {f.stock.available} available{f.stock.incoming ? ` (+${f.stock.incoming} coming)` : ''} <Worries low={f.stock.low} out={f.stock.out} /></>} />
             <KV k={p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers'} v={p.kind === 'dealer' ? `${money(f.retail.total)} · ${f.retail.n} bills` : `${money(f.sales.total)} · ${f.sales.n}`} />
             <KV k="Open" v={`${f.openOrders} orders · ${f.openReturns} returns · ${f.openClaims} claims`} />
           </dl>
@@ -472,6 +476,8 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
               </Button>
             )}
           </div>
+
+          {can('billing.view') && (f.stock.onHand > 0 || f.stock.incoming > 0 || f.stock.low > 0 || f.stock.out > 0) && <PartnerStock id={p.id} name={p.name} />}
 
           <section>
             <div className="mb-2 flex items-center gap-2">
@@ -905,7 +911,7 @@ async function draftsOfOrder(o: OrderV): Promise<Draft[]> {
 
 function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?: OrderV; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
-  const choices = useQuery({ queryKey: ['partners', 'choices'], queryFn: () => get<{ id: string; name: string; kind: string }[]>('/partners/choices'), enabled: open })
+  const choices = useQuery({ queryKey: ['partners', 'choices'], queryFn: () => get<{ id: string; name: string; kind: string; payInFull?: boolean }[]>('/partners/choices'), enabled: open })
   const [buyer, setBuyer] = useState('')
   const [rows, setRows] = useState<Draft[]>([])
   const [due, setDue] = useState('')
@@ -930,9 +936,12 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
     if (order) void draftsOfOrder(order).then(setRows)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, order])
+  // A dealer the company has approved no credit for pays in full; it can ask for credit in its portal (Finance › Requests).
+  const fullOnly = !!(choices.data || []).find((c) => c.id === buyer)?.payInFull
+  const pay = fullOnly ? 'full' : payment
   const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows) || coupon.problem || rewards.problem
   const m = useMutation({
-    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(payment === 'full' ? { payment: 'full' } : due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code, ...(rewards.given ? { rewards: rewards.given } : {}) }),
+    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(pay === 'full' ? { payment: 'full' } : due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code, ...(rewards.given ? { rewards: rewards.given } : {}) }),
     onSuccess: (t) => {
       const gave = givenText(rewards.given, rewards.gift)
       toast.success(`Invoice ${t.number} made for ${t.buyer.name}${gave ? `, with ${gave}` : ''}. Dispatch it from Stock sent when it is packed.${rewards.given?.bonusPoints ? ' The bonus points are added then.' : ''}`)
@@ -972,10 +981,10 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
               ))}
             </Select>
           </Field>
-          <Field label="Payment" hint={payment === 'full' ? 'Paid at once: it does not use their credit limit' : 'Counts against their credit limit'}>
-            <Segmented label="Payment" value={payment} onChange={setPayment} options={[{ value: 'credit', label: 'On credit' }, { value: 'full', label: 'Full payment' }]} />
+          <Field label="Payment" hint={fullOnly ? 'No credit approved for this dealer yet: it pays the full amount. It can ask for credit in its portal, and you approve it under Finance › Requests.' : pay === 'full' ? 'Paid at once: it does not use their credit limit' : 'Counts against their credit limit'}>
+            <Segmented label="Payment" value={pay} onChange={setPayment} options={fullOnly ? [{ value: 'full', label: 'Full payment' }] : [{ value: 'credit', label: 'On credit' }, { value: 'full', label: 'Full payment' }]} />
           </Field>
-          {payment === 'credit' && (
+          {pay === 'credit' && (
             <Field label="Pay by" hint="Empty = from their credit days">
               <Input type="date" value={due} min={ymd()} onChange={(e) => setDue(e.target.value)} />
             </Field>

@@ -10,6 +10,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { DateRange, Stat, presetRange, type Range } from '@/features/billing/kit'
 import { StateBadge, Table, money, th } from '@/features/portal/ui'
+import { LevelBadge, levelText, type Level } from '@/features/portal/stock-bits'
 import { ProductSearch, staffProducts, type Pick } from './trade'
 
 /**
@@ -33,7 +34,7 @@ type ProductRow = { productId: string; name: string; toDistributors: number; toD
 type BillLine = { productId: string; name: string; qty: number; rate: number; discount: number; taxable: number; total: number; serials: string[]; priceList?: string | null }
 type Bill = { id: string; number: string; date: string; state: string; lines: BillLine[]; totals: { grandTotal: number }; coupon: { code: string; discount: number } | null; paid: number; credited: number; due: number }
 type Retail = { id: string; number: string; date: string; customer: { name: string; phone: string }; lines: BillLine[]; totals: { grandTotal: number }; paid: number; mode: string; due: number }
-type StockRow = { productId: string; name: string; onHand: number; reserved: number; available: number; incoming: number; serials: string[] }
+type StockRow = { productId: string; name: string; onHand: number; reserved: number; available: number; incoming: number; serials: string[]; lowAt: number; level: Level }
 
 type Scope = 'all' | 'product' | 'brand' | 'category'
 type Open =
@@ -307,7 +308,7 @@ function BillCard({ number, date, state, who, lines, total, coupon, money: paid 
 
 function StockList({ rows }: { rows: StockRow[] }) {
   return (
-    <Table min={520} head={<tr><th className={th}>Product</th><th className={`${th} text-right`}>On hand</th><th className={`${th} text-right`}>Kept for sales</th><th className={`${th} text-right`}>Coming</th></tr>}>
+    <Table min={520} head={<tr><th className={th}>Product</th><th className={`${th} text-right`}>Balance</th><th className={`${th} text-right`}>Kept for sales</th><th className={`${th} text-right`}>Available</th><th className={`${th} text-right`}>Coming</th><th className={th}>Status</th></tr>}>
       {rows.map((s) => (
         <tr key={s.productId} className="border-t border-line align-top">
           <td className={th}>
@@ -316,7 +317,9 @@ function StockList({ rows }: { rows: StockRow[] }) {
           </td>
           <td className={`${th} text-right tabular-nums`}>{num(s.onHand)}</td>
           <td className={`${th} text-right tabular-nums`}>{num(s.reserved)}</td>
+          <td className={cn(th, 'text-right font-bold tabular-nums', levelText(s.level))}>{num(s.available)}</td>
           <td className={`${th} text-right tabular-nums`}>{num(s.incoming)}</td>
+          <td className={th}><LevelBadge level={s.level} showOk /></td>
         </tr>
       ))}
     </Table>

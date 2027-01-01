@@ -130,11 +130,24 @@ export async function bumpStock(tenantId, partnerId, line, inc, session) {
   for (const [k, v] of Object.entries(inc)) if (v < 0) guard[k] = { $gte: -v };
   const take = (inc.reserved > 0 ? inc.reserved : 0) + (inc.onHand < 0 && !inc.reserved ? -inc.onHand : 0);
   if (take) guard.$expr = { $gte: [{ $subtract: ['$onHand', '$reserved'] }, take] };
-  if (!Object.keys(guard).length) return StockBalance.updateOne(key, { $inc: inc, $setOnInsert: { name: line.name } }, { upsert: true, session });
+  if (!Object.keys(guard).length) {
+    const r = await StockBalance.updateOne(key, { $inc: inc, $setOnInsert: { name: line.name } }, { upsert: true, session });
+    await notePeak(key, inc, session);
+    return r;
+  }
   const r = await StockBalance.updateOne({ ...key, ...guard }, { $inc: inc }, { session });
   if (!r.matchedCount) throw ApiError.conflict(`${line.name}: not that much in stock any more. Refresh and try again.`);
+  await notePeak(key, inc, session);
   return r;
 }
+/**
+ * The most a partner has held of a product, raised whenever stock comes in (stock-levels.js uses it: a product it held and has none of
+ * is "out", one it was never received is not, and a fifth of it is the low level when the partner set none).
+ */
+const notePeak = (key, inc, session) => (inc.onHand > 0
+  // As the company: the partner guard refuses a pipeline update, and the filter holds it to this one partner's row.
+  ? asCompany(() => StockBalance.updateOne({ ...key, $expr: { $gt: ['$onHand', { $ifNull: ['$peak', 0] }] } }, [{ $set: { peak: '$onHand' } }], { session, updatePipeline: true }))
+  : null);
 export const bumpOtherStock = (tenantId, partnerId, line, inc, session) => asCompany(() => bumpStock(tenantId, partnerId, line, inc, session));
 
 /**

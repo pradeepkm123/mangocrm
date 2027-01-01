@@ -7,10 +7,11 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
 import { BillingProfile } from '../billing-plus/model.js';
 import { creditBought } from '../billing-plus/monthly-credit.js';
-import { TradePartner, TradeLink, TradeTransfer, StockBalance, RetailSale, WarrantyClaim, TradeOrder, ReturnNote } from './model.js';
+import { TradePartner, TradeLink, TradeTransfer, RetailSale, WarrantyClaim, TradeOrder, ReturnNote } from './model.js';
 import { giveLogin, resendLogin, loginStatus, partnerStatus, loginsOf } from './service.js';
 import { linkCredit, tradeBalances } from './trade.js';
 import { idOf } from './common.js';
+import { stocksOf } from './stock-levels.js';
 import { tellPartner } from './notices.js';
 import { noteCreditChange } from '../finance/history.js';
 import { assertCanLink, ensureCodes, nextCode } from './dealers.js';
@@ -40,7 +41,7 @@ async function figures(ctx, list) {
   const t = { tenantId: ctx.tenantId };
   const [bal, stock, sales, retail, claims, orders, returns] = await Promise.all([
     custIds.length ? customerBalances(ctx, custIds) : new Map(),
-    StockBalance.aggregate([{ $match: { ...t, partnerId: { $in: ids } } }, { $group: { _id: '$partnerId', onHand: { $sum: '$onHand' }, incoming: { $sum: '$incoming' }, low: { $sum: { $cond: [{ $and: [{ $gt: ['$lowAt', 0] }, { $lte: [{ $subtract: ['$onHand', '$reserved'] }, '$lowAt'] }] }, 1, 0] } } } }]),
+    stocksOf(ctx.tenantId, ids), // balance, available, and how many products are low or out (stock-levels.js)
     TradeTransfer.aggregate([{ $match: { ...t, sellerId: { $in: ids }, state: { $ne: 'cancelled' } } }, { $group: { _id: '$sellerId', total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
     RetailSale.aggregate([{ $match: { ...t, dealerId: { $in: ids } } }, { $group: { _id: '$dealerId', total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
     WarrantyClaim.aggregate([{ $match: { ...t, partnerId: { $in: ids }, state: { $in: ['raised', 'forwarded', 'accepted'] } } }, { $group: { _id: '$partnerId', n: { $sum: 1 } } }]),
@@ -48,7 +49,7 @@ async function figures(ctx, list) {
     ReturnNote.aggregate([{ $match: { ...t, buyerId: { $in: ids }, sellerId: null, state: 'requested' } }, { $group: { _id: '$buyerId', n: { $sum: 1 } } }]),
   ]);
   const by = (rows) => new Map(rows.map((r) => [String(r._id), r]));
-  const [st, sl, rt, cl, od, rn] = [by(stock), by(sales), by(retail), by(claims), by(orders), by(returns)];
+  const [st, sl, rt, cl, od, rn] = [stock, by(sales), by(retail), by(claims), by(orders), by(returns)];
   const overdue = new Map();
   for (const x of list) {
     if (!x.customerId) continue;
@@ -60,7 +61,7 @@ async function figures(ctx, list) {
     const k = String(x._id);
     return {
       purchased: b?.billed || 0, owes: b?.balance || 0, overdue: overdue.get(k) || 0, creditLimit: b?.creditLimit || 0, creditDays: b?.creditDays || 0,
-      stock: { onHand: st.get(k)?.onHand || 0, incoming: st.get(k)?.incoming || 0, low: st.get(k)?.low || 0 },
+      stock: { onHand: st.get(k)?.balance || 0, available: st.get(k)?.available || 0, incoming: st.get(k)?.incoming || 0, low: st.get(k)?.low || 0, out: st.get(k)?.out || 0, products: st.get(k)?.products || 0 },
       sales: { total: sl.get(k)?.total || 0, n: sl.get(k)?.n || 0 }, retail: { total: rt.get(k)?.total || 0, n: rt.get(k)?.n || 0 },
       openClaims: cl.get(k)?.n || 0, openOrders: od.get(k)?.n || 0, openReturns: rn.get(k)?.n || 0,
     };

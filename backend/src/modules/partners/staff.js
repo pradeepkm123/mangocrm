@@ -109,7 +109,8 @@ export const RULES = [
   R('POST', p(`trade/sales/${ID}/cancel`), ['selling.manage']),
   R('POST', p(`trade/sales/${ID}/dispatch`), ['selling.manage', 'stock.manage']),
   R('GET', p('trade/(dealers|dealer-invites|dealers/check)'), ['selling.view']),
-  R('GET', p(`trade/dealers/${ID}/logins`), ['selling.view']),
+  R('GET', p(`trade/dealers/${ID}/(logins|stock)`), ['selling.view']),
+  R('GET', p(`trade/dealer-retail(/${ID})?`), ['selling.view']), // the bills its dealers make to their customers
   R('*', p('trade/(dealers|dealer-invites)(/.*)?'), ['selling.manage']),
   R('GET', p(`pricing/lists(/${ID})?`), ['selling.view']),
   R('*', p('pricing/lists(/.*)?'), ['selling.manage']),
@@ -162,6 +163,7 @@ export const RULES = [
   R('GET', p(`vendor/claims(/${ID})?`), ['warranty.view']),
   R('POST', p(`vendor/claims/${ID}/answer`), ['warranty.manage']),
   R('GET', p('vendor/sales-through'), ['reports.view']),
+  R('GET', p('vendor/stock'), ['orders.view']), // the company's stock of the products it supplies
 ];
 
 /** The rule for a request, or null (refused). */

@@ -30,7 +30,7 @@ const partnerCreditRequestSchema = new Schema({
   providerName: String,
   customerId: { type: ObjectId, ref: 'Customer', default: null }, // the company's account (BillingProfile)
   linkId: { type: ObjectId, ref: 'TradeLink', default: null }, // a distributor's account (TradeLink)
-  limitBefore: { type: Number, required: true, min: 1 },
+  limitBefore: { type: Number, required: true, min: 0 }, // 0: a first request, for a dealer with no credit yet
   additional: { type: Number, required: true, min: 1 },
   requestedLimit: { type: Number, required: true, min: 1 },
   outstanding: { type: Number, default: 0 }, // owed to the provider when asked

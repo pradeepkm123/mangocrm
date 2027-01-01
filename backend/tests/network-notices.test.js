@@ -51,7 +51,10 @@ describe('the brief’s notices to the network', () => {
     cam = ok(await api.post(`${V}/products`).set(org.auth).send({ name: 'Camera', sku: 'NN-CAM', price: 2000, gstRate: 18, trackStock: true, openingStock: 30 }), 201);
     const customer = async (name, phone) => ok(await api.post(`${V}/customers`).set(org.auth).send({ name, phone, company: name }), 201);
     dist = ok(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: (await customer('NN Distributor', '9840097001')).id, kind: 'distributor' }), 201);
-    dealer = ok(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: (await customer('NN Dealer', '9840097002')).id, kind: 'dealer' }), 201);
+    const dealerCustomer = await customer('NN Dealer', '9840097002');
+    dealer = ok(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: dealerCustomer.id, kind: 'dealer' }), 201);
+    // The company has approved this dealer's credit (a dealer with none pays in full).
+    ok(await api.put(`${V}/billing/customers/${dealerCustomer.id}/profile`).set(org.auth).send({ creditLimit: 500000, creditDays: 30 }));
     D = await login(dist.id, 'Person at NN Distributor');
     R = await login(dealer.id, 'Person at NN Dealer');
   });

@@ -15,6 +15,8 @@ import * as W from './warranty.js';
 import * as PT from './portal.js';
 import * as DL from './dealers.js';
 import * as DS from './downstream.js';
+import * as SL from './stock-levels.js';
+import * as DR from './dealer-sales.js';
 import * as TM from './staff.js';
 import * as VP from './vendor-profile.js';
 import { V } from './validators.js';
@@ -169,6 +171,8 @@ export default {
     r.post('/portal/vendor/quotes/:id/answer', VENDOR, validate({ params: VS.idParam, body: Q.QS.answer }), async (req, res) => ok(res, await Q.answerQuote(req.ctx, req.params.id, req.body)));
     r.post('/portal/vendor/quotes/:id/decline', VENDOR, validate({ params: VS.idParam, body: Q.QS.decline }), async (req, res) => ok(res, await Q.declineQuote(req.ctx, req.params.id, req.body)));
     // Its goods the company sent into its network, and where each unit is now (never the buyer or the price).
+    // The company's stock of the products it supplies: balance, available, low and out.
+    r.get('/portal/vendor/stock', VENDOR, validate({ query: V.vendorStock }), async (req, res) => ok(res, await SL.vendorStock(req.ctx, q(req))));
     r.get('/portal/vendor/sales-through', VENDOR, validate({ query: ST.ST.list }), async (req, res) => ok(res, await ST.portalSalesThrough(req.ctx, q(req))));
     // Shortage and damage claims from the company: the vendor acknowledges or disputes each.
     r.get('/portal/vendor/claims', VENDOR, validate({ query: CL.CL.list }), async (req, res) => ok(res, await CL.portalClaims(req.ctx, q(req))));
@@ -231,6 +235,10 @@ export default {
     // A distributor adds its own dealers: check the details, then register a new one or ask an unassigned one.
     r.get('/portal/trade/dealers/check', DIST, validate({ query: V.dealerCheck }), async (req, res) => ok(res, await DL.checkDealer(req.ctx, q(req))));
     r.post('/portal/trade/dealers', DIST, validate({ body: V.dealerRegister }), async (req, res) => created(res, await DL.registerDealer(req.ctx, req.body)));
+    // What a dealer holds now (balance and available, low and out), and the bills it makes to its customers: the distributor that supplies it only.
+    r.get('/portal/trade/dealers/:id/stock', DIST, validate({ params: V.idParam }), async (req, res) => ok(res, await SL.dealerStock(req.ctx, req.params.id)));
+    r.get('/portal/trade/dealer-retail', DIST, validate({ query: V.dealerRetail }), async (req, res) => ok(res, await DR.listDealerRetail(req.ctx, q(req))));
+    r.get('/portal/trade/dealer-retail/:id', DIST, validate({ params: V.idParam }), async (req, res) => ok(res, await DR.getDealerRetail(req.ctx, req.params.id)));
     r.get('/portal/trade/dealers/:id/logins', DIST, validate({ params: V.idParam }), async (req, res) => ok(res, await DL.dealerLogins(req.ctx, req.params.id)));
     r.post('/portal/trade/dealers/:id/logins', DIST, validate({ params: V.idParam, body: V.login }), async (req, res) => created(res, await DL.addDealerLogin(req.ctx, req.params.id, req.body)));
     r.post('/portal/trade/dealers/:id/logins/:userId/invite', DIST, validate({ params: V.loginParam }), async (req, res) => ok(res, await DL.resendDealerInvite(req.ctx, req.params.id, req.params.userId)));
@@ -271,6 +279,8 @@ export default {
     // Bills due within 3 days or overdue: the buyer is told once a week per bill (19.1).
     { name: 'partners.dues', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => remindDues({ tenantId, now }) },
     // From the 1st: each distributor and vendor is told how the month that has just closed ended, once (monthly-ledger.js).
+    // Out of stock and low stock: a vendor (the company's stock of its products), the company (a distributor's) and a distributor (a dealer's) are told (stock-levels.js).
+    { name: 'partners.stock-levels', everyMs: 15 * 60_000, run: ({ tenantId, now }) => SL.remindStockLevels({ tenantId, now }) },
     { name: 'partners.ledger-months', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => ML.tellMonthEnd({ tenantId, now }) },
   ],
   // The network goes with the billing data when the Super Admin deletes it.

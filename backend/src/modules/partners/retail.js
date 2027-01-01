@@ -4,7 +4,7 @@ import { escapeRegex } from '../../utils/query.js';
 import { withTxn } from '../../services/billing.service.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
-import { RetailSale, SerialUnit } from './model.js';
+import { RetailSale, SerialUnit, TradeLink } from './model.js';
 import { rs } from './notices.js';
 import { page, me, seriesNumber, buildLines, assertAvailable, assertOwnUnits, bumpStock, addEvents, policyFor, startWarranty, warrantyState, addDays, tellSuperAdmins } from './common.js';
 import { customerOfBill, notice as tellCustomer } from '../mypages/service.js';
@@ -34,8 +34,10 @@ export async function createRetailSale(ctx, input) {
   const date = input.date || now;
   const number = await seriesNumber(ctx, p.id, 'retail', 'R', date);
   const paid = Math.min(input.paid ?? totals.grandTotal, totals.grandTotal);
+  // The distributor that supplies the dealer now keeps the right to read this bill, whoever supplies it later (dealer-sales.js).
+  const supplier = await TradeLink.findOne({ tenantId: ctx.tenantId, dealerId: p.id, active: true }).select('distributorId').lean();
   const out = await withTxn(async (session) => {
-    const [s] = await RetailSale.create([{ tenantId: ctx.tenantId, number, dealerId: p.id, date, customer: input.customer, lines, totals, paid, mode: input.mode || 'Cash', note: input.note, createdBy: ctx.userId }], { session });
+    const [s] = await RetailSale.create([{ tenantId: ctx.tenantId, number, dealerId: p.id, supplierId: supplier?.distributorId || null, date, customer: input.customer, lines, totals, paid, mode: input.mode || 'Cash', note: input.note, createdBy: ctx.userId }], { session });
     const events = [];
     const units = [];
     for (const l of lines) {

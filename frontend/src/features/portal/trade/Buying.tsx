@@ -24,6 +24,8 @@ type Supplier = {
   id: string; name: string; owed: number; creditLimit: number; creditDays: number; available: number | null; overdue: { count: number; amount: number }
   /** A distributor: its code; whether it is the dealer's assigned one (else one it still owes); how to reach it. */
   code?: string; assigned?: boolean; phone?: string; email?: string; city?: string
+  /** The company, for a dealer it has approved no credit for: it pays the full amount. */
+  payInFull?: boolean
 }
 type CompanyBill = { id: string; type: 'invoice' | 'credit_note'; number: string; date: string; dueDate: string | null; status: string; total: number; paid: number; credited: number; balance: number; overdue: boolean; transferId: string | null; creditFor: { kind: 'return' | 'shortage'; number: string } | null }
 
@@ -100,7 +102,12 @@ function Suppliers() {
                   {s.overdue.amount > 0 && <span className="block text-xs text-bad">{money(s.overdue.amount)} overdue</span>}
                 </td>
                 <td className={`${th} text-right text-[12.5px] tabular-nums`}>
-                  {s.creditLimit ? `${money(s.creditLimit)} · ${s.creditDays} days` : s.creditDays ? `${s.creditDays} days` : '—'}
+                  {s.payInFull ? (
+                    <>
+                      <b>No credit yet</b>
+                      <span className="block text-xs text-dim">You pay in full. <Link to="/portal/credit" className="font-bold text-accent">Ask for credit</Link></span>
+                    </>
+                  ) : s.creditLimit ? `${money(s.creditLimit)} · ${s.creditDays} days` : s.creditDays ? `${s.creditDays} days` : '—'}
                   {s.available != null && <span className="block text-xs text-dim">{money(Math.max(0, s.available))} left</span>}
                 </td>
               </tr>

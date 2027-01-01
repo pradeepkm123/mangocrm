@@ -133,7 +133,8 @@ describe('Finance: credit accounts and requests for more credit', () => {
 
     // The checks: one waiting at a time; a limit to raise; whom it may ask; its own files only.
     refused(await ask(D, { provider: 'company', additional: 5000 }), 409, /still waiting/);
-    refused(await ask(R2, { provider: 'company', additional: 5000 }), 409, /no limit/);
+    // A dealer the company has given no credit may ask for it (a first request: partners-dealer-credit.test.js); it files none here.
+    expect((await portal(R2)).accounts).toEqual([expect.objectContaining({ provider: expect.objectContaining({ id: 'company' }), limit: 0, firstRequest: true, canAsk: true })]);
     refused(await ask(R1, { provider: d2.id, additional: 5000 }), 400, /does not supply you/);
     refused(await ask(D, { provider: d1.id, additional: 5000 }), 400, /Ask/);
     refused(await ask(R1, { provider: 'company', additional: 5000, fileIds: [file.id] }), 400);

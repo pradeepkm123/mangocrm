@@ -39,6 +39,7 @@ const TradeRewards = lazy(() => import('./trade/Rewards').then((m) => ({ default
 const TradeCredit = lazy(() => import('./trade/Credit').then((m) => ({ default: m.TradeCredit })))
 const TradeDealerPrices = lazy(() => import('./trade/DealerPrices').then((m) => ({ default: m.TradeDealerPrices })))
 const TradeReports = lazy(() => import('./trade/Reports').then((m) => ({ default: m.TradeReports })))
+const PortalVendorStock = lazy(() => import('./VendorStock').then((m) => ({ default: m.PortalVendorStock })))
 const PortalTeam = lazy(() => import('./Team').then((m) => ({ default: m.PortalTeam })))
 const PortalMessages = lazy(() => import('./Messages').then((m) => ({ default: m.PortalMessages })))
 
@@ -54,6 +55,7 @@ const VENDOR_NAV: NavItem[] = [
   { to: '/portal', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/portal/requests', label: 'Requests', icon: FileQuestion, perm: 'orders.view' },
   { to: '/portal/orders', label: 'Orders', icon: ClipboardList, perm: 'orders.view' },
+  { to: '/portal/stock', label: 'Stock', icon: Boxes, perm: 'orders.view' },
   { to: '/portal/claims', label: 'Claims', icon: PackageX, perm: 'warranty.view' },
   { to: '/portal/sales-through', label: 'Sales-through', icon: TrendingUp, perm: 'reports.view' },
   { to: '/portal/bills', label: 'Bills', icon: Receipt, perm: 'money.view' },
@@ -287,6 +289,7 @@ export default function PortalApp() {
                       <Route path="requests/:id" element={<Need perm="orders.view"><PortalQuote /></Need>} />
                       <Route path="orders" element={<Need perm="orders.view"><PortalOrders /></Need>} />
                       <Route path="orders/:id" element={<Need perm="orders.view"><PortalOrder /></Need>} />
+                      <Route path="stock" element={<Need perm="orders.view"><PortalVendorStock /></Need>} />
                       <Route path="claims" element={<Need perm="warranty.view"><PortalClaims /></Need>} />
                       <Route path="claims/:id" element={<Need perm="warranty.view"><PortalClaim /></Need>} />
                       <Route path="sales-through" element={<Need perm="reports.view"><PortalSalesThrough /></Need>} />

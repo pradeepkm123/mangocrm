@@ -9,8 +9,8 @@ import type { Change } from './types'
  * How much of a credit limit is used: a thin bar with the figure beside it, and the state in words
  * (never colour alone). No limit: no bar.
  */
-export function UseBar({ limit, used, over, near, className }: { limit: number; used: number; over: boolean; near: boolean; className?: string }) {
-  if (!limit) return <span className={cn('text-xs text-faint', className)}>No limit</span>
+export function UseBar({ limit, used, over, near, className, noCredit }: { limit: number; used: number; over: boolean; near: boolean; className?: string; noCredit?: boolean }) {
+  if (!limit) return <span className={cn('text-xs text-faint', className)}>{noCredit ? 'No credit' : 'No limit'}</span>
   const pct = Math.round((used / limit) * 100)
   return (
     <div className={cn('min-w-28', className)}>
@@ -63,5 +63,6 @@ export function AccountHistory({ query }: { query: { customerId?: string | null;
   )
 }
 
-export const asked = (r: { limitBefore: number; requestedLimit: number; additional: number }) => `${money(r.limitBefore)} → ${money(r.requestedLimit)} (+${money(r.additional)})`
+/** What a request asks: a higher limit, or (limitBefore 0) the first credit of a dealer that has been paying in full. */
+export const asked = (r: { limitBefore: number; requestedLimit: number; additional: number }) => (r.limitBefore ? `${money(r.limitBefore)} → ${money(r.requestedLimit)} (+${money(r.additional)})` : `No credit → ${money(r.requestedLimit)}`)
 export const dateOf = (d: string | null | undefined) => (d ? fmtDate(d) : '—')

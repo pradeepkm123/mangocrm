@@ -147,6 +147,10 @@ export const V = {
   downRetail: z.object({ ...downScope, dealerId: id }),
   downStock: z.object({ productId: id.optional(), brand: optStr(80), category: optStr(80) }),
 
+  // A distributor reads its dealers' bills to their customers (dealer-sales.js); a vendor, the company's stock of its products (stock-levels.js).
+  dealerRetail: z.object({ ...page, dealerId: id.optional(), q: optStr(100), from: ymd.optional(), to: ymd.optional() }),
+  vendorStock: z.object({ q: optStr(100), level: z.enum(['out', 'low', 'ok']).optional() }),
+
   // Stock and catalogue
   stock: z.object({ q: optStr(100), filter: z.enum(['low', 'in']).optional() }),
   lowAt: z.object({ lowAt: z.coerce.number().int().min(0).max(100000) }),

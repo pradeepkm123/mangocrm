@@ -291,9 +291,11 @@ function outcome(r, input) {
   return { state: 'partly_approved', limit: input.approvedLimit };
 }
 
+// A first request (a dealer with no credit yet, limitBefore 0) asks for credit itself, not for more of it.
 const decisionText = (state, r, limit, note) => (state === 'rejected'
-  ? `The limit stays ${rs(r.limitBefore)}${note ? `: ${note}` : ''}.`
-  : `Your credit limit is now ${rs(limit)} (was ${rs(r.limitBefore)})${note ? `: ${note}` : ''}.`);
+  ? `${r.limitBefore ? `The limit stays ${rs(r.limitBefore)}` : 'No credit was approved: you pay in full'}${note ? `: ${note}` : ''}.`
+  : r.limitBefore ? `Your credit limit is now ${rs(limit)} (was ${rs(r.limitBefore)})${note ? `: ${note}` : ''}.`
+    : `You can now buy on credit, up to ${rs(limit)}${note ? `: ${note}` : ''}.`);
 const decisionWord = { approved: 'approved', partly_approved: 'approved part of', rejected: 'rejected' };
 
 // ------------------------------------------------------------------------------------------------
@@ -358,11 +360,18 @@ export async function decideCompanyRequest(ctx, id, input) {
     );
     if (!claim.modifiedCount) throw ApiError.conflict('This request changed a moment ago: open it again');
     if (state === 'rejected') return;
-    const p = await BillingProfile.findOneAndUpdate(
-      { tenantId: ctx.tenantId, customerId: r.customerId, creditLimit: r.limitBefore },
-      { $set: { creditLimit: limit } },
-      { session, returnDocument: 'after' },
-    );
+    // A first request (no credit yet, limitBefore 0) makes the credit terms if the customer has none: its credit limit was 0 or unset.
+    const first = r.limitBefore === 0;
+    let p = null;
+    try {
+      p = await BillingProfile.findOneAndUpdate(
+        { tenantId: ctx.tenantId, customerId: r.customerId, ...(first ? { $or: [{ creditLimit: 0 }, { creditLimit: null }, { creditLimit: { $exists: false } }] } : { creditLimit: r.limitBefore }) },
+        { $set: { creditLimit: limit } },
+        { session, returnDocument: 'after', ...(first ? { upsert: true } : {}) },
+      );
+    } catch (e) {
+      if (e?.code !== 11000) throw e; // the upsert met its terms with a limit set meanwhile
+    }
     if (!p) throw ApiError.conflict(`The credit limit changed since this request was made: reject it, and ${r.buyerName || 'the partner'} can ask again from the new limit`);
     await recordCreditChange(ctx, {
       kind: 'company', customerId: r.customerId, partnerId: r.buyerId,
@@ -373,7 +382,7 @@ export async function decideCompanyRequest(ctx, id, input) {
   await audit(ctx, 'finance.credit.decide', { entity: 'PartnerCreditRequest', entityId: r._id, summary: `${decisionWord[state][0].toUpperCase()}${decisionWord[state].slice(1)} ${r.buyerName}'s credit request ${r.number}${state === 'rejected' ? '' : `: limit ${rs(r.limitBefore)} to ${rs(limit)}`}${input.note ? ` (${input.note})` : ''}` });
   changed(ctx);
   await tellPartner(ctx.tenantId, { _id: r.buyerId }, {
-    type: 'portal.credit', title: `${ctx.tenantName} ${decisionWord[state]} your request for more credit`,
+    type: 'portal.credit', title: `${ctx.tenantName} ${decisionWord[state]} your request for ${r.limitBefore ? 'more credit' : 'credit'}`,
     body: `${r.number}. ${decisionText(state, r, limit, input.note)}`, link: PORTAL_LINK,
   });
   return getRequest(ctx, String(r._id));
@@ -448,8 +457,12 @@ async function myAccounts(ctx, p) {
       });
     }
   }
-  // A request can be made where there is a limit to raise and none is waiting.
-  return out.map((a) => ({ ...a, canAsk: a.limit > 0 && !a.pendingRequest, why: !a.limit ? `${a.provider.name} sets no limit on your credit` : a.pendingRequest ? 'Your request is waiting for an answer' : '' }));
+  // A request can be made where there is a limit to raise and none is waiting. A dealer has no credit from the company until it is
+  // approved (partners/credit-gate.js): it pays in full, and its first request asks for the credit itself.
+  return out.map((a) => {
+    const first = p.kind === 'dealer' && a.provider.kind === 'company' && !a.limit;
+    return { ...a, firstRequest: first, canAsk: (a.limit > 0 || first) && !a.pendingRequest, why: !a.limit && !first ? `${a.provider.name} sets no limit on your credit` : a.pendingRequest ? 'Your request is waiting for an answer' : '' };
+  });
 }
 
 /**
@@ -528,7 +541,9 @@ export async function raiseRequest(ctx, input) {
   const p = me(ctx, 'distributor', 'dealer');
   const t = { tenantId: ctx.tenantId };
   const a = await accountFor(ctx, p, input.provider);
-  if (!a.limit) throw ApiError.conflict(`${a.providerName} sets no limit on your credit: there is no limit to raise`);
+  // A dealer with no credit from the company asks for it (a first request); any other account needs a limit to raise.
+  const first = !a.limit && a.providerId === null && p.kind === 'dealer';
+  if (!a.limit && !first) throw ApiError.conflict(`${a.providerName} sets no limit on your credit: there is no limit to raise`);
   const busy = `Your request to ${a.providerName} is still waiting for an answer`;
   if (await PartnerCreditRequest.exists({ ...t, buyerId: p.id, providerId: a.providerId, state: 'pending' })) throw ApiError.conflict(busy);
   const files = await assertFiles(ctx, input.fileIds || [], { purpose: 'portal.credit' });
@@ -547,13 +562,13 @@ export async function raiseRequest(ctx, input) {
     throw e;
   }
   if (files.length) await asCompany(() => linkFiles(ctx, files, { kind: 'PartnerCreditRequest', id: r._id }));
-  const body = `${r.number}: from ${rs(a.limit)} to ${rs(r.requestedLimit)} (${rs(input.additional)} more). ${input.reason}`;
+  const body = first ? `${r.number}: wants credit of ${rs(r.requestedLimit)}; it pays in full until approved. ${input.reason}` : `${r.number}: from ${rs(a.limit)} to ${rs(r.requestedLimit)} (${rs(input.additional)} more). ${input.reason}`;
   if (a.providerId) {
     await tellPartner(ctx.tenantId, { _id: a.providerId }, { type: 'portal.credit', title: `${p.name} asks you for more credit`, body, link: PORTAL_LINK });
   } else {
-    await tellStaff(ctx.tenantId, 'billing.approve', { type: 'finance.credit', title: `${p.name} asks for more credit`, body, link: STAFF_LINK });
+    await tellStaff(ctx.tenantId, 'billing.approve', { type: 'finance.credit', title: first ? `${p.name} asks for credit` : `${p.name} asks for more credit`, body, link: STAFF_LINK });
   }
-  await audit(ctx, 'portal.credit.request', { entity: 'PartnerCreditRequest', entityId: r._id, summary: `${p.name} asked ${a.providerName} for ${rs(input.additional)} more credit (${r.number}: ${rs(a.limit)} to ${rs(r.requestedLimit)})` });
+  await audit(ctx, 'portal.credit.request', { entity: 'PartnerCreditRequest', entityId: r._id, summary: first ? `${p.name} asked ${a.providerName} for credit of ${rs(r.requestedLimit)} (${r.number})` : `${p.name} asked ${a.providerName} for ${rs(input.additional)} more credit (${r.number}: ${rs(a.limit)} to ${rs(r.requestedLimit)})` });
   changed(ctx);
   const [view] = await views(ctx, [r.toObject()], { portal: true });
   return view;

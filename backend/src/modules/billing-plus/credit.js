@@ -10,6 +10,7 @@ import { CreditApproval } from './model.js';
 import { customerBalance, overdueInvoices } from './balances.js';
 import { getBillingSettings } from './settings.js';
 import { creditBought, onCredit } from './monthly-credit.js';
+import { isDealerCustomer } from '../partners/credit-gate.js';
 
 const due = (d) => Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0));
 
@@ -35,6 +36,9 @@ export async function creditCheck(ctx, customerId, amount = 0, settings, propose
     month = { month: bought.month, used: bought.used, limit, available: limit > 0 ? limit - bought.used : null, onCredit: proposed ? onCredit(proposed.date, proposed.dueDate) : true };
   }
   const overLimit = s.credit.enforceLimit !== false && limit > 0 && (monthly ? month.onCredit && month.used + amount > limit : bal.balance + amount > limit);
+  // A dealer of the network buys on credit only once credit is approved for it (a limit is set): until then only a payment in full goes
+  // through (partners/credit-gate.js). An invoice is bought on credit when it falls due after the day it is dated.
+  const noCredit = !limit && (proposed ? onCredit(proposed.date, proposed.dueDate) : true) && await isDealerCustomer(ctx.tenantId, cid);
   // The customer's own rule when set (Billing → customer → credit terms), else the organization's.
   const overdueBlock = (bal.blockOverdue ?? !!s.credit.blockOverdue) && overdue.length > 0;
   const [pending, approved] = await Promise.all([
@@ -46,7 +50,7 @@ export async function creditCheck(ctx, customerId, amount = 0, settings, propose
     outstanding: bal.balance, creditLimit: limit, period: monthly ? 'monthly' : 'total', monthly: month, creditDays: bal.creditDays || s.credit.defaultDays || 0, amount,
     available: monthly ? month.available : limit > 0 ? limit - bal.balance : null,
     overdue: { n: overdue.length, amount: overdueAmount, bills: overdue.slice(0, 5).map((d) => ({ id: String(d._id), number: d.number, dueDate: d.dueDate, balance: due(d) })) },
-    overLimit, overdueBlock, blocked: overLimit || overdueBlock,
+    overLimit, overdueBlock, noCredit, blocked: overLimit || overdueBlock || noCredit,
     pending: pending ? { id: String(pending._id), requestedByName: pending.requestedByName, createdAt: pending.createdAt } : null,
     approved: approved ? { id: String(approved._id), decidedByName: approved.decidedByName, expiresAt: approved.expiresAt } : null,
   };
@@ -71,7 +75,9 @@ export async function enforceCredit(ctx, { customerId, amount, settings, date, d
   }
   if (c.approved) return CreditApproval.findOne({ tenantId: ctx.tenantId, _id: assertId(c.approved.id) });
   const inr = (x) => `₹${(x / 100).toLocaleString('en-IN')}`;
-  const why = c.overLimit
+  const why = c.noCredit
+    ? `${c.customerName} has no approved credit yet: it pays the full amount`
+    : c.overLimit
     ? c.period === 'monthly'
       ? `This invoice takes ${c.customerName} over the monthly credit limit (bought on credit this month ${inr(c.monthly.used)}, limit ${inr(c.creditLimit)} a month)`
       : `This invoice takes ${c.customerName} over the credit limit (outstanding ${inr(c.outstanding)}, limit ${inr(c.creditLimit)})`

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { KeyRound, Plus, Receipt, Search, Settings2, UserPlus } from 'lucide-react'
+import { Boxes, KeyRound, Plus, Receipt, Search, Settings2, UserPlus } from 'lucide-react'
 import { ApiError, get, patch, post, qs } from '@/lib/api'
 import { fmtDate, toRupees } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
@@ -16,11 +16,15 @@ import { Back, Can, Owed, Row, Table, WarrantyBadge, money, th, usePage, useTab,
 import { TransferRows } from './Overview'
 import { MyReturns, OrderRows } from './Buying'
 import { AddDealerDialog, DealerLoginsDialog, SentRequests } from './DealerAdd'
+import { DealerBills, DealerStockDialog, type StockFigures } from './DealerView'
+import { Worries } from '../stock-bits'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 type Dealer = {
   id: string; dealer: { id: string; name: string; code: string; status: string | null }; registeredByMe: boolean; active: boolean; endedAt: string | null
   creditDays: number; creditLimit: number; blockOverdue: boolean; credit: Credit
+  /** What the dealer holds now (null: no longer this distributor's dealer). */
+  stock: StockFigures | null
 }
 type RetailCustomer = { key: string; name: string; phone: string; email: string; address: string; bills: number; total: number; last: string }
 
@@ -32,7 +36,7 @@ export function TradeSelling() {
 
 // ------------------------------------------------------------------ a distributor
 
-const DIST_TABS = ['sales', 'orders', 'returns', 'dealers'] as const
+const DIST_TABS = ['sales', 'orders', 'returns', 'dealers', 'bills'] as const
 
 function DistributorSelling() {
   const [tab, setTab] = useTab(DIST_TABS, 'sales')
@@ -42,7 +46,7 @@ function DistributorSelling() {
       <PageHeader
         kicker="Distributor portal"
         title="Selling"
-        subtitle="Your bills to your dealers, their orders and returns, and the credit you give each."
+        subtitle="Your bills to your dealers, their orders and returns, the credit you give each, their stock and their customers' bills."
         actions={
           <Can perm="selling.manage">
             <Button onClick={() => setSale({})}>
@@ -51,8 +55,8 @@ function DistributorSelling() {
           </Can>
         }
       />
-      <Segmented className="mb-4" label="Selling" value={tab} onChange={setTab} options={[{ value: 'sales', label: 'Sales' }, { value: 'orders', label: 'Orders to me' }, { value: 'returns', label: 'Returns to me' }, { value: 'dealers', label: 'My dealers' }]} />
-      {tab === 'sales' ? <Sales /> : tab === 'orders' ? <OrdersToMe onBill={(order) => setSale({ order })} /> : tab === 'returns' ? <MyReturns side="to_me" /> : <Dealers />}
+      <Segmented className="mb-4" label="Selling" value={tab} onChange={setTab} options={[{ value: 'sales', label: 'Sales' }, { value: 'orders', label: 'Orders to me' }, { value: 'returns', label: 'Returns to me' }, { value: 'dealers', label: 'My dealers' }, { value: 'bills', label: "Dealers' bills" }]} />
+      {tab === 'sales' ? <Sales /> : tab === 'orders' ? <OrdersToMe onBill={(order) => setSale({ order })} /> : tab === 'returns' ? <MyReturns side="to_me" /> : tab === 'dealers' ? <Dealers /> : <DealerBills />}
       <SaleDialog open={!!sale} order={sale?.order} onOpenChange={(o) => !o && setSale(null)} />
     </div>
   )
@@ -226,6 +230,7 @@ function Dealers() {
   const [edit, setEdit] = useState<Dealer | null>(null)
   const [adding, setAdding] = useState(false)
   const [logins, setLogins] = useState<{ id: string; name: string } | null>(null)
+  const [stock, setStock] = useState<{ id: string; name: string } | null>(null)
   const bar = (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       <p className="flex-1 text-[13px] text-dim">Each dealer has one distributor. Register new dealers yourself, or ask one with no distributor to join you.</p>
@@ -238,6 +243,7 @@ function Dealers() {
     <>
       <AddDealerDialog open={adding} onOpenChange={setAdding} />
       <DealerLoginsDialog dealer={logins} onOpenChange={(o) => !o && setLogins(null)} />
+      <DealerStockDialog dealer={stock} onOpenChange={(o) => !o && setStock(null)} />
       <TermsDialog d={edit} onOpenChange={(o) => !o && setEdit(null)} />
     </>
   )
@@ -260,6 +266,7 @@ function Dealers() {
         head={
           <tr>
             <th className={th}>Dealer</th>
+            <th className={`${th} text-right`} title="What it can sell now, of what it holds">Stock (free / held)</th>
             <th className={`${th} text-right`}>Owes you</th>
             <th className={`${th} text-right`}>Overdue</th>
             <th className={`${th} text-right`}>Credit limit</th>
@@ -276,11 +283,27 @@ function Dealers() {
               {d.active && d.registeredByMe && <span className="block text-xs text-dim">Registered by you</span>}
               {d.active && d.blockOverdue && <span className="block text-xs text-dim">Overdue stops new credit</span>}
             </td>
+            <td className={`${th} text-right tabular-nums`}>
+              {d.stock && (d.stock.balance > 0 || d.stock.incoming > 0 || d.stock.low > 0 || d.stock.out > 0) ? (
+                <>
+                  <b>{d.stock.available}</b> <span className="text-dim">/ {d.stock.balance}</span>
+                  {d.stock.incoming > 0 && <span className="block text-xs text-dim">{d.stock.incoming} on the way</span>}
+                  {(d.stock.low > 0 || d.stock.out > 0) && <span className="mt-0.5 flex justify-end"><Worries low={d.stock.low} out={d.stock.out} /></span>}
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
+            </td>
             <td className={`${th} text-right font-bold tabular-nums`}><Owed p={d.credit.outstanding} /></td>
             <td className={`${th} text-right tabular-nums ${d.credit.overdue.n ? 'font-bold text-bad' : 'text-faint'}`}>{d.credit.overdue.n ? money(d.credit.overdue.amount) : '—'}</td>
             <td className={`${th} text-right tabular-nums`}>{d.creditLimit ? money(d.creditLimit) : '—'}</td>
             <td className={`${th} text-right tabular-nums`}>{d.creditDays || '—'}</td>
             <td className={`${th} whitespace-nowrap text-right`}>
+              {d.active && (
+                <Button size="sm" variant="ghost" onClick={() => setStock(d.dealer)}>
+                  <Boxes className="h-4 w-4" /> Stock
+                </Button>
+              )}
               {d.active && d.registeredByMe && (
                 <Button size="sm" variant="ghost" onClick={() => setLogins(d.dealer)}>
                   <KeyRound className="h-4 w-4" /> Logins

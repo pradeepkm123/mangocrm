@@ -5,6 +5,7 @@ import { assertId } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
 import { ymdBounds } from '../billing-plus/util.js';
 import { TradePartner, TradeLink, TradeTransfer, ReturnNote, RetailSale, StockBalance, SerialUnit } from './model.js';
+import { stockRow, stockTotals } from './stock-levels.js';
 
 /**
  * Downstream sales monitoring (docs/CHANNEL_NETWORK_PLAN.md H2; the brief's 9.5): for a period, a
@@ -291,12 +292,14 @@ export async function downstreamStock(ctx, partnerId, q = {}) {
   const p = await TradePartner.findOne({ tenantId: ctx.tenantId, _id: assertId(partnerId), kind: { $in: ['distributor', 'dealer'] } }).select('name kind').lean();
   if (!p) throw ApiError.notFound('Partner not found');
   const ids = await scopeOf(ctx, q);
-  const rows = await StockBalance.find({ tenantId: ctx.tenantId, partnerId: p._id, ...(ids ? { productId: { $in: ids } } : {}), $or: [{ onHand: { $ne: 0 } }, { incoming: { $gt: 0 } }] }).sort({ name: 1 }).limit(500).lean();
+  const rows = await StockBalance.find({ tenantId: ctx.tenantId, partnerId: p._id, ...(ids ? { productId: { $in: ids } } : {}), $or: [{ onHand: { $ne: 0 } }, { incoming: { $gt: 0 } }, { peak: { $gt: 0 } }] }).sort({ name: 1 }).limit(500).lean();
   const units = await SerialUnit.find({ tenantId: ctx.tenantId, ownerId: p._id, status: 'in_stock', productId: { $in: rows.map((r) => r.productId) } }).select('serial productId').limit(5000).lean();
   const serials = new Map();
   for (const u of units) serials.set(String(u.productId), [...(serials.get(String(u.productId)) || []), u.serial]);
   return {
     partner: { id: String(p._id), name: p.name, kind: p.kind },
-    items: rows.map((r) => ({ productId: String(r.productId), name: r.name || '', onHand: r.onHand, reserved: r.reserved, available: r.onHand - r.reserved, incoming: r.incoming, serials: serials.get(String(r.productId)) || [] })),
+    // Balance (onHand) and available, with the low level in force and whether the product is in stock, low or out (stock-levels.js).
+    items: rows.map((r) => ({ productId: String(r.productId), name: r.name || '', onHand: r.onHand, reserved: r.reserved, available: r.onHand - r.reserved, incoming: r.incoming, serials: serials.get(String(r.productId)) || [], lowAt: stockRow(r).lowAt, level: stockRow(r).level })),
+    totals: stockTotals(rows.map(stockRow)),
   };
 }

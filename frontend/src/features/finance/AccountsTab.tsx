@@ -22,8 +22,11 @@ const STATES: { value: StateFilter; label: string }[] = [
   { value: 'near', label: 'Near the limit (80% or more)' },
   { value: 'overdue', label: 'With overdue bills' },
   { value: 'pending', label: 'A request waiting' },
-  { value: 'no_limit', label: 'No limit set' },
+  { value: 'no_limit', label: 'No limit set (a dealer then pays in full)' },
 ]
+
+/** A dealer with no credit limit from the company has no credit: it pays in full until a request of its is approved. */
+const noCreditOf = (a: Account) => a.kind === 'company' && a.party.kind === 'dealer' && !a.limit
 
 /** Where an account's bills and payments are. */
 const ledgerOf = (a: Account) => (a.kind === 'company' && a.customerId ? `/billing/ledger/customer/${a.customerId}` : a.kind === 'vendor' && a.vendorId ? `/billing/ledger/vendor/${a.vendorId}` : null)
@@ -60,7 +63,7 @@ export default function AccountsTab() {
     <div className="grid gap-4">
       {s && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-          <Tile label="Accounts" value={s.n.toLocaleString('en-IN')} sub={s.noLimit ? `${s.noLimit} with no limit` : 'All with a limit'} />
+          <Tile label="Accounts" value={s.n.toLocaleString('en-IN')} sub={s.noLimit ? `${s.noLimit} with no limit or no credit` : 'All with a limit'} />
           <Tile label="Credit used" value={money(s.used)} sub={s.limit ? `of ${money(s.limit)} in limits` : undefined} />
           <Tile label="Over the limit" value={s.over} tone={s.over ? 'bad' : undefined} sub={s.near ? `${s.near} near it` : 'None near it'} />
           <Tile label="Overdue" value={money(s.overdueAmount)} tone={s.overdueAmount ? 'bad' : undefined} sub={`${s.overdue} account${s.overdue === 1 ? '' : 's'}`} />
@@ -118,15 +121,15 @@ export default function AccountsTab() {
                       </div>
                     </td>
                     <td className={`${th} tabular-nums`}>
-                      {a.limit ? money(a.limit) : <span className="text-faint">No limit</span>}
+                      {a.limit ? money(a.limit) : noCreditOf(a) ? <span className="font-semibold text-warn">No credit</span> : <span className="text-faint">No limit</span>}
                       {a.limit > 0 && a.period === 'monthly' && <span className="block text-xs text-faint">a month · bought on credit</span>}
-                      <span className="block text-xs text-faint">{a.days} day{a.days === 1 ? '' : 's'} to pay</span>
+                      {noCreditOf(a) ? <span className="block text-xs text-faint">Pays in full</span> : <span className="block text-xs text-faint">{a.days} day{a.days === 1 ? '' : 's'} to pay</span>}
                     </td>
                     <td className={`${th} text-right tabular-nums`}>
                       {money(a.outstanding)}
                       {a.committed > 0 && <span className="block text-xs text-faint">+ {money(a.committed)} on order</span>}
                     </td>
-                    <td className={th}><UseBar limit={a.limit} used={a.used} over={a.over} near={a.near} /></td>
+                    <td className={th}><UseBar limit={a.limit} used={a.used} over={a.over} near={a.near} noCredit={noCreditOf(a)} /></td>
                     <td className={`${th} text-right tabular-nums ${a.available != null && a.available < 0 ? 'font-bold text-bad' : ''}`}>{a.available == null ? '—' : money(a.available)}</td>
                     <td className={`${th} text-right tabular-nums`}>
                       {a.overdue.n ? <><b className="text-bad">{money(a.overdue.amount)}</b><span className="block text-xs text-faint">{a.overdue.n} bill{a.overdue.n === 1 ? '' : 's'}</span></> : <span className="text-faint">None</span>}

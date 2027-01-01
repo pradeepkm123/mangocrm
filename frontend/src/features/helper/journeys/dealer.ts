@@ -114,14 +114,14 @@ export const DEALER: Journey = {
       steps: [
         'Open **Stock**. **My stock** shows, for each product, **In hand**, **Available** and **On the way**. Narrow the list with **All**, **In stock** or **Running low**.',
         'Goods come in when you mark a shipment received. They go out when you save a retail bill, or when a seller accepts goods you send back.',
-        'Type a number in **Tell me at** to set a low-stock level. At or below it the product shows under **Running low**, and your Overview shows how many are low under **Stock available**.',
+        'Type a number in **Tell me at** to set your own low-stock level. Leave it empty and the low level is a fifth of the most you have held. At or below it the product shows under **Running low**, and with nothing free to sell it shows **Out of stock**. Your Overview shows how many are low under **Stock available**.',
         'Open **Serial numbers** to look up a unit: its status and its warranty. Narrow the list with **With me**, **In stock**, **Sold** or **With service**.',
         'Open **Catalogue** to see the company\'s products with the **List price**, **Your price** and how many are **With you**.',
       ],
       to: '/portal/stock',
       page: 'Stock',
       needs: 'stock.view',
-      note: 'Changing a low-stock level needs Create and change under Stock. The Catalogue tab also needs See under Buying. You get a notice about low stock only if the company has switched that reminder on.',
+      note: 'Changing a low-stock level needs Create and change under Stock. The Catalogue tab also needs See under Buying. You are told when a product runs out or runs low, and reminded after a week if it stays so. Your distributor (or the company, if you buy from it only) is told too.',
     },
     {
       id: 'sell',
@@ -213,6 +213,7 @@ export const DEALER: Journey = {
       steps: [
         'Open **Credit**. For the company, and for your distributor if you have one, you see a panel named **Credit from** and its name. It shows your **Credit limit** with the days to pay, **You owe**, **Available** and **Overdue**.',
         'When a supplier bills you it first checks your limit and your overdue bills. Whether a bill over the limit goes ahead depends on that supplier: it may need someone to approve it, or the supplier may go ahead and accept the risk.',
+        'The company gives a dealer credit only once it approves it. Until then the company\'s panel shows **No credit yet** and **You pay in full**, and every purchase from the company is paid in full. Press **Ask for credit**, enter **How much credit (₹)** and **Why you need it**, and press **Send request**. You can buy on credit only after the company approves.',
         'To ask for a higher limit, press **Ask for more credit** on that supplier\'s panel. Enter **How much more (₹)** and **Why you need it**. Add up to 5 photos or PDFs under **Documents (optional, up to 5)**. Press **Send request**.',
         'The supplier approves it, approves part of it, or rejects it with a reason. Your limit changes only if it approves. The company\'s staff answer for the company, and your distributor answers for itself. You are told.',
         'Under **Your requests** you see each request and its answer. Press **Withdraw** while one is waiting. Under **Changes** you see every change of limit or of the days to pay.',
@@ -220,7 +221,7 @@ export const DEALER: Journey = {
       to: '/portal/credit',
       page: 'Credit',
       needs: 'money.view',
-      note: 'If a supplier shows No limit there is nothing to raise, and only one request to each supplier can wait at a time. Asking and withdrawing need Create and change under Money.',
+      note: 'If your distributor shows No limit there is nothing to raise. The company shows No credit yet until it approves credit for you. Only one request to each supplier can wait at a time. Asking and withdrawing need Create and change under Money.',
     },
     {
       id: 'rewards',

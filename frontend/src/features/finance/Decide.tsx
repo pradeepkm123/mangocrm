@@ -28,7 +28,7 @@ export function DecideCredit({ r, path, onClose, onDone }: { r: CreditReq | null
   const m = useMutation({
     mutationFn: () => post(path, { decision, approvedLimit: decision === 'partial' ? Number(limit) : undefined, note: note.trim() || undefined }),
     onSuccess: () => {
-      toast.success(decision === 'reject' ? `Rejected: ${r!.buyer.name} is told, the limit stays` : `Approved: ${r!.buyer.name}'s limit is changed and it is told`)
+      toast.success(decision === 'reject' ? (first ? `Rejected: ${r!.buyer.name} is told and keeps paying in full` : `Rejected: ${r!.buyer.name} is told, the limit stays`) : first ? `Approved: ${r!.buyer.name} can now buy on credit, and is told` : `Approved: ${r!.buyer.name}'s limit is changed and it is told`)
       onDone()
       onClose()
     },
@@ -37,6 +37,8 @@ export function DecideCredit({ r, path, onClose, onDone }: { r: CreditReq | null
       toast.error((e as Error).message)
     },
   })
+  // A first request (no credit yet): the dealer has been paying in full, and asks to buy on credit.
+  const first = !!r && r.limitBefore === 0
   const part = Math.round(Number(limit || 0) * 100)
   const partOk = !!r && part > r.limitBefore && part < r.requestedLimit
   const noteOk = decision !== 'reject' || note.trim().length >= 3
@@ -45,7 +47,7 @@ export function DecideCredit({ r, path, onClose, onDone }: { r: CreditReq | null
       open={!!r}
       onOpenChange={(o) => !o && onClose()}
       className="max-w-xl"
-      title={r ? `${r.buyer.name} asks for ${money(r.additional)} more` : 'Request'}
+      title={r ? (first ? `${r.buyer.name} asks for credit of ${money(r.requestedLimit)}` : `${r.buyer.name} asks for ${money(r.additional)} more`) : 'Request'}
       description={r ? `${r.number} · ${fmtDate(r.date)}${r.createdByName ? ` · by ${r.createdByName}` : ''}` : undefined}
       footer={
         <>
@@ -60,8 +62,8 @@ export function DecideCredit({ r, path, onClose, onDone }: { r: CreditReq | null
       {r && (
         <div className="grid gap-4">
           <section className="grid gap-1">
-            <KV k={r.now?.period === 'monthly' ? 'Limit now, a month' : 'Limit now'} v={money(r.limitBefore)} />
-            <KV k="Asks for" v={`${money(r.requestedLimit)} (+${money(r.additional)})`} />
+            <KV k={r.now?.period === 'monthly' ? 'Limit now, a month' : 'Limit now'} v={first ? 'No credit: it pays in full' : money(r.limitBefore)} />
+            <KV k="Asks for" v={first ? money(r.requestedLimit) : `${money(r.requestedLimit)} (+${money(r.additional)})`} />
             <KV k="Owed when asked" v={`${money(r.outstanding)}${r.overdue ? ` · ${money(r.overdue)} overdue` : ''}`} />
             {r.now?.period === 'monthly' && <KV k="Bought on credit this month" v={money(r.now.used || 0)} />}
             {r.now && <KV k="Owed now" v={`${money(r.now.outstanding)}${r.now.overdue ? ` · ${money(r.now.overdue)} overdue` : ''}${r.now.limit !== r.limitBefore ? ` · limit now ${money(r.now.limit)}` : ''}`} />}
@@ -83,7 +85,7 @@ export function DecideCredit({ r, path, onClose, onDone }: { r: CreditReq | null
             options={[{ value: 'approve', label: 'Approve' }, { value: 'partial', label: 'Approve part' }, { value: 'reject', label: 'Reject' }]}
           />
           {decision === 'partial' && (
-            <Field label="The limit you approve (₹)" error={errors.approvedLimit} hint={`Above ${money(r.limitBefore)} and below ${money(r.requestedLimit)}`}>
+            <Field label="The limit you approve (₹)" error={errors.approvedLimit} hint={first ? `Below ${money(r.requestedLimit)}` : `Above ${money(r.limitBefore)} and below ${money(r.requestedLimit)}`}>
               <Input inputMode="decimal" autoFocus value={limit} onChange={(e) => setLimit(rupeeInput(e.target.value))} />
             </Field>
           )}

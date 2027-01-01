@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Search } from 'lucide-react'
 import { get, patch, qs } from '@/lib/api'
 import { cn, fmtDate, fmtYmd } from '@/lib/utils'
 import { Input, Segmented } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows } from '@/components/ui/misc'
 import { Table, WarrantyBadge, money, th, usePage, useTab, type List, type Warranty } from '../ui'
+import { LevelBadge, SearchInput, levelText, useDebounced, type Level } from '../stock-bits'
 
 const TABS = ['stock', 'units', 'catalog'] as const
-type StockRow = { productId: string; name: string; onHand: number; reserved: number; available: number; incoming: number; lowAt: number; low: boolean; serials: number }
+/** `lowAt` is the level this partner set (0: none); `lowIn` the one in force (a fifth of the most it has held, when it set none); `level`: out, low or ok. */
+type StockRow = { productId: string; name: string; onHand: number; reserved: number; available: number; incoming: number; lowAt: number; low: boolean; level: Level; lowIn: number; serials: number }
 type Unit = { serial: string; name: string; status: string; receivedAt: string | null; soldAt: string | null; warranty: Warranty; customer: string }
 /** One supplier's price to this partner (phase H1): the company's, and a dealer's distributor's; tiers: lower prices from larger quantities. */
 type Offer = { from: 'company' | 'distributor'; supplier: string; price: number; list: string | null; until: string | null; tiers: { minQty: number; price: number }[] }
@@ -22,24 +23,6 @@ const UNIT: Record<string, [string, 'ok' | 'warn' | 'info' | 'neutral' | 'bad']>
   sold: ['Sold', 'neutral'],
   replaced: ['Replaced', 'neutral'],
   returned: ['Returned', 'neutral'],
-}
-
-function useDebounced(v: string, ms = 300) {
-  const [d, setD] = useState(v)
-  useEffect(() => {
-    const t = setTimeout(() => setD(v.trim()), ms)
-    return () => clearTimeout(t)
-  }, [v, ms])
-  return d
-}
-
-function SearchInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder: string }) {
-  return (
-    <div className="relative min-w-56 flex-1">
-      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
-      <Input className="pl-9" value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder} />
-    </div>
-  )
 }
 
 /** The partner's stock: quantities by product, its serial-numbered units, and the company's catalogue. */
@@ -61,7 +44,7 @@ function LowAt({ row }: { row: StockRow }) {
   const m = useMutation({
     mutationFn: () => patch(`/portal/trade/stock/${row.productId}`, { lowAt: Number(v || 0) }),
     onSuccess: () => {
-      toast.success(Number(v) ? `You will be told when ${row.name} is down to ${v}` : `No low-stock alert for ${row.name}`)
+      toast.success(Number(v) ? `You will be told when ${row.name} is down to ${v}` : `${row.name} goes back to the usual level: a fifth of the most you have held`)
       qc.invalidateQueries({ queryKey: ['portal', 'trade'] })
     },
     onError: (e) => toast.error((e as Error).message),
@@ -71,7 +54,7 @@ function LowAt({ row }: { row: StockRow }) {
       className="h-8 w-20 text-right"
       inputMode="numeric"
       value={v}
-      placeholder="—"
+      placeholder={row.lowIn ? String(row.lowIn) : '—'}
       onChange={(e) => setV(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
       onBlur={() => Number(v || 0) !== row.lowAt && m.mutate()}
       onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
@@ -101,19 +84,19 @@ function StockList() {
               <th className={`${th} text-right`}>Kept for sales</th>
               <th className={`${th} text-right`}>Available</th>
               <th className={`${th} text-right`}>On the way</th>
-              <th className={`${th} text-right`}>Tell me at</th>
+              <th className={`${th} text-right`} title="You are told when the free stock is down to this. Empty: a fifth of the most you have held.">Tell me at</th>
             </tr>
           }
         >
           {r.data.items.map((s) => (
             <tr key={s.productId} className="border-t border-line">
               <td className={th}>
-                <b>{s.name}</b> {s.low && <Badge tone="warn">Low</Badge>}
+                <b>{s.name}</b> <LevelBadge level={s.level} />
                 {s.serials > 0 && <span className="block text-xs text-faint">{s.serials} with serial numbers</span>}
               </td>
               <td className={`${th} text-right tabular-nums`}>{s.onHand}</td>
               <td className={`${th} text-right tabular-nums text-dim`}>{s.reserved || '—'}</td>
-              <td className={cn(th, 'text-right font-bold tabular-nums', s.low && 'text-warn')}>{s.available}</td>
+              <td className={cn(th, 'text-right font-bold tabular-nums', levelText(s.level))}>{s.available}</td>
               <td className={`${th} text-right tabular-nums text-dim`}>{s.incoming || '—'}</td>
               <td className={`${th} text-right`}>
                 <div className="flex justify-end">

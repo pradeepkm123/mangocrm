@@ -32,6 +32,8 @@ type MyAccount = {
   pendingRequest: PendingBrief | null
   canAsk: boolean
   why: string
+  /** A dealer the company has approved no credit for: it pays in full, and may ask for credit. */
+  firstRequest?: boolean
 }
 type CreditPage = { kind: 'distributor' | 'dealer'; accounts: MyAccount[]; requests: CreditReq[]; toMe: CreditReq[]; history: Change[] }
 const KEY = ['portal', 'trade', 'credit']
@@ -89,13 +91,13 @@ export function TradeCredit() {
               actions={
                 <Can perm="money.manage">
                   <Button size="sm" disabled={!a.canAsk} title={a.why || undefined} onClick={() => setAsking(a)}>
-                    <Plus className="h-4 w-4" /> Ask for more credit
+                    <Plus className="h-4 w-4" /> {a.firstRequest ? 'Ask for credit' : 'Ask for more credit'}
                   </Button>
                 </Can>
               }
             >
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <Tile label={a.period === 'monthly' ? 'Credit limit a month' : 'Credit limit'} value={a.limit ? money(a.limit) : 'No limit'} sub={`${a.days} day${a.days === 1 ? '' : 's'} to pay`} />
+                <Tile label={a.period === 'monthly' ? 'Credit limit a month' : 'Credit limit'} value={a.limit ? money(a.limit) : a.firstRequest ? 'No credit yet' : 'No limit'} sub={a.firstRequest ? 'You pay in full' : `${a.days} day${a.days === 1 ? '' : 's'} to pay`} />
                 <Tile label="You owe" value={money(Math.max(0, a.outstanding))} sub={a.outstanding < 0 ? `${money(-a.outstanding)} paid ahead` : undefined} />
                 <Tile label={a.period === 'monthly' ? 'Left to buy on credit this month' : 'Available'} value={a.available == null ? '—' : money(a.available)} tone={a.over ? 'bad' : a.near ? 'warn' : undefined} sub={a.usedPct != null ? (a.period === 'monthly' ? `${money(a.used)} bought this month · ${a.usedPct}% used` : `${a.usedPct}% used`) : undefined} />
                 <Tile label="Overdue" value={money(a.overdue.amount)} tone={a.overdue.amount ? 'bad' : undefined} sub={a.overdue.n ? `${a.overdue.n} bill${a.overdue.n === 1 ? '' : 's'}` : 'None'} />
@@ -103,11 +105,12 @@ export function TradeCredit() {
               {a.limit > 0 && <UseBar className="mt-3" limit={a.limit} used={a.used} over={a.over} near={a.near} />}
               {a.pendingRequest && (
                 <p className="mt-3 rounded-xl border border-warn/30 bg-warn-d px-3 py-2 text-[13px] text-warn">
-                  <b>{a.pendingRequest.number}</b>: you asked for {money(a.pendingRequest.additional)} more on {fmtDate(a.pendingRequest.date)}; waiting for {a.provider.name}.
+                  <b>{a.pendingRequest.number}</b>: you asked for {a.firstRequest ? `credit of ${money(a.pendingRequest.additional)}` : `${money(a.pendingRequest.additional)} more`} on {fmtDate(a.pendingRequest.date)}; waiting for {a.provider.name}.
                 </p>
               )}
               {a.limit > 0 && a.period === 'monthly' && <p className="mt-3 text-xs text-dim">The limit starts again on the 1st of each month. A purchase paid in full does not use it. Need more? Ask for more credit.</p>}
-              {!a.limit && <p className="mt-3 text-xs text-dim">{a.provider.name} sets no limit on your credit, so there is no limit to raise.</p>}
+              {!a.limit && a.firstRequest && <p className="mt-3 text-xs text-dim">You buy from {a.provider.name} by paying the full amount. Ask for credit: if {a.provider.name} approves it, you can buy on credit up to the limit it sets. Until then, every purchase is paid in full.</p>}
+              {!a.limit && !a.firstRequest && <p className="mt-3 text-xs text-dim">{a.provider.name} sets no limit on your credit, so there is no limit to raise.</p>}
             </Panel>
           ))}
         </div>
@@ -115,7 +118,7 @@ export function TradeCredit() {
 
       <h2 className="mb-2 mt-6 text-sm font-extrabold">Your requests</h2>
       {!d.requests.length ? (
-        <Empty title="No requests yet">Ask for a higher limit from an account above: say why, and add documents if they help (photos or PDFs).</Empty>
+        <Empty title="No requests yet">Ask for credit, or for a higher limit, from an account above: say why, and add documents if they help (photos or PDFs).</Empty>
       ) : (
         <RequestTable rows={d.requests} who="to" actions={(r) => r.state === 'pending' && (
           <Button
@@ -218,22 +221,23 @@ function AskDialog({ a, onClose, onDone }: { a: MyAccount | null; onClose: () =>
     }
   }
   const more = Math.round(Number(amount || 0) * 100)
+  const first = !!a?.firstRequest
   const ok = more > 0 && reason.trim().length >= 3 && !uploading
   return (
     <Dialog
       open={!!a}
       onOpenChange={(o) => !o && close()}
-      title={`Ask ${a?.provider.name || ''} for more credit`}
-      description={a ? `Your limit is ${money(a.limit)}; you owe ${money(Math.max(0, a.outstanding))}${a.overdue.amount ? `, ${money(a.overdue.amount)} overdue` : ''}.` : undefined}
+      title={`Ask ${a?.provider.name || ''} for ${first ? 'credit' : 'more credit'}`}
+      description={a ? (first ? `You pay in full now. Say how much credit you need: ${a.provider.name} decides, and until it approves you keep paying in full.` : `Your limit is ${money(a.limit)}; you owe ${money(Math.max(0, a.outstanding))}${a.overdue.amount ? `, ${money(a.overdue.amount)} overdue` : ''}.`) : undefined}
       footer={<><Button variant="secondary" onClick={close}>Cancel</Button><Button disabled={!ok} loading={m.isPending} onClick={() => m.mutate()}><Send className="h-4 w-4" /> Send request</Button></>}
     >
       {a && (
         <div className="grid gap-4">
-          <Field label="How much more (₹)" hint={more > 0 ? `New limit asked: ${money(a.limit + more)}` : undefined}>
+          <Field label={first ? 'How much credit (₹)' : 'How much more (₹)'} hint={more > 0 ? (first ? `Credit asked: ${money(more)}` : `New limit asked: ${money(a.limit + more)}`) : undefined}>
             <Input inputMode="decimal" autoFocus value={amount} onChange={(e) => setAmount(rupeeInput(e.target.value))} />
           </Field>
           <Field label="Why you need it">
-            <Textarea value={reason} maxLength={500} rows={3} onChange={(e) => setReason(e.target.value)} placeholder="Festival season orders, a new shop, a large project…" />
+            <Textarea value={reason} maxLength={500} rows={3} onChange={(e) => setReason(e.target.value)} placeholder={first ? 'Shop size, what you sell in a month, how long you have traded…' : 'Festival season orders, a new shop, a large project…'} />
           </Field>
           <div>
             <div className="mb-1.5 flex items-center gap-2">

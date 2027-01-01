@@ -196,7 +196,7 @@ describe('K3 the Phase J leftovers', () => {
       expect(await statusFor(D, 'K3-C1')).toBe('credited');
 
       // Once the company sends it to someone else, it is not the buyer's matter: passed on.
-      const resold = ok(await api.post(`${V}/partners/transfers`).set(org.auth).send({ buyerId: dealer.id, lines: [{ productId: box2.id, qty: 1, rate: 1500, serials: ['K3-C1'] }] }), 201);
+      const resold = ok(await api.post(`${V}/partners/transfers`).set(org.auth).send({ buyerId: dealer.id, payment: 'full', lines: [{ productId: box2.id, qty: 1, rate: 1500, serials: ['K3-C1'] }] }), 201); // a dealer pays in full unless the company approved its credit
       ok(await api.post(`${V}/partners/transfers/${resold.id}/dispatch`).set(org.auth).send({}));
       expect(String((await unit('K3-C1')).toId)).toBe(dealer.id);
       expect(await statusFor(D, 'K3-C1')).toBe('passed_on');

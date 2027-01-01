@@ -13,6 +13,7 @@ import { listTransfers, transferViews, tradeBalances, tradeStatement, linkCredit
 import { me, page, partnerNames, sameId, DAY } from './common.js';
 import { noteCreditChange } from '../finance/history.js';
 import { priceBook } from '../pricing/engine.js';
+import { stocksOf, stockRow } from './stock-levels.js';
 
 /**
  * What a distributor's or dealer's login sees (phase 4). Every query below also passes the partner
@@ -147,15 +148,17 @@ export async function stock(ctx, q) {
   const p = me(ctx, 'distributor', 'dealer');
   const f = { tenantId: ctx.tenantId, partnerId: p.id };
   if (q.q) f.name = new RegExp(escapeRegex(q.q), 'i');
-  if (q.filter === 'low') f.$expr = { $and: [{ $gt: ['$lowAt', 0] }, { $lte: [{ $subtract: ['$onHand', '$reserved'] }, '$lowAt'] }] };
   if (q.filter === 'in') f.onHand = { $gt: 0 };
-  const rows = await StockBalance.find(f).sort({ name: 1 }).limit(500).lean();
+  let rows = await StockBalance.find(f).sort({ name: 1 }).limit(500).lean();
+  // Running low: at or under the level it set, else a fifth of the most it has held; out: none free of what it held (stock-levels.js).
+  if (q.filter === 'low') rows = rows.filter((r) => stockRow(r).level !== 'ok');
   const units = await SerialUnit.aggregate([{ $match: { tenantId: ctx.tenantId, ownerId: p.id, status: 'in_stock' } }, { $group: { _id: '$productId', n: { $sum: 1 } } }]);
   const un = new Map(units.map((u) => [String(u._id), u.n]));
   return {
     items: rows.map((r) => ({
       productId: String(r.productId), name: r.name || '', onHand: r.onHand, reserved: r.reserved, available: r.onHand - r.reserved, incoming: r.incoming, lowAt: r.lowAt,
-      low: r.lowAt > 0 && r.onHand - r.reserved <= r.lowAt, serials: un.get(String(r.productId)) || 0,
+      // `lowAt` is the level it set itself (0: none); `level` and `lowIn` are what is in force: the default is a fifth of the most it has held.
+      low: stockRow(r).level !== 'ok', level: stockRow(r).level, lowIn: stockRow(r).lowAt, serials: un.get(String(r.productId)) || 0,
     })),
   };
 }
@@ -229,6 +232,8 @@ export async function dealers(ctx) {
   // Its dealers' own records, read as the company: name, code and whether this distributor registered it.
   const rows = links.length ? await asCompany(() => TradePartner.find({ tenantId: ctx.tenantId, _id: { $in: links.map((l) => l.dealerId) } }).select('name code registeredBy status').lean()) : [];
   const dl = new Map(rows.map((r) => [String(r._id), r]));
+  // What each dealer it supplies now holds: balance, available, and how many products are low or out (stock-levels.js).
+  const stock = await stocksOf(ctx.tenantId, links.filter((l) => l.active).map((l) => l.dealerId));
   const out = [];
   for (const l of links) {
     const d = dl.get(String(l.dealerId));
@@ -236,6 +241,7 @@ export async function dealers(ctx) {
       id: String(l._id), dealer: { id: String(l.dealerId), name: d?.name || '—', code: d?.code || '', status: d?.status || null },
       registeredByMe: sameId(d?.registeredBy, p.id), active: l.active, endedAt: l.active ? null : l.endedAt || null,
       creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, credit: await linkCredit(ctx, l),
+      stock: l.active ? stock.get(String(l.dealerId)) : null,
     });
   }
   return { items: out };
@@ -269,7 +275,8 @@ export async function suppliers(ctx) {
   const ds = new Map(rows.map((r) => [String(r._id), r]));
   return {
     items: [
-      { id: 'company', name: ctx.tenantName, ...company },
+      // A dealer buys from the company on credit only once the company approves it (credit-gate.js): until then it pays in full.
+      { id: 'company', name: ctx.tenantName, ...company, payInFull: !company.creditLimit },
       ...shown.map((l) => {
         const b = bal.find((x) => sameId(x.partnerId, l.distributorId));
         const d = ds.get(String(l.distributorId));

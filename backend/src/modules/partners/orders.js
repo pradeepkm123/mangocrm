@@ -10,6 +10,7 @@ import { TradePartner, TradeLink, TradeTransfer, TradeOrder, ReturnNote, SerialU
 import { tellPartner, rs } from './notices.js';
 import { ensureAccount, onReturn as rewardsOnReturn, tell as tellRewards } from '../rewards/engine.js';
 import { checkForOrder } from '../rewards/coupons.js';
+import { creditApprovedAmong } from './credit-gate.js';
 import { idOf, sameId, page, me, partnerBrief, partnerNames, seriesNumber, assertAvailable, bumpStock, bumpOtherStock, addEvents, tellStaff, moveState, policyFor, takeIn } from './common.js';
 
 /**
@@ -575,6 +576,8 @@ const saveAsSeller = (u, session) => asCompany(() => u.save({ session }));
 
 /** Staff: the network's partners, for pickers. */
 export async function partnerChoices(ctx) {
-  const list = await TradePartner.find({ tenantId: ctx.tenantId, kind: { $in: ['distributor', 'dealer'] }, status: 'active' }).sort({ name: 1 }).select('name kind').lean();
-  return list.map((x) => ({ id: String(x._id), name: x.name, kind: x.kind }));
+  const list = await TradePartner.find({ tenantId: ctx.tenantId, kind: { $in: ['distributor', 'dealer'] }, status: 'active' }).sort({ name: 1 }).select('name kind customerId').lean();
+  // A dealer the company has approved no credit for pays in full (credit-gate.js): the Send stock form offers it only that.
+  const approved = await creditApprovedAmong(ctx.tenantId, list.filter((x) => x.kind === 'dealer').map((x) => x.customerId));
+  return list.map((x) => ({ id: String(x._id), name: x.name, kind: x.kind, payInFull: x.kind === 'dealer' && !approved.has(String(x.customerId)) }));
 }

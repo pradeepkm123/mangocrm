@@ -105,11 +105,26 @@ const stockBalanceSchema = new Schema({
   onHand: { type: Number, default: 0 },
   reserved: { type: Number, default: 0, min: 0 },
   incoming: { type: Number, default: 0, min: 0 },
-  lowAt: { type: Number, default: 0, min: 0 }, // the owner's low-stock level (0: no alert)
+  lowAt: { type: Number, default: 0, min: 0 }, // the owner's low-stock level (0: no level of its own: a fifth of `peak`, stock-levels.js)
+  peak: { type: Number, default: 0, min: 0 }, // the most it has held at once: tells "sold out" from "not received yet", and sets the default low level
 }, { timestamps: true });
 applyCommon(stockBalanceSchema, { soft: false });
 stockBalanceSchema.index({ tenantId: 1, partnerId: 1, productId: 1 }, { unique: true });
 export const StockBalance = model('StockBalance', stockBalanceSchema);
+
+/**
+ * A product whose stock is low or gone, as it was last told (stock-levels.js): the company's own stock of a product a vendor supplies
+ * (key `company:<productId>`) or a distributor's or dealer's (`partner:<partnerId>:<productId>`). One row per product that is low or
+ * out now; it is removed when the stock recovers, so the next time it runs low is told again. Written by the server only.
+ */
+const stockAlertSchema = new Schema({
+  key: { type: String, required: true },
+  state: { type: String, enum: ['low', 'out'], required: true },
+  at: { type: Date, default: Date.now }, // when it was last told
+}, { timestamps: true });
+applyCommon(stockAlertSchema, { soft: false });
+stockAlertSchema.index({ tenantId: 1, key: 1 }, { unique: true });
+export const StockAlert = model('StockAlert', stockAlertSchema);
 
 const tradeLineSchema = new Schema({
   productId: { type: ObjectId, ref: 'Product', required: true },
@@ -281,6 +296,8 @@ export const ReturnNote = model('ReturnNote', returnNoteSchema);
 const retailSaleSchema = new Schema({
   number: { type: String, required: true },
   dealerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  // The distributor that supplied the dealer when it made the bill: the one that may read it (dealer-sales.js). A bill made before this was kept has none.
+  supplierId: { type: ObjectId, ref: 'TradePartner', default: null },
   date: { type: Date, default: Date.now },
   customer: { name: { type: String, trim: true, maxlength: 120 }, phone: { type: String, trim: true, maxlength: 20 }, email: { type: String, trim: true, maxlength: 160 }, address: { type: String, trim: true, maxlength: 300 } },
   lines: { type: [tradeLineSchema], validate: [(v) => v.length > 0, 'At least one line is required'] },
@@ -292,6 +309,7 @@ const retailSaleSchema = new Schema({
 }, { timestamps: true });
 applyCommon(retailSaleSchema, { soft: false });
 retailSaleSchema.index({ tenantId: 1, dealerId: 1, date: -1 });
+retailSaleSchema.index({ tenantId: 1, supplierId: 1, date: -1 });
 retailSaleSchema.index({ tenantId: 1, dealerId: 1, 'customer.phone': 1 });
 export const RetailSale = model('RetailSale', retailSaleSchema);
 
