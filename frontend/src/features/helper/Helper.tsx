@@ -26,6 +26,8 @@ export type HelperWho = {
   floating: 'phone' | 'always'
   /** A full page the button opens instead of the panel (staff: '/helper', see HelperPage.tsx). */
   page?: string
+  /** Where "back" leads on that page, as in "Back to …" (default: MangoFlo). */
+  back?: string
 }
 
 /** The stage each account's panel was left at, so reopening it after "Open" continues where the person was. */

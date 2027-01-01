@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, lazy, useContext, useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -10,6 +10,7 @@ import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { CustomerHelper } from '@/features/helper/accounts'
+import { useHelperChats } from '@/features/helper/store'
 import { my, onSignedOut, setToken, tokenOf } from './api'
 import { KIND, METHOD, RequestBadge, RequestCard, type CustomerRequest } from './kit'
 import { Inbox, type Contact, type FileView, type Row, type Source, type Thread } from '@/features/messages/Inbox'
@@ -36,9 +37,13 @@ const Slug = createContext('')
 const useSlug = () => useContext(Slug)
 const fail = (e: unknown) => toast.error((e as Error).message)
 
+const CustomerHelperPage = lazy(() => import('./CustomerHelperPage'))
+
 export default function CustomerApp() {
   return (
     <Routes>
+      {/* The Helper as a full page of its own (no header or tabs): opened by the Helper button. */}
+      <Route path="/my/:slug/helper" element={<CustomerHelperPage />} />
       <Route path="/my/:slug/*" element={<Pages />} />
     </Routes>
   )
@@ -48,7 +53,7 @@ function Pages() {
   const { slug = '' } = useParams()
   const qc = useQueryClient()
   const [token, setTok] = useState(() => tokenOf(slug))
-  useEffect(() => onSignedOut(() => { setTok(null); qc.removeQueries({ queryKey: ['my', slug] }) }), [qc, slug])
+  useEffect(() => onSignedOut(() => { setTok(null); qc.removeQueries({ queryKey: ['my', slug] }); useHelperChats.getState().reset() }), [qc, slug])
   const info = useQuery({ queryKey: ['my', slug, 'info'], queryFn: () => my<Info>(slug, ''), retry: false })
   useEffect(() => { document.title = info.data ? info.data.company.name : 'Your pages' }, [info.data])
   if (info.isLoading) return <div className="grid min-h-screen place-items-center text-faint"><Loader2 className="h-6 w-6 animate-spin" /></div>
@@ -78,7 +83,7 @@ function Pages() {
               <Route path="messages/:id" element={<Messages />} />
               <Route path="bills" element={<Bills />} />
               <Route path="notices" element={<Notices />} />
-              <Route path="profile" element={<Profile onSignOut={() => { setToken(slug, null); setTok(null); qc.removeQueries({ queryKey: ['my', slug] }) }} />} />
+              <Route path="profile" element={<Profile onSignOut={() => { setToken(slug, null); setTok(null); qc.removeQueries({ queryKey: ['my', slug] }); useHelperChats.getState().reset() }} />} />
               <Route path="*" element={<Navigate to={`/my/${slug}`} replace />} />
             </>
           ) : (

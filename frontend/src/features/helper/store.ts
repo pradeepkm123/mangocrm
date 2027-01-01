@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { useAuth } from '@/store/auth'
 import type { Answer } from './ask'
 import type { Msg } from './Chat'
+import type { JourneyKind } from './types'
 
 /**
  * The chats of the Helper page, kept in memory only: they last while the app stays open, and are dropped
@@ -14,6 +15,8 @@ const MAX_CHATS = 30
 let seq = 1
 
 type State = {
+  /** Whose chats these are: a chat of one kind of login is never shown to another (a customer's page, a vendor's portal, the staff app). */
+  kind: JourneyKind | null
   /** Newest first. */
   chats: Chat[]
   /** The chat on screen; null is the empty "new chat" start screen. */
@@ -21,6 +24,8 @@ type State = {
   /** Steps the person has ticked as done, by the id of the Helper's message. */
   ticks: Record<number, number[]>
   reset: () => void
+  /** Called by the page on arrival: chats of another kind of login are dropped. */
+  forKind: (kind: JourneyKind) => void
   newChat: () => void
   open: (id: number) => void
   remove: (id: number) => void
@@ -30,10 +35,12 @@ type State = {
 }
 
 export const useHelperChats = create<State>((set) => ({
+  kind: null,
   chats: [],
   activeId: null,
   ticks: {},
-  reset: () => set({ chats: [], activeId: null, ticks: {} }),
+  reset: () => set({ kind: null, chats: [], activeId: null, ticks: {} }),
+  forKind: (kind) => set((s) => (s.kind === kind ? s : { kind, chats: [], activeId: null, ticks: {} })),
   newChat: () => set({ activeId: null }),
   open: (activeId) => set({ activeId }),
   remove: (id) => set((s) => ({ chats: s.chats.filter((c) => c.id !== id), activeId: s.activeId === id ? null : s.activeId })),

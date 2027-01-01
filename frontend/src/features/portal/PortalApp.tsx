@@ -150,7 +150,7 @@ function Sidebar() {
       </LayoutGroup>
       {/* The foot: the Helper's round button, which explains the whole process for this login. */}
       <div className="mx-3 mb-4 mt-2 flex items-center gap-3">
-        <HelperRailButton />
+        <HelperRailButton to="/portal/helper" />
         <p className="min-w-0 text-[12px] font-semibold leading-snug text-faint">Not sure what comes next? The Helper shows the whole process.</p>
       </div>
     </aside>

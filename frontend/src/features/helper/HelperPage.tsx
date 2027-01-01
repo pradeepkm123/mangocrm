@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, ArrowRight, ArrowUp, Info, ListChecks, Menu, PanelLeftClose, Route, Sparkles, SquarePen, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUp, Info, ListChecks, Menu, Mic, PanelLeftClose, Route, Sparkles, SquarePen, Trash2, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SkeletonRows } from '@/components/ui/misc'
 import { answer as answerFor, question } from './ask'
@@ -10,6 +10,7 @@ import { LOAD } from './journeys/load'
 import { Rich } from './StageDetail'
 import { useHelperChats } from './store'
 import type { Stage } from './types'
+import { useVoiceAsk, type VoiceAsk } from './useVoiceAsk'
 
 const focus = 'outline-none focus-visible:ring-2 focus-visible:ring-accent'
 const railItem = 'press flex h-10 w-full items-center gap-3 rounded-full px-3.5 text-left text-[13.5px] font-semibold'
@@ -23,31 +24,51 @@ function suggestionsFor(stages: Stage[], canOpen: (s: Stage) => boolean, n = 5):
   return [...daily, ...rest].slice(0, n)
 }
 
-function Composer({ value, onChange, onSubmit, disabled, inputRef, large }: { value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; inputRef: RefObject<HTMLInputElement | null>; large?: boolean }) {
+function Composer({ value, onChange, onSubmit, disabled, inputRef, large, mic }: { value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; inputRef: RefObject<HTMLInputElement | null>; large?: boolean; mic: VoiceAsk }) {
+  const size = large ? 'h-12 w-12' : 'h-10 w-10'
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault()
-        onSubmit()
-      }}
-      className={cn('flex items-center gap-2 rounded-full bg-[var(--surface-opaque)] pl-6 pr-2 shadow-pop ring-1 ring-inset ring-edge focus-within:ring-2 focus-within:ring-accent', large ? 'h-16' : 'h-14')}
-    >
-      <input
-        ref={inputRef}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        aria-label="Ask the Helper a question"
-        placeholder="Ask how to do anything…"
-        maxLength={200}
-        autoComplete="off"
-        // The pill around it shows the focus ring; the app-wide :focus-visible outline would draw a second, square one inside it.
-        style={{ outline: 'none' }}
-        className={cn('min-w-0 flex-1 bg-transparent placeholder:text-faint', large ? 'text-[17px]' : 'text-[16px]')}
-      />
-      <button type="submit" disabled={disabled || !value.trim()} aria-label="Send the question" className={cn('press grid shrink-0 place-items-center rounded-full bg-accent bg-[image:var(--accent-grad)] text-accent-fg disabled:opacity-40', focus, large ? 'h-12 w-12' : 'h-10 w-10')}>
-        <ArrowUp className="h-5 w-5" />
-      </button>
-    </form>
+    <div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          onSubmit()
+        }}
+        className={cn('flex items-center gap-1.5 rounded-full bg-[var(--surface-opaque)] pl-6 pr-2 shadow-pop ring-1 ring-inset ring-edge focus-within:ring-2 focus-within:ring-accent', large ? 'h-16' : 'h-14', mic.hearing && 'ring-2 ring-bad')}
+      >
+        <input
+          ref={inputRef}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label="Ask the Helper a question"
+          placeholder={mic.hearing ? 'Listening… say your question' : 'Ask how to do anything…'}
+          maxLength={200}
+          autoComplete="off"
+          // The pill around it shows the focus ring; the app-wide :focus-visible outline would draw a second, square one inside it.
+          style={{ outline: 'none' }}
+          className={cn('min-w-0 flex-1 bg-transparent placeholder:text-faint', large ? 'text-[17px]' : 'text-[16px]')}
+        />
+        {mic.supported && (
+          <button
+            type="button"
+            onClick={mic.toggle}
+            aria-pressed={mic.hearing}
+            aria-label={mic.hearing ? 'Stop listening and ask' : 'Ask by voice'}
+            title={mic.hearing ? 'Done speaking: ask now' : 'Ask by voice: tap, then say your question'}
+            className={cn('press relative grid shrink-0 place-items-center rounded-full', focus, size, mic.hearing ? 'bg-bad/15 text-bad' : 'text-dim hover:bg-hover hover:text-fg')}
+          >
+            {mic.hearing && <span aria-hidden className="absolute inset-0 animate-ping rounded-full bg-bad/25 motion-reduce:animate-none" />}
+            <Mic aria-hidden className="relative h-5 w-5" />
+          </button>
+        )}
+        <button type="submit" disabled={disabled || !value.trim()} aria-label="Send the question" className={cn('press grid shrink-0 place-items-center rounded-full bg-accent bg-[image:var(--accent-grad)] text-accent-fg disabled:opacity-40', focus, size)}>
+          <ArrowUp className="h-5 w-5" />
+        </button>
+      </form>
+      {/* Read out to screen readers too: what the mic is doing, or why it could not listen. */}
+      <p role="status" className={cn('px-6 text-[13px] leading-snug', mic.hearing || mic.note ? 'mt-2.5' : 'sr-only', mic.hearing ? 'font-semibold text-bad' : 'text-dim')}>
+        {mic.hearing ? 'Listening… say your question. I will answer as soon as you stop.' : mic.note}
+      </p>
+    </div>
   )
 }
 
@@ -59,8 +80,16 @@ function Composer({ value, onChange, onSubmit, disabled, inputRef, large }: { va
  */
 export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; exit: () => void }) {
   const journey = useQuery({ queryKey: ['helper', 'journey', who.kind], queryFn: LOAD[who.kind], staleTime: Infinity, retry: 1 })
-  const chats = useHelperChats((s) => s.chats)
-  const activeId = useHelperChats((s) => s.activeId)
+  const storeKind = useHelperChats((s) => s.kind)
+  const storeChats = useHelperChats((s) => s.chats)
+  const storeActive = useHelperChats((s) => s.activeId)
+  // Chats made by another kind of login (this browser was used as someone else before) are never shown, and are dropped on arrival.
+  const mine = storeKind === null || storeKind === who.kind
+  const chats = mine ? storeChats : []
+  const activeId = mine ? storeActive : null
+  useEffect(() => {
+    useHelperChats.getState().forKind(who.kind)
+  }, [who.kind])
   const { add, newChat, open, remove } = useHelperChats.getState()
   const active = chats.find((c) => c.id === activeId) ?? null
   const [view, setView] = useState<'chat' | 'process'>('chat')
@@ -93,17 +122,26 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
     setQ('')
     setView('chat')
   }
+  // The mic: what is said fills the ask box and is asked at once. A typed question takes over from it.
+  const voice = useVoiceAsk({ send: ask, draft: setQ })
+  const submit = (text: string) => {
+    voice.cancel()
+    ask(text)
+  }
   const show = (s: Stage) => {
     add(question(s.title), { kind: 'stage', id: s.id, others: [] })
     setView('chat')
   }
   const fresh = () => {
+    voice.cancel()
     newChat()
     setView('chat')
     setDrawer(false)
     setQ('')
   }
   const askMango = who.askMango
+  // A customer may not be signed in: the pages are the company's own, not MangoFlo's app.
+  const customer = who.kind === 'customer'
 
   // Focus the ask box on arrival (once the guide has loaded and the box is there), for a new chat, and when returning from the process list.
   const loaded = !!data
@@ -180,7 +218,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
           Chats stay on this screen while the app is open, and are cleared when you sign out.
         </p>
         <button type="button" onClick={exit} className={cn(railItem, focus, 'hover:bg-hover')}>
-          <ArrowLeft aria-hidden className="h-[18px] w-[18px]" /> Back to MangoFlo
+          <ArrowLeft aria-hidden className="h-[18px] w-[18px]" /> Back to {who.back ?? 'MangoFlo'}
         </button>
       </div>
     </aside>
@@ -208,7 +246,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
                   <Sparkles aria-hidden className="h-4 w-4" /> <span className="max-sm:sr-only">Ask Mango</span>
                 </button>
               )}
-              <button type="button" onClick={exit} aria-label="Close the Helper and go back" title="Back to MangoFlo" className={cn('press grid h-10 w-10 place-items-center rounded-full text-dim hover:bg-hover hover:text-fg', focus)}>
+              <button type="button" onClick={exit} aria-label="Close the Helper and go back" title={`Back to ${who.back ?? 'MangoFlo'}`} className={cn('press grid h-10 w-10 place-items-center rounded-full text-dim hover:bg-hover hover:text-fg', focus)}>
                 <X className="h-5 w-5" />
               </button>
             </div>
@@ -265,9 +303,13 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
                   <span className="bg-[linear-gradient(90deg,var(--accent),var(--accent-2))] bg-clip-text text-transparent">Hello, {name}</span>
                   <span className="mt-1 block text-[28px] font-bold tracking-normal text-dim sm:text-[38px]">How can I guide you today?</span>
                 </h1>
-                <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-dim">Ask how to do anything in MangoFlo and I will take you through it step by step. You are signed in as {who.line}.</p>
+                <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-dim">
+                  {customer
+                    ? `Ask how to do anything on ${who.back ? `the ${who.back} pages` : 'these pages'} and I will take you through it step by step.`
+                    : `Ask how to do anything in MangoFlo and I will take you through it step by step. You are signed in as ${who.line}.`}
+                </p>
                 <div className="mt-8">
-                  <Composer value={q} onChange={setQ} onSubmit={() => ask(q)} disabled={false} inputRef={field} large />
+                  <Composer value={q} onChange={setQ} onSubmit={() => submit(q)} disabled={false} inputRef={field} large mic={voice} />
                 </div>
                 <h2 className="mb-2 mt-8 px-1 text-[12px] font-extrabold uppercase tracking-wider text-faint">Try asking</h2>
                 <ul>
@@ -308,9 +350,9 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
           {(active || view === 'process') && data && (
             <footer className="px-4 pb-4 pt-2 sm:px-6">
               <div className="mx-auto max-w-3xl">
-                <Composer value={q} onChange={setQ} onSubmit={() => ask(q)} disabled={false} inputRef={field} />
+                <Composer value={q} onChange={setQ} onSubmit={() => submit(q)} disabled={false} inputRef={field} mic={voice} />
                 <p className="mt-2 px-2 text-center text-[12px] leading-snug text-faint">
-                  Answers come from the guide for your role and show only pages your login can open. For your own figures and records, ask Mango.
+                  {askMango ? 'Answers come from the guide for your role and show only pages your login can open. For your own figures and records, ask Mango.' : customer ? 'Answers come from the guide for these pages.' : 'Answers come from the guide for your account and only point to pages you can open.'}
                 </p>
               </div>
             </footer>

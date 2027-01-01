@@ -43,6 +43,7 @@ const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').the
 const PortalApp = lazy(() => import('@/features/portal/PortalApp'))
 const CustomerApp = lazy(() => import('@/features/mypages/CustomerApp'))
 const StaffHelperPage = lazy(() => import('@/features/helper/StaffHelperPage'))
+const PartnerHelperPage = lazy(() => import('@/features/portal/PartnerHelperPage'))
 
 const Spinner = () => (
   <div className="grid min-h-[50vh] place-items-center text-faint">
@@ -106,6 +107,8 @@ export default function App() {
             <Route path="/reset-password" element={<ResetPage />} />
             <Route path="/accept-invite" element={<AcceptInvitePage />} />
             <Route path="/verify-email" element={<VerifyEmailPage />} />
+            {/* The Helper as a full page of its own (no menu): opened by the Helper button in the portal. */}
+            <Route path="/portal/helper" element={<PartnerHelperPage />} />
             <Route path="/portal/*" element={<PortalApp />} />
             <Route path="*" element={<Navigate to="/portal" replace />} />
           </Routes>

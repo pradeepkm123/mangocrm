@@ -2,12 +2,15 @@ import { test, expect, signIn } from './fixtures'
 import type { Page } from '@playwright/test'
 
 /**
- * The Helper. A staff login gets a full page (/helper) laid out like a chat assistant: a rail with New chat, the whole
- * process and recent chats, a greeting, an ask box and questions to start from. Its answers are step by step, from the
- * guide of the signed-in account only. Partner logins keep the panel at the bottom left.
+ * The Helper. Every kind of login gets a full page laid out like a chat assistant: staff at /helper, vendors, distributors
+ * and dealers at /portal/helper, customers at /my/<company>/helper. A rail with New chat, the whole process and recent
+ * chats, a greeting, an ask box with a mic, and questions to start from. Its answers are step by step, from the guide of
+ * the signed-in account only.
  */
 const helperButton = (page: Page) => page.getByRole('button', { name: /Open the Helper/ }).filter({ visible: true }).first()
 const panel = (page: Page) => page.getByRole('dialog').filter({ has: page.getByRole('button', { name: 'Close the Helper' }) })
+// The page is loaded when its button is pressed (the old screen stays until it has arrived): allow for a busy machine.
+const ARRIVES = { timeout: 15_000 }
 const box = (page: Page) => page.getByLabel('Ask the Helper a question')
 const ask = async (page: Page, text: string) => {
   await box(page).fill(text)
@@ -20,7 +23,7 @@ test.describe('Helper page (staff)', () => {
     await signIn(page, 'admin@demo.local')
     await helperButton(page).click()
     await expect(page).toHaveURL(/\/helper$/)
-    await expect(page.getByRole('heading', { level: 1 })).toContainText(/^Hello, /)
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(/^Hello, /, ARRIVES)
     await expect(page.getByRole('button', { name: 'New chat' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'The whole process' })).toBeVisible()
     await expect(box(page)).toBeFocused()
@@ -121,21 +124,197 @@ test.describe('Helper page (staff)', () => {
   })
 })
 
-test.describe('Helper panel (partner logins)', () => {
+test.describe('Helper page (vendor, distributor and dealer logins)', () => {
+  for (const kind of ['vendor', 'distributor', 'dealer']) {
+    test(`a ${kind} login gets the same page, with guidance for its own portal`, async ({ page, problems }) => {
+      void problems
+      await signIn(page, `${kind}@demo.local`)
+      await helperButton(page).click()
+      await expect(page).toHaveURL(/\/portal\/helper$/)
+      await expect(page.getByRole('heading', { level: 1 })).toContainText(/^Hello, /, ARRIVES)
+      await expect(box(page)).toBeFocused()
+      // The panel is not used any more.
+      await expect(panel(page)).toBeHidden()
+      // A question to start from is answered step by step.
+      await page.getByRole('button', { name: /^How do I / }).first().click()
+      const guide = page.getByRole('log').getByRole('article').first()
+      await expect(guide).toContainText('Step by step')
+      await guide.getByRole('button', { name: /^Step 1(,|$)/ }).click()
+      await expect(guide).toContainText('1 of ')
+      await page.getByRole('button', { name: 'Back to your portal' }).click()
+      await expect(page).not.toHaveURL(/\/helper/)
+      await expect(page).toHaveURL(/\/portal/)
+    })
+  }
+
   test('a distributor login gets its own guide, never the company staff guide', async ({ page, problems }) => {
     void problems
     await signIn(page, 'distributor@demo.local')
-    await helperButton(page).click()
-    const p = panel(page)
-    await expect(p.getByRole('heading', { name: /as a distributor/i })).toBeVisible()
-    await p.getByRole('button', { name: 'Ask a question' }).click()
-    const field = p.getByLabel('Ask the Helper a question')
+    await page.goto('/portal/helper')
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(/^Hello, /)
     // A staff-only task is not in this account's guide.
-    await field.fill('how do i give a login to a vendor')
-    await field.press('Enter')
-    await expect(p.getByRole('log')).not.toContainText('Add distributors, dealers and vendors')
-    await field.fill('add a dealer')
-    await field.press('Enter')
-    await expect(p.getByRole('log').getByRole('link', { name: /^Open Selling/ }).last()).toBeVisible()
+    await ask(page, 'how do i give a login to a vendor')
+    await expect(page.getByRole('log')).not.toContainText('Add distributors, dealers and vendors')
+    // Partners have no Mango to ask: the page does not offer it.
+    await expect(page.getByRole('button', { name: 'Ask Mango' })).toHaveCount(0)
+    await ask(page, 'add a dealer')
+    const open = page.getByRole('log').getByRole('link', { name: /^Open Selling/ }).last()
+    await expect(open).toBeVisible()
+    await open.click()
+    await expect(page).toHaveURL(/\/portal\/selling/)
+  })
+
+  test('on a phone the floating Helper button opens the page, and the menu drawer leads back to the chats', async ({ page, problems }) => {
+    void problems
+    await page.setViewportSize({ width: 390, height: 800 })
+    await signIn(page, 'dealer@demo.local')
+    await helperButton(page).click()
+    await expect(page).toHaveURL(/\/portal\/helper$/)
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(/^Hello, /, ARRIVES)
+    await ask(page, 'how do i see what i owe')
+    await expect(page.getByRole('log').getByRole('article').first()).toContainText('Step by step')
+    // The rail is a drawer on a phone.
+    await page.getByRole('button', { name: 'Open the menu' }).click()
+    await expect(page.getByRole('navigation', { name: 'Recent chats' })).toContainText('how do i see what i owe')
+  })
+
+  test('opened straight from the address bar, the way back is the portal home', async ({ page, problems }) => {
+    void problems
+    await signIn(page, 'vendor@demo.local')
+    await page.goto('/portal/helper')
+    await page.getByRole('button', { name: 'Close the Helper and go back' }).click()
+    await expect(page).toHaveURL(/\/portal\/?$/)
+  })
+})
+
+test.describe('Helper page (customers)', () => {
+  const info = { company: { name: 'Demo Shop', phone: '', email: '' }, signIn: { sms: false, email: true } }
+
+  test('a customer gets the page from the floating Helper button, signed in or not, with links into their own pages', async ({ page, problems }) => {
+    void problems
+    await page.route(/\/api\/v1\/my\/demo-shop$/, (route) => route.fulfill({ json: { data: info } }))
+    await page.goto('/my/demo-shop')
+    await helperButton(page).click()
+    await expect(page).toHaveURL(/\/my\/demo-shop\/helper$/)
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('Hello, there', ARRIVES)
+    await expect(page.getByText('Ask how to do anything on the Demo Shop pages')).toBeVisible()
+    await ask(page, 'how do i check a warranty')
+    const log = page.getByRole('log')
+    await expect(log.getByRole('article').first()).toContainText('Step by step')
+    // The link goes into the company's own pages, whoever is looking.
+    await expect(log.getByRole('link', { name: /^Open / }).first()).toHaveAttribute('href', '/my/demo-shop/warranty')
+    await page.getByRole('button', { name: 'Back to Demo Shop' }).click()
+    await expect(page).toHaveURL(/\/my\/demo-shop\/?$/)
+  })
+
+  test('a link to pages that are not open goes to the customer pages, which explain it', async ({ page, problems }) => {
+    await page.route(/\/api\/v1\/my\/closed-shop$/, (route) => route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'No such company' } } }))
+    await page.goto('/my/closed-shop/helper')
+    await expect(page).toHaveURL(/\/my\/closed-shop\/?$/)
+    await expect(page.getByText('These pages are not open')).toBeVisible()
+    // The 404 above is the one this test provokes: the browser reports it, nothing else may be reported.
+    problems.splice(0, problems.length, ...problems.filter((p) => !/status of 404/.test(p)))
+  })
+})
+
+/**
+ * The mic. A test browser cannot listen, so the browser's speech recognition is replaced by one that "hears" a
+ * fixed sentence: part of it first, then all of it (as the real one does; 'hold' stops after the part), or fails as a real one does.
+ */
+const fakeSpeech = async (page: Page, mode: 'hear' | 'hold' | 'denied' | 'silent' | 'none') =>
+  page.addInitScript((m) => {
+    const w = window as unknown as Record<string, unknown>
+    delete w.SpeechRecognition
+    delete w.webkitSpeechRecognition
+    if (m === 'none') return
+    class Fake {
+      lang = ''
+      interimResults = false
+      maxAlternatives = 1
+      continuous = false
+      onresult: ((e: unknown) => void) | null = null
+      onerror: ((e: { error: string }) => void) | null = null
+      onend: (() => void) | null = null
+      start() {
+        const heard = (text: string, isFinal: boolean) => ({ results: [Object.assign([{ transcript: text }], { isFinal })] })
+        setTimeout(() => {
+          if (m === 'denied') { this.onerror?.({ error: 'not-allowed' }); this.onend?.(); return }
+          if (m === 'silent') { this.onerror?.({ error: 'no-speech' }); this.onend?.(); return }
+          this.onresult?.(heard('how do i check', false))
+          // 'hold': the person has said the first words and is still talking, until they tap the mic.
+          if (m === 'hold') return
+          setTimeout(() => { this.onresult?.(heard('how do i check in', true)); setTimeout(() => this.onend?.(), 40) }, 400)
+        }, 60)
+      }
+      stop() { setTimeout(() => this.onend?.(), 0) }
+      abort() { this.stop() }
+    }
+    w.webkitSpeechRecognition = Fake
+  }, mode)
+
+test.describe('Helper mic', () => {
+  test('say a question and it is answered at once: what is heard fills the box, nothing to press', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'hear')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    await expect(page.getByRole('button', { name: 'Stop listening and ask' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('status').filter({ hasText: 'Listening' })).toBeVisible()
+    // Live words first ...
+    await expect(box(page)).toHaveValue('how do i check')
+    // ... then the whole sentence is asked on its own, and the answer is the guide for it.
+    const log = page.getByRole('log')
+    await expect(log).toContainText('how do i check in')
+    await expect(log.getByRole('article', { name: /Check in and check out/ })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Ask by voice' })).toHaveAttribute('aria-pressed', 'false')
+    await expect(box(page)).toHaveValue('')
+    await expect(page.getByRole('navigation', { name: 'Recent chats' })).toContainText('how do i check in')
+  })
+
+  test('the mic works the same on a partner page, and a tap ends the listening early', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'hold')
+    await signIn(page, 'dealer@demo.local')
+    await page.goto('/portal/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    await expect(box(page)).toHaveValue('how do i check')
+    // Tapping the mic again means "that is all": what was heard so far is asked.
+    await page.getByRole('button', { name: 'Stop listening and ask' }).click()
+    await expect(page.getByRole('log')).toContainText('how do i check')
+    await expect(page.getByRole('button', { name: 'Ask by voice' })).toHaveAttribute('aria-pressed', 'false')
+  })
+
+  test('when it cannot listen it says why and asks nothing', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'denied')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    await expect(page.getByRole('status')).toContainText('Microphone permission is off for this site.')
+    await expect(page.getByRole('button', { name: 'Ask by voice' })).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByRole('log')).toHaveCount(0)
+  })
+
+  test('when nothing is said it says so, and the box stays free for typing', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'silent')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    await expect(page.getByRole('status')).toContainText('I did not hear anything. Try again.')
+    await ask(page, 'how do i apply for leave')
+    await expect(page.getByRole('log').getByRole('article', { name: /Apply for leave/ })).toBeVisible()
+  })
+
+  test('a browser without speech recognition shows no mic, and typing still works', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'none')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await expect(box(page)).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Ask by voice' })).toHaveCount(0)
+    await ask(page, 'how do i apply for leave')
+    await expect(page.getByRole('log').getByRole('article', { name: /Apply for leave/ })).toBeVisible()
   })
 })
