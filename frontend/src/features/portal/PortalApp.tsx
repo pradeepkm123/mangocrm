@@ -17,6 +17,8 @@ import { PageBoundary } from '@/components/PageBoundary'
 import { NotificationsMenu } from '@/components/layout/Notifications'
 import { BrandMark, Wordmark } from '@/components/layout/Brand'
 import { ThemeSwitch } from '@/components/layout/ThemeSwitch'
+import { HelperRailButton } from '@/features/helper/Helper'
+import { PortalHelper } from '@/features/helper/accounts'
 import { PortalHome, PortalOrders, PortalOrder, PortalBills, PortalBill, PortalPayments, PortalStatement, PortalAccount } from './pages'
 import { PortalQuote, PortalQuotes } from './quotes'
 import { PortalCredit } from './credit'
@@ -146,6 +148,11 @@ function Sidebar() {
           })}
         </nav>
       </LayoutGroup>
+      {/* The foot: the Helper's round button, which explains the whole process for this login. */}
+      <div className="mx-3 mb-4 mt-2 flex items-center gap-3">
+        <HelperRailButton />
+        <p className="min-w-0 text-[12px] font-semibold leading-snug text-faint">Not sure what comes next? The Helper shows the whole process.</p>
+      </div>
     </aside>
   )
 }
@@ -326,6 +333,7 @@ export default function PortalApp() {
           </div>
         </div>
         <BottomNav />
+        <PortalHelper />
       </div>
     </TipProvider>
   )

@@ -24,6 +24,8 @@ import { BranchSwitcher } from '@/features/settings/Branches'
 import { BrandMark, Wordmark } from './Brand'
 import { ActivePill } from './ActivePill'
 import { ThemeSwitch } from './ThemeSwitch'
+import { HelperRailButton } from '@/features/helper/Helper'
+import { StaffHelper } from '@/features/helper/accounts'
 
 /** Brand mark. `light` is the white tile used on a dark or brand background. */
 export function Logo({ size = 36, light = false }: { size?: number; light?: boolean }) {
@@ -156,13 +158,17 @@ function Sidebar() {
           })}
         </nav>
       </LayoutGroup>
-      <button
-        onClick={toggleCollapsed}
-        className={cn('press mx-3 mb-4 mt-2 flex h-10 items-center justify-center gap-2 rounded-[16px] text-xs font-bold text-dim hover:bg-hover hover:text-fg', collapsed && 'mx-auto w-11')}
-        aria-label={collapsed ? 'Show menu labels' : 'Hide menu labels'}
-      >
-        {collapsed ? <ChevronsRight className="h-4 w-4" /> : <><ChevronsLeft className="h-4 w-4" /> Collapse</>}
-      </button>
+      {/* The foot: the Helper's round button (how the whole process works for this account), then the menu width. */}
+      <div className={cn('mb-4 mt-2 flex items-center gap-2', collapsed ? 'flex-col' : 'mx-3')}>
+        <HelperRailButton collapsed={collapsed} to="/helper" />
+        <button
+          onClick={toggleCollapsed}
+          className={cn('press flex h-10 items-center justify-center gap-2 rounded-[16px] text-xs font-bold text-dim hover:bg-hover hover:text-fg', collapsed ? 'w-11' : 'min-w-0 flex-1')}
+          aria-label={collapsed ? 'Show menu labels' : 'Hide menu labels'}
+        >
+          {collapsed ? <ChevronsRight className="h-4 w-4" /> : <><ChevronsLeft className="h-4 w-4" /> Collapse</>}
+        </button>
+      </div>
     </aside>
   )
 }
@@ -448,6 +454,7 @@ export function AppShell({ children }: { children?: ReactNode }) {
           </div>
         </div>
         <BottomNav />
+        <StaffHelper />
         <CommandPalette />
         <QuickCreate />
         <BackupReminder />

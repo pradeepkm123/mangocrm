@@ -42,6 +42,7 @@ const PublicOutreach = lazy(() => import('@/features/outreach/PublicOutreach'))
 const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').then((m) => ({ default: m.SubscriptionInvoice })))
 const PortalApp = lazy(() => import('@/features/portal/PortalApp'))
 const CustomerApp = lazy(() => import('@/features/mypages/CustomerApp'))
+const StaffHelperPage = lazy(() => import('@/features/helper/StaffHelperPage'))
 
 const Spinner = () => (
   <div className="grid min-h-[50vh] place-items-center text-faint">
@@ -132,6 +133,15 @@ export default function App() {
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/r/service/:token" element={<PublicServiceReport />} />
         <Route path="/c/:token" element={<PublicOutreach />} />
+        {/* The Helper as a full page of its own (no menu): opened by the Helper button. */}
+        <Route
+          path="/helper"
+          element={
+            <RequireAuth>
+              <StaffHelperPage />
+            </RequireAuth>
+          }
+        />
         <Route
           element={
             <RequireAuth>

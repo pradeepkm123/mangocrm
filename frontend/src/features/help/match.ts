@@ -110,7 +110,7 @@ export function vocabulary(articles: Article[]): Set<string> {
 }
 
 /** Raw text → canonical words (no spelling correction): used for article text. */
-function words(text: string): string[] {
+export function words(text: string): string[] {
   return pairUp(normalise(text).split(' ').filter(Boolean)).map((w) => SYN[w] || w).filter((w) => !STOP.has(w))
 }
 

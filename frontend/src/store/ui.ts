@@ -11,6 +11,8 @@ type Ui = {
   paletteOpen: boolean
   /** The Help panel, where Mango answers. Opened by the orb, the search box and the dashboard. */
   helpOpen: boolean
+  /** The Helper (bottom left): how the whole process works for this account. Never open together with the Help panel. */
+  helperOpen: boolean
   quick: null | 'lead' | 'customer' | 'service' | 'task' | 'quotation'
   toggleCollapsed: () => void
   setTheme: (t: Theme) => void
@@ -18,6 +20,7 @@ type Ui = {
   setReduceTransparency: (on: boolean) => void
   setPalette: (o: boolean) => void
   setHelp: (o: boolean) => void
+  setHelper: (o: boolean) => void
   openQuick: (q: Ui['quick']) => void
 }
 
@@ -69,6 +72,7 @@ export const useUi = create<Ui>((set, get) => ({
   reduceTransparency: read('ui:reduce-transparency', false),
   paletteOpen: false,
   helpOpen: false,
+  helperOpen: false,
   quick: null,
   toggleCollapsed: () =>
     set((s) => {
@@ -91,6 +95,7 @@ export const useUi = create<Ui>((set, get) => ({
     set({ reduceTransparency })
   },
   setPalette: (paletteOpen) => set({ paletteOpen }),
-  setHelp: (helpOpen) => set({ helpOpen }),
+  setHelp: (helpOpen) => set(helpOpen ? { helpOpen, helperOpen: false } : { helpOpen }),
+  setHelper: (helperOpen) => set(helperOpen ? { helperOpen, helpOpen: false } : { helperOpen }),
   openQuick: (quick) => set({ quick }),
 }))

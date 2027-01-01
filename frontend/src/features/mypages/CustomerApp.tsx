@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
+import { CustomerHelper } from '@/features/helper/accounts'
 import { my, onSignedOut, setToken, tokenOf } from './api'
 import { KIND, METHOD, RequestBadge, RequestCard, type CustomerRequest } from './kit'
 import { Inbox, type Contact, type FileView, type Row, type Source, type Thread } from '@/features/messages/Inbox'
@@ -137,6 +138,7 @@ function Shell({ company, signedIn, children }: { company: string; signedIn: boo
           ))}
         </nav>
       )}
+      <CustomerHelper company={company} base={base} />
     </div>
   )
 }

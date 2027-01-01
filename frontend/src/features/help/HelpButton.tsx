@@ -29,6 +29,8 @@ const isPhone = () => typeof window !== 'undefined' && !window.matchMedia('(min-
 export function HelpButton() {
   const profile = useAuth((s) => s.profile)
   const open = useUi((s) => s.helpOpen)
+  // On a phone the Helper's sheet and this orb would sit on top of each other: the orb waits while the Helper is open.
+  const helperOpen = useUi((s) => s.helperOpen)
   const setOpen = useUi((s) => s.setHelp)
   const minimized = useMango((s) => s.minimized)
   const setMinimized = useMango((s) => s.setMinimized)
@@ -122,6 +124,7 @@ export function HelpButton() {
         className={cn(
           'press no-print fixed right-3 z-40 isolate grid h-13 w-13 place-items-center rounded-full hover:brightness-105',
           shown ? 'glass-clear text-fg' : 'text-white',
+          helperOpen && 'max-md:hidden',
           'bottom-[calc(84px+env(safe-area-inset-bottom))] md:bottom-5 md:right-5',
           shown && 'max-md:hidden',
         )}
