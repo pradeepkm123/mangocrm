@@ -15,9 +15,10 @@ import type { Balance, Statement, Transfer } from '@/features/partners/trade'
 import { Owed, Table, money, th, usePage, useTab, type List } from '../ui'
 import { ProofFields, emptyProof, proofBody, type Proof } from '@/features/payproof/ProofFields'
 import { PaymentChecksView } from './PaymentChecks'
+import { PortalMonths } from './Months'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
-const TABS = ['balances', 'statement', 'payments', 'checks'] as const
+const TABS = ['balances', 'statement', 'months', 'payments', 'checks'] as const
 type Supplier = { id: string; name: string; owed: number; billed: number; overdue: { count: number; amount: number }; creditLimit: number; creditDays: number; available: number | null }
 type TradePay = { id: string; amount: number; mode: string; reference: string; paidAt: string; unallocated: number; note: string; reversedAt: string | null; reverseReason: string; allocations: { transferId: string | null; number: string; amount: number }[]; direction: 'in' | 'out'; other: string }
 type Payments = { trade: TradePay[]; total: number; page: number; limit: number; company: { id: string; amount: number; mode: string; reference: string; paidAt: string; against: string | null }[] }
@@ -29,8 +30,8 @@ export function TradeMoney() {
   return (
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Money" subtitle="What you owe, what you are owed, statements and payments." />
-      <Segmented className="mb-4" label="Money" value={tab} onChange={setTab} options={[{ value: 'balances', label: 'Balances' }, { value: 'statement', label: 'Statement' }, { value: 'payments', label: 'Payments' }, { value: 'checks', label: 'Proof & reports' }]} />
-      {tab === 'balances' ? <Balances /> : tab === 'statement' ? <StatementView /> : tab === 'payments' ? <PaymentsView /> : <PaymentChecksView />}
+      <Segmented className="mb-4" label="Money" value={tab} onChange={setTab} options={[{ value: 'balances', label: 'Balances' }, { value: 'statement', label: 'Statement' }, { value: 'months', label: 'Month by month' }, { value: 'payments', label: 'Payments' }, { value: 'checks', label: 'Proof & reports' }]} />
+      {tab === 'balances' ? <Balances /> : tab === 'statement' ? <StatementView /> : tab === 'months' ? <PortalMonths base="/portal/trade/ledger/months" title="Your ledger with the company, month by month" /> : tab === 'payments' ? <PaymentsView /> : <PaymentChecksView />}
     </div>
   )
 }

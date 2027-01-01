@@ -19,6 +19,8 @@ import { Can, Table, Tile, money, th } from '../ui'
 type MyAccount = {
   provider: { id: string; name: string; kind: 'company' | 'distributor' }
   limit: number
+  /** 'monthly': the limit is the most bought on credit in a calendar month; `used` is what was bought this month. */
+  period?: 'total' | 'monthly'
   days: number
   outstanding: number
   used: number
@@ -93,9 +95,9 @@ export function TradeCredit() {
               }
             >
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <Tile label="Credit limit" value={a.limit ? money(a.limit) : 'No limit'} sub={`${a.days} day${a.days === 1 ? '' : 's'} to pay`} />
+                <Tile label={a.period === 'monthly' ? 'Credit limit a month' : 'Credit limit'} value={a.limit ? money(a.limit) : 'No limit'} sub={`${a.days} day${a.days === 1 ? '' : 's'} to pay`} />
                 <Tile label="You owe" value={money(Math.max(0, a.outstanding))} sub={a.outstanding < 0 ? `${money(-a.outstanding)} paid ahead` : undefined} />
-                <Tile label="Available" value={a.available == null ? '—' : money(a.available)} tone={a.over ? 'bad' : a.near ? 'warn' : undefined} sub={a.usedPct != null ? `${a.usedPct}% used` : undefined} />
+                <Tile label={a.period === 'monthly' ? 'Left to buy on credit this month' : 'Available'} value={a.available == null ? '—' : money(a.available)} tone={a.over ? 'bad' : a.near ? 'warn' : undefined} sub={a.usedPct != null ? (a.period === 'monthly' ? `${money(a.used)} bought this month · ${a.usedPct}% used` : `${a.usedPct}% used`) : undefined} />
                 <Tile label="Overdue" value={money(a.overdue.amount)} tone={a.overdue.amount ? 'bad' : undefined} sub={a.overdue.n ? `${a.overdue.n} bill${a.overdue.n === 1 ? '' : 's'}` : 'None'} />
               </div>
               {a.limit > 0 && <UseBar className="mt-3" limit={a.limit} used={a.used} over={a.over} near={a.near} />}
@@ -104,6 +106,7 @@ export function TradeCredit() {
                   <b>{a.pendingRequest.number}</b>: you asked for {money(a.pendingRequest.additional)} more on {fmtDate(a.pendingRequest.date)}; waiting for {a.provider.name}.
                 </p>
               )}
+              {a.limit > 0 && a.period === 'monthly' && <p className="mt-3 text-xs text-dim">The limit starts again on the 1st of each month. A purchase paid in full does not use it. Need more? Ask for more credit.</p>}
               {!a.limit && <p className="mt-3 text-xs text-dim">{a.provider.name} sets no limit on your credit, so there is no limit to raise.</p>}
             </Panel>
           ))}

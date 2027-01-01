@@ -31,15 +31,15 @@ export async function customerBalances(ctx, customerIds = null, { before } = {})
       { $match: { ...t, ...ids, ...LEDGER_PAYMENT, ...(before ? { receivedAt: { $lt: before } } : {}) } },
       { $group: { _id: '$customerId', total: { $sum: '$amount' } } },
     ]),
-    BillingProfile.find({ tenantId: ctx.tenantId, ...ids }).select('customerId openingBalance creditLimit creditDays blockOverdue'),
+    BillingProfile.find({ tenantId: ctx.tenantId, ...ids }).select('customerId openingBalance creditLimit creditPeriod creditDays blockOverdue'),
   ]);
   const out = new Map();
   const row = (id) => {
     const k = String(id);
-    if (!out.has(k)) out.set(k, { opening: 0, billed: 0, invoices: 0, credited: 0, received: 0, balance: 0, creditLimit: 0, creditDays: 0, blockOverdue: null });
+    if (!out.has(k)) out.set(k, { opening: 0, billed: 0, invoices: 0, credited: 0, received: 0, balance: 0, creditLimit: 0, creditPeriod: 'total', creditDays: 0, blockOverdue: null });
     return out.get(k);
   };
-  for (const p of profiles) Object.assign(row(p.customerId), { opening: p.openingBalance || 0, creditLimit: p.creditLimit || 0, creditDays: p.creditDays || 0, blockOverdue: p.blockOverdue ?? null });
+  for (const p of profiles) Object.assign(row(p.customerId), { opening: p.openingBalance || 0, creditLimit: p.creditLimit || 0, creditPeriod: p.creditPeriod || 'total', creditDays: p.creditDays || 0, blockOverdue: p.blockOverdue ?? null });
   for (const d of docs) {
     const r = row(d._id.c);
     if (d._id.t === 'invoice') { r.billed += d.total; r.invoices += d.n; } else r.credited += d.total;
@@ -51,7 +51,7 @@ export async function customerBalances(ctx, customerIds = null, { before } = {})
 
 export async function customerBalance(ctx, customerId) {
   const m = await customerBalances(ctx, [customerId]);
-  return m.get(String(customerId)) || { opening: 0, billed: 0, invoices: 0, credited: 0, received: 0, balance: 0, creditLimit: 0, creditDays: 0, blockOverdue: null };
+  return m.get(String(customerId)) || { opening: 0, billed: 0, invoices: 0, credited: 0, received: 0, balance: 0, creditLimit: 0, creditPeriod: 'total', creditDays: 0, blockOverdue: null };
 }
 
 /** Open invoices whose due date (plus grace days) has passed. */

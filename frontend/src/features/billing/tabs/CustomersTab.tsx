@@ -141,15 +141,15 @@ export default function CustomersTab() {
 export function TermsDialog({ customer, onOpenChange }: { customer: { id: string; name: string } | null; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['billing', 'profile', customer?.id], queryFn: () => get<CreditProfile>(`/billing/customers/${customer!.id}/profile`), enabled: !!customer })
-  const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '', blockOverdue: 'default', reason: '' })
+  const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '', blockOverdue: 'default', creditPeriod: 'total', reason: '' })
   useEffect(() => {
-    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '', blockOverdue: q.data.blockOverdue == null ? 'default' : q.data.blockOverdue ? 'yes' : 'no', reason: '' })
+    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '', blockOverdue: q.data.blockOverdue == null ? 'default' : q.data.blockOverdue ? 'yes' : 'no', creditPeriod: q.data.creditPeriod || 'total', reason: '' })
   }, [q.data])
   const m = useMutation({
     mutationFn: () =>
       put(`/billing/customers/${customer!.id}/profile`, {
         openingBalance: Number(v.openingBalance || 0), creditLimit: Number(v.creditLimit || 0), creditDays: Number(v.creditDays || 0),
-        blockOverdue: v.blockOverdue === 'default' ? null : v.blockOverdue === 'yes', reason: v.reason.trim() || undefined,
+        blockOverdue: v.blockOverdue === 'default' ? null : v.blockOverdue === 'yes', creditPeriod: v.creditPeriod, reason: v.reason.trim() || undefined,
       }),
     onSuccess: () => {
       toast.success('Billing terms saved')
@@ -179,11 +179,21 @@ export function TermsDialog({ customer, onOpenChange }: { customer: { id: string
         <SkeletonRows rows={3} />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Credit limit (₹)" hint="0 = no limit">
+          <Field label={v.creditPeriod === 'monthly' ? 'Credit limit a month (₹)' : 'Credit limit (₹)'} hint="0 = no limit">
             <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
           </Field>
           <Field label="Credit days" hint="Sets the invoice due date; 0 = organization default">
             <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '') })} />
+          </Field>
+          <Field
+            label="The limit is"
+            hint={v.creditPeriod === 'monthly' ? 'Bought on credit from the 1st to the end of each month; it starts again on the 1st. A sale paid in full does not count.' : 'Everything they owe you at one time, whenever it was bought'}
+            className="sm:col-span-2"
+          >
+            <Select value={v.creditPeriod} onChange={(e) => setV({ ...v, creditPeriod: e.target.value })}>
+              <option value="total">The most they can owe at once</option>
+              <option value="monthly">The most they can buy on credit each month</option>
+            </Select>
           </Field>
           <Field label="Opening balance (₹)" hint="Owed before you started billing here (negative = advance)" className="sm:col-span-2">
             <Input inputMode="decimal" value={v.openingBalance} onChange={(e) => setV({ ...v, openingBalance: signedInput(e.target.value) })} />

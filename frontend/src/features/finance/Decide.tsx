@@ -60,9 +60,10 @@ export function DecideCredit({ r, path, onClose, onDone }: { r: CreditReq | null
       {r && (
         <div className="grid gap-4">
           <section className="grid gap-1">
-            <KV k="Limit now" v={money(r.limitBefore)} />
+            <KV k={r.now?.period === 'monthly' ? 'Limit now, a month' : 'Limit now'} v={money(r.limitBefore)} />
             <KV k="Asks for" v={`${money(r.requestedLimit)} (+${money(r.additional)})`} />
             <KV k="Owed when asked" v={`${money(r.outstanding)}${r.overdue ? ` · ${money(r.overdue)} overdue` : ''}`} />
+            {r.now?.period === 'monthly' && <KV k="Bought on credit this month" v={money(r.now.used || 0)} />}
             {r.now && <KV k="Owed now" v={`${money(r.now.outstanding)}${r.now.overdue ? ` · ${money(r.now.overdue)} overdue` : ''}${r.now.limit !== r.limitBefore ? ` · limit now ${money(r.now.limit)}` : ''}`} />}
             <KV k="Why" v={r.reason} />
           </section>

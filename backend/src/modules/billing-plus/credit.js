@@ -9,11 +9,16 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { CreditApproval } from './model.js';
 import { customerBalance, overdueInvoices } from './balances.js';
 import { getBillingSettings } from './settings.js';
+import { creditBought, onCredit } from './monthly-credit.js';
 
 const due = (d) => Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0));
 
-/** Credit position of a customer for a proposed invoice amount (paise). */
-export async function creditCheck(ctx, customerId, amount = 0, settings) {
+/**
+ * Credit position of a customer for a proposed invoice amount (paise). `proposed` ({ date, dueDate }) is the invoice's own dates:
+ * a monthly limit (creditPeriod 'monthly') counts only what is bought on credit, so it needs the due date; without it the invoice
+ * is taken as bought on credit.
+ */
+export async function creditCheck(ctx, customerId, amount = 0, settings, proposed) {
   const s = settings || await getBillingSettings(ctx);
   const cid = assertId(String(customerId));
   const customer = await Customer.findOne({ tenantId: ctx.tenantId, _id: cid }).select('name');
@@ -22,7 +27,14 @@ export async function creditCheck(ctx, customerId, amount = 0, settings) {
   const overdue = await overdueInvoices(ctx, cid, { graceDays: s.credit.graceDays || 0 });
   const overdueAmount = overdue.reduce((a, d) => a + due(d), 0);
   const limit = bal.creditLimit || 0;
-  const overLimit = s.credit.enforceLimit !== false && limit > 0 && bal.balance + amount > limit;
+  // A total limit is the most owed at once; a monthly one, the most bought on credit in the invoice's month (monthly-credit.js).
+  const monthly = bal.creditPeriod === 'monthly';
+  let month = null;
+  if (monthly) {
+    const bought = await creditBought(ctx, cid, proposed?.date);
+    month = { month: bought.month, used: bought.used, limit, available: limit > 0 ? limit - bought.used : null, onCredit: proposed ? onCredit(proposed.date, proposed.dueDate) : true };
+  }
+  const overLimit = s.credit.enforceLimit !== false && limit > 0 && (monthly ? month.onCredit && month.used + amount > limit : bal.balance + amount > limit);
   // The customer's own rule when set (Billing → customer → credit terms), else the organization's.
   const overdueBlock = (bal.blockOverdue ?? !!s.credit.blockOverdue) && overdue.length > 0;
   const [pending, approved] = await Promise.all([
@@ -31,8 +43,8 @@ export async function creditCheck(ctx, customerId, amount = 0, settings) {
   ]);
   return {
     customerId: String(cid), customerName: customer.name,
-    outstanding: bal.balance, creditLimit: limit, creditDays: bal.creditDays || s.credit.defaultDays || 0, amount,
-    available: limit > 0 ? limit - bal.balance : null,
+    outstanding: bal.balance, creditLimit: limit, period: monthly ? 'monthly' : 'total', monthly: month, creditDays: bal.creditDays || s.credit.defaultDays || 0, amount,
+    available: monthly ? month.available : limit > 0 ? limit - bal.balance : null,
     overdue: { n: overdue.length, amount: overdueAmount, bills: overdue.slice(0, 5).map((d) => ({ id: String(d._id), number: d.number, dueDate: d.dueDate, balance: due(d) })) },
     overLimit, overdueBlock, blocked: overLimit || overdueBlock,
     pending: pending ? { id: String(pending._id), requestedByName: pending.requestedByName, createdAt: pending.createdAt } : null,
@@ -50,16 +62,19 @@ export async function creditDaysFor(ctx, customerId, settings) {
  * Called before an invoice is created through the API. Returns null when within limits, the
  * approval to consume when one exists, or throws 409 CREDIT_LIMIT. Approvers pass (audited).
  */
-export async function enforceCredit(ctx, { customerId, amount, settings }) {
-  const c = await creditCheck(ctx, customerId, amount, settings);
+export async function enforceCredit(ctx, { customerId, amount, settings, date, dueDate }) {
+  const c = await creditCheck(ctx, customerId, amount, settings, { date, dueDate });
   if (!c.blocked) return null;
   if (can(ctx, 'billing.approve')) {
     await audit(ctx, 'billing.credit_override', { entity: 'Customer', entityId: assertId(c.customerId), summary: `Invoiced ${c.customerName} beyond credit control (approver)` });
     return null;
   }
   if (c.approved) return CreditApproval.findOne({ tenantId: ctx.tenantId, _id: assertId(c.approved.id) });
+  const inr = (x) => `₹${(x / 100).toLocaleString('en-IN')}`;
   const why = c.overLimit
-    ? `This invoice takes ${c.customerName} over the credit limit (outstanding ₹${(c.outstanding / 100).toLocaleString('en-IN')}, limit ₹${(c.creditLimit / 100).toLocaleString('en-IN')})`
+    ? c.period === 'monthly'
+      ? `This invoice takes ${c.customerName} over the monthly credit limit (bought on credit this month ${inr(c.monthly.used)}, limit ${inr(c.creditLimit)} a month)`
+      : `This invoice takes ${c.customerName} over the credit limit (outstanding ${inr(c.outstanding)}, limit ${inr(c.creditLimit)})`
     : `${c.customerName} has ${c.overdue.n} overdue invoice${c.overdue.n === 1 ? '' : 's'}`;
   throw new ApiError(409, 'CREDIT_LIMIT', `${why}. Ask an approver to allow it.`, { credit: c });
 }

@@ -238,6 +238,8 @@ const billingProfileSchema = new Schema({
   customerId: { type: ObjectId, ref: 'Customer', required: true },
   openingBalance: { type: Number, default: 0 }, // receivable before using the CRM (+ = customer owes us)
   creditLimit: { type: Number, default: 0, min: 0 }, // 0 = no limit
+  // What the limit measures: 'total' = the most the customer may owe at once; 'monthly' = the most it may buy on credit in a calendar month (monthly-credit.js).
+  creditPeriod: { type: String, enum: ['total', 'monthly'], default: 'total' },
   creditDays: { type: Number, default: 0, min: 0, max: 365 }, // 0 = use the organization default
   // Overdue invoices stop new credit for this customer: true / false; null = the organization setting.
   blockOverdue: { type: Boolean, default: null },

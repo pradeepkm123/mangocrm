@@ -286,7 +286,7 @@ export async function listCustomers(ctx, q) {
 export async function getProfile(ctx, customerId) {
   const c = await findScoped(Customer, ctx, customerId);
   const p = await BillingProfile.findOne({ tenantId: ctx.tenantId, customerId: c._id });
-  return { customerId: String(c._id), openingBalance: p?.openingBalance || 0, creditLimit: p?.creditLimit || 0, creditDays: p?.creditDays || 0, blockOverdue: p?.blockOverdue ?? null };
+  return { customerId: String(c._id), openingBalance: p?.openingBalance || 0, creditLimit: p?.creditLimit || 0, creditPeriod: p?.creditPeriod || 'total', creditDays: p?.creditDays || 0, blockOverdue: p?.blockOverdue ?? null };
 }
 
 export async function setProfile(ctx, customerId, input) {
@@ -301,9 +301,9 @@ export async function setProfile(ctx, customerId, input) {
     await noteCreditChange(ctx, { kind: 'company', customerId: c._id, partnerId: tp?._id || null, from: { limit: was?.creditLimit, days: was?.creditDays }, to: { limit: p.creditLimit, days: p.creditDays }, why: 'edit', note: reason });
   }
   const rule = p.blockOverdue == null ? '' : p.blockOverdue ? ', overdue invoices stop new credit' : ', overdue invoices do not stop new credit';
-  await audit(ctx, 'customer.credit', { entity: 'Customer', entityId: c._id, summary: `Updated billing terms of ${c.name} (limit ₹${((p.creditLimit || 0) / 100).toLocaleString('en-IN')}, ${p.creditDays || 0} days${rule})` });
+  await audit(ctx, 'customer.credit', { entity: 'Customer', entityId: c._id, summary: `Updated billing terms of ${c.name} (limit ₹${((p.creditLimit || 0) / 100).toLocaleString('en-IN')}${p.creditPeriod === 'monthly' ? ' a month' : ''}, ${p.creditDays || 0} days${rule})` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
-  return { customerId: String(c._id), openingBalance: p.openingBalance, creditLimit: p.creditLimit, creditDays: p.creditDays, blockOverdue: p.blockOverdue ?? null };
+  return { customerId: String(c._id), openingBalance: p.openingBalance, creditLimit: p.creditLimit, creditPeriod: p.creditPeriod || 'total', creditDays: p.creditDays, blockOverdue: p.blockOverdue ?? null };
 }
 
 // ---------------- Ledgers ----------------

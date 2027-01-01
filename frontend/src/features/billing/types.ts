@@ -208,7 +208,7 @@ export type BillingCustomer = {
   creditDays: number
 }
 /** blockOverdue: null = as in billing settings; true/false = this customer's own rule. */
-export type CreditProfile = { customerId: Id; openingBalance: number; creditLimit: number; creditDays: number; blockOverdue?: boolean | null }
+export type CreditProfile = { customerId: Id; openingBalance: number; creditLimit: number; creditDays: number; blockOverdue?: boolean | null; /** What the limit counts: the most owed at once ('total'), or the most bought on credit in a calendar month. */ creditPeriod?: 'total' | 'monthly' }
 
 export type CreditCheck = {
   customerId: Id

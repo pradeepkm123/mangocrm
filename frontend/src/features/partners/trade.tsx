@@ -17,11 +17,24 @@ import { SerialTextarea, barcodeProblem, isGtin, lookupIn, maybeBarcode, sameCod
  */
 
 export type Ref = { id: string | null; name: string }
-export type Shipment = { courier: string; docket: string; challanNo: string; vehicle: string; note: string; dispatchedAt: string | null; expectedAt: string | null; receivedAt: string | null }
+/** How the shipment is coming (backend partners/track.js): the courier's steps, entered by either side, never read from a courier. */
+export type TrackStep = { status: string; label: string; at: string; by: 'seller' | 'buyer'; byName: string; note: string }
+export type Tracking = {
+  viewer: 'seller' | 'buyer' | 'staff'
+  status: string
+  statusLabel: string
+  trail: TrackStep[]
+  updatedAt: string
+  updatedBy: 'seller' | 'buyer'
+  late: boolean
+  track: { courier: string; label: string; url: string; withNumber: boolean } | null
+  next: { key: string; label: string }[]
+}
+export type Shipment = { courier: string; docket: string; challanNo: string; vehicle: string; note: string; dispatchedAt: string | null; expectedAt: string | null; receivedAt: string | null; tracking: Tracking | null }
 /** `discount`: a coupon's, off the line's value before GST (Partner Rewards F3). */
 export type Line = { productId: string; name: string; hsn: string; unit: string; qty: number; rate: number; gstRate: number; discount: number; taxable: number; tax: number; total: number; serials: string[]; batch: string }
 export type Transfer = {
-  id: string; number: string; date: string; dueDate: string | null; state: 'packed' | 'dispatched' | 'received' | 'cancelled'
+  id: string; number: string; date: string; dueDate: string | null; /** 'full': paid at once (due the day it is dated); 'credit': paid later, and counted against the credit limit. */ payment?: 'credit' | 'full' | null; state: 'packed' | 'dispatched' | 'received' | 'cancelled'
   seller: Ref; buyer: Ref & { kind: string | null }; invoice: { id: string; number: string; status: string } | null; orderId: string | null
   total: number; taxable: number; tax: number; paid: number; credited: number; balance: number; overdue: boolean; items: number
   shipment: Shipment; buyerRef: string; note: string; creditOverride: { at: string; reason: string } | null; lines?: Line[]

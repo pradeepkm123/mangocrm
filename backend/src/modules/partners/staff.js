@@ -97,6 +97,8 @@ export const RULES = [
   R('POST', p(`trade/orders/${ID}/decline`), ['selling.manage']),
   R('GET', p(`trade/transfers/${ID}`), ['buying.view', 'selling.view', 'stock.view']),
   R('POST', p(`trade/transfers/${ID}/receive`), ['buying.manage', 'stock.manage']),
+  // The courier's steps on a shipment, by whichever side holds it (partners/track.js checks which side).
+  R('POST', p(`trade/transfers/${ID}/track`), ['buying.manage', 'selling.manage', 'stock.manage']),
   R('GET', p('trade/returns'), ['buying.view', 'selling.view']),
   R('POST', p('trade/returns'), ['buying.manage']),
   R('POST', p(`trade/returns/${ID}/decide`), ['selling.manage']),
@@ -121,6 +123,7 @@ export const RULES = [
 
   // Money
   R('GET', p(`trade/(bills|payments|statement)(/${ID}/pdf)?`), ['money.view']),
+  R('GET', p(`trade/ledger/months(/${ID})?`), ['money.view']),
   R('POST', p('trade/(payments|payment-reports)'), ['money.manage']),
   R('GET', p(`trade/payment-checks(/${ID})?`), ['money.view']),
   R('POST', p(`trade/payment-checks/${ID}/proof`), ['money.manage']),
@@ -154,6 +157,7 @@ export const RULES = [
   R('GET', p(`vendor/(orders|quotes)(/${ID})?`), ['orders.view']),
   R('POST', p(`vendor/(orders|quotes)/${ID}/[a-z]+`), ['orders.manage']),
   R('GET', p(`vendor/(bills|payments|statement|credit)(/${ID}(/pdf)?)?`), ['money.view']),
+  R('GET', p(`vendor/ledger/months(/${ID})?`), ['money.view']),
   R('POST', p(`vendor/credit-requests/${ID}/decide`), ['money.approve']),
   R('GET', p(`vendor/claims(/${ID})?`), ['warranty.view']),
   R('POST', p(`vendor/claims/${ID}/answer`), ['warranty.manage']),

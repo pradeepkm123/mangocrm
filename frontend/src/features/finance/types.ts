@@ -18,6 +18,8 @@ export type Account = {
   active: boolean
   portal?: boolean
   limit: number
+  /** 'monthly': the limit is the most bought on credit in a calendar month, and `used` is what was bought this month. */
+  period?: 'total' | 'monthly'
   days: number
   blockOverdue: boolean | null
   outstanding: number
@@ -56,7 +58,7 @@ export type CreditReq = {
   customerId?: string | null
   linkId?: string | null
   canDecide?: boolean
-  now?: { limit: number; outstanding: number; overdue?: number; active?: boolean } | null
+  now?: { limit: number; outstanding: number; overdue?: number; active?: boolean; /** 'monthly': the limit is the most bought on credit in a month, and `used` is what was bought this month. */ period?: 'monthly'; used?: number } | null
 }
 export type RequestList = { items: CreditReq[]; total: number; page: number; limit: number; pending: { company: number; network: number } }
 

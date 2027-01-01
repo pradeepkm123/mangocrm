@@ -6,6 +6,8 @@ import './model.js';
 import * as S from './service.js';
 import * as N from './network.js';
 import * as T from './trade.js';
+import * as K from './track.js';
+import * as ML from './monthly-ledger.js';
 import * as O from './orders.js';
 import * as R from './retail.js';
 import { remindDues } from './dues.js';
@@ -94,6 +96,10 @@ export default {
     r.post('/partners/network/:id/reassign', P('customers.view'), validate({ params: V.idParam, body: V.reassign }), async (req, res) => ok(res, await N.reassignDealer(req.ctx, req.params.id, req.body)));
 
     // ---------------------------------------------------------------- staff: stock sent, orders, returns
+    // The ledger of every distributor and vendor, month by month (worked out from their statements; monthly-ledger.js).
+    r.get('/partners/ledger/months', P('billing.view'), validate({ query: V.ledgerMonths }), async (req, res) => ok(res, await ML.listMonthly(req.ctx, q(req))));
+    r.get('/partners/ledger/months/:kind/:id', P('billing.view'), validate({ params: V.ledgerParty, query: V.ledgerOwn }), async (req, res) => ok(res, await ML.partyMonths(req.ctx, req.params.kind, req.params.id, q(req))));
+    r.get('/partners/ledger/months/:kind/:id/:month', P('billing.view'), validate({ params: V.ledgerParty }), async (req, res) => ok(res, await ML.partyMonth(req.ctx, req.params.kind, req.params.id, req.params.month)));
     r.get('/partners/transfers', P('billing.view'), validate({ query: V.transfers }), async (req, res) => {
       const x = q(req);
       ok(res, await T.listTransfers(req.ctx, { sellerId: x.seller && x.seller !== 'company' ? assertId(x.seller) : null, ...(x.buyer ? { buyerId: assertId(x.buyer) } : {}) }, x));
@@ -101,6 +107,11 @@ export default {
     r.post('/partners/transfers', P('billing.create'), validate({ body: V.companySale }), async (req, res) => created(res, await T.sendFromCompany(req.ctx, req.body)));
     r.get('/partners/transfers/:id', P('billing.view'), validate({ params: V.idParam }), async (req, res) => ok(res, await T.getTransfer(req.ctx, req.params.id, {})));
     r.post('/partners/transfers/:id/dispatch', P('billing.edit'), validate({ params: V.idParam, body: V.dispatch }), async (req, res) => ok(res, await T.dispatchTransfer(req.ctx, req.params.id, req.body)));
+    // The courier's steps on a dispatched sale of the company's own (track.js): entered by staff, never read from a courier.
+    r.post('/partners/transfers/:id/track', P('billing.edit'), validate({ params: V.idParam, body: K.TRACK.step }), async (req, res) => {
+      await K.recordStep(req.ctx, req.params.id, req.body);
+      ok(res, await T.getTransfer(req.ctx, req.params.id, {}));
+    });
     r.post('/partners/transfers/:id/cancel', P('billing.edit'), validate({ params: V.idParam }), async (req, res) => ok(res, await T.cancelTransfer(req.ctx, req.params.id)));
     r.get('/partners/orders', P('billing.view'), validate({ query: V.list }), async (req, res) => ok(res, await O.listOrders(req.ctx, { sellerId: null }, q(req))));
     r.post('/partners/orders/:id/decline', P('billing.create'), validate({ params: V.idParam, body: V.decline }), async (req, res) => ok(res, await O.declineOrder(req.ctx, req.params.id, req.body)));
@@ -173,6 +184,8 @@ export default {
       pdfOut(res, name, buf, q(req).download === '1');
     });
     r.get('/portal/vendor/payments', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorPayments(req.ctx, q(req))));
+    r.get('/portal/vendor/ledger/months', VENDOR, validate({ query: V.ledgerOwn }), async (req, res) => ok(res, await ML.portalVendorMonths(req.ctx, q(req))));
+    r.get('/portal/vendor/ledger/months/:month', VENDOR, validate({ params: V.ledgerMonth }), async (req, res) => ok(res, await ML.portalVendorMonth(req.ctx, req.params.month)));
     r.get('/portal/vendor/statement', VENDOR, validate({ query: VS.statement }), async (req, res) => ok(res, await S.vendorStatement(req.ctx, q(req))));
 
     // ---------------------------------------------------------------- portal: a distributor or dealer
@@ -182,6 +195,11 @@ export default {
     r.get('/portal/trade/purchases', TRADE, validate({ query: V.transfers }), async (req, res) => ok(res, await PT.purchases(req.ctx, q(req))));
     r.get('/portal/trade/transfers/:id', TRADE, validate({ params: V.idParam }), async (req, res) => ok(res, await T.getTransfer(req.ctx, req.params.id, { $or: [{ sellerId: pid(req) }, { buyerId: pid(req) }] })));
     r.post('/portal/trade/transfers/:id/receive', TRADE, validate({ params: V.idParam, body: V.receive }), async (req, res) => ok(res, await T.receiveTransfer(req.ctx, req.params.id, req.body)));
+    // The courier's steps on a shipment this partner is a side of (track.js), as the seller or as the buyer.
+    r.post('/portal/trade/transfers/:id/track', TRADE, validate({ params: V.idParam, body: K.TRACK.step }), async (req, res) => {
+      await K.recordStep(req.ctx, req.params.id, req.body);
+      ok(res, await T.getTransfer(req.ctx, req.params.id, { $or: [{ sellerId: pid(req) }, { buyerId: pid(req) }] }));
+    });
     r.get('/portal/trade/bills', TRADE, validate({ query: V.bills }), async (req, res) => ok(res, await PT.companyBills(req.ctx, q(req))));
     r.get('/portal/trade/bills/:id/pdf', TRADE, validate({ params: V.idParam, query: V.pdf }), async (req, res) => {
       const { name, buf } = await PT.companyBillPdf(req.ctx, req.params.id);
@@ -233,6 +251,8 @@ export default {
     // Money
     r.get('/portal/trade/payments', TRADE, validate({ query: V.list }), async (req, res) => ok(res, await PT.payments(req.ctx, q(req))));
     r.post('/portal/trade/payments', DIST, validate({ body: V.payment }), async (req, res) => created(res, await T.recordTradePayment(req.ctx, req.body)));
+    r.get('/portal/trade/ledger/months', TRADE, validate({ query: V.ledgerOwn }), async (req, res) => ok(res, await ML.portalTradeMonths(req.ctx, q(req))));
+    r.get('/portal/trade/ledger/months/:month', TRADE, validate({ params: V.ledgerMonth }), async (req, res) => ok(res, await ML.portalTradeMonth(req.ctx, req.params.month)));
     r.get('/portal/trade/statement', TRADE, validate({ query: V.statement }), async (req, res) => ok(res, await PT.statement(req.ctx, q(req))));
     // Warranty
     r.get('/portal/trade/serials/:serial', TRADE, validate({ params: V.serialParam }), async (req, res) => ok(res, await W.portalSerial(req.ctx, req.params.serial)));
@@ -250,6 +270,8 @@ export default {
     { name: 'partners.warranty', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => W.activateDue({ tenantId, now }) },
     // Bills due within 3 days or overdue: the buyer is told once a week per bill (19.1).
     { name: 'partners.dues', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => remindDues({ tenantId, now }) },
+    // From the 1st: each distributor and vendor is told how the month that has just closed ended, once (monthly-ledger.js).
+    { name: 'partners.ledger-months', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => ML.tellMonthEnd({ tenantId, now }) },
   ],
   // The network goes with the billing data when the Super Admin deletes it.
   wipe: [{

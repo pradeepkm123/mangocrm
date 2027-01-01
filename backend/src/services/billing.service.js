@@ -615,7 +615,7 @@ export async function createDoc(ctx, input, opts = {}) {
       const days = await creditDaysFor(ctx, built.customer._id, settings);
       if (days > 0) dueDate = addDaysDate(date, days);
     }
-    if (opts.creditCheck && status !== 'Draft') approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings });
+    if (opts.creditCheck && status !== 'Draft') approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings, date, dueDate });
   }
   const leadId = await checkLead(ctx, input.leadId, built.customer._id);
   const bankAccountId = input.bankAccountId === undefined ? (await defaultBank(ctx))?._id : await checkBank(ctx, input.bankAccountId);
@@ -662,7 +662,7 @@ export async function updateDoc(ctx, id, input) {
   if (input.saveAs === 'final' && status === 'Draft') status = SAVED_STATUS[doc.type];
   let approval = null;
   if (doc.type === 'invoice' && doc.status === 'Draft' && status !== 'Draft') {
-    approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings });
+    approval = await enforceCredit(ctx, { customerId: built.customer._id, amount: built.totals.grandTotal, settings, date: input.date || doc.date, dueDate: input.dueDate !== undefined ? input.dueDate : doc.dueDate });
   }
   const bank = await checkBank(ctx, input.bankAccountId, doc.bankAccountId);
   const lead = input.leadId === undefined || String(input.leadId || '') === String(doc.leadId || '') ? undefined : await checkLead(ctx, input.leadId, built.customer._id);
@@ -706,7 +706,7 @@ export async function setDocStatus(ctx, id, { status }) {
   const from = doc.status;
   // Issuing a draft invoice makes it owed, under the same credit control as a new invoice.
   const issuingInvoice = doc.type === 'invoice' && status === 'Issued';
-  const approval = issuingInvoice ? await enforceCredit(ctx, { customerId: doc.customerId, amount: doc.totals.grandTotal, settings }) : null;
+  const approval = issuingInvoice ? await enforceCredit(ctx, { customerId: doc.customerId, amount: doc.totals.grandTotal, settings, date: doc.date, dueDate: doc.dueDate }) : null;
   doc.status = issuingInvoice ? invoiceStatus(doc) : status;
   if (approval) doc.creditApprovalId = approval._id;
   if (doc.type === 'credit_note' && doc.againstDocId && ISSUED.includes(status) && !ISSUED.includes(from)) await checkAgainst(ctx, doc.againstDocId, doc.customerId, doc.totals.grandTotal, doc._id);

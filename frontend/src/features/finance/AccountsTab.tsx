@@ -119,6 +119,7 @@ export default function AccountsTab() {
                     </td>
                     <td className={`${th} tabular-nums`}>
                       {a.limit ? money(a.limit) : <span className="text-faint">No limit</span>}
+                      {a.limit > 0 && a.period === 'monthly' && <span className="block text-xs text-faint">a month · bought on credit</span>}
                       <span className="block text-xs text-faint">{a.days} day{a.days === 1 ? '' : 's'} to pay</span>
                     </td>
                     <td className={`${th} text-right tabular-nums`}>

@@ -139,6 +139,15 @@ const shipmentSchema = new Schema({
   expectedAt: Date,
   receivedAt: Date,
   receivedBy: { type: ObjectId, ref: 'User' },
+  // The courier's steps (track.js): where the parcel is, and who said so, when. Unset means Dispatched.
+  status: { type: String, enum: ['dispatched', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'received'] },
+  trail: [new Schema({
+    status: { type: String, enum: ['dispatched', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'received'], required: true },
+    at: { type: Date, required: true },
+    by: { type: String, enum: ['seller', 'buyer'], required: true },
+    byName: { type: String, trim: true, maxlength: 100 },
+    note: { type: String, trim: true, maxlength: 300 },
+  }, { _id: false })],
 }, { _id: false });
 
 /**

@@ -32,7 +32,8 @@ import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, line
  */
 const fail = (e: unknown) => toast.error((e as Error).message)
 const Downstream = lazy(() => import('./Downstream'))
-type View = 'network' | 'sales' | 'downstream' | 'orders' | 'returns' | 'claims' | 'serials' | 'warranty'
+const MonthlyLedger = lazy(() => import('./MonthlyLedger'))
+type View = 'network' | 'sales' | 'downstream' | 'ledger' | 'orders' | 'returns' | 'claims' | 'serials' | 'warranty'
 
 type Ref = { id: string; name: string }
 type Partner = {
@@ -61,7 +62,7 @@ type PartnerView = {
     partner: { id: string; name: string; code: string; status: string | null }; credit: Credit | null
   }[]
   balances: Balance[]
-  companyCredit: { creditLimit: number; creditDays: number; blockOverdue: boolean | null }
+  companyCredit: { creditLimit: number; creditPeriod?: 'total' | 'monthly'; creditDays: number; blockOverdue: boolean | null; boughtThisMonth?: number | null }
   canManage: boolean
 }
 /** How a policy starts the warranty: Option A, at the sale only, or the brief's rule (12.2). */
@@ -95,6 +96,7 @@ const VIEWS: { key: View; label: string; perms: string[] }[] = [
   { key: 'network', label: 'Partners', perms: ['customers.view', 'vendors.view'] },
   { key: 'sales', label: 'Stock sent', perms: ['billing.view'] },
   { key: 'downstream', label: 'Downstream sales', perms: ['billing.view'] },
+  { key: 'ledger', label: 'Monthly ledger', perms: ['billing.view'] },
   { key: 'orders', label: 'Orders', perms: ['billing.view'] },
   { key: 'returns', label: 'Returns', perms: ['billing.view'] },
   { key: 'claims', label: 'Claims', perms: ['warranty.view'] },
@@ -126,7 +128,7 @@ export default function PartnersTab() {
           </Button>
         )}
       </div>
-      {view === 'network' ? <Network /> : view === 'sales' ? <StockSent /> : view === 'downstream' ? <Suspense fallback={<SkeletonRows rows={8} />}><Downstream /></Suspense> : view === 'orders' ? <Orders onSend={(order) => setSend({ order })} /> : view === 'returns' ? <Returns /> : view === 'claims' ? <Claims /> : view === 'serials' ? <Serials /> : <Policies />}
+      {view === 'network' ? <Network /> : view === 'sales' ? <StockSent /> : view === 'downstream' ? <Suspense fallback={<SkeletonRows rows={8} />}><Downstream /></Suspense> : view === 'ledger' ? <Suspense fallback={<SkeletonRows rows={8} />}><MonthlyLedger /></Suspense> : view === 'orders' ? <Orders onSend={(order) => setSend({ order })} /> : view === 'returns' ? <Returns /> : view === 'claims' ? <Claims /> : view === 'serials' ? <Serials /> : <Policies />}
       <SendStockDialog open={!!send} order={send?.order} onOpenChange={(o) => !o && setSend(null)} />
     </div>
   )
@@ -444,7 +446,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
             <KV k="Billed to them (before credits)" v={money(f.purchased)} />
             <KV k="Owes us" v={<span className={f.overdue ? 'text-bad' : ''}><Owed p={f.owes} />{f.overdue ? ` (${money(f.overdue)} overdue)` : ''}</span>} />
-            <KV k="Our credit" v={p.companyCredit.creditLimit ? `${money(p.companyCredit.creditLimit)} · ${p.companyCredit.creditDays} days` : p.companyCredit.creditDays ? `${p.companyCredit.creditDays} days` : 'Not set'} />
+            <KV k="Our credit" v={p.companyCredit.creditLimit ? `${money(p.companyCredit.creditLimit)}${p.companyCredit.creditPeriod === 'monthly' ? ` a month (${money(p.companyCredit.boughtThisMonth || 0)} bought this month)` : ''} · ${p.companyCredit.creditDays} days` : p.companyCredit.creditDays ? `${p.companyCredit.creditDays} days` : 'Not set'} />
             <KV k="Stock with them" v={`${f.stock.onHand}${f.stock.incoming ? ` (+${f.stock.incoming} coming)` : ''}`} />
             <KV k={p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers'} v={p.kind === 'dealer' ? `${money(f.retail.total)} · ${f.retail.n} bills` : `${money(f.sales.total)} · ${f.sales.n}`} />
             <KV k="Open" v={`${f.openOrders} orders · ${f.openReturns} returns · ${f.openClaims} claims`} />
@@ -905,6 +907,8 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
   const [buyer, setBuyer] = useState('')
   const [rows, setRows] = useState<Draft[]>([])
   const [due, setDue] = useState('')
+  // On credit (paid by the credit days or the date, and counted against their credit limit) or paid in full at once.
+  const [payment, setPayment] = useState<'credit' | 'full'>('credit')
   const [note, setNote] = useState('')
   // A coupon (Partner Rewards): the one the buyer picked on its order comes filled in.
   const coupon = useCouponCheck('/rewards/coupons/check', buyer, linesOut(rows), rows.length > 0 && !linesProblem(rows))
@@ -914,6 +918,7 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
     setBuyer(order?.buyer.id || '')
     setRows([])
     setDue('')
+    setPayment('credit')
     setNote('')
     resetCoupon(order?.couponCode || '')
     if (order) void draftsOfOrder(order).then(setRows)
@@ -921,7 +926,7 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
   }, [open, order])
   const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows) || coupon.problem
   const m = useMutation({
-    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code }),
+    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(payment === 'full' ? { payment: 'full' } : due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code }),
     onSuccess: (t) => {
       toast.success(`Invoice ${t.number} made for ${t.buyer.name}. Dispatch it from Stock sent when it is packed.`)
       refresh(qc)
@@ -959,9 +964,14 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
               ))}
             </Select>
           </Field>
-          <Field label="Pay by" hint="Empty = from their credit days">
-            <Input type="date" value={due} min={ymd()} onChange={(e) => setDue(e.target.value)} />
+          <Field label="Payment" hint={payment === 'full' ? 'Paid at once: it does not use their credit limit' : 'Counts against their credit limit'}>
+            <Segmented label="Payment" value={payment} onChange={setPayment} options={[{ value: 'credit', label: 'On credit' }, { value: 'full', label: 'Full payment' }]} />
           </Field>
+          {payment === 'credit' && (
+            <Field label="Pay by" hint="Empty = from their credit days">
+              <Input type="date" value={due} min={ymd()} onChange={(e) => setDue(e.target.value)} />
+            </Field>
+          )}
         </div>
         <LinesEditor rows={rows} onChange={setRows} search={staffProducts} quote={buyer ? { path: '/pricing/quote', buyerId: buyer } : null} />
         {rows.length > 0 && <CouponBox c={coupon} hint="A Partner Rewards coupon: its discount comes off the invoice lines before GST." />}
@@ -1034,7 +1044,7 @@ function TransferSheet({ id, onClose }: { id: string | null; onClose: () => void
         ) : undefined
       }
     >
-      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !t ? <SkeletonRows rows={8} /> : <TransferBody t={t} />}
+      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !t ? <SkeletonRows rows={8} /> : <TransferBody t={t} trackUrl={ours ? `/partners/transfers/${t.id}/track` : undefined} onTracked={() => refresh(qc)} />}
       {t && <DispatchDialog path={`/partners/transfers/${t.id}/dispatch`} number={t.number} open={dispatching} onOpenChange={setDispatching} onDone={() => refresh(qc)} />}
     </Sheet>
   )

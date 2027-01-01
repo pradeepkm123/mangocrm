@@ -14,6 +14,7 @@ import type { TransferView } from '@/features/partners/trade'
 import { SerialTextarea, portalBarcode } from '@/features/billing/product/scan'
 import { Back, Can, Row, StateBadge, Table, money, serialsOf, th } from '../ui'
 import { ReturnState } from './Buying'
+import { ShipmentTrack } from './Track'
 import { MessageAbout, type To } from '@/features/messages/Inbox'
 import { usePortalSource } from '../Messages'
 
@@ -431,7 +432,7 @@ function ReturnDialog({ t, open, onOpenChange, onDone }: { t: TransferView; open
 }
 
 /** The body of a sale: what was sent, the shipment, the money and returns. Used by the portal and staff. */
-export function TransferBody({ t }: { t: TransferView }) {
+export function TransferBody({ t, trackUrl, onTracked }: { t: TransferView; /** The route that records a courier step; without it the steps are shown and not entered. */ trackUrl?: string; onTracked?: () => void }) {
   const sh = t.shipment
   const discounted = t.lines.some((l) => l.discount > 0)
   return (
@@ -442,7 +443,7 @@ export function TransferBody({ t }: { t: TransferView }) {
             <KV k="From" v={t.seller.name} />
             <KV k="To" v={t.buyer.name} />
             <KV k="Date" v={fmtDate(t.date)} />
-            <KV k="Pay by" v={t.dueDate ? fmtDate(t.dueDate) : ''} />
+            <KV k={t.payment === 'full' ? 'Payment' : 'Pay by'} v={t.payment === 'full' ? 'Full payment, at once' : t.dueDate ? fmtDate(t.dueDate) : ''} />
             {t.invoice && <KV k="Company invoice" v={`${t.invoice.number} · ${t.invoice.status}`} />}
             {t.note && <KV k="Note" v={t.note} />}
           </dl>
@@ -494,6 +495,7 @@ export function TransferBody({ t }: { t: TransferView }) {
             <KV k="Note" v={sh.note} />
           </dl>
         )}
+        {sh.tracking && <ShipmentTrack t={trackUrl ? sh.tracking : { ...sh.tracking, next: [] }} docket={sh.docket} url={trackUrl || ''} onChanged={onTracked || (() => {})} />}
       </Panel>
       <Panel title="Items" className="mt-4">
         <Table
@@ -619,7 +621,7 @@ export function TradeTransferPage({ side }: { side: 'buy' | 'sell' }) {
           </>
         )}
       </div>
-      <TransferBody t={t} />
+      <TransferBody t={t} trackUrl={`/portal/trade/transfers/${t.id}/track`} onTracked={done} />
       {t.mine.buyer && <ReceiveDialog t={t} open={dialog === 'receive'} onOpenChange={(o) => !o && setDialog(null)} onDone={done} onReport={other ? () => setDialog('report') : undefined} />}
       {t.mine.buyer && <ReturnDialog t={t} open={dialog === 'return'} onOpenChange={(o) => !o && setDialog(null)} onDone={done} />}
       {other && (dialog === 'message' || dialog === 'report') && (

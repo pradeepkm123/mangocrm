@@ -77,7 +77,8 @@ export const V = {
 
   // Sales and their journey
   transfers: z.object({ ...page, state: z.enum(['packed', 'dispatched', 'received', 'cancelled']).optional(), buyer: id.optional(), seller: z.union([id, z.literal('company')]).optional() }),
-  companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), note: optStr(500), couponCode }),
+  // payment: 'full' = paid in full at once (due the day of the sale, so it does not count against a monthly credit limit); 'credit' (default) = on the buyer's credit terms or the due date given.
+  companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), payment: z.enum(['credit', 'full']).optional(), note: optStr(500), couponCode }),
   couponCheck: z.object({ code: z.string().trim().toUpperCase().min(3).max(30), buyerId: id, lines }),
   dealerSale: z.object({
     buyerId: id, lines, orderId: id.optional(), date: date.optional(), note: optStr(500),
@@ -116,6 +117,11 @@ export const V = {
     proofFileIds: z.array(id).max(5).optional(), // proof of payment, uploaded at /portal/trade/files
   }),
   statement: z.object({ with: z.union([id, z.literal('company')]).optional(), from: ymd.optional(), to: ymd.optional() }),
+  // The month-by-month ledger of every distributor and vendor (monthly-ledger.js).
+  ledgerMonths: z.object({ kind: z.enum(['distributor', 'vendor']).optional(), month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month').optional(), q: z.string().trim().max(80).optional(), ...page }),
+  ledgerParty: z.object({ kind: z.enum(['distributor', 'vendor']), id, month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month').optional() }),
+  ledgerOwn: z.object({ months: z.coerce.number().int().min(1).max(60).default(12) }),
+  ledgerMonth: z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month') }),
   bills: z.object({ ...page, status: z.enum(['open']).optional() }),
   pdf: z.object({ download: z.enum(['0', '1']).optional() }),
   reports: z.object({ from: ymd.optional(), to: ymd.optional() }),

@@ -1,6 +1,7 @@
 import { BillingDoc } from '../../models/index.js';
 import { BillingProfile, Purchase, Vendor } from '../billing-plus/model.js';
 import { customerBalances, vendorBalances, overdueInvoices } from '../billing-plus/balances.js';
+import { creditBought } from '../billing-plus/monthly-credit.js';
 import { TradePartner, TradeLink, TradeTransfer, TradePayment } from '../partners/model.js';
 import { linkCredit } from '../partners/trade.js';
 import { me, partnerNames, tellStaff } from '../partners/common.js';
@@ -70,16 +71,18 @@ export async function companyAccounts(ctx) {
   ]);
   const lateBy = new Map(late.map((x) => [String(x._id), x]));
   const pendBy = new Map(pending.map((r) => [String(r.buyerId), r]));
+  // A monthly limit counts what was bought on credit this month, not what is owed (billing-plus/monthly-credit.js).
+  const boughtBy = new Map(await Promise.all(partners.filter((p) => bal.get(String(p.customerId))?.creditPeriod === 'monthly').map(async (p) => [String(p.customerId), (await creditBought(ctx, p.customerId)).used])));
   return partners.map((p) => {
     const b = bal.get(String(p.customerId)) || { balance: 0, creditLimit: 0, creditDays: 0, blockOverdue: null };
-    const used = Math.max(0, b.balance);
+    const used = boughtBy.has(String(p.customerId)) ? boughtBy.get(String(p.customerId)) : Math.max(0, b.balance);
     const l = lateBy.get(String(p.customerId));
     return {
       key: `company:${p._id}`, kind: 'company',
       provider: { id: null, name: ctx.tenantName || 'The company', kind: 'company' },
       party: { id: String(p._id), name: p.name, code: p.code || '', kind: p.kind, status: p.status },
       customerId: String(p.customerId), linkId: null, vendorId: null, active: p.status === 'active',
-      limit: b.creditLimit || 0, days: b.creditDays || 0, blockOverdue: b.blockOverdue ?? null,
+      limit: b.creditLimit || 0, period: b.creditPeriod || 'total', days: b.creditDays || 0, blockOverdue: b.blockOverdue ?? null,
       outstanding: b.balance, committed: 0, used, ...figures(b.creditLimit || 0, used),
       overdue: { n: l?.n || 0, amount: l?.amount || 0 },
       pendingRequest: pendingBrief(pendBy.get(String(p._id))),
@@ -327,6 +330,8 @@ export async function getRequest(ctx, id) {
   if (r.customerId) {
     const b = (await customerBalances(ctx, [r.customerId])).get(String(r.customerId));
     now = { limit: b?.creditLimit || 0, outstanding: b?.balance || 0 };
+    // A monthly limit: what was bought on credit this month is what it counts (billing-plus/monthly-credit.js).
+    if (b?.creditPeriod === 'monthly') now = { ...now, period: 'monthly', used: (await creditBought(ctx, r.customerId)).used };
   } else if (r.linkId) {
     const l = await TradeLink.findOne({ tenantId: ctx.tenantId, _id: r.linkId }).lean();
     if (l) { const c = await linkCredit(ctx, l); now = { limit: c.creditLimit, outstanding: c.outstanding }; }
@@ -416,9 +421,11 @@ async function myAccounts(ctx, p) {
       PartnerCreditRequest.findOne({ ...t, buyerId: p.id, providerId: null, state: 'pending' }).lean(),
     ]);
     const b = bal.get(String(p.customerId)) || { balance: 0, creditLimit: 0, creditDays: 0, blockOverdue: null };
-    const used = Math.max(0, b.balance);
+    const monthly = b.creditPeriod === 'monthly';
+    const used = monthly ? (await creditBought(ctx, p.customerId)).used : Math.max(0, b.balance);
     out.push({
       provider: { id: 'company', name: ctx.tenantName || 'The company', kind: 'company' },
+      period: monthly ? 'monthly' : 'total',
       limit: b.creditLimit || 0, days: b.creditDays || 0, outstanding: b.balance, used, ...figures(b.creditLimit || 0, used),
       overdue: { n: late.length, amount: late.reduce((a, d) => a + Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0)), 0) },
       pendingRequest: pendingBrief(pending),

@@ -9,6 +9,8 @@ import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, SerialUnit } from './model.js';
 import { tellPartner, rs } from './notices.js';
 import { returnLines } from './orders.js';
+import { sideOf, trackingOf } from './track.js';
+import { onCredit, endOfDay } from '../billing-plus/monthly-credit.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
@@ -55,6 +57,8 @@ export async function transferViews(ctx, list, { lines = false } = {}) {
     const dueDate = inv?.dueDate || t.dueDate || null;
     return {
       id: String(t._id), number: t.number, date: t.date, dueDate, state: t.state,
+      // Bought on credit (due after the day of the sale) or paid in full at once (due the same day); null when no due day is set.
+      payment: !dueDate ? null : onCredit(t.date, dueDate) ? 'credit' : 'full',
       seller: t.sellerId ? { id: String(t.sellerId), name: names.get(String(t.sellerId))?.name || '—' } : { id: null, name: ctx.tenantName || 'The company' },
       buyer: { id: String(t.buyerId), name: names.get(String(t.buyerId))?.name || '—', kind: names.get(String(t.buyerId))?.kind || null },
       invoice: inv ? { id: String(t.invoiceId), number: inv.number, status: inv.status } : null,
@@ -67,6 +71,7 @@ export async function transferViews(ctx, list, { lines = false } = {}) {
       shipment: {
         courier: t.shipment?.courier || '', docket: t.shipment?.docket || '', challanNo: t.shipment?.challanNo || '', vehicle: t.shipment?.vehicle || '', note: t.shipment?.note || '',
         dispatchedAt: t.shipment?.dispatchedAt || null, expectedAt: t.shipment?.expectedAt || null, receivedAt: t.shipment?.receivedAt || null,
+        tracking: trackingOf(t, sideOf(ctx, t)),
       },
       buyerRef: t.buyerRef || '', note: t.note || '',
       creditOverride: t.creditOverride?.at ? { at: t.creditOverride.at, reason: t.creditOverride.reason || '' } : null,
@@ -127,10 +132,14 @@ export async function sendFromCompany(ctx, input) {
   const applied = code ? await couponFor(ctx, { code, buyerId: buyer._id, sellerId: null, lines }) : null;
   const pct = lines.map((l, i) => (applied?.perLine[i] ? pctOf(applied.perLine[i], Math.round(l.qty * l.rate)) : 0));
   const notes = [input.note, applied && `Coupon ${applied.coupon.code} (${applied.coupon.name}): ${applied.offer}, before GST`].filter(Boolean).join('\n') || undefined;
+  const saleDay = new Date();
   const { doc, t } = await withTxn(async (session) => {
     if (order) await moveState(TradeOrder, order, 'sent', 'fulfilled', session); // an order is sent once
     const d = await createDoc(ctx, {
-      type: 'invoice', customerId: String(buyer.customerId), saveAs: 'final', dueDate: input.dueDate, notes,
+      type: 'invoice', customerId: String(buyer.customerId), saveAs: 'final', notes,
+      // Full payment: dated and due the same day, so it is not bought on credit. It is due by the end of that day (India time), so it
+      // reads "due today" and is not overdue, nor stops new credit, before the day is over.
+      ...(input.payment === 'full' ? { date: saleDay, dueDate: endOfDay(saleDay) } : { dueDate: input.dueDate }),
       reference: order ? `Order ${order.number} from ${buyer.name}` : `Stock sent to ${buyer.name}`,
       items: lines.map((l, i) => ({
         productId: String(l.productId), name: l.name, hsn: l.hsn, unit: l.unit, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, ...(pct[i] ? { discountPct: pct[i] } : {}),
@@ -359,6 +368,9 @@ export async function receiveTransfer(ctx, id, input = {}) {
     for (const l of short) left.set(String(l.productId), (left.get(String(l.productId)) || 0) + l.qty);
     t.set('shipment.receivedAt', now);
     t.set('shipment.receivedBy', ctx.userId);
+    t.set('shipment.status', 'received');
+    // Set, not pushed: a transaction that is tried again must not add the step twice.
+    t.set('shipment.trail', [...(t.shipment.trail || []).filter((x) => x.status !== 'received').map((x) => x.toObject?.() ?? x), { status: 'received', at: now, by: 'buyer', byName: ctx.userName || '' }]);
     await t.save({ session });
     const events = [];
     const marked = new Set();

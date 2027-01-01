@@ -6,6 +6,7 @@ import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
 import { BillingProfile } from '../billing-plus/model.js';
+import { creditBought } from '../billing-plus/monthly-credit.js';
 import { TradePartner, TradeLink, TradeTransfer, StockBalance, RetailSale, WarrantyClaim, TradeOrder, ReturnNote } from './model.js';
 import { giveLogin, resendLogin, loginStatus, partnerStatus, loginsOf } from './service.js';
 import { linkCredit, tradeBalances } from './trade.js';
@@ -134,11 +135,13 @@ export async function getPartner(ctx, id) {
     });
   }
   const balances = tp.kind === 'distributor' ? await tradeBalances(ctx, 'seller', tp._id) : await tradeBalances(ctx, 'buyer', tp._id);
+  // A monthly limit: what they have bought on credit so far this month.
+  const bought = profile?.creditPeriod === 'monthly' && tp.customerId ? await creditBought(ctx, idOf(tp.customerId)) : null;
   return {
     id: String(tp._id), kind: tp.kind, name: tp.name, code: tp.code || '', status: tp.status, customerId: idOf(tp.customerId), createdAt: tp.createdAt,
     registeredBy: tp.registeredBy ? { id: String(tp.registeredBy), name: nm.get(String(tp.registeredBy))?.name || '—' } : null,
     figures: fig(tp.toObject()), logins, links: linkRows, balances,
-    companyCredit: { creditLimit: profile?.creditLimit || 0, creditDays: profile?.creditDays || 0, blockOverdue: profile?.blockOverdue ?? null },
+    companyCredit: { creditLimit: profile?.creditLimit || 0, creditPeriod: profile?.creditPeriod === 'monthly' ? 'monthly' : 'total', creditDays: profile?.creditDays || 0, blockOverdue: profile?.blockOverdue ?? null, boughtThisMonth: bought ? bought.used : null },
     canManage: isSuperAdmin(ctx),
   };
 }
