@@ -318,3 +318,157 @@ test.describe('Helper mic', () => {
     await expect(page.getByRole('log').getByRole('article', { name: /Apply for leave/ })).toBeVisible()
   })
 })
+
+/**
+ * Reading aloud. A test browser cannot be heard, so the browser's speech is replaced by one that records what it is
+ * asked to say (`__said`, a sentence or two at a time) and takes a moment over each, as a voice does. `broken` is a
+ * voice that fails, `none` a browser without one.
+ */
+type Voice = { __said: string[]; __cancels: number }
+const fakeVoice = async (page: Page, mode: 'works' | 'broken' | 'none') =>
+  page.addInitScript((m) => {
+    const w = window as unknown as Voice & Record<string, unknown>
+    if (m === 'none') {
+      Object.defineProperty(w, 'SpeechSynthesisUtterance', { value: undefined, configurable: true })
+      return
+    }
+    w.__said = []
+    w.__cancels = 0
+    class Utterance {
+      lang = ''
+      voice: unknown = null
+      rate = 1
+      onstart: ((e: unknown) => void) | null = null
+      onend: ((e: unknown) => void) | null = null
+      onerror: ((e: { error: string }) => void) | null = null
+      constructor(public text: string) {}
+    }
+    w.SpeechSynthesisUtterance = Utterance
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const synth = {
+      paused: false,
+      speaking: false,
+      getVoices: () => [{ lang: 'en-IN', name: 'Test voice' }],
+      addEventListener() {},
+      removeEventListener() {},
+      resume() {},
+      speak(u: Utterance) {
+        if (m === 'broken') { setTimeout(() => u.onerror?.({ error: 'synthesis-failed' }), 10); return }
+        setTimeout(() => {
+          u.onstart?.({})
+          w.__said.push(u.text)
+          timer = setTimeout(() => u.onend?.({}), 250)
+        }, 20)
+      },
+      cancel() { w.__cancels += 1; clearTimeout(timer) },
+    }
+    Object.defineProperty(w, 'speechSynthesis', { value: synth, configurable: true })
+  }, mode)
+const said = (page: Page) => page.evaluate(() => (window as unknown as Voice).__said.join(' '))
+const cancels = (page: Page) => page.evaluate(() => (window as unknown as Voice).__cancels)
+const readAloud = (page: Page) => page.getByRole('button', { name: 'Read answers aloud' })
+
+test.describe('Helper reads answers aloud', () => {
+  test('an answer to a spoken question is read aloud, step by step, and can be stopped', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'hear')
+    await fakeVoice(page, 'works')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    const log = page.getByRole('log')
+    await expect(log.getByRole('article', { name: /Check in and check out/ })).toBeVisible()
+    // It speaks the title, then each step announced by its number, with no markup read out.
+    await expect.poll(() => said(page)).toContain('Check in and check out')
+    await expect.poll(() => said(page)).toContain('Step 1.')
+    await expect(page.getByRole('status')).toContainText('Reading the answer aloud')
+    await expect(log.getByRole('button', { name: 'Stop reading' })).toBeVisible()
+    expect(await said(page)).not.toContain('**')
+    // Tapping Stop ends it; nothing more is said afterwards.
+    const before = await cancels(page)
+    await log.getByRole('button', { name: 'Stop reading' }).click()
+    await expect(log.getByRole('button', { name: 'Read this answer aloud' })).toBeVisible()
+    expect(await cancels(page)).toBeGreaterThan(before)
+    const heard = await said(page)
+    await page.waitForTimeout(700)
+    expect(await said(page)).toBe(heard)
+    await expect(page.getByRole('status')).not.toContainText('Reading the answer aloud')
+  })
+
+  test('a typed question is not read aloud until the switch is on, and the switch is remembered', async ({ page, problems }) => {
+    void problems
+    await fakeVoice(page, 'works')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await expect(readAloud(page)).toHaveAttribute('aria-pressed', 'false')
+    await ask(page, 'how do i apply for leave')
+    await expect(page.getByRole('log').getByRole('article', { name: /Apply for leave/ })).toBeVisible()
+    await page.waitForTimeout(600)
+    expect(await said(page)).toBe('')
+
+    await readAloud(page).click()
+    await expect(readAloud(page)).toHaveAttribute('aria-pressed', 'true')
+    await ask(page, 'how do i check in')
+    await expect.poll(() => said(page)).toContain('Check in and check out')
+    // Remembered in this browser.
+    await page.reload()
+    await expect(readAloud(page)).toHaveAttribute('aria-pressed', 'true', ARRIVES)
+    // Turning it off stops what is being read.
+    await ask(page, 'how do i apply for leave')
+    await expect.poll(() => said(page)).toContain('Apply for leave')
+    await readAloud(page).click()
+    await expect(page.getByRole('status')).not.toContainText('Reading the answer aloud')
+  })
+
+  test('Listen reads one answer on request, and starting the mic stops the reading', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'hold')
+    await fakeVoice(page, 'works')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await ask(page, 'how do i apply for leave')
+    const log = page.getByRole('log')
+    await log.getByRole('button', { name: 'Read this answer aloud' }).click()
+    await expect.poll(() => said(page)).toContain('Apply for leave')
+    await expect(log.getByRole('button', { name: 'Stop reading' })).toBeVisible()
+    // The mic must not hear the Helper talking.
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    await expect(page.getByRole('button', { name: 'Stop listening and ask' })).toBeVisible()
+    await expect(log.getByRole('button', { name: 'Read this answer aloud' })).toBeVisible()
+  })
+
+  test('where the browser cannot speak, nothing about reading aloud is offered', async ({ page, problems }) => {
+    void problems
+    await fakeVoice(page, 'none')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await ask(page, 'how do i apply for leave')
+    await expect(page.getByRole('log').getByRole('article', { name: /Apply for leave/ })).toBeVisible()
+    await expect(readAloud(page)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Read this answer aloud' })).toHaveCount(0)
+  })
+
+  test('when the voice fails it says so, and the answer is still on the screen', async ({ page, problems }) => {
+    void problems
+    await fakeVoice(page, 'broken')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await ask(page, 'how do i apply for leave')
+    await page.getByRole('log').getByRole('button', { name: 'Read this answer aloud' }).click()
+    await expect(page.getByRole('status')).toContainText('I cannot speak out loud in this browser right now')
+    await expect(page.getByRole('log').getByRole('article', { name: /Apply for leave/ })).toBeVisible()
+  })
+
+  test('a partner hears its own guide read aloud too', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'hear')
+    await fakeVoice(page, 'works')
+    await signIn(page, 'dealer@demo.local')
+    await page.goto('/portal/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    await expect(page.getByRole('log')).toContainText('how do i check in')
+    // Whatever the guide says for this login, it is said the same way: the reply starts with the answer's own words.
+    await expect.poll(() => said(page)).not.toBe('')
+    await expect(page.getByRole('log').getByRole('button', { name: /^(Stop reading|Read this answer aloud)$/ })).toBeVisible()
+  })
+})

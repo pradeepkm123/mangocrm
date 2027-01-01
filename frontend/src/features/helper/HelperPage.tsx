@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowLeft, ArrowRight, ArrowUp, Info, ListChecks, Menu, Mic, PanelLeftClose, Route, Sparkles, SquarePen, Trash2, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUp, Info, ListChecks, Menu, Mic, PanelLeftClose, Route, Sparkles, Square, SquarePen, Trash2, Volume2, VolumeX, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SkeletonRows } from '@/components/ui/misc'
-import { answer as answerFor, question } from './ask'
+import { answer as answerFor, question, type Answer } from './ask'
 import { AnswerView, type AnswerCtx } from './Answer'
 import type { HelperWho } from './Helper'
 import { LOAD } from './journeys/load'
 import { Rich } from './StageDetail'
 import { useHelperChats } from './store'
 import type { Stage } from './types'
+import { speechFor } from './speech'
+import { useSpeakAnswers } from './useSpeakAnswers'
 import { useVoiceAsk, type VoiceAsk } from './useVoiceAsk'
 
 const focus = 'outline-none focus-visible:ring-2 focus-visible:ring-accent'
@@ -24,7 +26,9 @@ function suggestionsFor(stages: Stage[], canOpen: (s: Stage) => boolean, n = 5):
   return [...daily, ...rest].slice(0, n)
 }
 
-function Composer({ value, onChange, onSubmit, disabled, inputRef, large, mic }: { value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; inputRef: RefObject<HTMLInputElement | null>; large?: boolean; mic: VoiceAsk }) {
+function Composer({ value, onChange, onSubmit, disabled, inputRef, large, mic, speech }: { value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; inputRef: RefObject<HTMLInputElement | null>; large?: boolean; mic: VoiceAsk; speech: { speaking: boolean; stop: () => void; note: string | null } }) {
+  const message = mic.hearing ? 'Listening… say your question. I will answer as soon as you stop.' : (mic.note ?? speech.note)
+  const shown = Boolean(message) || speech.speaking
   const size = large ? 'h-12 w-12' : 'h-10 w-10'
   return (
     <div>
@@ -64,9 +68,14 @@ function Composer({ value, onChange, onSubmit, disabled, inputRef, large, mic }:
           <ArrowUp className="h-5 w-5" />
         </button>
       </form>
-      {/* Read out to screen readers too: what the mic is doing, or why it could not listen. */}
-      <p role="status" className={cn('px-6 text-[13px] leading-snug', mic.hearing || mic.note ? 'mt-2.5' : 'sr-only', mic.hearing ? 'font-semibold text-bad' : 'text-dim')}>
-        {mic.hearing ? 'Listening… say your question. I will answer as soon as you stop.' : mic.note}
+      {/* Read out to screen readers too: what the mic is doing, why it could not listen or speak, or that an answer is being read. */}
+      <p role="status" className={cn('px-6 text-[13px] leading-snug', shown ? 'mt-2.5' : 'sr-only', mic.hearing ? 'font-semibold text-bad' : 'text-dim')}>
+        {message ?? (speech.speaking && (
+          <>
+            Reading the answer aloud.{' '}
+            <button type="button" onClick={speech.stop} className={cn('rounded font-bold text-accent underline', focus)}>Stop</button>
+          </>
+        ))}
       </p>
     </div>
   )
@@ -115,25 +124,42 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
     return null
   })()
 
-  const ask = (text: string) => {
+  const speaker = useSpeakAnswers()
+  /** The answer just added is read aloud when the question was spoken (or reading aloud is on); otherwise what was being read stops. */
+  const readNew = (a: Answer, byVoice: boolean) => {
+    const st = useHelperChats.getState()
+    const msgs = st.chats.find((c) => c.id === st.activeId)?.msgs
+    const id = msgs?.[msgs.length - 1]?.id
+    if (data && id !== undefined && speaker.supported && (byVoice || speaker.readAloud)) speaker.say(id, speechFor(a, { journey: data, canOpen: who.canOpen }))
+    else speaker.stop()
+  }
+  const ask = (text: string, byVoice = false) => {
     const t = text.trim()
     if (!t || !data) return
-    add(t, answerFor(t, data, who.canOpen, lastAbout))
+    const a = answerFor(t, data, who.canOpen, lastAbout)
+    add(t, a)
+    readNew(a, byVoice)
     setQ('')
     setView('chat')
   }
-  // The mic: what is said fills the ask box and is asked at once. A typed question takes over from it.
-  const voice = useVoiceAsk({ send: ask, draft: setQ })
+  // The mic: what is said fills the ask box and is asked at once (and answered aloud). A typed question takes over from it.
+  const voice = useVoiceAsk({ send: (t) => ask(t, true), draft: setQ })
   const submit = (text: string) => {
     voice.cancel()
     ask(text)
   }
+  // The mic never listens to the Helper's own voice: starting it stops the reading.
+  const mic: VoiceAsk = { ...voice, toggle: () => { if (!voice.hearing) speaker.stop(); voice.toggle() } }
+  const speech = { speaking: speaker.speaking !== null, stop: speaker.stop, note: speaker.note }
   const show = (s: Stage) => {
-    add(question(s.title), { kind: 'stage', id: s.id, others: [] })
+    const a: Answer = { kind: 'stage', id: s.id, others: [] }
+    add(question(s.title), a)
+    readNew(a, false)
     setView('chat')
   }
   const fresh = () => {
     voice.cancel()
+    speaker.stop()
     newChat()
     setView('chat')
     setDrawer(false)
@@ -199,10 +225,10 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
               const on = c.id === activeId && view === 'chat'
               return (
                 <li key={c.id} className="group relative">
-                  <button type="button" onClick={() => { open(c.id); setView('chat'); setDrawer(false) }} aria-current={on ? 'page' : undefined} className={cn(railItem, 'pr-11', focus, on ? 'bg-tint text-accent' : 'hover:bg-hover')}>
+                  <button type="button" onClick={() => { speaker.stop(); open(c.id); setView('chat'); setDrawer(false) }} aria-current={on ? 'page' : undefined} className={cn(railItem, 'pr-11', focus, on ? 'bg-tint text-accent' : 'hover:bg-hover')}>
                     <span className="min-w-0 flex-1 truncate">{c.title}</span>
                   </button>
-                  <button type="button" onClick={() => remove(c.id)} aria-label={`Delete the chat “${c.title}”`} className={cn('press absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-faint opacity-0 hover:bg-hover hover:text-bad focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100', focus)}>
+                  <button type="button" onClick={() => { if (c.id === activeId) speaker.stop(); remove(c.id) }} aria-label={`Delete the chat “${c.title}”`} className={cn('press absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-faint opacity-0 hover:bg-hover hover:text-bad focus-visible:opacity-100 group-hover:opacity-100 max-md:opacity-100', focus)}>
                     <Trash2 aria-hidden className="h-4 w-4" />
                   </button>
                 </li>
@@ -241,6 +267,18 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
             </button>
             {railHidden && <span className="hidden text-[17px] font-extrabold md:block">Helper</span>}
             <div className="ml-auto flex items-center gap-1.5">
+              {speaker.supported && (
+                <button
+                  type="button"
+                  onClick={() => speaker.setReadAloud(!speaker.readAloud)}
+                  aria-pressed={speaker.readAloud}
+                  aria-label="Read answers aloud"
+                  title={speaker.readAloud ? 'Every answer is read aloud. Tap to turn it off.' : 'Answers to your spoken questions are read aloud. Tap to have every answer read aloud.'}
+                  className={cn('press grid h-10 w-10 place-items-center rounded-full', focus, speaker.readAloud ? 'bg-tint text-accent' : 'text-dim hover:bg-hover hover:text-fg')}
+                >
+                  {speaker.readAloud ? <Volume2 aria-hidden className="h-5 w-5" /> : <VolumeX aria-hidden className="h-5 w-5" />}
+                </button>
+              )}
               {askMango && (
                 <button type="button" onClick={askMango} className={cn('press inline-flex h-10 items-center gap-2 rounded-full border border-line px-4 text-[13.5px] font-bold text-accent hover:bg-hover', focus)}>
                   <Sparkles aria-hidden className="h-4 w-4" /> <span className="max-sm:sr-only">Ask Mango</span>
@@ -309,7 +347,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
                     : `Ask how to do anything in MangoFlo and I will take you through it step by step. You are signed in as ${who.line}.`}
                 </p>
                 <div className="mt-8">
-                  <Composer value={q} onChange={setQ} onSubmit={() => submit(q)} disabled={false} inputRef={field} large mic={voice} />
+                  <Composer value={q} onChange={setQ} onSubmit={() => submit(q)} disabled={false} inputRef={field} large mic={mic} speech={speech} />
                 </div>
                 <h2 className="mb-2 mt-8 px-1 text-[12px] font-extrabold uppercase tracking-wider text-faint">Try asking</h2>
                 <ul>
@@ -339,6 +377,17 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
                       </span>
                       <div className="min-w-0 flex-1">
                         <AnswerView answer={m.answer} c={ctx} msgId={m.id} />
+                        {speaker.supported && (
+                          <button
+                            type="button"
+                            onClick={() => (speaker.speaking === m.id ? speaker.stop() : speaker.say(m.id, speechFor(m.answer, ctx)))}
+                            aria-label={speaker.speaking === m.id ? 'Stop reading' : 'Read this answer aloud'}
+                            className={cn('press mt-2 inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-bold', focus, speaker.speaking === m.id ? 'bg-tint text-accent' : 'text-dim hover:bg-hover hover:text-fg')}
+                          >
+                            {speaker.speaking === m.id ? <Square aria-hidden className="h-3.5 w-3.5 fill-current" /> : <Volume2 aria-hidden className="h-4 w-4" />}
+                            {speaker.speaking === m.id ? 'Stop' : 'Listen'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   ),
@@ -350,7 +399,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
           {(active || view === 'process') && data && (
             <footer className="px-4 pb-4 pt-2 sm:px-6">
               <div className="mx-auto max-w-3xl">
-                <Composer value={q} onChange={setQ} onSubmit={() => submit(q)} disabled={false} inputRef={field} mic={voice} />
+                <Composer value={q} onChange={setQ} onSubmit={() => submit(q)} disabled={false} inputRef={field} mic={mic} speech={speech} />
                 <p className="mt-2 px-2 text-center text-[12px] leading-snug text-faint">
                   {askMango ? 'Answers come from the guide for your role and show only pages your login can open. For your own figures and records, ask Mango.' : customer ? 'Answers come from the guide for these pages.' : 'Answers come from the guide for your account and only point to pages you can open.'}
                 </p>
