@@ -38,8 +38,10 @@ function useTeamRights() {
   const can = useCan()
   const superAdmin = me?.role.key === 'tenant_admin'
   const locked = !!me?.branchLocked
+  // Usernames and passwords are the Super Admin's to handle: HR (or a role that works like HR) neither sees that list nor resets passwords.
+  const hr = me?.role.key === 'hr' || me?.role.worksLike === 'hr'
   return {
-    me, superAdmin, locked, can,
+    me, superAdmin, locked, hr, can,
     /** May the caller change, reset or remove this member? */
     manages: (u: { id: string; roleId?: { key: string; scope: string; worksLike?: string | null } | null; role?: { key: string; scope?: string; worksLike?: string | null } | null }) => {
       const r = u.roleId || (u.role ? { key: u.role.key, scope: u.role.scope || '', worksLike: u.role.worksLike } : null)
@@ -52,7 +54,7 @@ function useTeamRights() {
 
 export default function TeamPage() {
   const [tab, setTab] = useState<Tab>('members')
-  const { can, superAdmin, locked, manages } = useTeamRights()
+  const { can, superAdmin, locked, hr, manages } = useTeamRights()
   const branches = (useBranches().data || []).filter((b) => b.active)
   const [edit, setEdit] = useState<Member | null>(null)
   const [add, setAdd] = useState<Preset | null>(null)
@@ -64,7 +66,7 @@ export default function TeamPage() {
     { value: 'members', label: 'Members' },
     ...(branches.length ? [{ value: 'branches' as Tab, label: locked ? 'My branch' : 'Branches' }] : []),
     { value: 'roles', label: 'Roles & permissions' },
-    { value: 'usernames', label: 'Usernames & passwords' },
+    ...(hr ? [] : [{ value: 'usernames' as Tab, label: 'Usernames & passwords' }]),
     { value: 'logins', label: 'Login activity' },
   ]
   return (
@@ -101,7 +103,7 @@ export default function TeamPage() {
 // ---------- Members ----------
 
 function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (m: Member) => void }) {
-  const { can, me, locked, manages } = useTeamRights()
+  const { can, me, locked, hr, manages } = useTeamRights()
   const qc = useQueryClient()
   const confirm = useConfirm()
   const branches = (useBranches().data || []).filter((b) => b.active)
@@ -179,7 +181,7 @@ function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (
                 <div className="flex gap-1">
                   {!mine && <span className="grid h-9 w-9 place-items-center text-faint" title="Only the Super Admin manages admins"><Lock className="h-4 w-4" /></span>}
                   {mine && can('team.create') && u.status === 'invited' && <Button size="icon" variant="ghost" aria-label="Resend invite" onClick={() => resend.mutate(u)}><MailPlus className="h-4 w-4" /></Button>}
-                  {mine && can('team.edit') && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Reset password" onClick={async () => (await confirm({ title: `Reset ${u.name}'s password?`, body: 'Their sessions are signed out and a temporary password is generated, shown to you once.', confirm: 'Reset' })).ok && reset.mutate(u)}><KeyRound className="h-4 w-4" /></Button>}
+                  {mine && !hr && can('team.edit') && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Reset password" onClick={async () => (await confirm({ title: `Reset ${u.name}'s password?`, body: 'Their sessions are signed out and a temporary password is generated, shown to you once.', confirm: 'Reset' })).ok && reset.mutate(u)}><KeyRound className="h-4 w-4" /></Button>}
                   {superAdmin && u.twoFactor?.enabled && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Reset two-factor sign-in" title="Reset two-factor sign-in" onClick={async () => (await confirm({ title: `Reset ${u.name}'s two-factor sign-in?`, body: 'For a lost phone. It is turned off and they are signed out everywhere. If the company requires it, they set it up again at their next sign-in.', confirm: 'Reset', danger: true })).ok && resetTwoFactor.mutate(u)}><ShieldOff className="h-4 w-4" /></Button>}
                   {mine && can('team.delete') && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Remove" onClick={async () => (await confirm({ title: `Remove ${u.name}?`, body: 'Their records stay. Open jobs must be reassigned first. To keep history visible, disable instead.', confirm: 'Remove', danger: true })).ok && remove.mutate(u)}><Trash2 className="h-4 w-4" /></Button>}
                 </div>

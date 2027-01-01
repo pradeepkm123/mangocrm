@@ -12,6 +12,8 @@ const anyOf = (...perms) => {
   return mw;
 };
 const TEAM = anyOf('attendance.view_team', 'attendance.manage');
+/** The MD overview is the Super Admin's alone: HR and every other login get a 403 (the tab is hidden for them too). */
+const SUPER_ADMIN = (req, _res, next) => (req.ctx?.roleKey === 'tenant_admin' ? next() : next(ApiError.forbidden('Only the Super Admin sees the MD overview')));
 
 /**
  * HR: attendance (GPS check-in/out, register, corrections, team views), leave & permission,
@@ -38,7 +40,7 @@ export default {
     r.get('/attendance/board', TEAM, validate({ query: S.dateQuery }), A.board);
     r.get('/attendance/team', TEAM, validate({ query: S.monthQuery }), A.team);
     r.get('/attendance/team/export', TEAM, validate({ query: S.teamExport }), A.teamCsv);
-    r.get('/attendance/overview', P('attendance.manage'), validate({ query: S.monthQuery }), A.overview);
+    r.get('/attendance/overview', P('attendance.manage'), SUPER_ADMIN, validate({ query: S.monthQuery }), A.overview);
     r.put('/attendance/rules/:userId', P('attendance.manage'), validate({ body: S.personRules }), A.rules);
     r.post('/attendance/requests', P('attendance.mark'), validate({ body: S.siteRequest }), A.siteRequest);
 

@@ -37,6 +37,8 @@ export default function AttendancePage() {
   const [special, setSpecial] = useState(false)
   const [apply, setApply] = useState<ApplyState>(null)
   const [request, setRequest] = useState<RequestState>(null)
+  // The MD overview is the Super Admin's alone: HR and every other login do not see the tab (the API refuses them too).
+  const superAdmin = useAuth((s) => s.profile?.role.key) === 'tenant_admin'
   const seesTeam = can('attendance.view_team') || can('attendance.manage')
   const canApply = can('leave.apply')
   // HR and the Super Admin decide requests; branch admins and Sales admins see their branch's requests.
@@ -46,7 +48,7 @@ export default function AttendancePage() {
   const waiting = useQuery({ queryKey: ['attendance', 'leave', 'team', waitingParams], queryFn: () => get<LeaveReq[]>(`/leave${qs(waitingParams)}`), enabled: seesRequests })
   const tabs: { value: Tab; label: string; show: boolean }[] = [
     { value: 'me', label: 'My attendance', show: true },
-    { value: 'overview', label: 'MD overview', show: can('attendance.manage') },
+    { value: 'overview', label: 'MD overview', show: superAdmin && can('attendance.manage') },
     { value: 'team', label: 'Team report', show: seesTeam },
     { value: 'requests', label: waiting.data?.length ? `Requests (${waiting.data.length})` : 'Requests', show: seesRequests },
     { value: 'settings', label: 'Settings', show: can('attendance.manage') },
@@ -88,7 +90,7 @@ export default function AttendancePage() {
           month={month}
           onMonth={(m) => params({ month: m })}
           onBack={() => params({ user: null, month: null })}
-          backLabel={asked === 'overview' ? 'Overview' : 'Team'}
+          backLabel={tab === 'overview' ? 'Overview' : 'Team'}
         />
       ) : (
         <>

@@ -102,7 +102,7 @@ Backend modules and frontend feature folders:
 | `POST /attendance/corrections` | `attendance.manage` |
 | `POST /attendance/requests {lat, lng, accuracy?, type? \| date + checkIn?/checkOut?, where?: office\|home\|customer\|other, customerId?, place?, phone?, reason?}` (the reason is optional here, unlike leave, permission and week-off; `office` and `home` need no place; `customer` needs `customerId` or `place`; `customerId` only with `customer`) | `attendance.mark` (`customerId` also needs `customers.view`) |
 | `GET /attendance/board?date`, `GET /attendance/team?month`, `GET /attendance/team/export?month` (CSV) | `attendance.view_team` or `attendance.manage` |
-| `GET /attendance/overview?month` | `attendance.manage` |
+| `GET /attendance/overview?month` | `attendance.manage`, and the caller must be the Super Admin (HR and every other login get 403) |
 | `GET /leave?scope=mine\|team&status=…\|waiting&month&userId` | `leave.apply`, `leave.approve`, `attendance.view_team` or `attendance.manage` |
 | `POST /leave`, `POST /leave/:id/cancel` | `leave.apply` |
 | `POST /leave/:id/decide`, `POST /leave/:id/cancel-decide` | `leave.approve` |

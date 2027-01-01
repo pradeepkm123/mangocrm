@@ -20,6 +20,13 @@ const X = { crossTenant: true };
  */
 const isSuperAdmin = (ctx) => ctx.roleKey === 'tenant_admin';
 
+/**
+ * Usernames and passwords are the Super Admin's to handle: HR (and a custom role that works like HR)
+ * neither sees the Usernames & passwords list nor resets anyone's password.
+ */
+const isHr = (ctx) => ctx.roleKey === 'hr' || ctx.roleWorksLike === 'hr';
+const assertMayHandleLogins = (ctx) => { if (isHr(ctx)) throw ApiError.forbidden('Only the Super Admin handles usernames and passwords'); };
+
 /** Filter for the members the caller manages: everyone, or their own branch's people. */
 const memberFilter = (ctx) => (ctx.branchLocked ? { branchId: ctx.homeBranchId } : {});
 
@@ -103,6 +110,7 @@ export async function hierarchy(ctx) {
  * stored only as one-way hashes, so they are never shown; Reset gives a new temporary password once.
  */
 export async function logins(ctx) {
+  assertMayHandleLogins(ctx);
   const users = await User.find({ tenantId: ctx.tenantId, ...memberFilter(ctx) }).sort({ name: 1 })
     .select('name email phone status lastLoginAt branchId roleId lockedUntil')
     .populate([{ path: 'roleId', select: 'name key scope worksLike' }, { path: 'branchId', select: 'name code' }]).lean();
@@ -213,6 +221,7 @@ async function isLastAdmin(ctx, user) {
 
 /** Admin password reset: generates a temporary password shown once to the admin. */
 export async function resetUserPassword(ctx, id) {
+  assertMayHandleLogins(ctx);
   const user = await managedMember(ctx, id);
   if (String(user._id) === String(ctx.userId)) throw ApiError.badRequest('Change your own password in Profile');
   const temp = crypto.randomBytes(6).toString('base64url') + '9a';
