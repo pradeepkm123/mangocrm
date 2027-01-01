@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { canSpeak, speak, stopSpeaking } from '@/features/guide/voice'
+import type { SpeechPart } from './speech'
 
 const KEY = 'mangoflo.helper.readAloud'
 
@@ -12,8 +13,10 @@ export type Speaker = {
   setReadAloud: (on: boolean) => void
   /** The id of the message being read just now. */
   speaking: number | null
-  /** Reads this message's text, taking over from anything being read. */
-  say: (msgId: number, text: string) => void
+  /** The step of that message the voice is on (from 0), or null while it reads something that is not a step. */
+  step: number | null
+  /** Reads this message, a part at a time, taking over from anything being read. */
+  say: (msgId: number, parts: SpeechPart[]) => void
   stop: () => void
   /** Something to tell the person (the browser could not speak). Cleared by the next reading. */
   note: string | null
@@ -21,7 +24,8 @@ export type Speaker = {
 
 /**
  * The Helper's voice: the browser's own speech (guide/voice.ts, the same as Mango's; nothing is recorded or sent
- * to MangoFlo). It reads in English, since the guide is English. Reading ends when the page is left.
+ * to MangoFlo). It reads in English, since the guide is English, one part at a time so that the page can follow
+ * along (`step`). Reading ends when the page is left.
  */
 export function useSpeakAnswers(): Speaker {
   const supported = canSpeak()
@@ -33,38 +37,44 @@ export function useSpeakAnswers(): Speaker {
       return false
     }
   })
-  const [speaking, setSpeaking] = useState<number | null>(null)
+  const [reading, setReading] = useState<{ id: number; step: number | null } | null>(null)
   const [note, setNote] = useState<string | null>(null)
-  /** The message being read; a reading that is no longer this one changes nothing when it ends. */
-  const current = useRef<number | null>(null)
+  /** Counts the readings: one that is no longer the latest (stopped, or taken over) changes nothing when it ends. */
+  const run = useRef(0)
   const alive = useRef(true)
 
   useEffect(() => {
     alive.current = true
     return () => {
       alive.current = false
-      current.current = null
+      run.current += 1
       if (canSpeak()) stopSpeaking()
     }
   }, [])
 
   const stop = useCallback(() => {
-    current.current = null
-    setSpeaking(null)
+    run.current += 1
+    setReading(null)
     if (canSpeak()) stopSpeaking()
   }, [])
 
-  const say = useCallback((msgId: number, text: string) => {
+  const say = useCallback(async (msgId: number, parts: SpeechPart[]) => {
     if (!canSpeak()) return
-    current.current = msgId
-    setSpeaking(msgId)
+    const mine = ++run.current
+    const current = () => run.current === mine && alive.current
     setNote(null)
-    void speak(text, 'en').then((result) => {
-      if (current.current !== msgId || !alive.current) return
-      current.current = null
-      setSpeaking(null)
-      if (result === 'failed') setNote('I cannot speak out loud in this browser right now. The answer is on the screen.')
-    })
+    for (const part of parts) {
+      setReading({ id: msgId, step: part.step ?? null })
+      const result = await speak(part.text, 'en')
+      if (!current()) return
+      // Stopped some other way, or the browser could not say it: the reading ends here.
+      if (result !== 'done') {
+        setReading(null)
+        if (result === 'failed') setNote('I cannot speak out loud in this browser right now. The answer is on the screen.')
+        return
+      }
+    }
+    setReading(null)
   }, [])
 
   const setReadAloud = useCallback(
@@ -80,5 +90,5 @@ export function useSpeakAnswers(): Speaker {
     [stop],
   )
 
-  return { supported, readAloud, setReadAloud, speaking, say, stop, note }
+  return { supported, readAloud, setReadAloud, speaking: reading?.id ?? null, step: reading?.step ?? null, say, stop, note }
 }

@@ -26,7 +26,7 @@ function suggestionsFor(stages: Stage[], canOpen: (s: Stage) => boolean, n = 5):
   return [...daily, ...rest].slice(0, n)
 }
 
-function Composer({ value, onChange, onSubmit, disabled, inputRef, large, mic, speech }: { value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; inputRef: RefObject<HTMLInputElement | null>; large?: boolean; mic: VoiceAsk; speech: { speaking: boolean; stop: () => void; note: string | null } }) {
+function Composer({ value, onChange, onSubmit, disabled, inputRef, large, mic, speech }: { value: string; onChange: (v: string) => void; onSubmit: () => void; disabled: boolean; inputRef: RefObject<HTMLInputElement | null>; large?: boolean; mic: VoiceAsk; speech: { speaking: boolean; step: number | null; stop: () => void; note: string | null } }) {
   const message = mic.hearing ? 'Listening… say your question. I will answer as soon as you stop.' : (mic.note ?? speech.note)
   const shown = Boolean(message) || speech.speaking
   const size = large ? 'h-12 w-12' : 'h-10 w-10'
@@ -72,7 +72,7 @@ function Composer({ value, onChange, onSubmit, disabled, inputRef, large, mic, s
       <p role="status" className={cn('px-6 text-[13px] leading-snug', shown ? 'mt-2.5' : 'sr-only', mic.hearing ? 'font-semibold text-bad' : 'text-dim')}>
         {message ?? (speech.speaking && (
           <>
-            Reading the answer aloud.{' '}
+            Reading the answer aloud{speech.step === null ? '.' : `: step ${speech.step + 1}.`}{' '}
             <button type="button" onClick={speech.stop} className={cn('rounded font-bold text-accent underline', focus)}>Stop</button>
           </>
         ))}
@@ -150,7 +150,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
   }
   // The mic never listens to the Helper's own voice: starting it stops the reading.
   const mic: VoiceAsk = { ...voice, toggle: () => { if (!voice.hearing) speaker.stop(); voice.toggle() } }
-  const speech = { speaking: speaker.speaking !== null, stop: speaker.stop, note: speaker.note }
+  const speech = { speaking: speaker.speaking !== null, step: speaker.step, stop: speaker.stop, note: speaker.note }
   const show = (s: Stage) => {
     const a: Answer = { kind: 'stage', id: s.id, others: [] }
     add(question(s.title), a)
@@ -186,7 +186,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
     return () => window.removeEventListener('keydown', onKey)
   }, [drawer])
 
-  const ctx: AnswerCtx | null = data ? { journey: data, canOpen: who.canOpen, href: who.href, show, browse: () => setView('process'), starters, askMango } : null
+  const ctx: AnswerCtx | null = data ? { journey: data, canOpen: who.canOpen, href: who.href, show, browse: () => setView('process'), starters, askMango, reading: speaker.speaking === null ? null : { msgId: speaker.speaking, step: speaker.step } } : null
   const lastMine = (active?.msgs ?? []).reduce((at, m, i) => (m.from === 'me' ? i : at), -1)
   const home = !active && view === 'chat'
 

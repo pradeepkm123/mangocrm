@@ -393,6 +393,8 @@ test.describe('Helper reads answers aloud', () => {
     await page.waitForTimeout(700)
     expect(await said(page)).toBe(heard)
     await expect(page.getByRole('status')).not.toContainText('Reading the answer aloud')
+    // And the step that was highlighted is no longer.
+    await expect(page.locator('[aria-current="step"]')).toHaveCount(0)
   })
 
   test('a typed question is not read aloud until the switch is on, and the switch is remembered', async ({ page, problems }) => {
@@ -470,5 +472,64 @@ test.describe('Helper reads answers aloud', () => {
     // Whatever the guide says for this login, it is said the same way: the reply starts with the answer's own words.
     await expect.poll(() => said(page)).not.toBe('')
     await expect(page.getByRole('log').getByRole('button', { name: /^(Stop reading|Read this answer aloud)$/ })).toBeVisible()
+  })
+})
+
+test.describe('Helper follows its voice on the screen', () => {
+  // The label of the step card's highlighted step ("Step 3"), or null when none is.
+  const highlighted = (page: Page) => page.evaluate(() => document.querySelector('[aria-current="step"] button')?.getAttribute('aria-label') ?? null)
+
+  test('the step being read is highlighted, moves on with the voice, and is gone when it ends', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'hear')
+    await fakeVoice(page, 'works')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    const log = page.getByRole('log')
+    await expect(log.getByRole('article', { name: /Check in and check out/ })).toBeVisible()
+    // Watch the highlight until the reading is over (the Listen button is back): each step once, in order.
+    const seen: string[] = []
+    await expect
+      .poll(
+        async () => {
+          const label = await highlighted(page)
+          if (label && seen[seen.length - 1] !== label) seen.push(label)
+          return log.getByRole('button', { name: 'Read this answer aloud' }).count()
+        },
+        { timeout: 25_000, intervals: [30] },
+      )
+      .toBe(1)
+    expect(seen.length).toBeGreaterThanOrEqual(6)
+    expect(seen).toEqual(seen.map((_, i) => `Step ${i + 1}`))
+    await expect(page.locator('[aria-current="step"]')).toHaveCount(0)
+    await expect(page.getByRole('status')).not.toContainText('Reading the answer aloud')
+  })
+
+  test('the status line says which step is being read', async ({ page, problems }) => {
+    void problems
+    await fakeSpeech(page, 'hear')
+    await fakeVoice(page, 'works')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    await expect(page.getByRole('status')).toContainText(/Reading the answer aloud: step [1-6]\./)
+  })
+
+  test('the highlighted step is brought into view when it is below the fold', async ({ page, problems }) => {
+    void problems
+    await page.setViewportSize({ width: 1100, height: 520 })
+    await fakeSpeech(page, 'hear')
+    await fakeVoice(page, 'works')
+    await signIn(page, 'hr@demo.local')
+    await page.goto('/helper')
+    await page.getByRole('button', { name: 'Ask by voice' }).click()
+    const log = page.getByRole('log')
+    await expect(log.getByRole('article', { name: /Check in and check out/ })).toBeVisible()
+    const last = log.getByRole('button', { name: /^Step 6/ })
+    // In this small window the last step starts off the screen; the voice brings it in when it gets there.
+    await expect(last).not.toBeInViewport()
+    await expect.poll(() => highlighted(page), { timeout: 25_000, intervals: [30] }).toBe('Step 6')
+    await expect(last).toBeInViewport()
   })
 })

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRight, Check, MousePointerClick, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -21,6 +22,8 @@ export type AnswerCtx = {
   starters: Stage[]
   /** Ask Mango, for questions about figures and records (staff only). */
   askMango?: () => void
+  /** The answer being read aloud just now, and the step the voice is on (from 0; null while it reads something else). */
+  reading?: { msgId: number; step: number | null } | null
 }
 
 const NONE: number[] = []
@@ -68,6 +71,14 @@ function StepGuide({ s, c, msgId, lead }: { s: Stage; c: AnswerCtx; msgId: numbe
   const total = s.steps.length
   const finished = done.length >= total
   const tours = openable ? (s.tours ?? []).filter((id) => canGuide(id)) : []
+  // The step the voice is reading: highlighted, and brought into view if it is off the screen.
+  const now = c.reading?.msgId === msgId ? c.reading.step : null
+  const rows = useRef<(HTMLLIElement | null)[]>([])
+  useEffect(() => {
+    if (now === null) return
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    rows.current[now]?.scrollIntoView({ block: 'nearest', behavior: calm ? 'auto' : 'smooth' })
+  }, [now])
   return (
     <div className="space-y-3">
       <p className="text-[15px] leading-relaxed text-dim">{lead}</p>
@@ -89,7 +100,7 @@ function StepGuide({ s, c, msgId, lead }: { s: Stage; c: AnswerCtx; msgId: numbe
           {s.steps.map((t, i) => {
             const on = done.includes(i)
             return (
-              <li key={i} className="relative flex gap-3.5 pb-5 last:pb-0">
+              <li key={i} ref={(el) => { rows.current[i] = el }} aria-current={now === i ? 'step' : undefined} className="relative flex scroll-my-6 gap-3.5 pb-5 last:pb-0">
                 {i < total - 1 && <span aria-hidden className="absolute bottom-0 left-[15px] top-9 w-px bg-line" />}
                 <button
                   type="button"
@@ -97,11 +108,11 @@ function StepGuide({ s, c, msgId, lead }: { s: Stage; c: AnswerCtx; msgId: numbe
                   aria-label={`Step ${i + 1}${on ? ', done' : ''}`}
                   title={on ? 'Done. Press to undo.' : 'Press when you have done this step'}
                   onClick={() => tick(msgId, i)}
-                  className={cn('press relative z-[1] grid h-8 w-8 shrink-0 place-items-center rounded-full text-[13px] font-extrabold', focus, on ? 'bg-[var(--ok)] text-white' : 'bg-tint text-accent hover:bg-hover')}
+                  className={cn('press relative z-[1] grid h-8 w-8 shrink-0 place-items-center rounded-full text-[13px] font-extrabold', focus, on ? 'bg-[var(--ok)] text-white' : 'bg-tint text-accent hover:bg-hover', now === i && 'ring-2 ring-accent ring-offset-2 ring-offset-[var(--surface-opaque)]')}
                 >
                   {on ? <Check aria-hidden className="h-4 w-4" strokeWidth={3} /> : i + 1}
                 </button>
-                <div className={cn('min-w-0 flex-1 pt-1 text-[14px] leading-relaxed', on && 'text-faint')}>
+                <div className={cn('-ml-2.5 -mt-0.5 min-w-0 flex-1 rounded-2xl px-2.5 pb-1 pt-1.5 text-[14px] leading-relaxed transition-colors duration-200', on && 'text-faint', now === i && 'bg-tint ring-1 ring-inset ring-accent/50')}>
                   <Rich text={t} />
                 </div>
               </li>
