@@ -24,13 +24,23 @@ const oid = (x) => new mongoose.Types.ObjectId(String(x));
 const fmt = (n) => Math.abs(n).toLocaleString('en-IN');
 const pageOf = (q) => ({ page: q.page || 1, limit: q.limit || 25, skip: ((q.page || 1) - 1) * (q.limit || 25) });
 const times = (name, qty) => `${name}${qty > 1 ? ` ×${qty}` : ''}`;
-const REASON_TEXT = { festival: 'Festival gift', welcome: 'Welcome kit', achievement: 'For an achievement', appreciation: 'With appreciation', anniversary: 'Anniversary gift', other: 'A gift' };
+const REASON_TEXT = { festival: 'Festival gift', welcome: 'Welcome kit', achievement: 'For an achievement', appreciation: 'With appreciation', anniversary: 'Anniversary gift', purchase: 'A gift with your purchase', other: 'A gift' };
 
 async function photoMap(ctx, ids) {
   const list = [...new Set(ids.filter(Boolean).map(String))];
   if (!list.length) return new Map();
   const files = await asCompany(() => loadFiles(ctx, list.map(oid)));
   return new Map(files.map((f) => [f.id, { id: f.id, url: f.url, name: f.name }]));
+}
+
+/**
+ * The gifts the company can give with a sale now: the ones on in the catalogue that it has in stock. Giving is the company's own
+ * decision, so the conditions a partner's redeeming is held to (its kind, tier and dates) do not apply.
+ */
+export async function giftsToGive(ctx) {
+  const rows = await RewardGift.find({ tenantId: ctx.tenantId, active: true, stock: { $gt: 0 } }).sort({ name: 1 }).limit(200).lean();
+  const photos = await photoMap(ctx, rows.map((g) => g.photoId));
+  return rows.map((g) => ({ id: String(g._id), name: g.name, description: g.description || '', stock: g.stock, photo: photos.get(String(g.photoId)) || null }));
 }
 
 // ------------------------------------------------------------------ the catalogue (staff)

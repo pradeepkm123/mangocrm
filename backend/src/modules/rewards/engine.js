@@ -127,10 +127,10 @@ const lineValue = (l) => (l.taxable != null ? l.taxable : l.qty * l.rate);
 // ------------------------------------------------------------------ at dispatch
 
 /**
- * Before the sale's dispatch transaction: what each of its lines earns its buyer (nothing when the
- * programme is off or the buyer is not a distributor or dealer). Read outside the transaction.
+ * What each line of a sale earns its buyer (nothing when the programme is off or the buyer is not a
+ * distributor or dealer). Only reads: the sale form asks it for a sale not made yet (rewards/sale.js).
  */
-export async function planDispatch(ctx, t) {
+export async function planAwards(ctx, t) {
   return asCompany(async () => {
     const s = await settingsOf(ctx.tenantId);
     if (!s.enabled) return null;
@@ -168,9 +168,18 @@ export async function planDispatch(ctx, t) {
     });
     const keep = awards.filter((a) => a.points > 0);
     if (!keep.length) return null;
-    await ensureAccount(ctx.tenantId, t.buyerId);
-    return { s, stage, awards: keep, names: { rules: rules.map((r) => [String(r._id), r.name]), campaigns: campaigns.map((c) => [String(c._id), c.name]) } };
+    return { s, stage, tierMult, awards: keep, names: { rules: rules.map((r) => [String(r._id), r.name]), campaigns: campaigns.map((c) => [String(c._id), c.name]) } };
   });
+}
+
+/**
+ * Before the sale's dispatch transaction: what each of its lines earns its buyer (nothing when the
+ * programme is off or the buyer is not a distributor or dealer). Read outside the transaction.
+ */
+export async function planDispatch(ctx, t) {
+  const plan = await planAwards(ctx, t);
+  if (plan) await ensureAccount(ctx.tenantId, t.buyerId);
+  return plan;
 }
 
 /**
@@ -366,8 +375,10 @@ export async function settleQuietly(ctx, opts) {
 }
 
 const fmt = (n) => Math.abs(n).toLocaleString('en-IN');
-export async function tell(ctx, partnerId, kind, pts, number) {
+export async function tell(ctx, partnerId, kind, pts, number, note) {
   const words = {
+    // Bonus points the company gave with a sale (rewards/sale.js): theirs at once.
+    bonus: [`${fmt(pts)} bonus reward points`, `With ${number}${note ? `: ${note}` : ''}. They are yours to spend on gifts.`],
     counted: [`${fmt(pts)} reward points earned`, `On ${number}. They are yours to spend on gifts.`],
     waiting: [`${fmt(pts)} reward points waiting`, `On ${number}. They count once it is fully paid.`],
     held: [`${fmt(pts)} reward points held`, `${number} is not fully paid any more; the points count again once it is.`],

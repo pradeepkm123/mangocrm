@@ -116,7 +116,7 @@ export function MyGiftOrders() {
                   <div className="flex flex-wrap items-center gap-2">
                     <b className="text-[14px]">{o.name}{o.qty > 1 ? ` ×${o.qty}` : ''}</b>
                     <Badge tone={ORDER_TONE[o.state]}>{ORDER_LABEL[o.state]}</Badge>
-                    {o.kind === 'direct' && <Badge tone="accent">{o.reason ? `${REASON_LABEL[o.reason]} gift` : 'A gift'} from the company</Badge>}
+                    {o.kind === 'direct' && <Badge tone="accent">{o.reason === 'purchase' ? 'A gift with your purchase' : `${o.reason ? `${REASON_LABEL[o.reason]} gift` : 'A gift'} from the company`}</Badge>}
                   </div>
                   <p className="text-xs text-dim">{o.number} · {fmtDate(o.createdAt)}{o.kind === 'redemption' ? ` · ${pts(o.points)} points` : ''}</p>
                   {o.decisionNote && <p className="mt-0.5 text-xs text-bad">{o.decisionNote}</p>}

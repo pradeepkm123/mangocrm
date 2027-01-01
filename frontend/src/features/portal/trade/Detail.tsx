@@ -15,6 +15,7 @@ import { SerialTextarea, portalBarcode } from '@/features/billing/product/scan'
 import { Back, Can, Row, StateBadge, Table, money, serialsOf, th } from '../ui'
 import { ReturnState } from './Buying'
 import { ShipmentTrack } from './Track'
+import { WithSale } from './WithSale'
 import { MessageAbout, type To } from '@/features/messages/Inbox'
 import { usePortalSource } from '../Messages'
 
@@ -452,6 +453,7 @@ export function TransferBody({ t, trackUrl, onTracked }: { t: TransferView; /** 
               Coupon <b className="font-mono">{t.coupon.code}</b>{t.coupon.name ? ` (${t.coupon.name})` : ''}: <b className="tabular-nums">{money(t.coupon.discount)}</b> off before GST
             </p>
           )}
+          <WithSale rewards={t.rewards} />
           {t.creditOverride && <p className="mt-3 rounded-lg bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] px-3 py-2 text-xs font-semibold text-warn">Sold beyond the credit terms on {fmtDate(t.creditOverride.at)}: {t.creditOverride.reason}</p>}
         </Panel>
         <Panel title="Amounts">

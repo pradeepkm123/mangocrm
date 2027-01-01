@@ -91,7 +91,8 @@ export type Gift = {
 }
 export type GiftMove = { id: string; at: string; kind: 'added' | 'removed' | 'reserved' | 'released' | 'dispatched'; qty: number; stock: number; reserved: number; orderId: string | null; number: string; note: string; byName: string }
 export type Address = { name?: string; phone?: string; address?: string; city?: string; state?: string; pincode?: string }
-export type GiftReason = 'festival' | 'welcome' | 'achievement' | 'appreciation' | 'anniversary' | 'other'
+/** 'purchase': a gift the company sends with a sale of its own (made on the sale form, not in the direct-gift dialog). */
+export type GiftReason = 'festival' | 'welcome' | 'achievement' | 'appreciation' | 'anniversary' | 'purchase' | 'other'
 export type OrderState = 'requested' | 'approved' | 'dispatched' | 'delivered' | 'rejected' | 'cancelled'
 export type GiftOrder = {
   id: string; number: string; kind: 'redemption' | 'direct'; gift: { id: string } | null; name: string; photo: Photo; qty: number; pointsEach: number; points: number
@@ -108,7 +109,7 @@ export type GiftCounts = { requests: number; direct: number; toDispatch: number;
 export type PortalGift = { id: string; name: string; description: string; photo: Photo; points: number; needed: number; stock: number; to: string | null; lockedTo: string | null }
 export type PortalCatalogue = { enabled: boolean; available: number; tier: { key: string; name: string }; address: Address; items: PortalGift[] }
 
-export const REASON_LABEL: Record<GiftReason, string> = { festival: 'Festival', welcome: 'Welcome kit', achievement: 'Achievement', appreciation: 'Appreciation', anniversary: 'Anniversary', other: 'Other' }
+export const REASON_LABEL: Record<GiftReason, string> = { festival: 'Festival', welcome: 'Welcome kit', achievement: 'Achievement', appreciation: 'Appreciation', anniversary: 'Anniversary', purchase: 'With a purchase', other: 'Other' }
 export const ORDER_LABEL: Record<OrderState, string> = { requested: 'Waiting for approval', approved: 'Approved', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' }
 export const ORDER_TONE: Record<OrderState, 'warn' | 'info' | 'accent' | 'ok' | 'bad' | 'neutral'> = { requested: 'warn', approved: 'info', dispatched: 'accent', delivered: 'ok', rejected: 'bad', cancelled: 'neutral' }
 

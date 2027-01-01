@@ -15,6 +15,7 @@ import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
 import { couponFor, discountLines, giveBackCoupon, pctOf, useCoupon } from '../rewards/coupons.js';
+import { beforeDispatch, cancelRewards, dispatchRewards, giveGift, prepareRewards, receiveRewards, recordOf, rewardsOf, toldOfDispatch, toldOfSale } from '../rewards/sale.js';
 import { fillRates } from '../pricing/engine.js';
 import { unitsLeft } from '../stores/split.js';
 import {
@@ -48,7 +49,11 @@ async function invoicesOf(ctx, transfers) {
 
 /** One sale as either side sees it. `lines` with their serial numbers; never the company's notes or costs. */
 export async function transferViews(ctx, list, { lines = false } = {}) {
-  const [names, invs] = await Promise.all([partnerNames(ctx.tenantId, list.flatMap((t) => [t.sellerId, t.buyerId])), invoicesOf(ctx, list)]);
+  const [names, invs, given] = await Promise.all([
+    partnerNames(ctx.tenantId, list.flatMap((t) => [t.sellerId, t.buyerId])), invoicesOf(ctx, list),
+    // What the sale gave its buyer (points, a bonus, a gift): on a sale's own page, not on the lists.
+    lines ? rewardsOf(ctx, list.filter((t) => !t.sellerId)) : new Map(),
+  ]);
   const now = new Date();
   return list.map((t) => {
     const inv = t.invoiceId ? invs.get(String(t.invoiceId)) : null;
@@ -76,6 +81,7 @@ export async function transferViews(ctx, list, { lines = false } = {}) {
       buyerRef: t.buyerRef || '', note: t.note || '',
       creditOverride: t.creditOverride?.at ? { at: t.creditOverride.at, reason: t.creditOverride.reason || '' } : null,
       coupon: t.coupon?.code ? { code: t.coupon.code, name: t.coupon.name || '', discount: t.coupon.discount || 0 } : null,
+      ...(lines ? { rewards: given.get(String(t._id)) || null } : {}),
       ...(lines ? { lines: t.lines.map((l) => ({ productId: String(l.productId), name: l.name, hsn: l.hsn || '', unit: l.unit || '', qty: l.qty, rate: l.rate, gstRate: l.gstRate, discount: l.discount || 0, taxable: l.taxable, tax: l.tax, total: l.total, serials: l.serials || [], batch: l.batch || '', priceList: l.priceList?.name || null })) } : {}),
     };
   });
@@ -132,8 +138,10 @@ export async function sendFromCompany(ctx, input) {
   const applied = code ? await couponFor(ctx, { code, buyerId: buyer._id, sellerId: null, lines }) : null;
   const pct = lines.map((l, i) => (applied?.perLine[i] ? pctOf(applied.perLine[i], Math.round(l.qty * l.rate)) : 0));
   const notes = [input.note, applied && `Coupon ${applied.coupon.code} (${applied.coupon.name}): ${applied.offer}, before GST`].filter(Boolean).join('\n') || undefined;
+  // Bonus points and a gift the person gives with the sale (rewards/sale.js); the gift is taken out of the gift stock with the sale.
+  const given = await prepareRewards(ctx, buyer, input.rewards);
   const saleDay = new Date();
-  const { doc, t } = await withTxn(async (session) => {
+  const { doc, t, gift } = await withTxn(async (session) => {
     if (order) await moveState(TradeOrder, order, 'sent', 'fulfilled', session); // an order is sent once
     const d = await createDoc(ctx, {
       type: 'invoice', customerId: String(buyer.customerId), saveAs: 'final', notes,
@@ -157,14 +165,17 @@ export async function sendFromCompany(ctx, input) {
       date: d.date, dueDate: d.dueDate, lines: tl,
       totals: { taxable: d.totals.taxable, tax: (d.totals.cgst || 0) + (d.totals.sgst || 0) + (d.totals.igst || 0), grandTotal: d.totals.grandTotal },
       ...(applied ? { coupon: { couponId: applied.coupon._id, code: applied.coupon.code, name: applied.coupon.name, discount } } : {}),
+      ...(given ? { rewards: recordOf(given) } : {}),
       note: input.note, createdBy: ctx.userId,
     }], { session });
     if (applied) await useCoupon(ctx, applied, x, discount, session);
+    const giftOrder = given?.gift ? await giveGift(ctx, buyer, x, given.gift, session) : null;
     if (order) { order.transferId = x._id; order.decidedAt = new Date(); await order.save({ session }); }
-    return { doc: d, t: x };
+    return { doc: d, t: x, gift: giftOrder };
   });
   await audit(ctx, 'billing.create', { entity: 'BillingDoc', entityId: doc._id, summary: `Created invoice ${doc.number} for stock sent to ${buyer.name}` });
   await audit(ctx, 'partner.sale', { entity: 'TradeTransfer', entityId: t._id, summary: `Packed ${t.number} for ${buyer.name} (${rs(t.totals.grandTotal)})` });
+  await toldOfSale(ctx, buyer, t, gift);
   await tellPartner(ctx.tenantId, { _id: buyer._id }, {
     type: 'portal.sale', title: `New invoice ${doc.number}`, link: `/portal/buying/${t._id}`,
     body: `${ctx.tenantName} invoiced ${rs(doc.totals.grandTotal)}${order ? ` for your order ${order.number}` : ''}. It is being packed; you will be told when it is dispatched.`,
@@ -281,7 +292,9 @@ export async function dispatchTransfer(ctx, id, input) {
   const sellerId = p ? p.id : null;
   // Partner Rewards (CHANNEL_NETWORK_PLAN F1): what the sale earns its buyer, worked out before the transaction.
   const rewards = await planDispatch(ctx, t);
+  await beforeDispatch(ctx, t);
   let earned = null;
+  let withSale = null; // bonus points and the gift given with the company's sale (rewards/sale.js)
   await withTxn(async (session) => {
     await moveState(TradeTransfer, t, 'packed', 'dispatched', session); // dispatched once
     t.set('shipment', { ...(t.shipment?.toObject?.() || {}), ...input, dispatchedAt: input.dispatchedAt || new Date() });
@@ -315,8 +328,10 @@ export async function dispatchTransfer(ctx, id, input) {
     // The sale took them off the main warehouse's figure; they left another one (modules/stores).
     if (leaving.length) await unitsLeft(ctx, leaving, { kind: 'TradeTransfer', id: t._id, label: t.number }, session);
     earned = await saveDispatch(ctx, t, rewards, session);
+    withSale = await dispatchRewards(ctx, t, session);
   });
   if (earned) await tellRewards(ctx, t.buyerId, earned.counted ? 'counted' : 'waiting', earned.counted || earned.waiting, t.number);
+  await toldOfDispatch(ctx, t, withSale);
   // Already paid (an advance): its points count now.
   if (earned?.waiting) await settleQuietly(ctx, { transferIds: [t._id] });
   const from = p ? p.name : ctx.tenantName;
@@ -415,6 +430,7 @@ export async function receiveTransfer(ctx, id, input = {}) {
     }
   });
   await audit(ctx, 'partner.receive', { entity: 'TradeTransfer', entityId: t._id, summary: `${p.name} received ${t.number}${note ? `, ${note.lines.reduce((a, l) => a + l.qty, 0)} short (${note.number})` : ''}` });
+  await receiveRewards(ctx, t).catch(() => undefined); // the gift that came in the shipment is received with it
   if (note) {
     const n = note.lines.reduce((a, l) => a + l.qty, 0);
     const notice = { type: 'partner.shortage', title: `Shortage ${note.number} on ${t.number} from ${p.name}`, body: `${n} item${n === 1 ? '' : 's'} did not arrive, worth ${rs(note.amount)}: ${note.reason}. Credit it, or say it was delivered.` };
@@ -450,6 +466,7 @@ export async function cancelTransfer(ctx, id) {
   await withTxn(async (session) => {
     await moveState(TradeTransfer, t, 'packed', 'cancelled', session); // cancelled once
     await giveBackCoupon(ctx, t, session); // its coupon's use comes back
+    await cancelRewards(ctx, t, session); // the gift reserved with it goes back to the gift stock
     if (p) for (const l of t.lines) await bumpStock(ctx.tenantId, p.id, l, { reserved: -l.qty }, session);
     if (p) await releaseUnits(ctx, t._id, session);
     if (t.orderId) await TradeOrder.updateOne({ tenantId: ctx.tenantId, _id: t.orderId, state: 'fulfilled' }, { $set: { state: 'sent', transferId: null } }, { session });

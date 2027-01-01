@@ -22,6 +22,8 @@ import { OrderRows, ReturnRows, ShortageDecide } from '@/features/portal/trade/B
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
 import { ResetTwoFactor } from '@/features/auth/TwoFactor'
 import { TransferRows } from '@/features/portal/trade/Overview'
+import { SaleRewards } from './SaleRewards'
+import { givenText, useSaleRewards } from './useSaleRewards'
 import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, useCouponCheck, type Balance, type ClaimV, type Credit, type VendorWarranty, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
 
 /**
@@ -913,6 +915,9 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
   // A coupon (Partner Rewards): the one the buyer picked on its order comes filled in.
   const coupon = useCouponCheck('/rewards/coupons/check', buyer, linesOut(rows), rows.length > 0 && !linesProblem(rows))
   const { reset: resetCoupon } = coupon
+  // Rewards with the sale (Partner Rewards): the points it earns, bonus points, a gift, and the coupons the buyer may use.
+  const rewards = useSaleRewards(open, buyer, rows, coupon.code)
+  const { reset: resetRewards } = rewards
   useEffect(() => {
     if (!open) return
     setBuyer(order?.buyer.id || '')
@@ -921,15 +926,18 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
     setPayment('credit')
     setNote('')
     resetCoupon(order?.couponCode || '')
+    resetRewards()
     if (order) void draftsOfOrder(order).then(setRows)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, order])
-  const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows) || coupon.problem
+  const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows) || coupon.problem || rewards.problem
   const m = useMutation({
-    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(payment === 'full' ? { payment: 'full' } : due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code }),
+    mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(payment === 'full' ? { payment: 'full' } : due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code, ...(rewards.given ? { rewards: rewards.given } : {}) }),
     onSuccess: (t) => {
-      toast.success(`Invoice ${t.number} made for ${t.buyer.name}. Dispatch it from Stock sent when it is packed.`)
+      const gave = givenText(rewards.given, rewards.gift)
+      toast.success(`Invoice ${t.number} made for ${t.buyer.name}${gave ? `, with ${gave}` : ''}. Dispatch it from Stock sent when it is packed.${rewards.given?.bonusPoints ? ' The bonus points are added then.' : ''}`)
       refresh(qc)
+      if (rewards.given) qc.invalidateQueries({ queryKey: ['rewards'] }) // the gift stock and the gift orders changed
       onOpenChange(false)
     },
     onError: fail,
@@ -974,6 +982,7 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
           )}
         </div>
         <LinesEditor rows={rows} onChange={setRows} search={staffProducts} quote={buyer ? { path: '/pricing/quote', buyerId: buyer } : null} />
+        <SaleRewards r={rewards} coupon={coupon} hasLines={rows.length > 0 && !linesProblem(rows)} />
         {rows.length > 0 && <CouponBox c={coupon} hint="A Partner Rewards coupon: its discount comes off the invoice lines before GST." />}
         <Field label="Note (on the invoice)">
           <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />

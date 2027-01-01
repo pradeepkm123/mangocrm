@@ -8,6 +8,7 @@ import * as S from './service.js';
 import * as G from './gifts.js';
 import * as C from './coupons.js';
 import * as T from './targets.js';
+import * as Sale from './sale.js';
 import { V as PV } from '../partners/validators.js';
 import * as V from './validators.js';
 import { settle } from './engine.js';
@@ -64,6 +65,8 @@ export default {
     r.get('/rewards/coupons', VIEW, validate({ query: V.coupons }), async (req, res) => ok(res, await C.listCoupons(req.ctx, q(req))));
     r.post('/rewards/coupons', MANAGE, validate({ body: V.coupon }), async (req, res) => created(res, await C.createCoupon(req.ctx, req.body)));
     r.post('/rewards/coupons/check', P('billing.create'), validate({ body: PV.couponCheck }), async (req, res) => ok(res, await C.checkCompanySale(req.ctx, req.body)));
+    // What a sale of the company's gives its buyer: the points it earns, the coupons the buyer may use, and the gifts in stock (sale.js).
+    r.post('/rewards/sale-options', P('billing.create'), validate({ body: PV.saleOptions }), async (req, res) => ok(res, await Sale.saleOptions(req.ctx, req.body)));
     r.patch('/rewards/coupons/:id', MANAGE, validate({ params: V.idParam, body: V.couponUpdate }), async (req, res) => ok(res, await C.updateCoupon(req.ctx, req.params.id, req.body)));
     r.post('/rewards/coupons/:id/stop', MANAGE, validate({ params: V.idParam }), async (req, res) => ok(res, await C.stopCoupon(req.ctx, req.params.id)));
     r.get('/rewards/coupons/:id/uses', VIEW, validate({ params: V.idParam, query: V.couponUses }), async (req, res) => ok(res, await C.couponUses(req.ctx, req.params.id, q(req))));

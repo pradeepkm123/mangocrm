@@ -39,6 +39,14 @@ export type Transfer = {
   total: number; taxable: number; tax: number; paid: number; credited: number; balance: number; overdue: boolean; items: number
   shipment: Shipment; buyerRef: string; note: string; creditOverride: { at: string; reason: string } | null; lines?: Line[]
   coupon: { code: string; name: string; discount: number } | null
+  /** A company sale's page only: what the company gave with it (backend rewards/sale.js `rewardsOf`): the bonus points, the gift, and the points it earned by the rules. */
+  rewards?: {
+    bonus: { points: number; note: string; given: boolean } | null
+    gift: { name: string; qty: number; number: string; state: string } | null
+    /** A coupon for the next order, for this buyer only: its code shows once it is made (when the sale is dispatched). */
+    coupon: { offer: string; minValue: number; days: number; given: boolean; code: string; until: string | null } | null
+    points: { waiting: number; counted: number } | null
+  } | null
 }
 /** A return the buyer asks for, or a shortage it reported at the receipt (J3): the seller credits it or says it was delivered. */
 export type ReturnKind = 'return' | 'shortage'

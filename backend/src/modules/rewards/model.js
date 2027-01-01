@@ -195,7 +195,8 @@ export const RewardAccount = model('RewardAccount', rewardAccountSchema);
 
 // ------------------------------------------------------------------ gifts (phase F2)
 
-export const GIFT_REASONS = ['festival', 'welcome', 'achievement', 'appreciation', 'anniversary', 'other'];
+// 'purchase': a gift the company gives with a sale (rewards/sale.js); it is sent with the shipment, not asked for on its own.
+export const GIFT_REASONS = ['festival', 'welcome', 'achievement', 'appreciation', 'anniversary', 'purchase', 'other'];
 export const ORDER_STATES = ['requested', 'approved', 'dispatched', 'delivered', 'rejected', 'cancelled'];
 
 /**
@@ -286,9 +287,13 @@ const rewardOrderSchema = new Schema({
   history: [{ _id: false, at: { type: Date, default: Date.now }, state: String, text: String, byName: String, by: { type: String, enum: ['partner', 'staff'] } }],
   requestedBy: { type: ObjectId, ref: 'User' },
   requestedByName: String,
+  // A gift given with a sale (reason "purchase"): the sale it goes with. It is dispatched and received with it.
+  transferId: { type: ObjectId, ref: 'TradeTransfer', default: null },
+  saleNumber: String,
 }, { timestamps: true });
 applyCommon(rewardOrderSchema, { soft: false });
 rewardOrderSchema.index({ tenantId: 1, number: 1 }, { unique: true });
+rewardOrderSchema.index({ tenantId: 1, transferId: 1 }, { partialFilterExpression: { transferId: { $type: 'objectId' } } });
 rewardOrderSchema.index({ tenantId: 1, partnerId: 1, createdAt: -1 });
 rewardOrderSchema.index({ tenantId: 1, state: 1, kind: 1 });
 export const RewardOrder = model('RewardOrder', rewardOrderSchema);

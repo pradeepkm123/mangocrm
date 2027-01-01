@@ -169,6 +169,16 @@ const tradeTransferSchema = new Schema({
   totals: { taxable: Number, tax: Number, grandTotal: Number },
   // The coupon on it (Partner Rewards F3): its discount before GST, over the lines it applies to.
   coupon: { couponId: { type: ObjectId, ref: 'RewardCoupon' }, code: String, name: String, discount: Number },
+  // Given with the company's sale (rewards/sale.js): bonus points, credited when it is dispatched, and a gift
+  // (a gift order, reserved with the sale, sent with the shipment and received with it). Reward points the
+  // sale earns by the rules are not here: they are awards (rewards/engine.js).
+  rewards: {
+    bonusPoints: { type: Number, min: 0 }, bonusNote: String, bonusAt: Date,
+    gift: { giftId: { type: ObjectId, ref: 'RewardGift' }, orderId: { type: ObjectId, ref: 'RewardOrder' }, name: String, qty: Number },
+    // A coupon for the buyer's next order, for this buyer only: its code is taken when the sale is made, and the coupon
+    // itself (a RewardCoupon) is made when the sale is dispatched. percent, or amount and minValue in paise.
+    coupon: { kind: { type: String, enum: ['percent', 'amount'] }, percent: Number, amount: Number, minValue: Number, days: Number, code: String, couponId: { type: ObjectId, ref: 'RewardCoupon' }, to: String, issuedAt: Date },
+  },
   paid: { type: Number, default: 0 },
   credited: { type: Number, default: 0 }, // accepted returns
   // packed: stock reserved at the seller · dispatched: on its way · received: in the buyer's stock.

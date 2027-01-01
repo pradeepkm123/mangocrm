@@ -6,6 +6,8 @@ import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows }
 import { Ledger, TierProgress } from '@/features/rewards/ledger'
 import { pts, type Entry, type PortalRewards } from '@/features/rewards/types'
 import { Tile, usePage, useTab, type List } from '../ui'
+import { CoinControls, CoinShower, CountUp } from '../coins'
+import { coinCount, useCoinOpening } from '../useCoins'
 import { GiftShop, MyGiftOrders } from './RewardGifts'
 import { MyCoupons } from './RewardCoupons'
 import { MyTargets } from './RewardTargets'
@@ -29,7 +31,11 @@ export function TradeRewards() {
     placeholderData: keepPreviousData,
   })
   const v = r.data
-  const header = <PageHeader kicker="Partner portal" title="Rewards" subtitle="Points on what you buy in the network. Use them on gifts once they are available." />
+  // Opening the page with points on it: coins fall and ring, the Available tile glows and counts up (portal/coins.tsx).
+  const coins = coinCount(v?.available ?? 0)
+  const open = useCoinOpening(!!v && (v.enabled || v.earned > 0 || v.waiting > 0 || v.available > 0), coins)
+  const title = { kicker: 'Partner portal', title: 'Rewards', subtitle: 'Points on what you buy in the network. Use them on gifts once they are available.' }
+  const header = <PageHeader {...title} />
   if (r.error) return <div className="page-in">{header}<ErrorState error={r.error} onRetry={() => r.refetch()} /></div>
   if (!v) return <div className="page-in">{header}<SkeletonRows /></div>
   // Coupons work without the points programme: they show even before it starts.
@@ -37,13 +43,18 @@ export function TradeRewards() {
     return <div className="page-in">{header}<Empty title="No points programme yet">The company has not started a points programme. When it does, your points show here.</Empty><div className="mt-4"><MyCoupons /></div></div>
   return (
     <div className="page-in">
-      {header}
-      {!v.enabled && <p className="mb-4 rounded-2xl bg-warn-d px-4 py-3 text-[13px] text-warn">The rewards programme is paused: new purchases give no points and gifts cannot be asked for now. Your points stay.</p>}
-      <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Tile label="Available" value={pts(v.available)} tone="ok" sub="Points you can use" />
-        <Tile label="Waiting" value={pts(v.waiting)} sub={v.earnWhen === 'paid' ? 'They count when the bill is paid' : 'Held after a payment was not accepted'} />
-        <Tile label="Reserved" value={pts(v.reserved)} sub="For gifts you asked for" />
-        <Tile label="Earned in all" value={pts(v.earned)} sub={`${pts(v.redeemed)} used · ${pts(v.takenBack)} taken back`} />
+      <div className="relative">
+        <PageHeader {...title} actions={<CoinControls soundOn={open.soundOn} replay={open.replay} toggle={open.toggle} />} />
+        {!v.enabled && <p className="mb-4 rounded-2xl bg-warn-d px-4 py-3 text-[13px] text-warn">The rewards programme is paused: new purchases give no points and gifts cannot be asked for now. Your points stay.</p>}
+        <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div key={open.run} className="coin-glow rounded-panel [&>*]:h-full">
+            <Tile label="Available" value={<CountUp to={v.available} />} tone="ok" sub="Points you can use" />
+          </div>
+          <Tile label="Waiting" value={pts(v.waiting)} sub={v.earnWhen === 'paid' ? 'They count when the bill is paid' : 'Held after a payment was not accepted'} />
+          <Tile label="Reserved" value={pts(v.reserved)} sub="For gifts you asked for" />
+          <Tile label="Earned in all" value={pts(v.earned)} sub={`${pts(v.redeemed)} used · ${pts(v.takenBack)} taken back`} />
+        </div>
+        <CoinShower run={open.run} coins={coins} />
       </div>
       <Segmented label="Rewards" className="mb-4" value={tab} onChange={setTab} options={[{ value: 'points', label: 'Points' }, { value: 'gifts', label: 'Gifts' }, { value: 'orders', label: 'My gift orders' }, { value: 'coupons', label: 'Coupons' }, { value: 'targets', label: 'Targets' }]} />
       {tab === 'gifts' && <GiftShop onAsked={() => setTab('orders')} />}

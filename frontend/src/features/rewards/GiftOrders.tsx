@@ -239,7 +239,7 @@ function DirectGift({ onClose }: { onClose: () => void }) {
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Occasion">
             <Select value={reason} onChange={(e) => setReason(e.target.value as GiftReason)}>
-              {(Object.keys(REASON_LABEL) as GiftReason[]).map((r) => <option key={r} value={r}>{REASON_LABEL[r]}</option>)}
+              {(Object.keys(REASON_LABEL) as GiftReason[]).filter((r) => r !== 'purchase').map((r) => <option key={r} value={r}>{REASON_LABEL[r]}</option>)}
             </Select>
           </Field>
           <Field label="What">

@@ -28,6 +28,19 @@ const line = z.object({
 const lines = z.array(line).min(1, 'Add at least one item').max(100);
 // A coupon on a sale or an order (Partner Rewards F3); '' on a sale: none, even if the order had one.
 const couponCode = z.string().trim().toUpperCase().max(30).optional();
+// Given with the company's sale (rewards/sale.js): bonus points, and a gift out of the gift stock.
+const withSale = z.object({
+  bonusPoints: z.coerce.number().int().min(0).max(1_000_000).optional(),
+  bonusNote: optStr(200),
+  gift: z.object({ giftId: id, qty: z.coerce.number().int().min(1).max(1000).default(1) }).optional(),
+  // A coupon for the buyer's next order: a percentage, or an amount in rupees, valid for so many days from the dispatch.
+  coupon: z.object({
+    kind: z.enum(['percent', 'amount']),
+    value: z.coerce.number().positive().max(10_000_000),
+    days: z.coerce.number().int().min(1).max(365).default(30),
+    minValue: z.coerce.number().min(0).max(1_000_000_000).default(0),
+  }).refine((c) => c.kind !== 'percent' || (c.value >= 0.5 && c.value <= 100), { message: 'A percentage from 0.5 to 100', path: ['value'] }).optional(),
+}).optional();
 
 const gstin = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined));
 const pincode = z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('').transform(() => undefined));
@@ -78,8 +91,10 @@ export const V = {
   // Sales and their journey
   transfers: z.object({ ...page, state: z.enum(['packed', 'dispatched', 'received', 'cancelled']).optional(), buyer: id.optional(), seller: z.union([id, z.literal('company')]).optional() }),
   // payment: 'full' = paid in full at once (due the day of the sale, so it does not count against a monthly credit limit); 'credit' (default) = on the buyer's credit terms or the due date given.
-  companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), payment: z.enum(['credit', 'full']).optional(), note: optStr(500), couponCode }),
+  companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), payment: z.enum(['credit', 'full']).optional(), note: optStr(500), couponCode, rewards: withSale }),
   couponCheck: z.object({ code: z.string().trim().toUpperCase().min(3).max(30), buyerId: id, lines }),
+  // The sale form asks what the buyer gets with a sale of these lines (none yet is fine: the coupons and gifts still show).
+  saleOptions: z.object({ buyerId: id, lines: z.array(line).max(100).default([]), couponCode }),
   dealerSale: z.object({
     buyerId: id, lines, orderId: id.optional(), date: date.optional(), note: optStr(500),
     overrideCredit: z.boolean().optional(), overrideReason: optStr(300), couponCode,

@@ -1,0 +1,103 @@
+/*
+ * The coins that fall when a partner opens the Rewards page (coins.tsx), and the glow on the Available tile they fall towards.
+ * It is movement only, so it is left out when the person has asked for less motion: the system setting, or "Reduce motion"
+ * in the account menu (html.rm). The page and its sound work the same without it.
+ */
+.coin-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.coin {
+  position: absolute;
+  top: -14%;
+  left: var(--x);
+  display: block;
+  width: var(--s);
+  height: var(--s);
+  margin-left: calc(var(--s) / -2);
+  perspective: 160px;
+  opacity: 0;
+  /* Slow at first, quicker as it drops; it is gone (faded) when it reaches the tiles. */
+  animation: coin-fall var(--t) cubic-bezier(0.32, 0.08, 0.7, 0.55) var(--d) both;
+}
+
+.coin > i {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, #fff6bf 0 16%, #ffd34d 40%, #e3a008 78%, #b57600 100%);
+  box-shadow: inset 0 0 0 2px rgb(150 95 0 / 0.5), inset 0 -3px 5px rgb(130 80 0 / 0.35), 0 3px 6px rgb(120 80 0 / 0.3);
+  /* It turns on its edge as it falls (three turns are more than the fall takes). */
+  animation: coin-spin var(--r) linear var(--d) 3;
+}
+
+/* The star on the coin is drawn, not a character, so it looks the same on every device. */
+.coin > i::after {
+  content: '';
+  position: absolute;
+  inset: 26%;
+  background: #a86a00;
+  opacity: 0.75;
+  clip-path: polygon(50% 0, 62% 36%, 100% 38%, 70% 60%, 80% 96%, 50% 75%, 20% 96%, 30% 60%, 0 38%, 38% 36%);
+}
+
+@keyframes coin-fall {
+  0% {
+    top: -14%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    top: 84%;
+    opacity: 0;
+  }
+}
+
+@keyframes coin-spin {
+  to {
+    transform: rotateY(360deg);
+  }
+}
+
+/* The Available tile glows gold as the first coins land on it. */
+.coin-glow {
+  animation: coin-glow 1.7s var(--ease-out) 0.45s both;
+}
+
+@keyframes coin-glow {
+  0% {
+    box-shadow: 0 0 0 0 rgb(255 196 40 / 0), 0 0 0 0 rgb(255 196 40 / 0);
+  }
+  30% {
+    box-shadow: 0 0 0 3px rgb(255 196 40 / 0.65), 0 0 30px 4px rgb(255 196 40 / 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(255 196 40 / 0), 0 0 0 0 rgb(255 196 40 / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coin-layer {
+    display: none;
+  }
+  .coin-glow {
+    animation: none;
+  }
+}
+html.rm .coin-layer {
+  display: none;
+}
+html.rm .coin-glow {
+  animation: none;
+}

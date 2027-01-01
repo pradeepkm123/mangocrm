@@ -9,6 +9,7 @@ import { createOrder } from './orders.js';
 import { createRetailSale } from './retail.js';
 import { savePolicy, raiseClaim, forwardClaim } from './warranty.js';
 import { setLowAt } from './portal.js';
+import { seedRewards } from '../rewards/seed.js';
 
 /**
  * Demo data (a new local demo company only):
@@ -87,6 +88,9 @@ async function seedNetwork({ tenantId, users, ctxFor, passwordHash, roleId }) {
   await TradeLink.create({ tenantId, distributorId: dist._id, dealerId: dealer._id, creditDays: 30, creditLimit: 500000_00, blockOverdue: true, createdBy: users.admin._id });
   // The Super Admin's warranty rule: 2 years, from the sale or 4 months after the dealer receives it (Option A).
   await savePolicy(adminCtx, { scope: 'default', months: 24, graceMonths: 4, startRule: 'sale_or_grace', replacement: 'remaining' });
+
+  // The Partner Rewards programme, before the sales, so that they earn points (and the sale form has a coupon and gifts to give).
+  await seedRewards(adminCtx);
 
   const D = await ctxFor(distUser);
   const R = await ctxFor(dealerUser);

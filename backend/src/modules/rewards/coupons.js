@@ -27,7 +27,7 @@ const sum = (a) => a.reduce((x, y) => x + y, 0);
 const stateOf = (c, day = dayOf()) => (c.stoppedAt ? 'stopped' : day < c.from ? 'upcoming' : day > c.to ? 'ended' : c.limitTotal && c.used >= c.limitTotal ? 'used_up' : 'active');
 
 /** The coupon's offer, in words: "10% off (at most ₹500)", "₹300 off", "1 × Cable roll free". */
-function offerText(c, freeName) {
+export function offerText(c, freeName) {
   if (c.kind === 'percent') return `${c.percent}% off${c.maxDiscount ? ` (at most ${rs(c.maxDiscount)})` : ''}`;
   if (c.kind === 'amount') return `${rs(c.amount)} off`;
   return `${c.freeQty} × ${freeName || 'a product'} free${c.maxDiscount ? ` (at most ${rs(c.maxDiscount)})` : ''}`;
@@ -220,6 +220,24 @@ export async function checkForOrder(ctx, code, buyerId, sellerId) {
     const why = await refusal(ctx, c, buyer, sellerId, dayOf());
     if (why) throw ApiError.conflict(why);
     return c.code;
+  });
+}
+
+/**
+ * The coupons `buyer` may use on the company's sale now (running, for its kind, partner and tier, not used up), for the sale
+ * form to offer in one click. It does not look at the sale's lines: applying one checks them (`couponFor`).
+ */
+export async function couponsForCompanySale(ctx, buyer) {
+  return asCompany(async () => {
+    const day = dayOf();
+    const rows = await RewardCoupon.find({ tenantId: ctx.tenantId, stoppedAt: null, from: { $lte: day }, to: { $gte: day }, where: { $ne: 'distributors' } }).sort({ to: 1, code: 1 }).limit(40).lean();
+    const names = await productNames(ctx, rows.flatMap((c) => [...(c.productIds || []), c.freeProductId]));
+    const out = [];
+    for (const c of rows) {
+      if (await refusal(ctx, c, { _id: buyer._id, name: buyer.name, kind: buyer.kind }, null, day)) continue;
+      out.push({ code: c.code, name: c.name, offer: offerText(c, names.get(String(c.freeProductId))), on: scopeWords(c, names), minValue: c.minValue || 0, minQty: c.minQty || 1, to: c.to });
+    }
+    return out;
   });
 }
 
