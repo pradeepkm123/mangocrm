@@ -17,13 +17,18 @@ export function staffWho(profile: Profile): HelperWho {
   }
 }
 
+/** What the Helper greets a vendor's, distributor's or dealer's login by: the company the account belongs to, else the person's first name. */
+export const portalName = (profile: Profile) => profile.partner?.name?.trim() || profile.user.name.split(' ')[0] || 'there'
+
 /** The Helper of a vendor's, distributor's or dealer's portal login. A stage opens when the login's partner role allows its page. */
 export function portalWho(profile: Profile, can: (perm: string) => boolean): HelperWho | null {
   const partner = profile.partner
   if (!partner || (partner.kind !== 'vendor' && partner.kind !== 'distributor' && partner.kind !== 'dealer')) return null
+  const person = profile.user.name
   return {
     kind: partner.kind,
-    line: [profile.user.name, partner.name, partner.role?.name].filter(Boolean).join(' · '),
+    // "Accounts at Secure Vision Distributors" already names the company: it is not said twice.
+    line: [person, person.toLowerCase().includes(partner.name.toLowerCase()) ? '' : partner.name, `${partner.kind[0].toUpperCase()}${partner.kind.slice(1)} account`, partner.role?.name].filter(Boolean).join(' · '),
     canOpen: (s) => !s.needs || can(s.needs),
     href: (s) => s.to ?? null,
     floating: 'phone',
