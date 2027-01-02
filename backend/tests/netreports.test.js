@@ -7,7 +7,7 @@ import { RewardEntry, RewardAccount, RewardOrder, RewardGift, RewardCoupon, Rewa
 
 /**
  * The reports centre, H4 (docs/CHANNEL_NETWORK_PLAN.md phase H; the brief's 18 and 15.14): the
- * company's twenty network reports, each held to the permission of the page its figures come from,
+ * company's thirty network reports, each held to the permission of the page its figures come from,
  * exported as CSV or Excel with reports.export; and a distributor's and a dealer's own reports in
  * its portal, its own records only.
  */
@@ -81,9 +81,9 @@ describe('Reports centre', () => {
     ok(await api.post(`${V}/portal/trade/retail`).set(R1.auth).send({ customer: { name: 'Ravi Kumar', phone: '9840099001' }, lines: [{ productId: cam.id, qty: 1, rate: 3200 }], paid: 1000, mode: 'UPI' }), 201);
   });
 
-  it('lists the twenty-one reports and every one of them opens', async () => {
+  it('lists the thirty reports and every one of them opens', async () => {
     const list = ok(await api.get(`${V}/network-reports`).set(org.auth));
-    expect(list).toHaveLength(21);
+    expect(list).toHaveLength(30);
     expect(list.map((r) => r.key)).toEqual(expect.arrayContaining(['vendor_purchases', 'distributor_sales', 'serial_movement', 'stock_aging', 'profitability', 'missing', 'loyalty', 'targets']));
     for (const r of list) {
       const rep = await run(r.key);

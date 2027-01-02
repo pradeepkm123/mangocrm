@@ -14,6 +14,9 @@ async function closeChampions(page: Page, res: Response | null) {
 
 export async function signIn(page: Page, email: string) {
   if (!PASSWORD) throw new Error('Set E2E_PASSWORD to the backend DEMO_PASSWORD')
+  // In the first days of a month the Super Admin is asked to download last month's backup, in a dialog that covers the page: a run must
+  // not depend on the date, so say "Later" up front (the sign-in of every spec goes through here).
+  await page.addInitScript(() => { try { sessionStorage.setItem('backup:later', '1') } catch { /* private mode */ } })
   await page.goto('/login')
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').and(page.locator('input')).fill(PASSWORD)
@@ -41,12 +44,13 @@ export async function openTodo(page: Page, path = '/todo') {
 
 /** Fails the test on any console error, uncaught exception, or 5xx API response. */
 export const test = base.extend<{ problems: string[] }>({
-  problems: async ({ page }, use) => {
+  // The second argument is Playwright's "use"; it has another name so that the React hooks lint rule does not take it for a hook.
+  problems: async ({ page }, provide) => {
     const problems: string[] = []
     page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`) })
     page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`))
     page.on('response', (r) => { if (r.url().includes('/api/') && r.status() >= 500) problems.push(`http ${r.status()} ${r.url()}`) })
-    await use(problems)
+    await provide(problems)
     expect(problems, problems.join('\n')).toEqual([])
   },
 })

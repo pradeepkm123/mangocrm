@@ -150,7 +150,7 @@ export function MoneyPanel({ s, job, bare }: { s: Job; job?: JobDetail; bare?: b
           {editable && job.can.work && <Button size="sm" variant="secondary" onClick={() => setDialog('extra')}><Plus className="h-4 w-4" /> Extra charge</Button>}
           {open && job.can.crew && due > 0 && dr?.status !== 'pending' && <Button size="sm" variant="secondary" onClick={() => setDialog('discount')}><Percent className="h-4 w-4" /> Ask for discount</Button>}
           {s.billDocId ? (
-            can('billing.view') ? (
+            billing && can('billing.view') ? (
               <Link to={`/billing/${s.billDocId.id}`} className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-accent hover:bg-hover"><Receipt className="h-4 w-4" /> Invoice {s.billDocId.number} · {s.billDocId.status}</Link>
             ) : (
               <span className="inline-flex h-8 items-center gap-1.5 text-xs font-bold text-dim"><Receipt className="h-4 w-4" /> Invoice {s.billDocId.number}</span>
@@ -274,7 +274,7 @@ function CollectDialog({ s, office, completes, onClose }: { s: Job; office: bool
         <Field label="Amount (₹)" className="col-span-2" error={over ? 'More than the balance due' : undefined}><Input inputMode="decimal" value={amount} onChange={(e) => setAmount(clean(e.target.value))} autoFocus /></Field>
         <Field label="Mode"><Select value={mode} onChange={(e) => setMode(e.target.value)}>{PAY_MODES.map((x) => <option key={x}>{x}</option>)}</Select></Field>
         <ReceivedInto value={accountId} onChange={setAccountId} mode={mode} />
-        <ProofFields mode={mode} value={proof} onChange={setProof} partyId={typeof s.customerId === 'object' ? s.customerId?.id : undefined} className="col-span-2" />
+        <ProofFields mode={mode} value={proof} onChange={setProof} partyId={s.customerId.id || undefined} className="col-span-2" />
       </div>
       {!office && <p className="mt-4 rounded-xl bg-s2 px-3 py-2 text-xs text-dim">This amount stays with you until accounts confirm the hand-over. It shows on your My Jobs page.</p>}
     </Dialog>

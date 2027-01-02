@@ -11,7 +11,8 @@ import { WarrantyCase } from '../serviceops/model.js';
 import { create as openCase } from '../serviceops/warranty.service.js';
 import { warranty as inventoryWarranty } from '../warehouse/service.js';
 import { TradePartner, TradeTransfer, RetailSale, ReturnNote, SerialUnit, SerialEvent, WarrantyPolicy, WarrantyClaim } from './model.js';
-import { tellPartner } from './notices.js';
+import { tellPartner, dayIst } from './notices.js';
+import { ymdOf } from '../billing-plus/util.js';
 import { Vendor } from '../billing-plus/model.js';
 import { vendorCover, vendorLife } from '../procure/lifecycle.js';
 import {
@@ -24,7 +25,7 @@ import {
  * by dealers, which the company takes into its existing warranty desk.
  */
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'partners' });
-const ymd = (d) => (d ? new Date(d).toISOString().slice(0, 10) : null);
+const ymd = (d) => (d ? ymdOf(d) : null); // the India-time day (the UTC day is the day before until 05:30)
 const superAdminOnly = (ctx) => { if (ctx.roleKey !== 'tenant_admin') throw ApiError.forbidden('Only the Super Admin sets warranty policies'); };
 
 // ------------------------------------------------------------------ policies
@@ -260,7 +261,7 @@ export async function raiseClaim(ctx, input) {
   if (!u) throw ApiError.badRequest('This serial number is not in your stock and was not sold by you');
   if (!['in_stock', 'sold'].includes(u.status)) throw ApiError.conflict(u.status === 'with_service' ? 'This unit is already with the service desk' : 'This unit is not with you');
   const ws = warrantyState(u.warranty);
-  if (ws.state === 'expired') throw ApiError.conflict(`The warranty ended on ${ymd(ws.endsAt)}`);
+  if (ws.state === 'expired') throw ApiError.conflict(`The warranty ended on ${dayIst(ws.endsAt)}`);
   // The distributor that sold it to this dealer, if any.
   const t = u.transferId ? await TradeTransfer.findOne({ tenantId: ctx.tenantId, _id: u.transferId, buyerId: p.id }).select('sellerId').lean() : null;
   const supplierId = t?.sellerId || null;
@@ -280,8 +281,9 @@ export async function raiseClaim(ctx, input) {
     await addEvents([{ tenantId: ctx.tenantId, unitId: u._id, serial, kind: 'claim', partnerId: p.id, otherId: supplierId, ref: { kind: 'WarrantyClaim', id: c._id, number }, note: input.problem.slice(0, 200), by: ctx.userId }], session);
   });
   const notice = { type: 'partner.claim', title: `New warranty claim ${number} from ${p.name}`, body: `${u.name} · ${serial}: ${input.problem.slice(0, 200)}` };
+  // The warranty desk is picked by warranty.edit, and the Partners page opens for anyone who may see claims (the Billing page needs billing.view too).
   if (supplierId) await tellPartner(ctx.tenantId, { _id: supplierId }, { ...notice, link: '/portal/warranty?tab=claims' });
-  else await tellStaff(ctx.tenantId, 'warranty.edit', { ...notice, link: '/billing?tab=partners&view=claims' });
+  else await tellStaff(ctx.tenantId, 'warranty.edit', { ...notice, link: '/partners?view=claims' }, { about: p.id });
   await audit(ctx, 'partner.claim', { entity: 'WarrantyClaim', entityId: c._id, summary: `${p.name} raised claim ${number} for ${serial}` });
   changed(ctx);
   return claimView(ctx, c);
@@ -320,7 +322,7 @@ export async function forwardClaim(ctx, id, { note }) {
   c.set({ withId: null });
   log(c, 'forwarded', `Passed to ${ctx.tenantName}${note ? `: ${note}` : ''}`, ctx);
   await c.save();
-  await tellStaff(ctx.tenantId, 'warranty.edit', { type: 'partner.claim', title: `Warranty claim ${c.number} passed on by ${p.name}`, body: `${c.name} · ${c.serial}: ${c.problem.slice(0, 200)}`, link: '/billing?tab=partners&view=claims' });
+  await tellStaff(ctx.tenantId, 'warranty.edit', { type: 'partner.claim', title: `Warranty claim ${c.number} passed on by ${p.name}`, body: `${c.name} · ${c.serial}: ${c.problem.slice(0, 200)}`, link: '/partners?view=claims' }, { about: p.id });
   emitEvent('partner.claim_changed', ctx, { claimId: String(c._id), state: c.state });
   await tellPartner(ctx.tenantId, { _id: c.partnerId }, { type: 'portal.claim', title: `Claim ${c.number} passed to ${ctx.tenantName}`, body: note || `${p.name} sent it on for service.`, link: '/portal/warranty?tab=claims' });
   await audit(ctx, 'partner.claim_forward', { entity: 'WarrantyClaim', entityId: c._id, summary: `${p.name} passed claim ${c.number} to the company` });

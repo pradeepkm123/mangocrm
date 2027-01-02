@@ -10,7 +10,7 @@ import { Button, buttonClass } from '@/components/ui/button'
 import { Badge, Empty, ErrorState, Panel, Skeleton, SkeletonRows } from '@/components/ui/misc'
 import { FileList } from '@/components/media'
 import type { MapPoint } from '@/components/map'
-import { Stat, targetLink } from './parts'
+import { Stat, TargetName } from './parts'
 import { AddKmDialog, CheckInDialog, CheckOutDialog, EndDayDialog, ManualKmDialog, StartDayDialog } from './dialogs'
 import { startTracking, stopTracking, useTracker } from './tracker'
 import { STATUS_LABEL, STATUS_TONE, directionsUrl, fmtMin, fmtTime, targetTitle, type DayView, type FieldMeta, type Plan } from './types'
@@ -144,7 +144,7 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
                 <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
                   <div className="min-w-0 flex-1 basis-56">
                     {p.overdue && <Badge tone="warn" className="mb-1">Overdue · {fmtYmd(p.date)}</Badge>}
-                    <Link to={targetLink(p.target)} className="block truncate text-[13.5px] font-bold hover:text-accent">{title}</Link>
+                    <TargetName t={p.target} className="block truncate text-[13.5px] font-bold">{title}</TargetName>
                     {(p.target.phone || p.target.address) && <span className="block truncate text-xs text-dim">{[p.target.phone, p.target.address].filter(Boolean).join(' · ')}</span>}
                     {(p.note || p.createdBy) && (
                       <span className="block text-xs text-dim">
@@ -186,7 +186,7 @@ export function DayPanel({ meta, userId, date }: { meta: FieldMeta; userId?: str
                 <div className="flex flex-wrap items-start gap-2">
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-tint text-xs font-extrabold text-accent">{i + 1}</span>
                   <div className="min-w-0 flex-1 basis-44">
-                    <Link to={targetLink(x.target)} className="block truncate text-[14px] font-extrabold hover:text-accent">{x.target.label}</Link>
+                    <TargetName t={x.target} className="block truncate text-[14px] font-extrabold">{x.target.label}</TargetName>
                     <span className="block text-xs text-dim">
                       {fmtTime(x.checkIn.at)} – {x.open ? 'now' : fmtTime(x.checkOut?.at)} · {fmtMin(x.minutes)}{x.purpose ? ` · ${x.purpose}` : ''}
                     </span>

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Product, StockMove, BillingDoc, Payment, Lead, Service, Task, User, Customer } from '../../models/index.js';
 import { can, scopeFilter, assertId } from '../../middleware/auth.js';
+import { openableIds } from '../../services/openable.js';
 import { branchMatch } from '../../models/plugins.js';
 import { OPEN_LEAD_STAGES, OPEN_SERVICE_STATUSES } from '../../config/permissions.js';
 import { ApiError } from '../../utils/errors.js';
@@ -151,7 +152,11 @@ export async function paymentRisk(ctx, now = new Date()) {
     };
   });
   items.sort((a, b) => b.score - a.score || b.overdue - a.overdue);
-  return { from: yearAgo, to: now, items: items.slice(0, 100) };
+  const top = items.slice(0, 100);
+  // Archived, or not this login's to open (money is listed for billing.view; the customer page asks for customers.view).
+  const listed = await openableIds(ctx, 'customer', top.map((i) => i.customerId));
+  for (const i of top) if (!listed.has(i.customerId)) i.open = false;
+  return { from: yearAgo, to: now, items: top };
 }
 
 // ------------------------------------------------------------------------------------------------

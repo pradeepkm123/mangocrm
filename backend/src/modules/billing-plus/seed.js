@@ -38,7 +38,7 @@ const PURCHASES = [
   [56, 'wps', 'WPS/INV/2291', [['BAT-7AH', 10]], 30, [[50, 1, 'Bank transfer']]],
   [49, 'sns', 'SNS-0456', [['POE-8', 4]], 15, [[47, 1, 'UPI']]],
   [42, 'mtd', 'MTD/778', [['HDD-2T', 4], ['EM-600', 3]], 21, [[35, 0.4, 'Bank transfer']]], // balance overdue
-  [34, 'sv', 'SV/2627/0803', [['ACC-RFID', 2], ['ALM-WL', 2]], 45, [[30, 0.5, 'Bank transfer']]],
+  [34, 'sv', 'SV/2627/0803', [['ACC-RFID', 2], ['ALM-WL', 2]], 30, [[30, 0.5, 'Bank transfer']]],
   [20, 'sv', 'SV/2627/0881', [['CAM-D2', 10], ['NVR-8', 1]], 30, [[15, 15000, 'Bank transfer']]], // the original demo bill
   [15, 'kss', 'KSS/26-27/402', [['CAM-B2', 10]], 30, []],
   [8, 'cet', 'CET-4471', [['BIO-1', 3]], 0, [[7, 1, 'UPI']]], // the original demo bill
@@ -107,7 +107,7 @@ export async function seed({ users, ctxFor }) {
 
   await setSetting(ctx, SETTINGS_KEY, {
     banks: [{ label: 'Current account', holder: 'Demo Services Private Limited', bankName: 'HDFC Bank', accountNo: '50200012345678', ifsc: 'HDFC0001234', branch: 'Anna Salai, Chennai' }],
-    upiId: 'demoservices@hdfcbank', upiName: 'Demo Services', signName: 'Priya Raman', template: 'classic', color: '#1f6f5c',
+    upiId: 'demoservices@hdfcbank', upiName: 'Demo Services', signName: 'Priya Raman', template: 'gst', color: '#1f6f5c',
     terms: {
       quotation: 'Prices are valid for 15 days. 50% advance with the order, balance on installation.',
       challan: 'Goods sent for installation. Please check the items and sign on receipt.',
@@ -148,7 +148,7 @@ export async function seed({ users, ctxFor }) {
     const items = lines.filter(([sku]) => P[sku]).map(([sku, qty]) => line(P[sku], qty, P[sku].purchasePrice || Math.round(P[sku].price * 0.7)));
     if (!items.length || !V[vk]) continue;
     const date = ago(days, 11);
-    const bill = await step(date, () => createPurchase(ctx, { vendorId: String(V[vk]._id), billNo, date, dueDate: creditDays ? new Date(date.getTime() + creditDays * DAY) : undefined, items, notes: days === 20 ? 'Monthly stock order' : undefined }));
+    const bill = await step(date, () => createPurchase(ctx, { vendorId: String(V[vk]._id), billNo, date, dueDate: creditDays ? new Date(date.getTime() + creditDays * DAY) : undefined, items, notes: days === 20 ? 'Monthly stock order' : undefined }, { creditCheck: false }));
     let paid = 0;
     for (const [pd, share, mode] of pays) {
       const total = bill.totals.grandTotal;
@@ -250,7 +250,7 @@ export async function seed({ users, ctxFor }) {
     })));
     await tl.at(ago(15, 13), () => billing.setDocStatus(ctx, wrongCn._id, { status: 'Cancelled' }));
     if (P['CAM-D2'] && V.sv) {
-      const wrongBill = await step(ago(11, 11), () => createPurchase(ctx, { vendorId: String(V.sv._id), billNo: 'SV/DUP-118', date: ago(11, 11), items: [line(P['CAM-D2'], 2, P['CAM-D2'].purchasePrice || Math.round(P['CAM-D2'].price * 0.7))], notes: 'Entered twice by mistake' }));
+      const wrongBill = await step(ago(11, 11), () => createPurchase(ctx, { vendorId: String(V.sv._id), billNo: 'SV/DUP-118', date: ago(11, 11), items: [line(P['CAM-D2'], 2, P['CAM-D2'].purchasePrice || Math.round(P['CAM-D2'].price * 0.7))], notes: 'Entered twice by mistake' }, { creditCheck: false }));
       await tl.at(ago(11, 12), () => cancelPurchase(ctx, wrongBill._id));
     }
     const recent = await BillingDoc.find({ ...t, type: 'invoice', status: { $in: ['Paid', 'Partially Paid', 'Unpaid'] } }).sort({ date: -1 }).limit(8);

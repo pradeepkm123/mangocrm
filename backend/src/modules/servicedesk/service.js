@@ -5,6 +5,7 @@ import { assertId, can, scopeFilter } from '../../middleware/auth.js';
 import { branchMatch } from '../../models/plugins.js';
 import { localDate, resolveRange } from '../../services/helpers.js';
 import { SCOPE } from '../../services/service.service.js';
+import { openableIds } from '../../services/openable.js';
 import { ApiError } from '../../utils/errors.js';
 import { OPEN_WORK } from '../serviceops/common.js';
 import { FINISHED_AT, crewPeople, finishedIn, monthRange } from '../serviceops/ops.service.js';
@@ -222,6 +223,9 @@ async function money(ctx, m, cur, days) {
       { $group: { _id: null, billed: { $sum: '$billed' }, paid: { $sum: { $min: ['$paid', '$billed'] } }, n: { $sum: 1 } } },
     ]),
   ]);
+  // A ticket or invoice paid for can be one this login cannot open: its number shows, without a link.
+  const [openTickets, openDocs] = await Promise.all([openableIds(ctx, 'service', list.map((p) => p.serviceId?._id)), openableIds(ctx, 'doc', list.map((p) => p.docId?._id))]);
+  const shut = (open, id) => (open.has(String(id)) ? {} : { open: false });
   const totals = new Map(byDay.map((x) => [x._id, x]));
   const billed = charges[0]?.billed || 0;
   const paid = charges[0]?.paid || 0;
@@ -238,8 +242,8 @@ async function money(ctx, m, cur, days) {
       id: String(p._id), amount: p.amount, mode: p.mode, reference: p.reference || null, receivedAt: p.receivedAt,
       customer: p.customerId ? { name: p.customerId.name, company: p.customerId.company || null } : null,
       for: p.serviceId
-        ? { kind: 'ticket', id: String(p.serviceId._id), ref: `#${p.serviceId.ticketNo}` }
-        : p.docId ? { kind: 'invoice', id: String(p.docId._id), ref: p.docId.number } : null,
+        ? { kind: 'ticket', id: String(p.serviceId._id), ref: `#${p.serviceId.ticketNo}`, ...shut(openTickets, p.serviceId._id) }
+        : p.docId ? { kind: 'invoice', id: String(p.docId._id), ref: p.docId.number, ...shut(openDocs, p.docId._id) } : null,
       receivedBy: nameOf(p.receivedBy),
     })),
     serviceCharges: { tickets: charges[0]?.n || 0, billed, paid, outstanding: billed - paid },

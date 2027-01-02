@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Send, X } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
 import { cn, fmtDate } from '@/lib/utils'
+import { CREDIT_DAYS_HINT, creditDaysText } from '@/lib/credit'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
@@ -115,7 +116,7 @@ export function PortalQuote() {
   const start = () => {
     setLines(Object.fromEntries(o.items.map((l) => [l.id, draftOf(l)])))
     setTerms(o.terms || 'credit')
-    setCreditDays(o.creditDays != null ? String(o.creditDays) : '')
+    setCreditDays(creditDaysText(o.creditDays ?? ''))
     setValidUntil(o.validUntil || '')
     setDeliveryDays(o.deliveryDays != null ? String(o.deliveryDays) : '')
     setNote(o.vendorNote)
@@ -189,7 +190,7 @@ export function PortalQuote() {
                 <Field label="Payment terms">
                   <Segmented value={terms} onChange={setTerms} options={[{ value: 'credit', label: 'Credit' }, { value: 'advance', label: 'Full payment in advance' }, { value: 'on_delivery', label: 'On delivery' }]} />
                 </Field>
-                {terms === 'credit' ? <Field label="Days of credit"><Input type="number" min={0} max={365} value={creditDays} onChange={(e) => setCreditDays(e.target.value)} /></Field> : <span />}
+                {terms === 'credit' ? <Field label="Days of credit" hint={CREDIT_DAYS_HINT}><Input inputMode="numeric" value={creditDays} onChange={(e) => setCreditDays(creditDaysText(e.target.value))} /></Field> : <span />}
                 <Field label="Delivery in (days, optional)"><Input type="number" min={0} max={365} value={deliveryDays} onChange={(e) => setDeliveryDays(e.target.value)} /></Field>
                 <Field label="Quote valid until (optional)"><Input type="date" value={validUntil} onChange={(e) => setValidUntil(e.target.value)} /></Field>
                 <Field label="Note (optional)" className="sm:col-span-2"><Textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} /></Field>

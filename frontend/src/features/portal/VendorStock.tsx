@@ -26,6 +26,8 @@ export function PortalVendorStock() {
     refetchInterval: 60_000,
   })
   const t = r.data?.totals
+  // The totals count every product; the rows are the first of them (the worst first). How many this level holds, to say what is not listed.
+  const held = !t || r.isPlaceholderData ? 0 : level === 'all' ? t.products : level === 'ok' ? t.products - t.out - t.low : t[level]
   return (
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Stock" subtitle="How much of your goods we hold: the balance, what is free to sell, and what is still on order. You are told here when one runs low or out." />
@@ -83,6 +85,9 @@ export function PortalVendorStock() {
             </tr>
           ))}
         </Table>
+      )}
+      {!r.error && !!r.data?.items.length && held > r.data.items.length && (
+        <p className="mt-2 text-xs text-dim">The first {r.data.items.length.toLocaleString('en-IN')} of {held.toLocaleString('en-IN')}; search for a product to find the others.</p>
       )}
     </div>
   )

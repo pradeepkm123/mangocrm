@@ -1,10 +1,9 @@
-import { Service, User } from '../../models/index.js';
-import { permissionFilter, branchAudience } from '../../services/access.service.js';
+import { Service } from '../../models/index.js';
 import { SCOPE } from '../../services/service.service.js';
 import { findScoped, localDate } from '../../services/helpers.js';
 import { can } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
-import { notify } from '../../services/notification.service.js';
+import { notifyPerm, recipientsWithPerm } from '../../services/notification.service.js';
 
 export const OPEN_WORK = ['Assigned', 'In Progress', 'Work Pending'];
 export const CLOSED = ['Resolved', 'Cancelled'];
@@ -39,15 +38,16 @@ export const history = (ctx, s, note) => s.history.push({ from: s.status, to: s.
  * Active users whose effective permissions include `perm` (for "needs your decision" notifications).
  * With `branchId` (the record's branch), only people who work in that branch or cover every branch.
  */
-export async function usersWithPerm(ctx, perm, { exclude = [], branchId = null } = {}) {
-  const skip = new Set(exclude.filter(Boolean).map(String));
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', $and: [await permissionFilter(ctx.tenantId, perm), await branchAudience(ctx.tenantId, branchId)] }).select('_id name').limit(50);
-  return users.filter((u) => !skip.has(String(u._id)));
-}
+export const usersWithPerm = (ctx, perm, { exclude = [], branchId = null, limit = 50 } = {}) => recipientsWithPerm(ctx, perm, { exclude, branchId, limit });
 
-export async function notifyPerm(ctx, perm, payload, opts) {
-  for (const u of await usersWithPerm(ctx, perm, opts)) await notify(ctx.tenantId, u._id, payload);
-}
+/** A notice to everyone who holds `perm` now (in the record's branch): the guard checks the same permission again at delivery. */
+export { notifyPerm };
+
+/**
+ * The people a ticket belongs to: its technician, helper and creator. A login whose role covers only its own or its team's records may
+ * read the ticket (and so be told of it) only when it covers one of them: pass this as `ownerId` in a notice about the ticket.
+ */
+export const ticketOwners = (s) => [s.technicianId, s.helperId, s.createdBy].filter(Boolean);
 
 /** Route middleware: any one of the permissions grants access (requirePerm needs all). */
 export function anyPerm(...perms) {

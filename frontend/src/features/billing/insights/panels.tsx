@@ -193,7 +193,7 @@ export function CustomersPanel({ c, sales }: { c: InsightsData['customers']; sal
       {c.top.length ? (
         <ul className="mt-1 divide-y divide-line">
           {c.top.map((x, i) => (
-            <ShareRow key={x.id} rank={i + 1} label={x.name} to={`/billing/ledger/customer/${x.id}`} value={inrShort(x.amount)} share={x.share} sub={plural(x.invoices, 'invoice')} />
+            <ShareRow key={x.id} rank={i + 1} label={x.name} to={x.open === false ? undefined : `/billing/ledger/customer/${x.id}`} value={inrShort(x.amount)} share={x.share} sub={plural(x.invoices, 'invoice')} />
           ))}
         </ul>
       ) : (

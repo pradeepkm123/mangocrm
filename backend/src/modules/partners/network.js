@@ -1,18 +1,19 @@
 import { Customer, User } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
-import { assertId } from '../../middleware/auth.js';
+import { assertId, can } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
-import { audit } from '../../services/audit.service.js';
+import { audit, diff } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
-import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
+import { customerBalances, overdueByCustomer } from '../billing-plus/balances.js';
 import { BillingProfile } from '../billing-plus/model.js';
+import { defaultCreditDays } from '../billing-plus/settings.js';
 import { creditBought } from '../billing-plus/monthly-credit.js';
 import { TradePartner, TradeLink, TradeTransfer, RetailSale, WarrantyClaim, TradeOrder, ReturnNote } from './model.js';
 import { giveLogin, resendLogin, loginStatus, partnerStatus, loginsOf } from './service.js';
 import { linkCredit, tradeBalances } from './trade.js';
-import { idOf } from './common.js';
+import { idOf, partnerNames } from './common.js';
 import { stocksOf } from './stock-levels.js';
-import { tellPartner } from './notices.js';
+import { tellPartner, rs } from './notices.js';
 import { noteCreditChange } from '../finance/history.js';
 import { assertCanLink, ensureCodes, nextCode } from './dealers.js';
 
@@ -39,31 +40,29 @@ async function figures(ctx, list) {
   const ids = list.map((x) => x._id);
   const custIds = list.map((x) => x.customerId).filter(Boolean);
   const t = { tenantId: ctx.tenantId };
-  const [bal, stock, sales, retail, claims, orders, returns] = await Promise.all([
+  const [bal, stock, sales, retail, claims, orders, returns, dfltDays, late] = await Promise.all([
     custIds.length ? customerBalances(ctx, custIds) : new Map(),
     stocksOf(ctx.tenantId, ids), // balance, available, and how many products are low or out (stock-levels.js)
     TradeTransfer.aggregate([{ $match: { ...t, sellerId: { $in: ids }, state: { $ne: 'cancelled' } } }, { $group: { _id: '$sellerId', total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
     RetailSale.aggregate([{ $match: { ...t, dealerId: { $in: ids } } }, { $group: { _id: '$dealerId', total: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
     WarrantyClaim.aggregate([{ $match: { ...t, partnerId: { $in: ids }, state: { $in: ['raised', 'forwarded', 'accepted'] } } }, { $group: { _id: '$partnerId', n: { $sum: 1 } } }]),
     TradeOrder.aggregate([{ $match: { ...t, buyerId: { $in: ids }, sellerId: null, state: 'sent' } }, { $group: { _id: '$buyerId', n: { $sum: 1 } } }]),
-    ReturnNote.aggregate([{ $match: { ...t, buyerId: { $in: ids }, sellerId: null, state: 'requested' } }, { $group: { _id: '$buyerId', n: { $sum: 1 } } }]),
+    ReturnNote.aggregate([{ $match: { ...t, buyerId: { $in: ids }, sellerId: null, state: 'requested' } }, { $group: { _id: '$buyerId', n: { $sum: { $cond: [{ $eq: ['$kind', 'shortage'] }, 0, 1] } }, short: { $sum: { $cond: [{ $eq: ['$kind', 'shortage'] }, 1, 0] } } } }]),
+    defaultCreditDays(ctx),
+    overdueByCustomer(ctx, custIds), // every overdue invoice of them all in one read, as Credit accounts counts it
   ]);
   const by = (rows) => new Map(rows.map((r) => [String(r._id), r]));
   const [st, sl, rt, cl, od, rn] = [stock, by(sales), by(retail), by(claims), by(orders), by(returns)];
-  const overdue = new Map();
-  for (const x of list) {
-    if (!x.customerId) continue;
-    const late = await overdueInvoices(ctx, x.customerId);
-    overdue.set(String(x._id), late.reduce((a, d) => a + Math.max(0, d.totals.grandTotal - (d.amountPaid || 0) - (d.amountCredited || 0)), 0));
-  }
   return (x) => {
     const b = x.customerId ? bal.get(String(x.customerId)) : null;
     const k = String(x._id);
     return {
-      purchased: b?.billed || 0, owes: b?.balance || 0, overdue: overdue.get(k) || 0, creditLimit: b?.creditLimit || 0, creditDays: b?.creditDays || 0,
+      purchased: b?.billed || 0, owes: b?.balance || 0, overdue: (x.customerId && late.get(String(x.customerId))?.amount) || 0, creditLimit: b?.creditLimit || 0, creditPeriod: b?.creditPeriod === 'monthly' ? 'monthly' : 'total',
+      // The days an invoice to it is dated with: its own, else the company's default (0 on its billing terms = the default).
+      creditDays: x.customerId ? b?.creditDays || dfltDays : 0, creditDaysIsDefault: !!x.customerId && !b?.creditDays && dfltDays > 0,
       stock: { onHand: st.get(k)?.balance || 0, available: st.get(k)?.available || 0, incoming: st.get(k)?.incoming || 0, low: st.get(k)?.low || 0, out: st.get(k)?.out || 0, products: st.get(k)?.products || 0 },
       sales: { total: sl.get(k)?.total || 0, n: sl.get(k)?.n || 0 }, retail: { total: rt.get(k)?.total || 0, n: rt.get(k)?.n || 0 },
-      openClaims: cl.get(k)?.n || 0, openOrders: od.get(k)?.n || 0, openReturns: rn.get(k)?.n || 0,
+      openClaims: cl.get(k)?.n || 0, openOrders: od.get(k)?.n || 0, openReturns: rn.get(k)?.n || 0, openShortages: rn.get(k)?.short || 0,
     };
   };
 }
@@ -138,12 +137,15 @@ export async function getPartner(ctx, id) {
   const balances = tp.kind === 'distributor' ? await tradeBalances(ctx, 'seller', tp._id) : await tradeBalances(ctx, 'buyer', tp._id);
   // A monthly limit: what they have bought on credit so far this month.
   const bought = profile?.creditPeriod === 'monthly' && tp.customerId ? await creditBought(ctx, idOf(tp.customerId)) : null;
+  const figs = fig(tp.toObject());
   return {
     id: String(tp._id), kind: tp.kind, name: tp.name, code: tp.code || '', status: tp.status, customerId: idOf(tp.customerId), createdAt: tp.createdAt,
     registeredBy: tp.registeredBy ? { id: String(tp.registeredBy), name: nm.get(String(tp.registeredBy))?.name || '—' } : null,
-    figures: fig(tp.toObject()), logins, links: linkRows, balances,
-    companyCredit: { creditLimit: profile?.creditLimit || 0, creditPeriod: profile?.creditPeriod === 'monthly' ? 'monthly' : 'total', creditDays: profile?.creditDays || 0, blockOverdue: profile?.blockOverdue ?? null, boughtThisMonth: bought ? bought.used : null },
+    figures: figs, logins, links: linkRows, balances,
+    companyCredit: { creditLimit: profile?.creditLimit || 0, creditPeriod: profile?.creditPeriod === 'monthly' ? 'monthly' : 'total', creditDays: figs.creditDays, creditDaysIsDefault: figs.creditDaysIsDefault, blockOverdue: profile?.blockOverdue ?? null, boughtThisMonth: bought ? bought.used : null },
     canManage: isSuperAdmin(ctx),
+    // The button for the company's own terms with it: the rules of PUT /billing/customers/:id/profile, which opens the customer record (not another branch's, for someone held to a branch).
+    canEditTerms: Boolean(tp.customerId) && can(ctx, 'customers.edit') && can(ctx, 'billing.approve') && Boolean(await Customer.exists({ tenantId: ctx.tenantId, _id: tp.customerId })),
   };
 }
 
@@ -198,8 +200,13 @@ export async function updateLink(ctx, id, input) {
   if (!l) throw ApiError.notFound('Link not found');
   const starting = input.active === true && !l.active;
   const ending = input.active === false && l.active;
+  // A link that has ended keeps the terms it ended on (what the dealer still owes on it is counted by them): they change when it is opened again.
+  const terms = { creditDays: l.creditDays || 0, creditLimit: l.creditLimit || 0, blockOverdue: Boolean(l.blockOverdue) };
+  if (!l.active && !starting && Object.entries(terms).some(([k, v]) => input[k] !== undefined && input[k] !== v)) {
+    throw ApiError.conflict('This link has ended, so its terms stay as they were. Open it again to change them.');
+  }
   if (starting) await assertCanLink(ctx, l.dealerId, l.distributorId);
-  const was = { limit: l.creditLimit, days: l.creditDays };
+  const was = { creditLimit: l.creditLimit, creditDays: l.creditDays, blockOverdue: l.blockOverdue, active: l.active };
   for (const k of ['creditDays', 'creditLimit', 'blockOverdue', 'active']) if (input[k] !== undefined) l[k] = input[k];
   if (ending) Object.assign(l, { endedAt: new Date(), endedBy: ctx.userId, endReason: 'Ended by the company' });
   if (starting) Object.assign(l, { endedAt: undefined, endedBy: undefined, endReason: undefined });
@@ -209,8 +216,18 @@ export async function updateLink(ctx, id, input) {
     if (err?.code === 11000) throw ApiError.conflict('This dealer already has a distributor. Use Move dealer to change it.');
     throw err;
   }
-  await noteCreditChange(ctx, { kind: 'network', linkId: l._id, partnerId: l.dealerId, providerId: l.distributorId, from: was, to: { limit: l.creditLimit, days: l.creditDays }, why: 'edit', note: input.reason });
-  await audit(ctx, 'partner.link_update', { entity: 'TradeLink', entityId: l._id, summary: `${l.active ? 'Changed the terms of' : 'Ended'} a distributor–dealer link` });
+  await noteCreditChange(ctx, { kind: 'network', linkId: l._id, partnerId: l.dealerId, providerId: l.distributorId, from: { limit: was.creditLimit, days: was.creditDays }, to: { limit: l.creditLimit, days: l.creditDays }, why: 'edit', note: input.reason });
+  // What the log says is what happened: who is linked to whom, what was done to the link, and what changed in its terms.
+  const names = await partnerNames(ctx.tenantId, [l.distributorId, l.dealerId]);
+  const pair = `${names.get(String(l.distributorId))?.name || 'a distributor'} → ${names.get(String(l.dealerId))?.name || 'a dealer'}`;
+  const moved = [
+    (was.creditLimit || 0) !== (l.creditLimit || 0) && `limit ${rs(was.creditLimit)} to ${rs(l.creditLimit)}`,
+    (was.creditDays || 0) !== (l.creditDays || 0) && `${was.creditDays || 0} to ${l.creditDays || 0} days`,
+    Boolean(was.blockOverdue) !== Boolean(l.blockOverdue) && (l.blockOverdue ? 'an overdue sale now stops new credit' : 'an overdue sale no longer stops new credit'),
+  ].filter(Boolean).join(', ');
+  const did = starting ? `Opened the link ${pair} again` : ending ? `Ended the link ${pair}` : moved ? `Changed the credit terms of ${pair}` : `Saved the link ${pair} with no change`;
+  const why = input.reason && (starting || ending || moved) ? ` (${input.reason})` : '';
+  await audit(ctx, 'partner.link_update', { entity: 'TradeLink', entityId: l._id, summary: `${did}${moved ? `: ${moved}` : ''}${why}`, changes: diff(was, l, ['creditLimit', 'creditDays', 'blockOverdue', 'active']) });
   changed(ctx);
   return { id: String(l._id), creditDays: l.creditDays, creditLimit: l.creditLimit, blockOverdue: l.blockOverdue, active: l.active };
 }

@@ -68,8 +68,9 @@ export type Thread = {
   phone: string
   name: string | null
   title: string
-  lead: { id: string; leadNo?: number; name?: string; stage?: string } | null
-  customer: { id: string; name?: string } | null
+  /** `open: false` (chat detail only): this login cannot open that record, so it is named without a link. */
+  lead: { id: string; leadNo?: number; name?: string; stage?: string; open?: boolean } | null
+  customer: { id: string; name?: string; open?: boolean } | null
   /** The main person handling the chat. */
   assignee: { id: string; name?: string } | null
   /** Others handling it with the main person (they see the chat too). */
@@ -85,6 +86,7 @@ export type Thread = {
   windowEndsAt: string | null
   sample?: boolean
   optedOut?: boolean
+  leadElsewhere?: boolean // linked to a lead this login cannot read (another branch's)
 }
 export type MsgStatus = 'received' | 'sending' | 'sent' | 'delivered' | 'read' | 'failed' | 'note'
 export type WaMsg = {
@@ -155,7 +157,8 @@ export type LimitPart = { limit: number; sent: number; reserved: number; left: n
 export type Limits = { month: string; resetsOn: string; bulk: LimitPart; template: LimitPart; canEdit: boolean }
 export const useLimits = () => useQuery({ queryKey: ['whatsapp', 'limits'], queryFn: () => get<Limits>('/whatsapp/limits'), staleTime: 30_000 })
 
-export const useWaStatus = () => useQuery({ queryKey: ['whatsapp', 'status'], queryFn: () => get<WaStatus>('/whatsapp/status'), staleTime: 30_000 })
+/** `enabled` false: a screen that only sometimes shows a chat does not ask for a login that has no WhatsApp. */
+export const useWaStatus = (enabled = true) => useQuery({ queryKey: ['whatsapp', 'status'], queryFn: () => get<WaStatus>('/whatsapp/status'), staleTime: 30_000, enabled })
 export const useLabels = () => useQuery({ queryKey: ['whatsapp', 'labels'], queryFn: () => get<Label[]>('/whatsapp/labels'), staleTime: 60_000 })
 export const useQuickReplies = () => useQuery({ queryKey: ['whatsapp', 'quick'], queryFn: () => get<QuickReply[]>('/whatsapp/quick-replies'), staleTime: 60_000 })
 

@@ -42,7 +42,8 @@ function workflowPrompt(s: Saved, open: (to: string, flow?: string) => void): Pr
   if (s.method === 'POST' && /^\/services\/[^/]+\/done$/.test(s.path) && data.status === 'Awaiting Payment') {
     return { title: 'Work done', body: 'Next: collect the payment from the customer before you leave.', label: 'Open the ticket', run: () => open(`/services/${idOf(s.path)}`) }
   }
-  if (s.method === 'POST' && /^\/calls\/[^/]+\/accept$/.test(s.path) && obj(data.lead).id && can('leads.view')) {
+  // `open: false`: the number belongs to a lead this login cannot open, so there is no next step to offer.
+  if (s.method === 'POST' && /^\/calls\/[^/]+\/accept$/.test(s.path) && obj(data.lead).id && obj(data.lead).open !== false && can('leads.view')) {
     return { title: 'The call is a lead now', body: 'Next: call them back and set the follow-up date.', label: 'Open the lead', run: () => open(`/leads/${String(obj(data.lead).id)}`) }
   }
   if (s.method === 'POST' && s.path === '/leads' && data.id && !data.followUp && can('leads.edit')) {

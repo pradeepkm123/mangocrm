@@ -39,7 +39,7 @@ export function FilterPanel({ value, onApply, statuses, party, withDelivery, cou
         </Button>
       </Pop.Trigger>
       <Pop.Portal>
-        <Pop.Content align="end" sideOffset={8} collisionPadding={12} className="z-50 w-[min(26rem,calc(100vw-24px))] rounded-2xl border border-line bg-surface p-4 shadow-pop" aria-label="Filter the list">
+        <Pop.Content align="end" sideOffset={8} collisionPadding={12} className="z-50 max-h-[var(--radix-popover-content-available-height)] w-[min(26rem,calc(100vw-24px))] overflow-y-auto rounded-2xl border border-line bg-surface p-4 shadow-pop" aria-label="Filter the list">
           <form onSubmit={apply} className="grid grid-cols-2 gap-3">
             <p className="col-span-2 text-[15px] font-extrabold">Filter</p>
             <Field label="Amount from (₹)" error={badAmount ? 'More than “to”' : undefined}>

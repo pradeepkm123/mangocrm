@@ -6,15 +6,19 @@ import { initSocket } from './realtime/socket.js';
 import { startScheduler, stopScheduler } from './jobs/scheduler.js';
 import { ensureSuperAdmin, seedDemo } from './scripts/seed-lib.js';
 import { bringOwnerIntoDemo } from './scripts/demo-owner.js';
-import { upgradeTenantRoles } from './services/migrations.service.js';
+import { upgradeTenantRoles, limitCreditDays } from './services/migrations.service.js';
 import { ensureBarcodeKeys } from './services/barcode-keys.service.js';
 import { logger } from './utils/logger.js';
+import { keepConnectionsOpen } from './config/http-server.js';
 
 async function main() {
   await connectDb();
   await upgradeTenantRoles();
+  // Credit days stored above the 30-day limit are brought down to 30 (each change is recorded); a failure here never stops the server.
+  await limitCreditDays().catch((err) => logger.error({ err }, 'Credit days could not be limited to 30 days'));
   // Products get their barcode key and its unique index before anything is served (and before demo data is made).
   await ensureBarcodeKeys().catch((err) => logger.error({ err }, 'Product barcode keys could not be brought up to date'));
+  await import('./services/invoice-format.migration.js').then((m) => m.useTaxInvoiceFormat()).catch((err) => logger.error({ err }, 'The tax invoice format could not be made the default')); // once per company
   await ensureSuperAdmin();
   // Demo data: automatic for the throwaway in-memory dev DB; elsewhere only on explicit opt-in with a set password.
   const optIn = process.env.SEED_DEMO === 'true' && !!process.env.DEMO_PASSWORD;
@@ -24,7 +28,7 @@ async function main() {
     if (process.env.SEED_DEMO_OWNER !== 'false') await bringOwnerIntoDemo();
   }
 
-  const server = http.createServer(createApp());
+  const server = keepConnectionsOpen(http.createServer(createApp()));
   initSocket(server);
   startScheduler();
   // Listens on every interface, on PORT (Render sets it). "localhost" is only true on your own computer.

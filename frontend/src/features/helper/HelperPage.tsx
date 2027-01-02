@@ -153,7 +153,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
   const speech = { speaking: speaker.speaking !== null, step: speaker.step, stop: speaker.stop, note: speaker.note }
   const show = (s: Stage) => {
     const a: Answer = { kind: 'stage', id: s.id, others: [] }
-    add(question(s.title), a)
+    add(question(s), a)
     readNew(a, false)
     setView('chat')
   }
@@ -357,7 +357,7 @@ export function HelperPage({ who, name, exit }: { who: HelperWho; name: string; 
                         <span aria-hidden className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-tint text-accent">
                           <Route className="h-[18px] w-[18px]" />
                         </span>
-                        <span className="min-w-0 flex-1">{question(s.title)}</span>
+                        <span className="min-w-0 flex-1">{question(s)}</span>
                       </button>
                     </li>
                   ))}

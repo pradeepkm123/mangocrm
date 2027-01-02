@@ -150,6 +150,7 @@ export function ContactBar({ lead, onWhatsApp }: { lead: Lead; onWhatsApp?: () =
 /** Source / Agent / Address. */
 export function LeadFacts({ lead }: { lead: Lead }) {
   const me = useAuth((s) => s.profile?.user.id)
+  const can = useCan()
   const agent = lead.assigneeId ? (lead.assigneeId.id === me ? `${lead.assigneeId.name} (you)` : lead.assigneeId.name) : null
   const items: [string, ReactNode][] = [
     ['Source', lead.source],
@@ -157,7 +158,7 @@ export function LeadFacts({ lead }: { lead: Lead }) {
     ['Address', lead.location],
     ...(lead.company ? ([['Company', lead.company]] as [string, ReactNode][]) : []),
     ...(lead.value ? ([['Expected value', inr(lead.value)]] as [string, ReactNode][]) : []),
-    ...(lead.customerId ? ([['Customer', <Link key="c" className="text-accent hover:underline" to={`/customers/${lead.customerId.id}`}>{lead.customerId.name}</Link>]] as [string, ReactNode][]) : []),
+    ...(lead.customerId ? ([['Customer', can('customers.view') ? <Link key="c" className="text-accent hover:underline" to={`/customers/${lead.customerId.id}`}>{lead.customerId.name}</Link> : lead.customerId.name]] as [string, ReactNode][]) : []),
   ]
   return (
     <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
@@ -382,13 +383,13 @@ export function LeadHistory({ lead }: { lead: Lead }) {
  */
 export function ConvertDialog({ open, onOpenChange, lead, onDone, job = false }: { open: boolean; onOpenChange: (o: boolean) => void; lead: Lead; onDone: () => void; job?: boolean }) {
   const navigate = useNavigate()
-  const can = useCan()
   const settings = useOrgSettings()
   const [svc, setSvc] = useState(false)
   const [issue, setIssue] = useState('')
+  const canJob = useAuth((s) => allowed(s.profile, { perm: 'services.create', feature: 'service' }))
   useEffect(() => {
     if (open) {
-      setSvc(job && can('services.create'))
+      setSvc(job && canJob)
       setIssue('')
     }
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -419,7 +420,7 @@ export function ConvertDialog({ open, onOpenChange, lead, onDone, job = false }:
         </>
       }
     >
-      {can('services.create') ? (
+      {canJob ? (
         <div className="space-y-3">
           <Checkbox checked={svc} onChange={setSvc} label="Also open a job for this customer" />
           {svc && (

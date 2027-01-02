@@ -1,9 +1,10 @@
 import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, type QueryClient } from '@tanstack/react-query'
 import { Download, FileUp, Search } from 'lucide-react'
+import { toast } from 'sonner'
 import { api, download, get } from '@/lib/api'
 import { isApp, loadNative } from '@/lib/app'
-import { cn, fmtDate, inr, ymd, addDays } from '@/lib/utils'
+import { cn, figureSize, fmtDate, inr, ymd, addDays } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Select } from '@/components/ui/form'
@@ -169,9 +170,9 @@ export function DateRange({ value, onChange, allowAll, className }: { value: Ran
 export function Stat({ label, value, sub, tone, className }: { label: ReactNode; value: ReactNode; sub?: ReactNode; tone?: 'ok' | 'bad' | 'warn'; className?: string }) {
   return (
     <div className={cn('min-w-0 rounded-2xl border border-line bg-surface p-4', className)}>
-      {/* Nothing is cut off with an ellipsis: a long label takes a second line, and an amount is smaller on a phone and wraps as a last resort. */}
+      {/* Nothing is cut off with an ellipsis: a long label takes a second line, and a long amount is smaller on a phone (figureSize) so it stays in one piece; it wraps only as a last resort. */}
       <div className="line-clamp-2 break-words text-[11.5px] font-bold uppercase tracking-wider text-faint">{label}</div>
-      <div className={cn('mt-1 break-words text-[18px] font-extrabold tabular-nums tracking-tight sm:text-[22px]', tone === 'ok' && 'text-ok', tone === 'bad' && 'text-bad', tone === 'warn' && 'text-warn')}>{value}</div>
+      <div className={cn('mt-1 break-words text-[18px] font-extrabold tabular-nums tracking-tight sm:text-[22px]', figureSize(value), tone === 'ok' && 'text-ok', tone === 'bad' && 'text-bad', tone === 'warn' && 'text-warn')}>{value}</div>
       {sub && <div className="mt-0.5 break-words text-xs text-dim">{sub}</div>}
     </div>
   )
@@ -212,8 +213,12 @@ export function ExportButton({ path, filename, label = 'Export', size = 'md' }: 
   )
 }
 
-/** Open an API PDF in a new tab (the request needs the bearer token, so fetch it as a blob). */
-export async function openPdf(path: string) {
+/**
+ * Open an API PDF in a new tab (the request needs the bearer token, so fetch it as a blob).
+ * `auto`: the page opens it by itself ("Save and print"), not because of a click. A browser may stop a new tab nobody asked for:
+ * then the person is told, and opens the PDF with one click, instead of the page they are on being replaced.
+ */
+export async function openPdf(path: string, { auto = false }: { auto?: boolean } = {}) {
   if (isApp()) {
     // No PDF viewer or new tabs in the Android app's WebView: open it in the phone's PDF app.
     try {
@@ -225,13 +230,15 @@ export async function openPdf(path: string) {
     }
     return
   }
-  const w = window.open('', '_blank')
+  const w = auto ? null : window.open('', '_blank')
   try {
     const res = await api<Response>(path, { raw: true })
     const url = URL.createObjectURL(await res.blob())
     if (w) w.location.href = url
-    else window.location.href = url
-    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    else if (auto) {
+      if (!window.open(url, '_blank')) toast('The PDF is ready', { description: 'Your browser did not open it by itself.', duration: 30_000, action: { label: 'Open PDF', onClick: () => window.open(url, '_blank') } })
+    } else window.location.href = url
+    setTimeout(() => URL.revokeObjectURL(url), auto ? 10 * 60_000 : 60_000)
   } catch (e) {
     w?.close()
     errMsg(e)

@@ -12,13 +12,16 @@ import { RewardEntry, RewardAccount, RewardOrder, RewardGift, RewardCoupon, Rewa
 import { targetViews, amountText } from '../rewards/targets.js';
 import { creditAccounts } from '../finance/credit.js';
 import { aging } from '../finance/aging.js';
+import { REWARD_REPORTS, REWARD_BUILDERS, REWARD_NOW } from './rewards.js';
+import { FRAUD_REPORTS, FRAUD_BUILDERS } from './rewards-fraud.js';
+import { reimbursementReport } from '../rewards/coupon-funding.js';
 import {
   oid, SOLD, T, M, N, P, D, section, sum, totalsOf, ymd, pct, byId, daysSince,
   productScope, linesIn, hasLine, lineOk, productInfo, filterLine, CREDITED, creditedLines,
 } from './kit.js';
 
 /**
- * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's twenty-one reports
+ * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's thirty reports
  * on its whole network, each for a period and, where it applies, a partner, a vendor, a product, a
  * brand or a category. Each is held to the permission of the page its figures come from; the list
  * shows only those a person may open, and a file of one also needs reports.export (index.js).
@@ -46,9 +49,16 @@ export const REPORTS = [
   def('replacements', 'Replacements', 'Problems', [], ['date', 'partner', 'product', 'serial'], { any: ['warranty.view', 'purchases.view'], partnerKinds: NETWORK }),
   def('service', 'Service', 'Problems', ['services.view'], ['date', 'product']),
   def('loyalty', 'Loyalty points', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: NETWORK }),
+  def('distributor_rewards', 'Distributor rewards', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: ['distributor'] }),
+  def('dealer_rewards', 'Dealer rewards', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: ['dealer'] }),
   def('gifts', 'Gift distribution', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: NETWORK }),
   def('coupons', 'Coupons', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: NETWORK }),
+  def('coupon_reimb', 'Coupon reimbursements', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: ['distributor'] }),
   def('targets', 'Sales targets', 'Rewards', ['rewards.view'], ['date', 'partner'], { partnerKinds: NETWORK }),
+  // Points transactions, Reward cost, Outstanding reward liability and Campaign performance (rewards.js).
+  ...REWARD_REPORTS,
+  // Fraud monitoring (rewards-fraud.js).
+  ...FRAUD_REPORTS,
 ];
 
 const missingPerms = (ctx, d) => {
@@ -531,7 +541,7 @@ async function payables(ctx, b, q) {
   const vendor = await vendorOf(ctx, q.vendorId);
   let { items } = await aging(ctx, { side: 'payable', limit: 100000 });
   if (vendor) items = items.filter((r) => r.vendorId === String(vendor._id));
-  const rows = items.map((r) => ({ id: r.vendorId, link: `/billing/ledger/vendor/${r.vendorId}`, name: r.name, ...agingRow(r), balance: r.balance }));
+  const rows = items.map((r) => ({ id: r.vendorId, ...(r.open !== false && can(ctx, 'billing.view') ? { link: `/billing/ledger/vendor/${r.vendorId}` } : {}), name: r.name, ...agingRow(r), balance: r.balance }));
   const totals = totalsOf(rows, [...AGING_KEYS, 'balance']);
   return {
     columns: [T('name', 'Vendor'), ...AGING_COLS, M('balance', 'Ledger balance')], rows, totals, scope: await scopeWords(ctx, q, { vendor }),
@@ -557,7 +567,7 @@ async function receivables(ctx, b, q) {
   const company2 = ctx.tenantName || 'The company';
   if (own.length) {
     rows.push(section(columns, 'Owed to the company by its partners'));
-    for (const r of own) rows.push({ id: r.customerId, link: `/billing/ledger/customer/${r.customerId}`, name: nameOf(byCustomer.get(r.customerId)), to: company2, ...agingRow(r) });
+    for (const r of own) rows.push({ id: r.customerId, ...(r.open === false ? {} : { link: `/billing/ledger/customer/${r.customerId}` }), name: nameOf(byCustomer.get(r.customerId)), to: company2, ...agingRow(r) });
     rows.push({ name: 'Subtotal', ...totalsOf(own.map(agingRow), AGING_KEYS), bold: true });
   }
   if (net.length) {
@@ -697,7 +707,7 @@ async function missing(ctx, b, q, ids) {
       const open = OPEN_CLAIM.includes(c.state);
       const pending = open ? Math.max(0, l.qty - replaced) : 0;
       rows.push({
-        id: `${c._id}:${l.productId}`, link: `/billing?tab=buying&claim=${c._id}`, date: ymd(c.createdAt), source: `Short from ${vName.get(String(c.vendorId))?.name || 'a vendor'}`, ref: c.number,
+        id: `${c._id}:${l.productId}`, link: can(ctx, 'billing.view') ? `/billing?tab=buying&claim=${c._id}` : undefined, date: ymd(c.createdAt), source: `Short from ${vName.get(String(c.vendorId))?.name || 'a vendor'}`, ref: c.number,
         name: l.name, short: l.qty, resolved: replaced, writtenOff: !open && c.settledBy !== 'replacement' ? Math.max(0, l.qty - replaced) : 0, pending, state: CLAIM_STATE[c.state] || c.state,
       });
     }
@@ -759,7 +769,7 @@ async function damaged(ctx, b, q, ids) {
     rows.push(section(columns, 'Damage claims to vendors'));
     for (const c of claims) {
       for (const l of c.lines.filter(ok)) {
-        rows.push({ id: `${c._id}:${l.productId}`, link: `/billing?tab=buying&claim=${c._id}`, date: ymd(c.createdAt), source: vName.get(String(c.vendorId))?.name || 'A vendor', ref: c.number, name: l.name, qty: l.qty, held: 0, replaced: l.replaced || 0, returned: l.returned || 0, state: CLAIM_STATE[c.state] || c.state });
+        rows.push({ id: `${c._id}:${l.productId}`, link: can(ctx, 'billing.view') ? `/billing?tab=buying&claim=${c._id}` : undefined, date: ymd(c.createdAt), source: vName.get(String(c.vendorId))?.name || 'A vendor', ref: c.number, name: l.name, qty: l.qty, held: 0, replaced: l.replaced || 0, returned: l.returned || 0, state: CLAIM_STATE[c.state] || c.state });
       }
     }
   }
@@ -895,7 +905,7 @@ async function replacements(ctx, b, q, ids) {
         const fresh = (i.serials || []).join(', ');
         if (rx && !rx.test(old) && !rx.test(fresh)) continue;
         rows.push({
-          id: `${g._id}:${i.lineId}`, link: `/billing?tab=buying&claim=${g.claimId}`, date: ymd(g.receivedAt), source: c?.kind === 'damage' ? 'Damage claim to a vendor' : 'Shortage claim to a vendor',
+          id: `${g._id}:${i.lineId}`, link: can(ctx, 'billing.view') ? `/billing?tab=buying&claim=${g.claimId}` : undefined, date: ymd(g.receivedAt), source: c?.kind === 'damage' ? 'Damage claim to a vendor' : 'Shortage claim to a vendor',
           ref: `${c?.number || '—'} · ${g.number}`, name: i.name, qty: i.qty, old: old || (c?.kind === 'damage' ? 'Damaged goods' : 'Goods short'), fresh: fresh || `${i.qty} without serials`,
           raisedBy: company, by: vName.get(String(g.vendorId))?.name || 'The vendor', customer: '', warranty: '',
         });
@@ -969,11 +979,14 @@ async function service(ctx, b, q, ids) {
 // ------------------------------------------------------------------------------------------------
 // Rewards
 
-async function loyalty(ctx, b, q) {
+// `kind`: only distributors or only dealers (the reports Distributor rewards and Dealer rewards); none: both.
+async function loyalty(ctx, b, q, _ids, kind) {
   const partner = await partnerOf(ctx, q.partnerId);
+  if (partner && kind && partner.kind !== kind) throw ApiError.badRequest(`That partner is not a ${kind}`);
+  const ofKind = kind && !partner ? { partnerId: { $in: (await TradePartner.find({ tenantId: ctx.tenantId, kind }).select('_id').lean()).map((p) => p._id) } } : {};
   const rows0 = await RewardEntry.aggregate([
-    { $match: { tenantId: oid(ctx.tenantId), at: range(b), ...(partner ? { partnerId: partner._id } : {}) } },
-    { $group: { _id: { p: '$partnerId', k: '$kind' }, points: { $sum: '$points' } } },
+    { $match: { tenantId: oid(ctx.tenantId), at: range(b), ...(partner ? { partnerId: partner._id } : ofKind) } },
+    { $group: { _id: { p: '$partnerId', k: '$kind' }, points: { $sum: '$points' }, up: { $sum: { $cond: [{ $gt: ['$points', 0] }, '$points', 0] } } } },
   ]);
   const pids = [...new Set(rows0.map((r) => String(r._id.p)))];
   const [names, accounts] = await Promise.all([asNames(ctx, pids), RewardAccount.find({ tenantId: ctx.tenantId, partnerId: { $in: pids.map(oid) } }).select('partnerId available').lean()]);
@@ -981,32 +994,36 @@ async function loyalty(ctx, b, q) {
   const by = new Map();
   for (const r of rows0) {
     const k = String(r._id.p);
-    if (!by.has(k)) by.set(k, { earned: 0, target: 0, adjusted: 0, redeemed: 0, taken_back: 0, held: 0, released: 0 });
+    if (!by.has(k)) by.set(k, { earned: 0, target: 0, adjusted: 0, redeemed: 0, taken_back: 0, held: 0, released: 0, expired: 0 });
     by.get(k)[r._id.k] = r.points;
   }
+  // Points added by hand, leaving out those taken by hand: "issued" is the same figure as on Partner Rewards > Overview.
+  const addedByHand = rows0.filter((r) => r._id.k === 'adjusted').reduce((a, r) => a + r.up, 0);
   const rows = [...by.entries()].map(([k, x]) => {
     const p = names.get(k);
     return {
-      id: k, name: nameOf(p), kind: KIND[p?.kind] || '', earned: x.earned, target: x.target, adjusted: x.adjusted, redeemed: x.redeemed, takenBack: x.taken_back,
-      held: x.held + x.released, change: Object.values(x).reduce((a, n) => a + n, 0), available: acc.get(k) || 0,
+      // Points given back (a gift request rejected or cancelled, a coupon stopped) come off what was redeemed, as on Overview.
+      id: k, name: nameOf(p), kind: KIND[p?.kind] || '', earned: x.earned, target: x.target, adjusted: x.adjusted, redeemed: x.redeemed + x.released, takenBack: x.taken_back,
+      expired: x.expired, held: x.held, change: Object.values(x).reduce((a, n) => a + n, 0), available: acc.get(k) || 0,
     };
   }).sort((a, c) => c.earned - a.earned);
-  const keys = ['earned', 'target', 'adjusted', 'redeemed', 'takenBack', 'held', 'change', 'available'];
+  const keys = ['earned', 'target', 'adjusted', 'redeemed', 'takenBack', 'expired', 'held', 'change', 'available'];
   const totals = totalsOf(rows, keys);
   return {
-    columns: [T('name', 'Partner'), T('kind', 'Kind'), N('earned', 'Earned on sales'), N('target', 'Target bonuses'), N('adjusted', 'Added or taken by hand'), N('redeemed', 'Redeemed'), N('takenBack', 'Taken back'), N('held', 'Held back and released'), N('change', 'Change'), N('available', 'Available now')],
+    columns: [T('name', 'Partner'), T('kind', 'Kind'), N('earned', 'Earned on sales'), N('target', 'Target bonuses'), N('adjusted', 'Added or taken by hand'), N('redeemed', 'Redeemed'), N('takenBack', 'Taken back'), N('expired', 'Expired'), N('held', 'Held while unpaid'), N('change', 'Change'), N('available', 'Available now')],
     rows, totals, scope: await scopeWords(ctx, q, { partner }),
-    cards: [{ label: 'Points issued', value: totals.earned + totals.target + Math.max(0, totals.adjusted), type: 'num' }, { label: 'Redeemed', value: Math.abs(totals.redeemed), type: 'num' }, { label: 'Taken back', value: Math.abs(totals.takenBack), type: 'num' }],
-    notes: 'Each partner’s points ledger in the period, by kind of entry, as written (points out are negative): earned on sales, bonuses for targets reached, by hand, redeemed for gifts, taken back on returns, and held while a sale is unpaid.',
+    // Held points are taken off what was issued: paid again, they are counted (and listed) once more.
+    cards: [{ label: 'Points issued', value: totals.earned + totals.target + addedByHand + totals.held, type: 'num' }, { label: 'Redeemed', value: 0 - totals.redeemed, type: 'num' }, { label: 'Taken back', value: 0 - totals.takenBack, type: 'num' }],
+    notes: 'Each partner’s points ledger in the period, by kind of entry (points out are negative): earned on sales, bonuses for targets reached, by hand, redeemed for gifts and coupons less points given back, taken back on returns, cancelled invoices and credit notes, expired, and held while a sale is unpaid. Points issued leaves out the points held.',
   };
 }
 
-const GIFT_STATE = { requested: 'Requested', approved: 'Approved', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' };
+const GIFT_STATE = { requested: 'Requested', approved: 'Approved', packed: 'Packed', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' };
 
 async function gifts(ctx, b, q) {
   const partner = await partnerOf(ctx, q.partnerId);
   const orders = await RewardOrder.find({ tenantId: ctx.tenantId, createdAt: range(b), ...(partner ? { partnerId: partner._id } : {}) }).sort({ createdAt: -1 }).limit(3000).lean();
-  const [names, stock] = await Promise.all([asNames(ctx, orders.map((o) => o.partnerId)), RewardGift.find({ tenantId: ctx.tenantId }).sort({ name: 1 }).select('name points stock active').lean()]);
+  const [names, stock] = await Promise.all([asNames(ctx, orders.map((o) => o.partnerId)), RewardGift.find({ tenantId: ctx.tenantId }).sort({ name: 1 }).select('name points stock reserved purchaseCost active').lean()]);
   const rows = orders.map((o) => ({
     id: String(o._id), date: ymd(o.createdAt), number: o.number, kind: o.kind === 'redemption' ? 'Redeemed for points' : 'Direct gift', partner: nameOf(names.get(String(o.partnerId))),
     name: o.name, qty: o.qty, points: o.points || 0, state: GIFT_STATE[o.state] || o.state, delivered: ymd(o.deliveredAt),
@@ -1024,8 +1041,9 @@ async function gifts(ctx, b, q) {
     rows, totals: { qty: sum(live, 'qty'), points: live.filter((o) => o.kind === 'redemption').reduce((a, o) => a + (o.points || 0), 0) }, scope: await scopeWords(ctx, q, { partner }),
     more: partner ? [] : [{
       title: 'Gift stock',
-      columns: [T('name', 'Gift'), N('points', 'Points each'), N('stock', 'In stock now'), N('waiting', 'Asked for, not delivered'), N('delivered', 'Delivered in the period'), T('active', 'Offered')],
-      rows: stock.map((g) => ({ id: String(g._id), name: g.name, points: g.points, stock: g.stock, waiting: byGift.get(String(g._id))?.waiting || 0, delivered: byGift.get(String(g._id))?.delivered || 0, active: g.active ? 'Yes' : 'No' })),
+      columns: [T('name', 'Gift'), N('points', 'Points each'), N('stock', 'In stock now'), N('waiting', 'Asked for, not delivered'), N('delivered', 'Delivered in the period'), M('cost', 'Cost each'), M('value', 'Stock value'), T('active', 'Offered')],
+      // Stock value: what the units on hand (free and promised) cost; blank for a gift whose cost nobody entered.
+      rows: stock.map((g) => ({ id: String(g._id), name: g.name, points: g.points, stock: g.stock, waiting: byGift.get(String(g._id))?.waiting || 0, delivered: byGift.get(String(g._id))?.delivered || 0, cost: g.purchaseCost || null, value: g.purchaseCost ? g.purchaseCost * (g.stock + (g.reserved || 0)) : null, active: g.active ? 'Yes' : 'No' })),
       totals: null,
     }],
     cards: [{ label: 'Gift orders', value: orders.length, type: 'num' }, { label: 'Delivered', value: orders.filter((o) => o.state === 'delivered').length, type: 'num' }, { label: 'Waiting', value: orders.filter((o) => ['requested', 'approved', 'dispatched'].includes(o.state)).length, type: 'num' }],
@@ -1066,7 +1084,7 @@ async function coupons(ctx, b, q) {
   };
 }
 
-const BASIS = { purchases: 'Purchases', downstream: 'Sales to dealers', end_customer: 'Sales to end customers' };
+const BASIS = { purchases: 'Purchases', downstream: 'Sales to dealers', end_customer: 'Sales to end customers', group: 'Group purchases', collection: 'Payment collection' };
 const TARGET_STATE = { active: 'Running', upcoming: 'Not started', closing: 'Ended, being worked out', reached: 'Reached', missed: 'Missed', cancelled: 'Cancelled' };
 
 async function targets(ctx, b, q) {
@@ -1076,11 +1094,11 @@ async function targets(ctx, b, q) {
   const views = await targetViews(ctx, list);
   const rows = views.map((x) => ({
     id: x.id, partner: x.partner.name, target: x.name, basis: BASIS[x.basis] || x.basis, from: x.from, to: x.to, goal: amountText(x, x.goal), achieved: amountText(x, x.achieved),
-    left: x.left ? amountText(x, x.left) : '', pct: x.pct, state: TARGET_STATE[x.state] || x.state, points: x.points, muted: x.state === 'cancelled',
+    left: x.left ? amountText(x, x.left) : '', pct: x.pct, state: TARGET_STATE[x.state] || x.state, reward: x.rewardText, points: x.points || '', muted: x.state === 'cancelled',
   }));
   const n = (s) => views.filter((x) => x.state === s).length;
   return {
-    columns: [T('partner', 'Partner'), T('target', 'Target'), T('basis', 'Counts'), D('from', 'From'), D('to', 'To'), T('goal', 'Goal'), T('achieved', 'Achieved'), T('left', 'Left'), P('pct', 'Done'), T('state', 'State'), N('points', 'Bonus points')],
+    columns: [T('partner', 'Partner'), T('target', 'Target'), T('basis', 'Counts'), D('from', 'From'), D('to', 'To'), T('goal', 'Goal'), T('achieved', 'Achieved'), T('left', 'Left'), P('pct', 'Done'), T('state', 'State'), T('reward', 'Reward'), N('points', 'Bonus points')],
     rows, totals: null, scope: await scopeWords(ctx, q, { partner }),
     cards: [{ label: 'Targets', value: views.length, type: 'num' }, { label: 'Reached', value: n('reached'), type: 'num' }, { label: 'Missed', value: n('missed'), type: 'num' }, { label: 'Running', value: n('active'), type: 'num' }],
     notes: 'Sales targets whose time overlaps the period. A running target shows what is done so far; an ended one what it came to.',
@@ -1099,9 +1117,14 @@ const builders = {
   channel_inventory: channelInventory,
   stock_aging: stockAging,
   credit, payables, receivables, profitability, missing, damaged, warranty, replacements, service, loyalty, gifts, coupons, targets,
+  distributor_rewards: (ctx, b, q, ids) => loyalty(ctx, b, q, ids, 'distributor'),
+  dealer_rewards: (ctx, b, q, ids) => loyalty(ctx, b, q, ids, 'dealer'),
+  ...REWARD_BUILDERS,
+  ...FRAUD_BUILDERS,
+  coupon_reimb: reimbursementReport,
 };
 // Reports of how things stand now: the period does not apply.
-const NOW = new Set(['channel_inventory', 'stock_aging', 'credit', 'payables', 'receivables']);
+const NOW = new Set(['channel_inventory', 'stock_aging', 'credit', 'payables', 'receivables', ...REWARD_NOW]);
 
 export async function runReport(ctx, key, q = {}) {
   const d = REPORTS.find((r) => r.key === key);

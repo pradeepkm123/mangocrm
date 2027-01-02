@@ -25,6 +25,8 @@ export const OFF_DAY = { fill: '#65a30d', text: '#4d7c0f' }
 const isOffDay = (code: DayCode) => code === 'weekoff' || code === 'holiday'
 /** Text / badge colour of a day status. */
 const dayColor =(code: DayCode) => (isOffDay(code) ? OFF_DAY.text : CODE[code].color)
+/** The words in a calendar cell: the status colour alone reads at about 4:1 on its own tint in light and under 3:1 in dark, so half of it is the theme's text colour (5:1 or more on either). */
+const inkOf = (color: string) => `color-mix(in srgb, ${color} 50%, var(--text))`
 
 /** Month tiles: present, absent, leave, morning / evening permissions, late, hours, working days. */
 export function SummaryStats({ s }: { s: Summary }) {
@@ -126,7 +128,7 @@ export function Calendar({ days, today, onPick }: { days: Day[]; today: string; 
                   {slots.map((s) => <span key={s} className="rounded px-1 text-[9px] font-extrabold leading-tight text-white" style={{ background: SLOT[s].color }} title={SLOT[s].label}>{SLOT[s].short}</span>)}
                 </span>
               )}
-              <span className="mt-auto w-full truncate text-[9.5px] font-bold leading-tight sm:text-[10.5px]" style={c.color ? { color: d.late ? LATE : dayColor(d.code) } : undefined}>
+              <span className="mt-auto w-full truncate text-[9.5px] font-bold leading-tight sm:text-[10.5px]" style={c.color ? { color: inkOf(d.late ? LATE : dayColor(d.code)) } : undefined}>
                 {d.in ? <span className="hidden sm:inline">{t12(d.in)}</span> : null}
                 {d.in ? <span className="sm:hidden">{d.minutes ? `${Math.round(d.minutes / 60)}h` : 'In'}</span> : cellLabel(d)}
               </span>

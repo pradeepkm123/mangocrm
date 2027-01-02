@@ -103,6 +103,8 @@ export async function openDocument(blob: Blob, filename: string) {
 
 const PUSH_TOKEN = 'app:pushToken'
 const PUSH_USER = 'app:pushUser'
+/** Set when the person turned phone alerts off themselves, so signing in again (theirs or another's) does not turn them back on. */
+const PUSH_OFF = 'app:pushOff'
 
 /** Same shape as the browser's push status, so the existing switches work unchanged. */
 export async function nativePushStatus(): Promise<{ supported: boolean; configured: boolean; subscribed: boolean; permission: NotificationPermission | 'unsupported' }> {
@@ -134,16 +136,37 @@ export async function enableNativePush() {
   await post('/push/native', { token, platform: 'android', appVersion: version })
   localStorage.setItem(PUSH_TOKEN, token)
   localStorage.setItem(PUSH_USER, useAuth.getState().profile?.user.id ?? '')
+  localStorage.removeItem(PUSH_OFF)
 }
 
-/** Stop notifications on this phone: tell the server (while still signed in) and drop the Firebase token. */
-export async function disableNativePush() {
+/**
+ * Takes this phone off the signed-in person: the server forgets its token (while the sign-in still works) and the Firebase token is
+ * dropped. `tellServer` false is for a login the server does not take phones from (a partner's portal login): only the phone lets go,
+ * and Firebase then answers "gone" to whatever is still sent for the login before.
+ */
+async function dropThisPhone(tellServer = true) {
   const token = localStorage.getItem(PUSH_TOKEN)
   localStorage.removeItem(PUSH_TOKEN)
   localStorage.removeItem(PUSH_USER)
   if (!token) return
-  await post('/push/native/unregister', { token }).catch(() => undefined)
+  if (tellServer) await post('/push/native/unregister', { token }).catch(() => undefined)
   if ((await appInfo()).push) await PushNotifications.unregister().catch(() => undefined)
+}
+
+/** The person's own "turn off" in Profile: it stays off on this phone, for whoever signs in next too, until someone turns it on. */
+export async function disableNativePush() {
+  localStorage.setItem(PUSH_OFF, '1')
+  await dropThisPhone()
+}
+
+/** Signing out: this phone stops belonging to the person leaving. Whoever signs in next is handed it by syncNativePush. */
+export async function leaveNativePush() {
+  await dropThisPhone()
+}
+
+/** Takes the last login's notifications out of the phone's notification shade, so the next person to pick the phone up does not read them. */
+export async function clearShownNotices() {
+  if ((await appInfo()).push) await PushNotifications.removeAllDeliveredNotifications()
 }
 
 /**
@@ -151,6 +174,9 @@ export async function disableNativePush() {
  * not registered yet, register for the current person. Asks for permission once per install.
  */
 export async function syncNativePush() {
+  // A partner's portal login is not handed a phone (the server refuses it), and what the login before left on it is not theirs to keep.
+  if (useAuth.getState().profile?.partner) return dropThisPhone(false).catch(() => undefined)
+  if (localStorage.getItem(PUSH_OFF)) return
   try {
     const s = await nativePushStatus()
     if (!s.supported || !s.configured || s.subscribed) return
@@ -160,7 +186,9 @@ export async function syncNativePush() {
       await enableNativePush()
     }
   } catch {
-    // The bell keeps working; the switch in Profile shows the reason when used.
+    // The bell keeps working; the switch in Profile shows the reason when used. A phone that is still the login before's is not left
+    // with them: it lets go, and the next sign-in (or the switch) registers it for whoever is signed in.
+    if (localStorage.getItem(PUSH_USER) !== useAuth.getState().profile?.user.id) await dropThisPhone().catch(() => undefined)
   }
 }
 
@@ -169,3 +197,9 @@ export const onNotificationTap = (go: (link: string) => void) =>
     const link = (a.notification.data as { link?: unknown } | undefined)?.link
     if (typeof link === 'string' && link.startsWith('/')) go(link)
   })
+
+// A session the server closed (everything signed out, the account switched off, which also makes the server forget the phone) ends
+// "this phone is registered for them" as well: the next sign-in registers it again.
+useAuth.subscribe((s, prev) => {
+  if (prev.token && !s.token) localStorage.removeItem(PUSH_USER)
+})

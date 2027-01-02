@@ -19,6 +19,7 @@ import * as SL from './stock-levels.js';
 import * as DR from './dealer-sales.js';
 import * as TM from './staff.js';
 import * as VP from './vendor-profile.js';
+import * as VD from './vendor-dashboard.js';
 import { V } from './validators.js';
 import { seed } from './seed.js';
 import { networkDashboard } from './dashboard.js';
@@ -26,6 +27,7 @@ import { range as rangeQuery } from '../../validators/index.js';
 import * as Q from '../procure/quotes.js';
 import * as C from '../procure/credit.js';
 import * as D from '../procure/dispatch.js';
+import * as CC from '../procure/courier.js';
 import * as CL from '../procure/claims.js';
 import * as ST from '../procure/sales.js';
 import multer from 'multer';
@@ -104,7 +106,9 @@ export default {
     r.get('/partners/ledger/months/:kind/:id/:month', P('billing.view'), validate({ params: V.ledgerParty }), async (req, res) => ok(res, await ML.partyMonth(req.ctx, req.params.kind, req.params.id, req.params.month)));
     r.get('/partners/transfers', P('billing.view'), validate({ query: V.transfers }), async (req, res) => {
       const x = q(req);
-      ok(res, await T.listTransfers(req.ctx, { sellerId: x.seller && x.seller !== 'company' ? assertId(x.seller) : null, ...(x.buyer ? { buyerId: assertId(x.buyer) } : {}) }, x));
+      // seller=company: the company's own sales; seller=<id>: that distributor's; none: every sale in the network ("All in the network" on the Stock sent screen),
+      // as a partner's own purchases list reads it (portal.js purchases).
+      ok(res, await T.listTransfers(req.ctx, { ...(x.seller === 'company' ? { sellerId: null } : x.seller ? { sellerId: assertId(x.seller) } : {}), ...(x.buyer ? { buyerId: assertId(x.buyer) } : {}) }, x));
     });
     r.post('/partners/transfers', P('billing.create'), validate({ body: V.companySale }), async (req, res) => created(res, await T.sendFromCompany(req.ctx, req.body)));
     r.get('/partners/transfers/:id', P('billing.view'), validate({ params: V.idParam }), async (req, res) => ok(res, await T.getTransfer(req.ctx, req.params.id, {})));
@@ -156,15 +160,23 @@ export default {
 
     // ---------------------------------------------------------------- portal: a vendor (phase 1)
     r.get('/portal/vendor/summary', VENDOR, async (req, res) => ok(res, TM.trimVendorSummary(req.ctx, await S.vendorSummary(req.ctx))));
+    // The whole overview in one reply: money, orders, dispatches, stock, claims, sales-through and what waits for the login. Each block is
+    // worked out and sent only when the login's role may open its page (vendor-dashboard.js); the vendor is the login's own.
+    r.get('/portal/vendor/dashboard', VENDOR, async (req, res) => ok(res, await VD.vendorDashboard(req.ctx)));
     // Its own record, read only (no route changes it): details, standing, credit terms, masked bank account, documents.
     r.get('/portal/vendor/profile', VENDOR, async (req, res) => ok(res, await VP.vendorProfile(req.ctx)));
-    r.get('/portal/vendor/orders', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorOrders(req.ctx, q(req))));
-    r.get('/portal/vendor/orders/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorOrder(req.ctx, req.params.id)));
-    r.post('/portal/vendor/orders/:id/accept', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.acceptVendorOrder(req.ctx, req.params.id)));
-    r.post('/portal/vendor/orders/:id/decline', VENDOR, validate({ params: VS.idParam, body: VS.decline }), async (req, res) => ok(res, await S.declineVendorOrder(req.ctx, req.params.id, req.body)));
+    r.get('/portal/vendor/orders', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, TM.trimVendorOrders(req.ctx, await S.vendorOrders(req.ctx, q(req)))));
+    r.get('/portal/vendor/orders/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, TM.trimVendorOrder(req.ctx, await S.vendorOrder(req.ctx, req.params.id))));
+    r.post('/portal/vendor/orders/:id/accept', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, TM.trimVendorOrder(req.ctx, await S.acceptVendorOrder(req.ctx, req.params.id))));
+    r.post('/portal/vendor/orders/:id/decline', VENDOR, validate({ params: VS.idParam, body: VS.decline }), async (req, res) => ok(res, TM.trimVendorOrder(req.ctx, await S.declineVendorOrder(req.ctx, req.params.id, req.body))));
     // The vendor's invoice file for a dispatch (PDF or photo, kept in GridFS), sent with the dispatch by its id.
     r.post('/portal/vendor/files', VENDOR, portalUploads, invoiceUpload.single('file'), async (req, res) => created(res, await D.uploadInvoiceFile(req.ctx, req.file)));
-    r.post('/portal/vendor/orders/:id/dispatch', VENDOR, validate({ params: VS.idParam, body: VS.dispatch }), async (req, res) => ok(res, await S.dispatchVendorOrder(req.ctx, req.params.id, req.body)));
+    r.post('/portal/vendor/orders/:id/dispatch', VENDOR, validate({ params: VS.idParam, body: VS.dispatch }), async (req, res) => ok(res, TM.trimVendorOrder(req.ctx, await S.dispatchVendorOrder(req.ctx, req.params.id, req.body))));
+    // The courier's steps on one of its dispatches (picked up, in transit, out for delivery, delivered): entered by the vendor, never read from a courier.
+    r.post('/portal/vendor/orders/:id/shipments/:shipmentId/status', VENDOR, validate({ params: CC.CR.param, body: CC.CR.step }), async (req, res) => {
+      await CC.vendorRecords(req.ctx, req.params.id, req.params.shipmentId, req.body);
+      ok(res, TM.trimVendorOrder(req.ctx, await S.vendorOrder(req.ctx, req.params.id)));
+    });
     // Requests for quotation sent to this vendor: it quotes (and may revise) or declines.
     r.get('/portal/vendor/quotes', VENDOR, validate({ query: Q.QS.page }), async (req, res) => ok(res, await Q.vendorQuotes(req.ctx, q(req))));
     r.get('/portal/vendor/quotes/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await Q.vendorQuote(req.ctx, req.params.id)));
@@ -181,7 +193,7 @@ export default {
     // The credit it gives the company: its account, the company's requests for more (it decides them) and the notes.
     r.get('/portal/vendor/credit', VENDOR, async (req, res) => ok(res, await C.portalCredit(req.ctx)));
     r.post('/portal/vendor/credit-requests/:id/decide', VENDOR, validate({ params: VS.idParam, body: C.CS.decide }), async (req, res) => ok(res, await C.decideCreditRequest(req.ctx, req.params.id, req.body)));
-    r.get('/portal/vendor/bills', VENDOR, validate({ query: VS.list }), async (req, res) => ok(res, await S.vendorBills(req.ctx, q(req))));
+    r.get('/portal/vendor/bills', VENDOR, validate({ query: VS.bills }), async (req, res) => ok(res, await S.vendorBills(req.ctx, q(req))));
     r.get('/portal/vendor/bills/:id', VENDOR, validate({ params: VS.idParam }), async (req, res) => ok(res, await S.vendorBill(req.ctx, req.params.id)));
     r.get('/portal/vendor/bills/:id/pdf', VENDOR, validate({ params: VS.idParam, query: VS.pdf }), async (req, res) => {
       const { name, buf } = await S.vendorBillPdf(req.ctx, req.params.id);
@@ -276,7 +288,7 @@ export default {
   jobs: [
     // A dealer's unsold units start their warranty when the grace period ends (Option A).
     { name: 'partners.warranty', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => W.activateDue({ tenantId, now }) },
-    // Bills due within 3 days or overdue: the buyer is told once a week per bill (19.1).
+    // A bill the buyer owes: told 7, 3 and 1 day(s) before it falls due, on the day, and every week while it is overdue, each step once (19.1; dues.js).
     { name: 'partners.dues', everyMs: 6 * 60 * 60_000, run: ({ tenantId, now }) => remindDues({ tenantId, now }) },
     // From the 1st: each distributor and vendor is told how the month that has just closed ended, once (monthly-ledger.js).
     // Out of stock and low stock: a vendor (the company's stock of its products), the company (a distributor's) and a distributor (a dealer's) are told (stock-levels.js).

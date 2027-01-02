@@ -2,24 +2,29 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ClipboardList, FileQuestion, IndianRupee, PackageCheck, PackageOpen, Plus, Receipt, Send, ShoppingCart, Trash2, Truck } from 'lucide-react'
+import { ClipboardList, FileQuestion, FileText, IndianRupee, PackageCheck, PackageOpen, Plus, Printer, Receipt, Send, ShoppingCart, Trash2, TriangleAlert } from 'lucide-react'
 import { get, post } from '@/lib/api'
 import { cn, fmtDate } from '@/lib/utils'
+import { creditDaysText } from '@/lib/credit'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
 import { errMsg } from '../../shared'
-import { money, refreshBilling } from '../kit'
+import { money, openPdf, refreshBilling } from '../kit'
 import { ProductAdder } from '../editor/ProductAdder'
 import { heldNote, isHeld, pickLabel, usePickVendors } from '../vendor/types'
+import { CreditRoom } from '../vendor/CreditRoom'
+import { useCreditGate } from '../vendor/creditGate'
 import { AskQuotesDialog, QuotesView } from './QuotesView'
-import { ShipmentDocs, type Shipment } from '@/features/portal/dispatch'
+import { ShipmentCard, type Shipment } from '@/features/portal/dispatch'
+import { Table } from '@/features/portal/ui'
 import { ProofFields, emptyProof, proofBody, useProofRule, type Proof } from '../../payproof/ProofFields'
 import { ReceiptsView, ReceiveForm } from './Receipts'
 import { ClaimsView } from './Claims'
 import { OrderJourney } from './OrderJourney'
+import { PaymentChoice } from './PaymentChoice'
 
 /**
  * Buying: what to reorder, purchase requests (asked → approved → ordered), and purchase orders with
@@ -44,19 +49,19 @@ type OpenInvoice = { id: string; number: string; date: string | null; amount: nu
 /** A bill of the order; one filed under another branch than the reader's is only said to be there (backend procure/service.js orderView). */
 type OrderBill = { id: string; number: string; status: string; grandTotal: number; balance: number; otherBranch?: false } | { id: null; otherBranch: true }
 type Order = {
-  id: string; number: string; date: string; expectedAt?: string; vendorId: string; vendorSnapshot?: { name?: string }; items: OLine[]; status: 'open' | 'partly_received' | 'received' | 'billed' | 'cancelled'
+  id: string; number: string; date: string; expectedAt?: string; vendorId: string; vendorSnapshot?: { name?: string; company?: string }; items: OLine[]; status: 'open' | 'partly_received' | 'received' | 'billed' | 'cancelled'
   totals: { taxable: number; tax: number; grandTotal: number }; requests?: { id: string; number: string; status: string }[]; receipts?: { id: string; number: string; receivedAt: string; receivedByName?: string; challanNo?: string; inspection?: boolean; state?: 'inspecting' | 'done'; missing?: number; unexpected?: number }[]; bills?: OrderBill[]
-  terms: Terms; creditDays: number; vendorState: VendorState; vendorNote: string; acceptedAt: string | null; declinedAt: string | null; shipments: Shipment[]; money?: OrderMoney
+  terms: Terms; creditDays: number; vendorState: VendorState; vendorNote: string; acceptedAt: string | null; acceptedByName?: string; declinedAt: string | null; notes?: string; shipments: Shipment[]; money?: OrderMoney
   /** Null until the vendor lists what it sends or gives an invoice. */
   match?: Match | null
   /** The vendor's invoices on this order with no bill yet: the bill starts from one. */
   openInvoices?: OpenInvoice[]
-  /** Only on the order just made: over the vendor's credit limit now (an alert, not a block). */
-  creditAlert?: { limit: number; used: number; committed: number; after: number; over: number }
+  /** Only on the order just made: it took the company to 80% of the vendor's credit limit (an order past the limit is refused, not made). */
+  creditAlert?: { limit: number; before: number; after: number; usedPct: number | null; over: number; near: boolean }
 }
-/** The order went over the vendor's credit limit: said once it is made. */
+/** The order took the company to 80% of the vendor's credit limit: said once it is made. */
 const warnCredit = (o: Order) => {
-  if (o.creditAlert) toast.warning(`Over ${o.vendorSnapshot?.name || 'the vendor'}'s credit limit by ${money(o.creditAlert.over)}`, { description: `${money(o.creditAlert.after)} owed and ordered on credit against ${money(o.creditAlert.limit)}. Pay a bill, or ask them for more credit (Vendors › the vendor › Ask for more credit).`, duration: 12000 })
+  if (o.creditAlert) toast.warning(`${o.creditAlert.usedPct ?? ''}% of ${o.vendorSnapshot?.name || 'the vendor'}'s credit limit is used`, { description: `${money(o.creditAlert.after)} owed and ordered on credit against ${money(o.creditAlert.limit)}: ${money(Math.max(0, o.creditAlert.limit - o.creditAlert.after))} left. Pay a bill, or ask them for a higher limit (Vendors › the vendor › Ask for more credit).`, duration: 12000 })
 }
 type Reorder = { productId: string; name: string; unit?: string; stock: number; lowStockAt: number; onOrder: number; onOrderIn: string[]; suggest: number; vendorId: string | null; vendorName: string | null; cost: number }
 
@@ -64,8 +69,9 @@ const REQ_TONE: Record<Req['status'], Tone> = { pending: 'warn', approved: 'info
 const REQ_LABEL: Record<Req['status'], string> = { pending: 'Waiting for approval', approved: 'Approved', rejected: 'Not approved', ordered: 'Ordered', cancelled: 'Cancelled' }
 const PO_TONE: Record<Order['status'], Tone> = { open: 'info', partly_received: 'warn', received: 'accent', billed: 'ok', cancelled: 'neutral' }
 const PO_LABEL: Record<Order['status'], string> = { open: 'Ordered', partly_received: 'Part received', received: 'Received', billed: 'Billed', cancelled: 'Cancelled' }
-const VENDOR_TONE: Record<VendorState, Tone> = { sent: 'warn', accepted: 'info', declined: 'bad', dispatched: 'accent' }
-const VENDOR_LABEL: Record<VendorState, string> = { sent: 'Waiting for vendor', accepted: 'Vendor accepted', declined: 'Vendor declined', dispatched: 'Dispatched' }
+// The vendor's answer is what the buyer waits for: approved reads as done (green), not as one more grey status.
+const VENDOR_TONE: Record<VendorState, Tone> = { sent: 'warn', accepted: 'ok', declined: 'bad', dispatched: 'accent' }
+const VENDOR_LABEL: Record<VendorState, string> = { sent: 'Waiting for vendor to approve', accepted: 'Approved by vendor', declined: 'Vendor declined', dispatched: 'Dispatched' }
 const MONEY_TONE: Record<OrderMoney['state'], Tone> = { none: 'neutral', paid: 'ok', overdue: 'bad', due: 'warn', not_due: 'neutral' }
 const MONEY_LABEL: Record<OrderMoney['state'], string> = { none: '', paid: 'Paid', overdue: 'Payment overdue', due: 'Payment due', not_due: 'Not due yet' }
 /** An order's money as a badge: paid ahead on an order that will be billed no further is to recover, not "Paid". */
@@ -108,7 +114,7 @@ export default function BuyingTab() {
           { value: 'claims', label: 'Claims', disabled: !can('purchases.view') },
         ]}
       />
-      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : view === 'quotes' ? <QuotesView focus={sp.get('rfq')} /> : view === 'receipts' ? <ReceiptsView focus={sp.get('grn')} /> : view === 'claims' ? <ClaimsView focus={sp.get('claim')} /> : <OrdersView focus={sp.get('po')} />}
+      {view === 'reorder' ? <ReorderView /> : view === 'requests' ? <RequestsView focus={sp.get('pr')} /> : view === 'quotes' ? <QuotesView focus={sp.get('rfq')} /> : view === 'receipts' ? <ReceiptsView focus={sp.get('grn')} /> : view === 'claims' ? <ClaimsView focus={sp.get('claim')} /> : <OrdersView focus={sp.get('po')} newFor={sp.get('new')} />}
     </div>
   )
 }
@@ -308,10 +314,12 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
     if (from) { setVendorId(from.vendorId || ''); setExpectedAt(''); setTerms('credit'); setDays(''); setLines(from.items.map((i) => ({ productId: i.productId, name: i.name, qty: i.qty, price: '', gstRate: 18, warranty: '' }))) }
   }, [from])
   const vendor = (vendors.data?.data || []).find((v) => v.id === vendorId)
+  const gate = useCreditGate()
+  const askTotal = lines.reduce((a, l) => { const t = Math.round(l.qty * Number(l.price || 0) * 100); return a + t + Math.round((t * l.gstRate) / 100) }, 0)
   const m = useMutation({
     mutationFn: () => post<Order>('/procure/orders', { vendorId, requestIds: [from!.id], terms, creditDays: terms === 'credit' && days !== '' ? Number(days) : undefined, expectedAt: expectedAt || undefined, items: lines.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name, qty: l.qty, unitPrice: Number(l.price || 0), gstRate: l.gstRate, warrantyMonths: l.warranty === '' ? undefined : Number(l.warranty) })) }),
     onSuccess: (o) => { toast.success(`${o.number} made`, { description: `${money(o.totals.grandTotal)} to ${o.vendorSnapshot?.name || 'the vendor'}` }); warnCredit(o); qc.invalidateQueries({ queryKey: ['procure'] }); onClose() },
-    onError: errMsg,
+    onError: gate.onError,
   })
   return (
     <Dialog
@@ -343,16 +351,8 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
             <Field label="Warranty mo" className={lineBox(i)}><Input inputMode="numeric" value={l.warranty} placeholder={vendor?.warrantyMonths != null ? String(vendor.warrantyMonths) : '—'} onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, warranty: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) } : x)))} aria-label={`The vendor's warranty on ${l.name}, in months`} /></Field>
           </div>
         ))}
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Payment">
-            <Segmented value={terms} onChange={setTerms} options={[{ value: 'credit', label: 'Credit' }, { value: 'advance', label: 'Advance' }, { value: 'on_delivery', label: 'On delivery' }]} />
-          </Field>
-          {terms === 'credit' ? (
-            <Field label="Days to pay after the bill"><Input type="number" min={0} max={365} value={days} onChange={(e) => setDays(e.target.value)} placeholder={vendor?.creditDays ? String(vendor.creditDays) : '0'} /></Field>
-          ) : (
-            <p className="self-end pb-2 text-[12.5px] text-dim">{terms === 'advance' ? 'Pay the full amount before the vendor dispatches: use Pay on the order.' : 'Pay the full amount when the goods arrive.'}</p>
-          )}
-        </div>
+        <PaymentChoice terms={terms} onTerms={setTerms} days={days} onDays={setDays} vendorName={vendor?.name || ''} vendorDays={vendor?.creditDays} />
+        <CreditRoom vendorId={vendorId} terms={terms} adding={askTotal} gate={gate} onPayInFull={() => setTerms('advance')} />
         <p className="text-xs text-dim">Warranty: the vendor's warranty on each line, in months from the day the goods arrive. Leave it blank to use the vendor's {vendor?.warrantyMonths != null ? `${vendor.warrantyMonths} months` : '(none set)'}.</p>
         <Field label="Expected by (optional)"><Input type="date" value={expectedAt} onChange={(e) => setExpectedAt(e.target.value)} /></Field>
       </div>
@@ -360,11 +360,22 @@ function OrderDialog({ from, onClose }: { from: Req | null; onClose: () => void 
   )
 }
 
-function OrdersView({ focus }: { focus: string | null }) {
+function OrdersView({ focus, newFor }: { focus: string | null; newFor: string | null }) {
   const can = useCan()
   const list = useQuery({ queryKey: ['procure', 'orders'], queryFn: () => get<Order[]>('/procure/orders') })
   const [open, setOpen] = useState<string | null>(focus)
-  const [making, setMaking] = useState(false)
+  // A vendor's page asks for an order to that vendor (?new=): the New purchase order form opens with it chosen.
+  const [sp, setSp] = useSearchParams()
+  const [making, setMaking] = useState(Boolean(newFor))
+  const [startWith, setStartWith] = useState<string | null>(newFor)
+  const [seenNew, setSeenNew] = useState(newFor)
+  if (newFor !== seenNew) { setSeenNew(newFor); if (newFor) { setStartWith(newFor); setMaking(true) } }
+  // A link to one order (?po=: a notice of the vendor's answer, a step of a journey) followed while this list is open brings that order up,
+  // also when it is the address already shown (each navigation has its own key).
+  const { key: at } = useLocation()
+  const [seenAt, setSeenAt] = useState(at)
+  if (at !== seenAt) { setSeenAt(at); if (focus) setOpen(focus) }
+  const closeNew = () => { setMaking(false); if (sp.has('new')) { const next = new URLSearchParams(sp); next.delete('new'); setSp(next, { replace: true }) } }
   // Straight to a vendor, without a request to approve: for the Super Admin (who approves their own requests).
   const direct = can('purchases.create') && can('settings.manage')
   if (list.error) return <ErrorState error={list.error} onRetry={list.refetch} />
@@ -384,7 +395,7 @@ function OrdersView({ focus }: { focus: string | null }) {
                     {o.money && <MoneyBadge m={o.money} />}
                   </span>
                   <span className="block text-[12.5px] text-dim">
-                    {o.vendorSnapshot?.name} · {fmtDate(o.date)}{o.expectedAt ? ` · expected ${fmtDate(o.expectedAt)}` : ''} · {o.items.length} line{o.items.length === 1 ? '' : 's'} · {termsText(o.terms, o.creditDays).split(':')[0]}
+                    {o.vendorSnapshot?.name}{o.vendorSnapshot?.company && o.vendorSnapshot.company !== o.vendorSnapshot.name ? ` (${o.vendorSnapshot.company})` : ''} · {fmtDate(o.date)}{o.acceptedAt && o.vendorState !== 'sent' && o.vendorState !== 'declined' ? ` · approved ${fmtDate(o.acceptedAt)}${o.acceptedByName ? ` by ${o.acceptedByName}` : ''}` : ''}{o.expectedAt ? ` · expected ${fmtDate(o.expectedAt)}` : ''} · {o.items.length} line{o.items.length === 1 ? '' : 's'} · {termsText(o.terms, o.creditDays).split(':')[0]}
                   </span>
                 </span>
                 <span className="text-right">
@@ -400,7 +411,7 @@ function OrdersView({ focus }: { focus: string | null }) {
         <Empty title="No purchase orders yet" icon={<PackageOpen className="h-6 w-6" />}>{direct ? 'Send one to a vendor with New purchase order, or order an approved purchase request.' : 'Approved purchase requests are ordered from here.'}</Empty>
       )}
       <OrderSheet id={open} onClose={() => setOpen(null)} />
-      <NewOrderDialog open={making} onClose={() => setMaking(false)} onMade={(id) => { setMaking(false); setOpen(id) }} />
+      <NewOrderDialog open={making} vendorId={startWith} onClose={closeNew} onMade={(id) => { closeNew(); setOpen(id) }} />
     </Panel>
   )
 }
@@ -408,39 +419,48 @@ function OrdersView({ focus }: { focus: string | null }) {
 type DraftLine = { productId?: string; name: string; unit?: string; qty: string; price: string; gstRate: number; warranty: string }
 
 /** A purchase order straight to a vendor: products, prices, when it is wanted and how it is paid. */
-function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () => void; onMade: (id: string) => void }) {
+function NewOrderDialog({ open, vendorId: startVendor = null, onClose, onMade }: { open: boolean; vendorId?: string | null; onClose: () => void; onMade: (id: string) => void }) {
   const qc = useQueryClient()
-  const vendors = usePickVendors(open)
+  const vendors = usePickVendors(open, startVendor)
   const [vendorId, setVendorId] = useState('')
   const [terms, setTerms] = useState<Terms>('credit')
   const [days, setDays] = useState('')
   const [expectedAt, setExpectedAt] = useState('')
   const [notes, setNotes] = useState('')
   const [lines, setLines] = useState<DraftLine[]>([])
-  useEffect(() => { if (open) { setVendorId(''); setTerms('credit'); setDays(''); setExpectedAt(''); setNotes(''); setLines([]) } }, [open])
+  const seeded = useRef(false)
+  useEffect(() => { seeded.current = false; if (open) { setVendorId(startVendor || ''); setTerms('credit'); setDays(''); setExpectedAt(''); setNotes(''); setLines([]) } }, [open, startVendor])
+  // A vendor chosen for it (from its own page): its credit days, once its details have loaded.
+  useEffect(() => {
+    const v = startVendor && open && !seeded.current ? vendors.data?.data.find((x) => x.id === startVendor) : undefined
+    if (v) { seeded.current = true; setDays(creditDaysText(v.creditDays || '')) }
+  }, [open, startVendor, vendors.data])
   const vendor = vendors.data?.data.find((v) => v.id === vendorId)
   const pickVendor = (id: string) => {
     setVendorId(id)
     const v = vendors.data?.data.find((x) => x.id === id)
-    setDays(v?.creditDays ? String(v.creditDays) : '')
+    setDays(creditDaysText(v?.creditDays || ''))
   }
   const set = (i: number, patch: Partial<DraftLine>) => setLines(lines.map((x, j) => (j === i ? { ...x, ...patch } : x)))
   const good = lines.filter((l) => Number(l.qty) > 0 && l.name.trim())
+  // A line typed in, not picked from the search: the order takes it, but what arrives on it never reaches any product's stock.
+  const unlinked = good.filter((l) => !l.productId)
   const total = good.reduce((a, l) => { const t = Math.round(Number(l.qty) * Number(l.price || 0) * 100); return a + t + Math.round((t * l.gstRate) / 100) }, 0)
+  const gate = useCreditGate()
   const m = useMutation({
     mutationFn: () => post<Order>('/procure/orders', {
       vendorId, terms, creditDays: terms === 'credit' && days !== '' ? Number(days) : undefined, expectedAt: expectedAt || undefined, notes: notes.trim() || undefined,
       items: good.map((l) => ({ productId: l.productId, name: l.productId ? undefined : l.name.trim(), qty: Number(l.qty), unitPrice: Number(l.price || 0), gstRate: l.gstRate, warrantyMonths: l.warranty === '' ? undefined : Number(l.warranty) })),
     }),
     onSuccess: (o) => { toast.success(`${o.number} sent to ${o.vendorSnapshot?.name || 'the vendor'}`, { description: `${money(o.totals.grandTotal)} with GST` }); warnCredit(o); qc.invalidateQueries({ queryKey: ['procure'] }); onMade(o.id) },
-    onError: errMsg,
+    onError: gate.onError,
   })
   return (
     <Dialog
       open={open}
       onOpenChange={(o) => !o && onClose()}
       title="New purchase order"
-      description="It goes to the vendor at once: they see it in their partner portal, accept it and tell you when it is dispatched."
+      description="It goes to the vendor at once: they see it in their partner portal, approve it (or decline it) and tell you when it is dispatched."
       className="max-w-3xl"
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={!vendorId || !good.length || isHeld(vendor)} loading={m.isPending} onClick={() => m.mutate()}><Send className="h-4 w-4" /> Send to vendor</Button></>}
     >
@@ -477,18 +497,15 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
             onAdd={(p, qty) => setLines((ls) => [...ls, { productId: p.id, name: p.name, unit: p.unit, qty: qty || '1', price: p.purchasePrice ? String(p.purchasePrice / 100) : '', gstRate: p.gstRate ?? 18, warranty: '' }])}
             onAddText={(name, qty) => setLines((ls) => [...ls, { name, qty: qty || '1', price: '', gstRate: 18, warranty: '' }])}
           />
+          {unlinked.length > 0 && (
+            <p role="status" className="text-xs text-warn">
+              {unlinked.length === 1 ? `“${unlinked[0].name.trim()}” is not linked to a product: what arrives on it` : `${unlinked.length} lines are not linked to a product: what arrives on them`} does not go into stock. For goods, remove the line, search the product above and pick it from the list.
+            </p>
+          )}
           <p className="text-xs text-dim">Search a product so the goods go into its stock when they arrive. Typed text becomes a line with no product. Warranty: the vendor's, in months from the day the goods arrive; blank uses the vendor's {vendor?.warrantyMonths != null ? `${vendor.warrantyMonths} months` : '(none set)'}.</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Payment">
-            <Segmented value={terms} onChange={setTerms} options={[{ value: 'credit', label: 'Credit' }, { value: 'advance', label: 'Advance' }, { value: 'on_delivery', label: 'On delivery' }]} />
-          </Field>
-          {terms === 'credit' ? (
-            <Field label="Days to pay after the bill"><Input type="number" min={0} max={365} value={days} onChange={(e) => setDays(e.target.value)} placeholder={vendor?.creditDays ? String(vendor.creditDays) : '0'} /></Field>
-          ) : (
-            <p className="self-end pb-2 text-[12.5px] text-dim">{terms === 'advance' ? 'Pay the full amount before the vendor dispatches: use Pay on the order.' : 'Pay the full amount when the goods arrive.'}</p>
-          )}
-        </div>
+        <PaymentChoice terms={terms} onTerms={setTerms} days={days} onDays={setDays} vendorName={vendor?.name || ''} vendorDays={vendor?.creditDays} />
+        <CreditRoom vendorId={vendorId} terms={terms} adding={total} gate={gate} onPayInFull={() => setTerms('advance')} />
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Wanted by (optional)"><Input type="date" value={expectedAt} onChange={(e) => setExpectedAt(e.target.value)} /></Field>
           <Field label="Note to the vendor (optional)"><Input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} /></Field>
@@ -501,28 +518,24 @@ function NewOrderDialog({ open, onClose, onMade }: { open: boolean; onClose: () 
 
 /** The vendor's answer and its dispatches (from its partner portal). */
 function VendorTrack({ d }: { d: Order }) {
+  const qc = useQueryClient()
+  const can = useCan()
+  // Whoever may buy or receive may record a step of the courier (backend procure/index.js), as the vendor may in its portal.
+  const canRecord = can('purchases.edit') || can('purchases.create') || can('inventory.adjust')
   return (
     <section aria-label="Vendor" className="grid gap-2 rounded-[18px] border border-card-line p-3">
       <div className="flex flex-wrap items-center gap-2">
         <b className="text-[13.5px]">Vendor</b>
         <Badge tone={VENDOR_TONE[d.vendorState]}>{VENDOR_LABEL[d.vendorState]}</Badge>
-        {d.acceptedAt && d.vendorState !== 'sent' && d.vendorState !== 'declined' && <span className="text-xs text-dim">accepted {fmtDate(d.acceptedAt)}</span>}
+        {d.acceptedAt && d.vendorState !== 'sent' && d.vendorState !== 'declined' && <span className="text-xs text-dim">approved {fmtDate(d.acceptedAt)}{d.acceptedByName ? ` by ${d.acceptedByName}` : ''}</span>}
       </div>
-      {d.vendorState === 'sent' && <p className="text-[12.5px] text-dim">Sent to the vendor’s portal. You are told when they accept it or dispatch it.</p>}
+      {d.vendorState === 'sent' && <p className="text-[12.5px] text-dim">Sent to the vendor’s portal. You are told as soon as they approve or decline it, and when they dispatch it.</p>}
+      {d.notes && <p className="text-[12.5px] text-dim">Your note to the vendor: {d.notes}</p>}
       {d.vendorState === 'declined' && <p className="text-[13px] text-bad">Declined{d.declinedAt ? ` on ${fmtDate(d.declinedAt)}` : ''}: {d.vendorNote}</p>}
       {d.shipments.length > 0 && (
-        <ul className="grid gap-1.5" aria-label="Dispatches">
+        <ul className="divide-y divide-line" aria-label="Dispatches">
           {d.shipments.map((s) => (
-            <li key={s.id} className="flex gap-2 text-[13px]">
-              <Truck className="mt-0.5 h-4 w-4 shrink-0 text-faint" aria-hidden />
-              <span>
-                <b>{s.carrier}</b>{s.trackingNo && <> · tracking <b className="tabular-nums">{s.trackingNo}</b></>}
-                <span className="block text-xs text-dim">
-                  {[s.dispatchedOn && `Dispatched ${fmtDate(s.dispatchedOn)}`, s.expectedOn && `expected ${fmtDate(s.expectedOn)}`, s.byName && `by ${s.byName}`].filter(Boolean).join(' · ')}{s.note ? ` · ${s.note}` : ''}
-                </span>
-                <ShipmentDocs s={s} />
-              </span>
-            </li>
+            <ShipmentCard<Order> key={s.id} s={s} side="company" url={`/procure/orders/${d.id}/shipments/${s.id}/status`} canRecord={canRecord} onRecorded={() => { toast.success('Courier updated: the vendor is told'); qc.invalidateQueries({ queryKey: ['procure'] }) }} />
           ))}
         </ul>
       )}
@@ -617,6 +630,55 @@ function OrderMatch({ m }: { m: Match }) {
           {m.issues.map((x) => <li key={x}>{x}</li>)}
         </ul>
       )}
+      {m.issues.some(hasReason) && <p className="text-xs text-dim">The words in brackets are the reason the vendor typed on its invoice for a price or GST rate that is not the order’s.</p>}
+    </section>
+  )
+}
+
+/** A line of an invoice the vendor made in the portal whose price or GST rate is not the order's carries the vendor's reason in brackets (backend procure/dispatch.js matchOf). */
+const hasReason = (issue: string) => /^Line ".*" of invoice .*\)$/.test(issue)
+
+/** A dispatch's invoice as the company's screen gets it: what the vendor's own screen gets, and whether the typed bank line needs a look (backend shipmentDocs). */
+type MadeInvoice = NonNullable<Shipment['invoice']> & { bankLineDiffers?: boolean }
+
+/**
+ * The tax invoices the vendor made in its portal (in the supplier format), one line each: Print invoice opens the PDF the company's screen can read
+ * (purchases.view). The bank line on such an invoice is text the vendor typed, and a changed bank line is how a payment goes to the wrong person, so
+ * when it shows an account number that is not the bank saved for the vendor the line says so, in plain words, before anyone pays.
+ */
+function VendorInvoices({ d }: { d: Order }) {
+  const can = useCan()
+  const made = (d.shipments ?? []).flatMap((s) => (s.invoice?.made ? [{ s, inv: s.invoice as MadeInvoice }] : []))
+  if (!made.length) return null
+  return (
+    <section aria-label="Invoices the vendor made" className="grid gap-2 rounded-[18px] border border-card-line p-3">
+      <b className="text-[13.5px]">Invoices the vendor made</b>
+      <ul className="divide-y divide-line">
+        {made.map(({ s, inv }) => (
+          <li key={s.id} className="grid gap-1.5 py-2 first:pt-0 last:pb-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <FileText className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+              <span className="min-w-0 flex-1 text-[13px]">
+                <b>Invoice {inv.number}</b>
+                {inv.date ? ` · ${fmtDate(inv.date)}` : ''}
+                {inv.amount != null ? <> · <span className="tabular-nums">{money(inv.amount)}</span></> : null}
+                <span className="block text-xs text-dim">For the dispatch by {s.carrier}{inv.billed ? ', billed' : ', not billed yet'}</span>
+              </span>
+              {can('purchases.view') && (
+                <Button size="sm" variant="secondary" className="sm:h-9" aria-label={`Print invoice ${inv.number}`} onClick={() => void openPdf(`/procure/orders/${d.id}/shipments/${s.id}/invoice/pdf`)}>
+                  <Printer className="h-4 w-4" aria-hidden /> Print invoice
+                </Button>
+              )}
+            </div>
+            {inv.bankLineDiffers && (
+              <p role="status" className="flex items-start gap-1.5 rounded-lg bg-[color-mix(in_srgb,var(--warn)_12%,transparent)] px-3 py-2 text-[12.5px] font-semibold text-warn">
+                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                The bank line on the invoice is not the vendor's saved bank: check it before paying.
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }
@@ -648,23 +710,21 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
     <Dialog open={Boolean(id)} onOpenChange={(x) => !x && onClose()} title={d ? `${d.number} · ${d.vendorSnapshot?.name || ''}` : 'Purchase order'} description={d ? `${PO_LABEL[d.status]} · ${money(d.totals.grandTotal)} with GST` : undefined} className="max-w-2xl" footer={<Button variant="secondary" onClick={onClose}>Close</Button>}>
       {!d ? <SkeletonRows rows={3} /> : (
         <div className="grid gap-4">
-          {/* Scrolls sideways on a phone rather than running its headers together. */}
-          <div className="-mx-1 overflow-x-auto px-1">
-            <table className="w-full text-[13px]">
-              <thead><tr className="text-left text-[11px] uppercase tracking-wider text-faint"><th className="min-w-[8rem] py-1 pr-2">Item</th><th className="px-1.5 py-1 text-right">Ordered</th>{d.match && <th className="px-1.5 py-1 text-right">Dispatched</th>}<th className="px-1.5 py-1 text-right">Received</th><th className="py-1 pl-1.5 text-right">Billed</th></tr></thead>
-              <tbody>
-                {d.items.map((i) => (
-                  <tr key={i.id} className="border-t border-line">
-                    <td className="py-1.5 pr-2">{i.name} <span className="block text-dim sm:inline">@ {money(i.unitPrice)}{i.warrantyMonths != null ? ` · ${i.warrantyMonths} mo vendor warranty` : ''}</span></td>
-                    <td className="px-1.5 py-1.5 text-right tabular-nums">{i.qty}</td>
-                    {d.match && <td className="px-1.5 py-1.5 text-right tabular-nums">{sent.get(i.id) || 0}</td>}
-                    <td className="px-1.5 py-1.5 text-right tabular-nums">{i.received}</td>
-                    <td className="py-1.5 pl-1.5 text-right tabular-nums">{i.billed || 0}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {/* Scrolls sideways inside its own box on a phone, and says so while a column (Received, Billed) is off the edge. */}
+          <Table
+            min={0}
+            head={<tr><th className="min-w-[8rem] px-3 py-2">Item</th><th className="px-2 py-2 text-right">Ordered</th>{d.match && <th className="px-2 py-2 text-right">Dispatched</th>}<th className="px-2 py-2 text-right">Received</th><th className="py-2 pl-2 pr-3 text-right">Billed</th></tr>}
+          >
+            {d.items.map((i) => (
+              <tr key={i.id} className="border-t border-line">
+                <td className="px-3 py-1.5">{i.name} <span className="block text-dim sm:inline">@ {money(i.unitPrice)}{i.warrantyMonths != null ? ` · ${i.warrantyMonths} mo vendor warranty` : ''}</span></td>
+                <td className="px-2 py-1.5 text-right tabular-nums">{i.qty}</td>
+                {d.match && <td className="px-2 py-1.5 text-right tabular-nums">{sent.get(i.id) || 0}</td>}
+                <td className="px-2 py-1.5 text-right tabular-nums">{i.received}</td>
+                <td className="py-1.5 pl-2 pr-3 text-right tabular-nums">{i.billed || 0}</td>
+              </tr>
+            ))}
+          </Table>
           <p className="text-[12.5px] text-dim">
             {d.requests?.length ? <>From {d.requests.map((r) => r.number).join(', ')}{d.receipts?.length ? ' · ' : ''}</> : null}
             {d.receipts?.length ? (
@@ -686,6 +746,7 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
           {/* Keyed by the order, so another order starts with only its latest steps shown. */}
           <OrderJourney key={d.id} id={d.id} />
           {showVendor(d) && <VendorTrack d={d} />}
+          <VendorInvoices d={d} />
           {d.match && <OrderMatch m={d.match} />}
           <OrderPay d={d} onPaid={() => { qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }} />
           {d.status !== 'cancelled' && toCome.length > 0 && ['purchases.create', 'inventory.adjust'].some(can) && (

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Lock, MailPlus, Plus, ShieldCheck, Trash2, UserPlus } from 'lucide-react'
+import { Lock, Plus, ShieldCheck, Trash2, UserPlus } from 'lucide-react'
 import { del, get, patch, post } from '@/lib/api'
 import { fmtDate, fmtDateTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -9,13 +9,16 @@ import { Checkbox, Field, Input, Select } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
 import { useAuth } from '@/store/auth'
+import { InviteLine, NoMailNotice, ResendInvite } from '@/components/ui/invite-mail'
+import { announceMail, mailFail, type LastMail, type MailReply } from '@/lib/inviteOutcome'
+import { useOpenerFocus } from '@/lib/useOpenerFocus'
 
 /**
  * A partner's own people and their roles (backend modules/partners/staff.js): its business
  * administrator, or anyone whose role may manage users, adds employees, gives each a role, and
  * shapes the roles by area. The API holds every portal page to the role's permissions.
  */
-type Member = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor: boolean; you: boolean; role: { id: string | null; name: string; admin: boolean } }
+type Member = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor: boolean; you: boolean; role: { id: string | null; name: string; admin: boolean }; lastInviteMail?: LastMail }
 type Role = { id: string; key: string; name: string; builtIn: boolean; admin: boolean; permissions: string[]; members: number }
 type Area = { key: string; label: string; about: string; actions: { key: string; label: string }[] }
 type TeamData = { members: Member[]; roles: Role[]; areas: Area[] }
@@ -36,10 +39,17 @@ export function PortalTeam() {
     onSuccess: (m) => { toast.success(`${m.name}: saved`); refresh() },
     onError: fail,
   })
+  // Send again: the list is read again before the press is over, so the button already waits (lastInviteMail) when it is free again.
   const invite = useMutation({
-    mutationFn: (m: Member) => post<{ emailDelivered: boolean; devInviteLink?: string }>(`/portal/team/${m.id}/invite`),
-    onSuccess: (r) => { toast.success(r.emailDelivered ? 'Invitation sent' : 'Email is not set up for the company, so no invitation was emailed'); if (r.devInviteLink) console.info('[dev] invite link:', r.devInviteLink) },
-    onError: fail,
+    mutationFn: (m: Member) => post<MailReply>(`/portal/team/${m.id}/invite`),
+    onSuccess: async (r, m) => {
+      announceMail(r, { to: m.email, devLink: 'console' })
+      await refresh()
+    },
+    onError: (e) => {
+      mailFail(e)
+      refresh()
+    },
   })
   const removeRole = useMutation({ mutationFn: (r: Role) => del(`/portal/team/roles/${r.id}`), onSuccess: () => { toast.success('Role removed'); refresh() }, onError: fail })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
@@ -64,10 +74,11 @@ export function PortalTeam() {
           <ul className="divide-y divide-line">
             {t.members.map((m) => (
               <li key={m.id} className="flex flex-wrap items-center gap-3 py-3 text-[13.5px]">
-                <span className="min-w-0 flex-1">
+                <span className="min-w-[12rem] flex-1">
                   <b>{m.name}</b> {m.you && <span className="text-xs font-semibold text-faint">(you)</span>}
                   <span className="block truncate text-xs text-dim">{[m.email, m.phone].filter(Boolean).join(' · ')}</span>
                   <span className="block text-xs text-faint">{m.lastLoginAt ? `Last signed in ${fmtDateTime(m.lastLoginAt)}` : `Added ${fmtDate(m.createdAt)}, not signed in yet`}</span>
+                  {m.status === 'invited' && <InviteLine last={m.lastInviteMail} />}
                 </span>
                 {m.twoFactor && <span title="Two-factor sign-in on" aria-label="Two-factor sign-in on"><ShieldCheck className="h-4 w-4 text-ok" /></span>}
                 <Badge tone={STATUS[m.status][1]}>{STATUS[m.status][0]}</Badge>
@@ -85,7 +96,7 @@ export function PortalTeam() {
                     {givable.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                   </Select>
                 )}
-                {!m.you && m.status === 'invited' && <Button size="icon" variant="ghost" aria-label={`Send ${m.name} a new invitation`} onClick={() => invite.mutate(m)}><MailPlus className="h-4 w-4" /></Button>}
+                {!m.you && m.status === 'invited' && <ResendInvite last={m.lastInviteMail} name={m.name} send={() => invite.mutateAsync(m)} />}
                 {mayChange(m) && (
                   <Button
                     size="sm"
@@ -132,11 +143,11 @@ export function PortalTeam() {
 
 function AddPerson({ roles, onClose, onDone }: { roles: Role[]; onClose: () => void; onDone: () => void }) {
   const [v, setV] = useState({ name: '', email: '', phone: '', roleId: roles.find((r) => r.key === 'sales')?.id || roles[0]?.id || '' })
+  const back = useOpenerFocus(true)
   const add = useMutation({
-    mutationFn: () => post<{ emailDelivered: boolean; devInviteLink?: string }>('/portal/team', { name: v.name.trim(), email: v.email.trim(), phone: v.phone.trim() || undefined, roleId: v.roleId }),
+    mutationFn: () => post<{ login: { email: string } } & MailReply>('/portal/team', { name: v.name.trim(), email: v.email.trim(), phone: v.phone.trim() || undefined, roleId: v.roleId }),
     onSuccess: (r) => {
-      toast.success(r.emailDelivered ? 'Added: the invitation is on its way' : 'Added. Email is not set up for the company, so no invitation was emailed.')
-      if (r.devInviteLink) console.info('[dev] invite link:', r.devInviteLink)
+      announceMail(r, { lead: 'The person was added', to: r.login?.email || v.email.trim(), devLink: 'console' })
       onDone()
     },
     onError: fail,
@@ -145,10 +156,12 @@ function AddPerson({ roles, onClose, onDone }: { roles: Role[]; onClose: () => v
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
+      onCloseAutoFocus={back}
       title="Add a person"
       description="They get an email to set their password, and see only what their role allows."
       footer={<Button loading={add.isPending} disabled={v.name.trim().length < 2 || !v.email.trim() || !v.roleId} onClick={() => add.mutate()}><UserPlus className="h-4 w-4" /> Add</Button>}
     >
+      <NoMailNotice open portal className="mb-3" />
       <div className="grid gap-3">
         <Field label="Name" htmlFor="tm-name"><Input id="tm-name" value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} maxLength={100} autoFocus /></Field>
         <Field label="Email" htmlFor="tm-email" hint="Their sign-in name"><Input id="tm-email" type="email" value={v.email} onChange={(e) => setV({ ...v, email: e.target.value })} maxLength={160} /></Field>

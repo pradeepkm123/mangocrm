@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { AlertTriangle, ArrowLeft, ChevronRight, Factory, IndianRupee, MapPin, Pencil, Phone, Plus, Trash2, Truck, Wrench } from 'lucide-react'
 import { del, get, patch, post } from '@/lib/api'
+import { useCan } from '@/store/auth'
 import type { FileRef, Payment } from '@/lib/types'
 import { fmtDate, fmtDateTime, fmtYmd, inr, toRupees, ymd } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -69,6 +70,7 @@ const ENDS = ['Closed', 'Cancelled']
 
 export default function WarrantyDetail() {
   const { id = '' } = useParams()
+  const can = useCan()
   const qc = useQueryClient()
   const navigate = useNavigate()
   const confirm = useConfirm()
@@ -124,7 +126,9 @@ export default function WarrantyDetail() {
       {c.status === 'Converted' && c.convertedServiceId && (
         <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-panel bg-info-d px-5 py-3 text-[13.5px] font-semibold text-info">
           <Wrench className="h-4 w-4" /> Converted to a service visit ·
-          <Link to={`/services/${c.convertedServiceId.id}`} className="font-extrabold underline-offset-2 hover:underline">open ticket #{c.convertedServiceId.ticketNo} ›</Link>
+          {c.convertedServiceId.open === false
+            ? <span title="Your login cannot open this ticket" className="font-extrabold">ticket #{c.convertedServiceId.ticketNo}</span>
+            : <Link to={`/services/${c.convertedServiceId.id}`} className="font-extrabold underline-offset-2 hover:underline">open ticket #{c.convertedServiceId.ticketNo} ›</Link>}
           {c.job && <span className="font-normal">({c.job.state})</span>}
         </div>
       )}
@@ -178,7 +182,7 @@ export default function WarrantyDetail() {
             <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
               <KV k="Handled" v={c.handling === 'offsite' ? 'Off site · W&S vendor' : c.handling === 'onsite' ? 'On site · our engineer' : 'Not decided'} />
               {c.handling === 'onsite' && <KV k="Service engineer" v={c.engineerId?.name} />}
-              {c.job && <KV k="Service visit" v={<Link className="text-accent" to={`/services/${c.job.id}`}>#{c.job.ticketNo} · {c.job.state}</Link>} />}
+              {c.job && <KV k="Service visit" v={c.job.open === false ? `#${c.job.ticketNo} · ${c.job.state}` : <Link className="text-accent" to={`/services/${c.job.id}`}>#{c.job.ticketNo} · {c.job.state}</Link>} />}
               {c.handling === 'offsite' && <><KV k="W&S vendor" v={c.partnerId?.name} /><KV k="Docket / RMA" v={c.docketNo} /><KV k="Sent on" v={c.sentOn ? fmtYmd(c.sentOn) : null} /><KV k="Expected back" v={c.expectedBackOn ? fmtYmd(c.expectedBackOn) : null} /><KV k="Back on" v={c.backOn ? fmtYmd(c.backOn) : null} /></>}
               <KV k="Delivered on" v={c.deliveredOn ? fmtYmd(c.deliveredOn) : null} />
             </dl>
@@ -251,17 +255,20 @@ export default function WarrantyDetail() {
               <div className="flex items-start gap-3">
                 <Avatar name={c.customerId.name} />
                 <div className="min-w-0 flex-1">
-                  <Link to={`/customers/${c.customerId.id}`} className="block truncate text-[14.5px] font-extrabold hover:text-accent">{c.customerId.name}</Link>
+                  {can('customers.view')
+                    ? <Link to={`/customers/${c.customerId.id}`} className="block truncate text-[14.5px] font-extrabold hover:text-accent">{c.customerId.name}</Link>
+                    : <b className="block truncate text-[14.5px] font-extrabold">{c.customerId.name}</b>}
                   {c.customerId.phone && <a href={`tel:${c.customerId.phone}`} className="mt-0.5 flex items-center gap-1.5 text-[13px] text-dim hover:text-accent"><Phone className="h-3.5 w-3.5" />{c.customerId.phone}</a>}
                   {address && <p className="mt-0.5 flex items-start gap-1.5 text-[13px] text-dim"><MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span className="line-clamp-2">{address}</span></p>}
                 </div>
               </div>
-              {tickets.map((t) => (
-                <Link key={t.id} to={`/services/${t.id}`} className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-s2 px-3 py-2 text-[13px] font-bold hover:bg-hover">
-                  <span>Ticket #{t.ticketNo}{t.id === c.convertedServiceId?.id ? ' · service visit' : ''}</span>
-                  <ChevronRight className="h-4 w-4 text-faint" />
-                </Link>
-              ))}
+              {tickets.map((t) => {
+                const label = <span>Ticket #{t.ticketNo}{t.id === c.convertedServiceId?.id ? ' · service visit' : ''}</span>
+                const box = 'mt-3 flex items-center justify-between gap-2 rounded-xl bg-s2 px-3 py-2 text-[13px] font-bold'
+                return t.open === false
+                  ? <div key={t.id} className={box} title="Your login cannot open this ticket">{label}</div>
+                  : <Link key={t.id} to={`/services/${t.id}`} className={`${box} hover:bg-hover`}>{label}<ChevronRight className="h-4 w-4 text-faint" /></Link>
+              })}
             </Panel>
           )}
           <Panel title="Money">

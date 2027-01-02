@@ -1,6 +1,7 @@
 import { Lead, Customer, User } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
+import { userHasPermission } from '../../services/access.service.js';
 import { WaNumber, WaThread } from './model.js';
 import { WINDOW_MS, phoneRegex } from './config.js';
 
@@ -34,6 +35,16 @@ export async function loadThread(ctx, id, settings) {
   const t = await WaThread.findOne({ ...threadScope(ctx, numbers, settings.chatVisibility), _id: assertId(id) });
   if (!t) throw ApiError.notFound('Chat not found');
   return { thread: t, number: numbers.find((n) => String(n._id) === String(t.numberId)), numbers };
+}
+
+/**
+ * May this person open chats of this number right now? The rule visibleNumbers applies to a request: a manager (whatsapp.manage, by
+ * role or by the person's own grant) any number, everyone else a number that is on and open to everyone or to them. What a
+ * notice about a customer's message checks, so its preview never goes to someone taken off the number.
+ */
+export async function mayOpenNumber(tenantId, number, userId) {
+  if (number.enabled && (number.access === 'everyone' || (number.memberIds || []).some((id) => String(id) === String(userId)))) return true;
+  return userHasPermission(tenantId, userId, 'whatsapp.manage');
 }
 
 /** Can this user see chats of this number (used before assigning a chat to them)? */

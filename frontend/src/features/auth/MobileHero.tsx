@@ -23,7 +23,7 @@ export function MobileHero() {
         <Logo light size={44} />
         <div>
           <Wordmark onDark className="block text-[21px] leading-none" />
-          <small className="mt-1.5 block text-[11.5px] font-semibold leading-none text-white/75">{BRAND_TAGLINE}</small>
+          <small className="mt-1.5 block text-[11.5px] font-semibold leading-none text-white">{BRAND_TAGLINE}</small>
         </div>
       </div>
       {/* Tall phones: the brand stays at the top and the promise sits on the sheet. Short phones drop the moments. */}

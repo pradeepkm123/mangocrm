@@ -164,7 +164,7 @@ export function GiveDialog({ onClose }: { onClose: () => void }) {
   const { errors, onError } = useServerErrors()
   const save = useMutation({
     mutationFn: () =>
-      post<{ count: number }>('/company-leave', {
+      post<{ count: number; notified: number }>('/company-leave', {
         kind: f.kind,
         from: f.from,
         to: f.to,
@@ -174,7 +174,7 @@ export function GiveDialog({ onClose }: { onClose: () => void }) {
         ...(f.everyone ? {} : { userIds: f.userIds }),
       }),
     onSuccess: (r) => {
-      toast.success(`Given to ${plural(r.count, 'person', 'people')}; they have been notified`)
+      toast.success(`Given to ${plural(r.count, 'person', 'people')}; ${r.notified === r.count ? 'they have been notified' : `${r.notified} of them notified in the app`}`)
       qc.invalidateQueries({ queryKey: ['attendance'] })
       onClose()
     },

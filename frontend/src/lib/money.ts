@@ -68,6 +68,20 @@ export function amountWords(paise: number) {
 /** Tax-invoice style: "INR Fifty Nine Thousand Only". */
 export const inrWords = (paise: number) => `INR ${amountWords(paise)} Only`
 
+/**
+ * The price sheet's style (quotations and proformas), with "and" before the last two digits as in speech and on cheques:
+ * 38881000 paise → "Three Lakh Eighty Eight Thousand Eight Hundred and Ten"; 10500 → "One Hundred and Five"; 1000000 → "Ten Thousand".
+ * Every other amount in words (amountWords, inrWords) stays as it was; the server PDF uses the same words (billing-plus/words.js).
+ */
+export function priceSheetWords(paise: number) {
+  const rupees = Math.floor(Math.abs(paise || 0) / 100)
+  const low = rupees % 100
+  const high = rupees - low
+  const p = Math.abs(Math.round(paise || 0)) % 100
+  const words = high && low ? `${rupeeWords(high * 100)} and ${two(low)}` : rupeeWords(rupees * 100)
+  return p ? `${words} and ${two(p)} Paise` : words
+}
+
 /** Whole rupees in words ("Zero" for nothing). */
 function rupeeWords(paise: number) {
   let n = Math.floor(Math.abs(paise || 0) / 100)

@@ -37,7 +37,9 @@ export async function creditBought(ctx, customerId, at = new Date()) {
   const { from, to } = monthBounds(month);
   const docs = await BillingDoc.find({
     tenantId: ctx.tenantId, customerId, type: 'invoice', deletedAt: null, status: { $nin: ['Cancelled', 'Draft'] }, date: { $gte: from, $lt: to },
-  }).select('date dueDate totals.grandTotal amountCredited').lean();
+  }).setOptions({ allBranches: true }).select('date dueDate totals.grandTotal amountCredited').lean();
+  // allBranches: the limit is the whole company's, so what was bought on credit is counted in every branch, whoever looks (someone held
+  // to one branch, or the Super Admin viewing one) and whoever raises the next invoice: a branch's own count would let a partner over it.
   const credit = docs.filter((d) => onCredit(d.date, d.dueDate));
   return { month, used: credit.reduce((a, d) => a + Math.max(0, (d.totals?.grandTotal || 0) - (d.amountCredited || 0)), 0), invoices: credit.length };
 }

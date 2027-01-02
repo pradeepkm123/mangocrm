@@ -3,6 +3,7 @@ import { assertId } from '../../middleware/auth.js';
 import { ymdBounds } from '../billing-plus/util.js';
 import { TradeLink, TradeTransfer, ReturnNote, RetailSale, StockBalance, SerialUnit } from '../partners/model.js';
 import { me, partnerNames } from '../partners/common.js';
+import { partnerCan } from '../partners/staff.js';
 import { linkCredit } from '../partners/trade.js';
 import { portalCredit } from '../finance/credit.js';
 import { RewardAccount, RewardEntry, RewardOrder } from '../rewards/model.js';
@@ -28,9 +29,11 @@ export const PORTAL_REPORTS = [
   { key: 'collections', title: 'Outstanding collections', kinds: both, filters: ['partner'], dealerFilters: [] },
   { key: 'movement', title: 'Product movement', kinds: both, filters: ['date', 'product'] },
   { key: 'returns', title: 'Returns and shortages', kinds: both, filters: ['date', 'partner', 'product'] },
-  { key: 'rewards', title: 'Rewards', kinds: both, filters: ['date'] },
+  // The points ledger and gifts: the Rewards area's people only, as on the Rewards page itself.
+  { key: 'rewards', title: 'Rewards', kinds: both, filters: ['date'], perm: 'rewards.view' },
 ];
 const shown = (p) => (d) => ({ key: d.key, title: p.kind === 'dealer' && d.dealerTitle ? d.dealerTitle : d.title, filters: (p.kind === 'dealer' && d.dealerFilters) || d.filters });
+const mayRun = (p) => (d) => d.kinds.includes(p.kind) && (!d.perm || partnerCan(p, d.perm));
 
 const range = (b) => (b.from ? { $gte: b.from, $lt: b.to } : { $lt: b.to });
 const lineValue = { $ifNull: ['$lines.taxable', { $multiply: ['$lines.qty', '$lines.rate'] }] };
@@ -64,7 +67,7 @@ export async function portalReportList(ctx) {
     ...links.map((l) => ({ id: String(l.dealerId), name: names.get(String(l.dealerId))?.name || '—', kind: 'dealer' })),
   ];
   return {
-    reports: PORTAL_REPORTS.filter((d) => d.kinds.includes(p.kind)).map(shown(p)),
+    reports: PORTAL_REPORTS.filter(mayRun(p)).map(shown(p)),
     partners: [...new Map(partners.map((x) => [x.id, x])).values()],
     products: products.map((r) => ({ id: String(r.productId), name: r.name || '—' })),
   };
@@ -399,15 +402,16 @@ async function returns(ctx, p, b, q, ids) {
   };
 }
 
-const ENTRY = { earned: 'Earned on a sale', taken_back: 'Taken back', held: 'Held while unpaid', released: 'Released', adjusted: 'Adjusted', redeemed: 'Redeemed for a gift', target: 'Target bonus' };
-const GIFT_STATE = { requested: 'Requested', approved: 'Approved', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' };
+const ENTRY = { earned: 'Earned on a sale', taken_back: 'Taken back', held: 'Held while unpaid', released: 'Released', adjusted: 'Adjusted', redeemed: 'Redeemed', target: 'Target bonus', expired: 'Expired' };
+const GIFT_STATE = { requested: 'Requested', approved: 'Approved', packed: 'Being packed', dispatched: 'Dispatched', delivered: 'Delivered', rejected: 'Rejected', cancelled: 'Cancelled' };
 
 async function rewards(ctx, p, b) {
   const t = { tenantId: ctx.tenantId, partnerId: p.id };
   const [acc, entries, orders] = await Promise.all([
     RewardAccount.findOne(t).lean(),
     RewardEntry.find({ ...t, at: range(b) }).sort({ at: -1, _id: -1 }).limit(3000).lean(),
-    RewardOrder.find({ ...t, createdAt: range(b) }).sort({ createdAt: -1 }).limit(1000).lean(),
+    // Requests the partner made, and direct gifts only once the company approved them (as on its gift list, gifts.js).
+    RewardOrder.find({ ...t, createdAt: range(b), $or: [{ kind: 'redemption' }, { kind: 'direct', 'history.state': 'approved' }] }).sort({ createdAt: -1 }).limit(1000).lean(),
   ]);
   const rows = entries.map((e) => ({ date: ymd(e.at), kind: ENTRY[e.kind] || e.kind, points: e.points, balance: e.balance, ref: e.ref?.number || e.ref?.returnNumber || '', note: (e.text || e.note || '').slice(0, 120) }));
   const add = (k) => entries.filter((e) => e.kind === k).reduce((a, e) => a + e.points, 0);
@@ -421,8 +425,9 @@ async function rewards(ctx, p, b) {
       totals: null,
     }],
     cards: [
-      { label: 'Available now', value: acc?.available || 0, type: 'num' }, { label: 'Earned in the period', value: add('earned') + add('target'), type: 'num' },
-      { label: 'Redeemed in the period', value: Math.abs(add('redeemed')), type: 'num' }, { label: 'Taken back in the period', value: Math.abs(add('taken_back')), type: 'num' },
+      { label: 'Available now', value: acc?.available || 0, type: 'num' }, { label: 'Earned in the period', value: add('earned') + add('held') + add('target'), type: 'num' },
+      // Spent on gifts and coupons, less points given back (a request rejected or cancelled, a coupon stopped).
+      { label: 'Redeemed in the period', value: 0 - (add('redeemed') + add('released')), type: 'num' }, { label: 'Taken back in the period', value: 0 - add('taken_back'), type: 'num' },
     ],
     notes: 'Your points ledger in the period, newest first, and the gifts you asked for or were given in it.',
   };
@@ -435,6 +440,7 @@ export async function runPortalReport(ctx, key, q = {}) {
   const p = me(ctx, ...both);
   const d = PORTAL_REPORTS.find((r) => r.key === key && r.kinds.includes(p.kind));
   if (!d) throw ApiError.notFound('Report not found');
+  if (!mayRun(p)(d)) throw ApiError.forbidden('Your role does not include Rewards: ask your business administrator');
   const { title, filters } = shown(p)(d);
   const b = ymdBounds(q, { defaultFrom: 'month' });
   const ids = filters.includes('product') ? await productScope(ctx, q) : null;

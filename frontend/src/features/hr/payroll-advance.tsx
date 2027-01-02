@@ -27,11 +27,12 @@ export function GiveAdvanceDialog({ people, defaultUserId, onClose }: { people?:
   const { errors, onError } = useServerErrors()
   const rupees = Math.round((Number(f.amount) || 0) * 100) / 100
   const save = useMutation({
-    mutationFn: () => post<Advance & { salaryLeft: number | null }>('/advances', { userId: f.userId, kind: f.kind, amount: rupees, givenOn: f.givenOn, note: f.note }),
+    mutationFn: () => post<Advance & { salaryLeft: number | null; notified: boolean }>('/advances', { userId: f.userId, kind: f.kind, amount: rupees, givenOn: f.givenOn, note: f.note }),
     onSuccess: (a) => {
       const who = list.find((p) => p.id === f.userId)?.label.split(' · ')[0] || 'The person'
       toast.success(`${f.kind === 'petrol' ? 'Petrol advance' : 'Advance'} of ${inr(a.amount)} recorded`, {
-        description: `${who} has been notified in the app.${a.salaryLeft != null ? ` Salary to pay so far for ${monthLabel(a.startMonth)}: ${inr(a.salaryLeft)}.` : ''}`,
+        // Only what happened: a login that may not open salary pages is not told, and the screen says so.
+        description: `${a.notified ? `${who} has been notified in the app.` : `${who} was not notified: their login cannot open salary pages.`}${a.salaryLeft != null ? ` Salary to pay so far for ${monthLabel(a.startMonth)}: ${inr(a.salaryLeft)}.` : ''}`,
         duration: 8000,
       })
       qc.invalidateQueries({ queryKey: ['payroll'] })
@@ -76,7 +77,7 @@ export function GiveAdvanceDialog({ people, defaultUserId, onClose }: { people?:
         </div>
         <Field label="Note (optional)" error={errors.note}><Textarea rows={2} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={300} /></Field>
         <p className="rounded-xl bg-s2 px-3 py-2 text-[12.5px] text-dim">
-          Deducted from {month === 'this month' ? "this month's" : `${month}'s`} salary. The person gets a notification showing the advance and their remaining salary.
+          Deducted from {month === 'this month' ? "this month's" : `${month}'s`} salary. A person whose login can open salary pages gets a notification showing the advance and their remaining salary.
         </p>
       </form>
     </Dialog>

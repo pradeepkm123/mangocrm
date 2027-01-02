@@ -2,6 +2,7 @@ import { Task, Lead, Customer, Service } from '../models/index.js';
 import { OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { can, hasFeature, scopeFilter, assertId } from '../middleware/auth.js';
+import { openableIds } from './openable.js';
 import { findScoped, assertTenantUser, localDate, branchPeopleIds } from './helpers.js';
 import { currentBranchId } from '../utils/tenantContext.js';
 import { audit } from './audit.service.js';
@@ -21,6 +22,21 @@ async function resolveRelated(ctx, related) {
   if (!d) throw ApiError.badRequest('Linked record not found');
   const label = related.kind === 'lead' ? `Lead #${d.leadNo} ${d.firstName}` : related.kind === 'service' ? `Ticket #${d.ticketNo}` : d.name;
   return { kind: related.kind, id: d._id, label };
+}
+
+/**
+ * A to-do may be linked to a record its reader cannot open: any lead can be linked and the to-do
+ * given to anyone. Those links are marked `open: false`, so the screen names the record without
+ * offering a link that only shows an error.
+ */
+export async function markClosedLinks(ctx, tasks) {
+  const out = tasks.map((t) => t.toJSON());
+  for (const kind of Object.keys(REL)) {
+    const linked = out.filter((t) => t.related?.kind === kind && t.related.id);
+    const open = await openableIds(ctx, kind, linked.map((t) => t.related.id));
+    for (const t of linked) if (!open.has(String(t.related.id))) t.related = { ...t.related, open: false };
+  }
+  return out;
 }
 
 /**
@@ -73,7 +89,7 @@ export async function day(ctx, { date, userId }) {
         .populate({ path: 'assigneeId', select: 'name' })
       : [],
   ]);
-  return { date: d, today, items, leads, work: await workOf(ctx, items) };
+  return { date: d, today, items: await markClosedLinks(ctx, items), leads, work: await workOf(ctx, items) };
 }
 
 /**

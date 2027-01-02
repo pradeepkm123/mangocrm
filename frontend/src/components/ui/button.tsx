@@ -17,7 +17,7 @@ const button = cva(
         light: 'bg-white/95 text-[#17173c] shadow-[inset_0_1px_0_#fff,0_8px_20px_rgba(20,16,80,0.25)] hover:bg-white',
         soft: 'bg-tint text-accent hover:brightness-95',
       },
-      size: { sm: 'h-8 px-3.5 text-xs rounded-full', md: 'h-10 px-4.5 text-[13px] rounded-full', lg: 'h-12 px-6 text-sm rounded-full', icon: 'h-10 w-10 rounded-full' },
+      size: { sm: 'h-9 px-3.5 text-xs rounded-full sm:h-8', md: 'h-10 px-4.5 text-[13px] rounded-full', lg: 'h-12 px-6 text-sm rounded-full', icon: 'h-10 w-10 rounded-full' },
     },
     defaultVariants: { variant: 'primary', size: 'md' },
   },

@@ -4,12 +4,13 @@ import { assertId } from '../../middleware/auth.js';
 import { assertTenantUser, branchPeopleIds } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
-import { emitToTenant } from '../../realtime/socket.js';
 import { Advance, PayrollRun } from './models.js';
 import { monthLabel, assertOpen, currentMonth } from './calendar.js';
 import { buildMonth, advanceTitle } from './payroll.service.js';
+import { payrollChanged } from './live.js';
 
-const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'payroll' });
+// Live refresh: the people who run pay, and the employee the advance is about (hr/live.js); never the whole company.
+const changed = (ctx, people) => payrollChanged(ctx, people);
 const rs = (paise) => `₹${(Math.round(paise) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 /**
@@ -90,16 +91,17 @@ export async function create(ctx, input) {
   // Tell the person what was given and what is left of the month's salary so far.
   const left = await salarySoFar(ctx, user._id, startMonth);
   const plan = whole ? `Deducted from your ${monthLabel(startMonth)} salary.` : `${rs(perMonth)} is deducted each month from ${monthLabel(startMonth)}.`;
-  await notify(ctx.tenantId, user._id, {
+  const told = await notify(ctx.tenantId, user._id, {
     type: 'advance.given',
     // A missing-material salary cut is worded as such; the Issues module sends no second notice for it.
     title: a.ref?.kind === 'issue' ? `Salary cut of ${rs(a.amount)} · ${a.ref.label}` : `${title} of ${rs(a.amount)} given${a.ref?.label ? ` · ${a.ref.label}` : ''}`,
     body: `${plan}${left !== null ? ` Salary to pay so far for ${monthLabel(startMonth)}: ${rs(left)}.` : ''}`,
     link: `/payroll?tab=mine&month=${startMonth}`,
   });
-  changed(ctx);
+  changed(ctx, [user._id]);
   const [out] = await withRecoveries(ctx, [a]);
-  return { ...out, salaryLeft: left };
+  // `notified` says whether the person's own login was told; one that may not read salary is not (the screen must not say it was).
+  return { ...out, salaryLeft: left, notified: Boolean(told) };
 }
 
 export async function update(ctx, id, input) {
@@ -117,7 +119,7 @@ export async function update(ctx, id, input) {
   if (a.status !== before.status) {
     await notify(ctx.tenantId, a.userId, { type: 'advance.updated', title: `Advance recovery ${a.status === 'active' ? 'resumed' : a.status}`, body: `${advanceTitle(a)} of ${rs(a.amount)} given ${a.givenOn}`, link: '/payroll?tab=mine' });
   }
-  changed(ctx);
+  changed(ctx, [a.userId]);
   const [out] = await withRecoveries(ctx, [a]);
   return out;
 }
@@ -133,5 +135,5 @@ export async function remove(ctx, id) {
   await a.save();
   const user = await User.findOne({ tenantId: ctx.tenantId, _id: a.userId }).select('name');
   await audit(ctx, 'advances.delete', { entity: 'Advance', entityId: a._id, summary: `Deleted ${advanceTitle(a).toLowerCase()} of ${rs(a.amount)} for ${user?.name || 'a former member'}` });
-  changed(ctx);
+  changed(ctx, [a.userId]);
 }

@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import { useTestApp, api, newOrg, setOrgPlan } from './helpers.js';
 import { AuditLog } from '../src/models/index.js';
 import router from '../src/routes/index.js';
-import { ruleFor, permissionsOf } from '../src/modules/partners/staff.js';
+import { ruleFor, permissionsOf, portalGuard, BUILT_IN } from '../src/modules/partners/staff.js';
 
 useTestApp();
 
@@ -31,6 +31,99 @@ describe('every portal route has an area', () => {
     expect(ruleFor('GET', '/portal/trade/something-new')).toBeNull();
     expect(permissionsOf('dealer')).toContain('money.approve');
     expect(permissionsOf('vendor')).not.toContain('selling.view');
+  });
+});
+
+/**
+ * The rules of the supplier-format invoice and the two ledgers, and of the vendor's own "invoice details". A /portal route with no rule is
+ * refused to every portal login that is not the business administrator, and the test above fails for everybody, so every rule is written
+ * before the route that needs it; a rule with no route yet is harmless. Each is pinned here, with who may pass it.
+ */
+describe('the rules of the invoice, the vendor’s invoice details and the ledger sheets', () => {
+  const ID = '507f1f77bcf86cd799439011';
+  const shipment = `/portal/vendor/orders/${ID}/shipments/${ID}`;
+  const VENDOR = [
+    ['PUT', `${shipment}/invoice`, ['orders.manage']],
+    ['GET', `${shipment}/invoice`, ['orders.view']],
+    ['GET', `${shipment}/invoice/pdf`, ['orders.view']],
+    ['GET', '/portal/vendor/invoice-details', ['orders.view', 'money.view']],
+    ['PATCH', '/portal/vendor/invoice-details', ['users.manage']],
+    ['GET', '/portal/vendor/statement/sheet', ['money.view']],
+    ['GET', '/portal/vendor/statement/pdf', ['money.view']],
+  ];
+  const TRADE = [
+    ['GET', `/portal/trade/transfers/${ID}/invoice`, ['buying.view', 'selling.view', 'stock.view', 'money.view']],
+    ['GET', `/portal/trade/transfers/${ID}/pdf`, ['buying.view', 'selling.view', 'stock.view', 'money.view']],
+    ['GET', `/portal/trade/bills/${ID}/invoice`, ['money.view']],
+    ['GET', '/portal/trade/ledger/sheet', ['money.view']],
+    ['GET', '/portal/trade/ledger/pdf', ['money.view']],
+  ];
+
+  it.each([...VENDOR, ...TRADE])('%s %s needs %j', (method, path, need) => {
+    expect(ruleFor(method, path)?.need).toEqual(need);
+  });
+
+  it('the vendor ledger has its own rule, not the bills rule that matches it by accident', () => {
+    for (const end of ['sheet', 'pdf']) {
+      const rule = ruleFor('GET', `/portal/vendor/statement/${end}`);
+      expect(rule.re.test(`/portal/vendor/statement/${end}`)).toBe(true);
+      expect(rule.re.source).toContain('sheet|pdf');
+    }
+    // the older pages keep their rule
+    expect(ruleFor('GET', `/portal/vendor/statement`)?.need).toEqual(['money.view']);
+    expect(ruleFor('GET', `/portal/vendor/bills/${ID}/pdf`)?.need).toEqual(['money.view']);
+    expect(ruleFor('GET', `/portal/trade/bills/${ID}/pdf`)?.need).toEqual(['money.view']);
+    expect(ruleFor('GET', '/portal/trade/ledger/months')?.need).toEqual(['money.view']);
+  });
+
+  it('no other way in: nothing else is opened by these rules', () => {
+    const none = [
+      ['GET', '/portal/trade/something-new'], ['GET', '/portal/vendor/something-new'],
+      // the vendor's profile stays read only; the invoice details are changed by PATCH and nothing else
+      ['PATCH', '/portal/vendor/profile'], ['PUT', '/portal/vendor/profile'], ['POST', '/portal/vendor/invoice-details'], ['PUT', '/portal/vendor/invoice-details'], ['DELETE', '/portal/vendor/invoice-details'],
+      // an invoice is made or changed with PUT only, read with GET only, never posted or deleted
+      ['POST', `${shipment}/invoice`], ['PATCH', `${shipment}/invoice`], ['DELETE', `${shipment}/invoice`], ['PUT', `${shipment}/invoice/pdf`],
+      ['GET', `${shipment}/invoice/other`], ['GET', `${shipment}/invoices`],
+      // a partner's copy and a ledger are read, never written
+      ['POST', `/portal/trade/transfers/${ID}/invoice`], ['PUT', `/portal/trade/transfers/${ID}/pdf`], ['POST', `/portal/trade/bills/${ID}/invoice`], ['POST', '/portal/trade/ledger/sheet'],
+      ['GET', `/portal/trade/transfers/${ID}/invoice/extra`], ['GET', '/portal/trade/ledger/other'], ['POST', '/portal/vendor/statement/sheet'],
+    ];
+    const open = none.filter(([method, path]) => ruleFor(method, path)).map(([method, path]) => `${method} ${path}`);
+    expect(open).toEqual([]);
+  });
+
+  /** Runs the guard as a portal login holding exactly these permissions (or the business administrator): true when the request may go on. */
+  const passes = (who, method, path) => {
+    let refused = null;
+    portalGuard({ ctx: { partner: { admin: who === 'admin', perms: new Set(who === 'admin' ? [] : who) } }, method, path, query: {} }, {}, (err) => { refused = err || null; });
+    return !refused;
+  };
+  const role = (side, key) => BUILT_IN[side].find((r) => r.key === key).permissions;
+
+  it('a vendor’s roles: the administrator changes the invoice details, a sales or warehouse login makes the invoice, an accountant reads the ledger', () => {
+    const can = (who) => VENDOR.map(([method, path]) => passes(who, method, path));
+    //                                     PUT   GET inv  GET pdf  GET details  PATCH details  ledger sheet  ledger pdf
+    expect(can('admin')).toEqual([true, true, true, true, true, true, true]);
+    expect(can(role('vendor', 'sales'))).toEqual([true, true, true, true, false, false, false]);
+    expect(can(role('vendor', 'warehouse'))).toEqual([true, true, true, true, false, false, false]);
+    expect(can(role('vendor', 'accountant'))).toEqual([false, true, true, true, false, true, true]);
+    expect(can(role('vendor', 'technician'))).toEqual([false, false, false, false, false, false, false]);
+    // Only "Team: change" changes the details; it does not read them
+    expect(can(['users.manage'])).toEqual([false, false, false, false, true, false, false]);
+    // A login that only sees Money reads the details (it prints the ledger's header) but cannot make or read an invoice
+    expect(can(['money.view'])).toEqual([false, false, false, true, false, true, true]);
+  });
+
+  it('a distributor’s or a dealer’s roles: the sale and its invoice by the area of the page, the bill’s invoice and the ledger by Money', () => {
+    const can = (who) => TRADE.map(([method, path]) => passes(who, method, path));
+    //                                      transfer inv  transfer pdf  bill inv  ledger sheet  ledger pdf
+    expect(can('admin')).toEqual([true, true, true, true, true]);
+    expect(can(role('trade', 'sales'))).toEqual([true, true, false, false, false]);
+    expect(can(role('trade', 'warehouse'))).toEqual([true, true, false, false, false]);
+    expect(can(role('trade', 'accountant'))).toEqual([true, true, true, true, true]);
+    expect(can(role('trade', 'technician'))).toEqual([true, true, false, false, false]); // Stock: see opens the sale it received
+    expect(can(['warranty.view'])).toEqual([false, false, false, false, false]);
+    expect(can(['money.view'])).toEqual([true, true, true, true, true]); // the old defect: a page open without Money: see, a button that needed it
   });
 });
 
@@ -201,5 +294,49 @@ describe('a vendor’s own team', () => {
     expect((await api.get(`${V}/portal/vendor/bills`).set(C)).status).toBe(403);
     expect(ok(await api.get(`${V}/portal/vendor/summary`).set(C))).toMatchObject({ outstanding: null, credit: null, openOrders: null, recentBills: [], recentOrders: [] });
     expect(ok(await api.get(`${V}/portal/vendor/summary`).set(owner)).outstanding).toBe(0);
+  });
+});
+
+describe('a vendor role with Orders but not Money', () => {
+  it('reads the order and its value, but not what was paid and billed on it', async () => {
+    const org = await newOrg('Vendor orders money');
+    await setOrgPlan(org, 'enterprise');
+    const cable = ok(await api.post(`${V}/products`).set(org.auth).send({ name: 'Cat6 roll', price: 500, purchasePrice: 200, gstRate: 18, trackStock: true, openingStock: 0 }), 201);
+    const v = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'PS Order Vendor', creditDays: 30 }), 201);
+    const add = ok(await api.post(`${V}/partners/vendor/${v.id}/logins`).set(org.auth).send({ name: 'Order Vendor Owner', email: mail('ordervendor') }), 201);
+    const owner = await accept(add.devInviteLink);
+    const roles = ok(await api.get(`${V}/portal/team`).set(owner)).roles;
+    const hire = async (key, name) => accept(ok(await api.post(`${V}/portal/team`).set(owner).send({ name, email: mail(name.toLowerCase().replace(/\W+/g, '.')), roleId: roles.find((r) => r.key === key).id }), 201).devInviteLink);
+    const [warehouse, accountant] = [await hire('warehouse', 'Order Warehouse'), await hire('accountant', 'Order Accountant')];
+
+    // An order of ₹472, ₹100 paid on it, both units received and billed.
+    const o = ok(await api.post(`${V}/procure/orders`).set(org.auth).send({ vendorId: v.id, items: [{ productId: cable.id, qty: 2, unitPrice: 200, gstRate: 18 }] }), 201);
+    ok(await api.post(`${V}/procure/orders/${o.id}/pay`).set(org.auth).send({ amount: 100, mode: 'Bank transfer' }), 201);
+    ok(await api.post(`${V}/procure/orders/${o.id}/receive`).set(org.auth).send({ items: [{ lineId: o.items[0].id, qty: 2 }] }));
+    ok(await api.post(`${V}/procure/orders/${o.id}/bill`).set(org.auth).send({ billNo: 'PS-1' }), 201);
+
+    for (const [who, sees] of [[owner, true], [accountant, true], [warehouse, false]]) {
+      const sheet = ok(await api.get(`${V}/portal/vendor/orders/${o.id}`).set(who));
+      const row = ok(await api.get(`${V}/portal/vendor/orders`).set(who)).items.find((x) => x.id === o.id);
+      // The order itself is Orders: see, for every role that has it.
+      expect(sheet).toMatchObject({ total: 47200, totals: { grandTotal: 47200 }, terms: 'credit' });
+      expect(row).toMatchObject({ total: 47200, terms: 'credit' });
+      if (sees) {
+        expect(sheet.money).toMatchObject({ billed: 47200, paid: 10000 });
+        expect(row.money).toMatchObject({ billed: 47200, paid: 10000 });
+        expect(sheet.bills).toHaveLength(1);
+      } else {
+        // What was paid and billed on it is Money: see, as its Bills and Payments pages are.
+        expect(sheet).not.toHaveProperty('money');
+        expect(row).not.toHaveProperty('money');
+        expect(sheet.bills).toEqual([]);
+      }
+    }
+    expect((await api.get(`${V}/portal/vendor/bills`).set(warehouse)).status).toBe(403);
+    // A step it may take answers without the money too.
+    const next = ok(await api.post(`${V}/procure/orders`).set(org.auth).send({ vendorId: v.id, items: [{ productId: cable.id, qty: 1, unitPrice: 200, gstRate: 18 }] }), 201);
+    const accepted = ok(await api.post(`${V}/portal/vendor/orders/${next.id}/accept`).set(warehouse));
+    expect(accepted).toMatchObject({ vendorState: 'accepted', total: 23600 });
+    expect(accepted).not.toHaveProperty('money');
   });
 });

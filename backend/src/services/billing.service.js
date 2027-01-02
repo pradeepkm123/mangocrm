@@ -7,6 +7,7 @@ import { barcodeBranches, barcodeKeys, barcodeNote, closestReading, normalBarcod
 import { escapeRegex, parsePaging, pageMeta } from '../utils/query.js';
 import { can, assertId, scopeFilter } from '../middleware/auth.js';
 import { findScoped, assertTenantRef, toCsv, paymentBranchFilter } from './helpers.js';
+import { openableIds } from './openable.js';
 import { audit } from './audit.service.js';
 import { moveStock } from './stock.service.js';
 import { assertFiles, linkFiles, loadFiles, signedUrl } from './files.service.js';
@@ -15,7 +16,9 @@ import { emitEvent } from '../jobs/events.js';
 import { BillingAccount, Vendor } from '../modules/billing-plus/model.js';
 import { docStockPlan, syncRefStock, assertStockAvailable, loggedEffect } from '../modules/billing-plus/stock-sync.js';
 import { getBillingSettings, termsFor } from '../modules/billing-plus/settings.js';
+import { DISPATCH_TYPES, newDispatch, mergeDispatch, pickDispatch } from '../modules/billing-plus/dispatch.js';
 import { creditDaysFor, enforceCredit, markApprovalUsed } from '../modules/billing-plus/credit.js';
+import { dueDateRefusal, dueWithinLimit, sameIstDay } from '../utils/creditDays.js';
 import { User } from '../models/core.js';
 import { branchMatch } from '../models/plugins.js';
 import { tellCustomerOfPayment } from '../modules/partners/notices.js';
@@ -346,7 +349,7 @@ async function buildDoc(ctx, input, existing, settings) {
   return {
     customer, interState, items: lines, totals, taxMode, roundOff,
     otherCharges: ch.amount > 0 ? { label: charges.label || 'Other charges', ...ch } : null,
-    customerSnapshot: { name: customer.name, company: customer.company, gstin: customer.gstin, address: customer.address, shippingAddress: customer.shippingAddress, state: customer.state, phone: customer.phone, email: customer.email },
+    customerSnapshot: { name: customer.name, company: customer.company, gstin: customer.gstin, address: customer.address, shippingAddress: customer.shippingAddress, city: customer.city, pincode: customer.pincode, state: customer.state, phone: customer.phone, email: customer.email },
     terms: input.terms ?? existing?.terms ?? termsFor(settings, type, tenant.settings?.invoiceTerms),
   };
 }
@@ -534,7 +537,16 @@ export async function getDoc(ctx, id) {
   ]);
   const j = d.toJSON();
   if (j.delivery) j.delivery = { ...j.delivery, photos, signature: signature[0] || null };
-  return { ...j, payments, creditNotes, againstDoc: against, sourceDoc: source };
+  // A bill can name a customer of another branch, or an archived one (whose statement still opens).
+  const [opens, statement] = await Promise.all([
+    openableIds(ctx, 'customer', [d.customerId]),
+    d.customerId ? Customer.exists({ tenantId: ctx.tenantId, _id: d.customerId }).setOptions({ withDeleted: true }) : null,
+  ]);
+  return {
+    ...j, payments, creditNotes, againstDoc: against, sourceDoc: source,
+    ...(d.customerId && !opens.has(String(d.customerId)) ? { customerOpen: false } : {}),
+    ...(d.customerId && !statement ? { customerLedger: false } : {}),
+  };
 }
 
 const invoiceStatus = (doc) => {
@@ -580,6 +592,8 @@ async function checkAgainst(ctx, againstId, customerId, total, selfId) {
 }
 
 const addDaysDate = (d, n) => new Date(new Date(d).getTime() + n * 864e5);
+/** The documents a customer is asked to pay by a date: the due date typed on them is at most 30 days after the document's date. */
+const DUE_LIMITED = ['invoice', 'proforma'];
 
 /** Status of a new document: saveAs decides when given; otherwise the behaviour before saveAs existed. */
 function newStatus(type, input) {
@@ -609,6 +623,8 @@ export async function createDoc(ctx, input, opts = {}) {
   const status = newStatus(type, input);
   const date = input.date || new Date();
   let dueDate = input.dueDate;
+  // A due date typed on an invoice or a pro forma is at most 30 days after its date (none typed: the customer's credit days, below).
+  if (dueDate && DUE_LIMITED.includes(type) && !dueWithinLimit(date, dueDate)) throw dueDateRefusal();
   let approval = null;
   if (type === 'invoice') {
     if (!dueDate) {
@@ -626,14 +642,16 @@ export async function createDoc(ctx, input, opts = {}) {
   const fy = fyLabel(date);
   const seq = await nextSeq(ctx.tenantId, seqKey(type, built.taxMode, fy));
   const number = docNumber(type, built.taxMode, fy, seq);
-  const { issue: _issue, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, roundBy: _roundBy, ...rest } = input;
+  const { issue: _issue, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, roundBy: _roundBy, dispatch: typedDispatch, ...rest } = input;
+  // The boxes of the tax invoice's details grid: kept on invoices, challans and credit notes only; a new invoice starts with the company's terms of delivery.
+  const dispatch = newDispatch(type, typedDispatch, settings);
   // opts.session: part of the caller's transaction (a partner transfer); the caller audits once it commits.
   const run = (fn) => (opts.session ? fn(opts.session) : withTxn(fn));
   const doc = await run(async (session) => {
     const [d] = await BillingDoc.create([{
       ...rest, ...built, date, dueDate, stockMode, customerId: built.customer._id, tenantId: ctx.tenantId, seq, number, createdBy: ctx.userId, status,
       againstDocId: against?._id, creditApprovalId: approval?._id, showSeal: input.showSeal ?? true,
-      ...(leadId ? { leadId } : {}), ...(bankAccountId !== undefined ? { bankAccountId } : {}),
+      ...(leadId ? { leadId } : {}), ...(bankAccountId !== undefined ? { bankAccountId } : {}), ...(dispatch ? { dispatch } : {}),
     }], { session });
     await applyDocStock(ctx, d, settings, session, `${number} issued`);
     if (against && ISSUED.includes(status)) await recomputeCredited(ctx, against._id, session);
@@ -651,9 +669,14 @@ export async function updateDoc(ctx, id, input) {
   if (['Cancelled', 'Converted', 'Paid'].includes(doc.status) || doc.amountPaid > 0) throw ApiError.conflict(`A ${doc.status.toLowerCase()} document cannot be edited`);
   if (doc.amountCredited > 0) throw ApiError.conflict('This invoice has credit notes against it and cannot be edited');
   if (doc.status === 'Approved' && !can(ctx, 'billing.approve')) throw ApiError.forbidden('Approved documents can only be edited by an approver');
+  // A due date typed now (new, or on another day than the stored one), or kept while the document's date is moved to another day, is at
+  // most 30 days after the document's date. The one stored is otherwise never judged again: an old document with a longer due date can
+  // still be saved, paid and cancelled.
+  const dateMoved = !!input.date && !sameIstDay(input.date, doc.date);
+  if (input.dueDate && DUE_LIMITED.includes(doc.type) && (dateMoved || !sameIstDay(input.dueDate, doc.dueDate)) && !dueWithinLimit(input.date || doc.date, input.dueDate)) throw dueDateRefusal();
   const settings = await getBillingSettings(ctx);
   const built = await buildDoc(ctx, input, doc, settings);
-  const { issue: _issue, type: _type, againstDocId: _a, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, ...rest } = input;
+  const { issue: _issue, type: _type, againstDocId: _a, saveAs: _saveAs, leadId: _lead, bankAccountId: _bank, dispatch: typedDispatch, ...rest } = input;
   if (doc.type === 'credit_note' && doc.againstDocId) await checkAgainst(ctx, doc.againstDocId, built.customer._id, built.totals.grandTotal, doc._id);
   // Status after the edit: an approved quotation needs approval again; saveAs 'final' takes a
   // draft to its saved status; saveAs 'draft' is only for documents that are still drafts.
@@ -670,6 +693,8 @@ export async function updateDoc(ctx, id, input) {
   await assertStockAvailable(ctx, docStockPlan(next).want, { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, { kind: 'BillingDoc', id: doc._id }) });
   const from = doc.status;
   Object.assign(doc, rest, { ...built, customerId: built.customer._id, status });
+  // A box of the details grid that is named is set (or emptied), one that is not named stays as it was; types without the grid ignore it.
+  if (typedDispatch !== undefined && DISPATCH_TYPES.includes(doc.type)) doc.dispatch = mergeDispatch(doc.dispatch, typedDispatch);
   if (bank !== undefined) doc.bankAccountId = bank;
   if (lead !== undefined) doc.leadId = lead;
   if (approval) doc.creditApprovalId = approval._id;
@@ -750,6 +775,8 @@ export async function convertDoc(ctx, id, { to }, opts = {}) {
     extraDiscount: src.extraDiscount, notes: src.notes, terms: src.terms, interState: src.interState,
     stockMode: fromChallan || src.stockMode === 'none' ? 'none' : 'auto',
     taxMode: src.taxMode || 'gst', reference: src.reference, roundOff: src.roundOff ?? true, showSeal: src.showSeal ?? true,
+    // The invoice made from a challan keeps the challan's dispatch details (transport, buyer's order, terms of delivery...).
+    dispatch: fromChallan ? pickDispatch(src.dispatch) : undefined,
     otherCharges: src.otherCharges?.amount ? { label: src.otherCharges.label, amount: src.otherCharges.amount } : null,
     bankAccountId: bankOk ? String(src.bankAccountId) : src.bankAccountId === null ? null : undefined,
   }, opts);
@@ -911,6 +938,9 @@ export async function listPayments(ctx, q) {
     Payment.countDocuments(f),
     Payment.aggregate([{ $match: { ...f, deletedAt: null } }, { $group: { _id: '$mode', total: { $sum: '$amount' }, n: { $sum: 1 } } }]),
   ]);
+  // The money is listed for the branch; its ticket opens only for those whose own scope holds it.
+  const opens = await openableIds(ctx, 'service', data.map((p) => p.serviceId?._id));
+  for (const p of data) if (p.serviceId?._id && !opens.has(String(p.serviceId._id))) p.serviceId.set('open', false, { strict: false });
   return { data, meta: { ...pageMeta(total, paging), byMode: sum } };
 }
 

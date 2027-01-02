@@ -34,13 +34,13 @@ export function ChangeRow({ c, account }: { c: Change; account?: string }) {
     <li className="px-3 py-2.5 text-[13px]">
       <div className="flex flex-wrap items-center gap-2">
         {account && <b>{account}</b>}
-        <Badge tone={c.why === 'request' ? 'info' : 'neutral'}>{c.why === 'request' ? `Request ${c.requestNumber}` : 'Changed by hand'}</Badge>
+        <Badge tone={c.why === 'request' ? 'info' : 'neutral'}>{c.why === 'request' ? `Request ${c.requestNumber}` : c.auto ? 'Changed automatically' : 'Changed by hand'}</Badge>
         <span className="text-xs text-faint">{fmtDateTime(c.at)}{c.byName ? ` · ${c.byName}` : ''}</span>
       </div>
       <p className="mt-0.5 tabular-nums">
         {limitMoved && <>Limit {c.from.limit ? money(c.from.limit) : 'none'} → <b>{c.to.limit ? money(c.to.limit) : 'none'}</b></>}
         {limitMoved && daysMoved && ' · '}
-        {daysMoved && <>Days {c.from.days} → <b>{c.to.days}</b></>}
+        {daysMoved && <>Days {c.from.days || 'none'} → <b>{c.to.days || 'none'}</b></>}
       </p>
       {c.note && <p className="text-xs text-dim">“{c.note}”</p>}
     </li>

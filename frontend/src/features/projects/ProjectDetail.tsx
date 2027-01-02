@@ -30,13 +30,14 @@ const useWide = () => useSyncExternalStore(subscribe, () => window.matchMedia(LG
 function Overview({ p, onTab }: { p: Project; onTab: (t: string) => void }) {
   const pct = progressOf(p.tasks)
   const map = mapsFor(p)
+  const can = useCan()
   const phone = p.contact.phone || p.customer?.phone || ''
   return (
     <div className="space-y-4">
       <section className="rounded-2xl border border-line p-3.5" aria-labelledby="project-customer">
         <p id="project-customer" className="mb-2.5 text-[11px] font-bold uppercase tracking-wider text-faint">Customer</p>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-          <KV k="Customer" v={p.customer ? <Link className="text-accent" to={`/customers/${p.customer.id}`}>{p.customer.name}</Link> : null} />
+          <KV k="Customer" v={p.customer ? (can('customers.view') ? <Link className="text-accent" to={`/customers/${p.customer.id}`}>{p.customer.name}</Link> : p.customer.name) : null} />
           <KV k="Contact" v={p.contact.name} />
           <KV k="Phone" v={p.contact.phone} />
           <KV k="Email" v={p.contact.email} />

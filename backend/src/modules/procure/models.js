@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { applyCommon, branchPlugin } from '../../models/plugins.js';
+import { creditDaysSchemaCheck } from '../../utils/creditDays.js';
 
 const { Schema, model } = mongoose;
 const { ObjectId } = Schema.Types;
@@ -70,6 +71,10 @@ const shipmentSchema = new Schema({
   // serial numbers the vendor listed (the serials are DispatchSerial rows), and the vendor's invoice.
   lines: { type: [new Schema({ lineId: ObjectId, qty: Number, serialCount: { type: Number, default: 0 } }, { _id: false })], default: undefined },
   invoiceId: { type: ObjectId, ref: 'VendorInvoice', default: null },
+  // The courier's steps (procure/courier.js): where it is now and every step recorded, by the vendor or the company.
+  // A dispatch made before steps existed has neither: it reads as Dispatched.
+  status: { type: String, enum: ['dispatched', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'received'] },
+  trail: { type: [new Schema({ status: { type: String, required: true }, at: { type: Date, default: Date.now }, by: { type: String, enum: ['vendor', 'company'], required: true }, byName: String, note: { type: String, maxlength: 300 } }, { _id: false })], default: undefined },
 }, { _id: true });
 
 const purchaseOrderSchema = new Schema({
@@ -96,12 +101,13 @@ const purchaseOrderSchema = new Schema({
   // How the company pays for it, chosen when ordering: credit (within creditDays of the vendor's
   // bill), advance (in full before the vendor dispatches) or on delivery (in full when it arrives).
   terms: { type: String, enum: ['credit', 'advance', 'on_delivery'], default: 'credit' },
-  creditDays: { type: Number, min: 0, max: 365, default: 0 },
+  creditDays: { type: Number, min: 0, validate: creditDaysSchemaCheck, default: 0 }, // at most 30 for a new order; an order made before keeps what it had (utils/creditDays.js)
   // The vendor's side, from its partner portal: sent (waiting for it) → accepted → dispatched, or
   // declined (the order is then cancelled). Orders made before this have none: read as 'sent'.
   vendorState: { type: String, enum: ['sent', 'accepted', 'declined', 'dispatched'], default: 'sent' },
   vendorNote: { type: String, maxlength: 500 }, // why the vendor declined
   acceptedAt: Date,
+  acceptedByName: String, // who at the vendor approved it
   declinedAt: Date,
   shipments: { type: [shipmentSchema], default: [] },
   quoteId: { type: ObjectId, ref: 'VendorQuote', default: null }, // the vendor's quote it was made from
@@ -163,6 +169,7 @@ const goodsReceiptSchema = new Schema({
   shipmentId: { type: ObjectId, default: null }, // the vendor's dispatch it is, when chosen
   missing: { type: [String], default: undefined }, // serials the vendor listed that were not in the goods
   unexpected: { type: [String], default: undefined }, // serials scanned that the vendor had not listed
+  partial: { type: Boolean, default: false }, // one sitting of a delivery still being scanned: what the vendor listed and was not scanned yet is not counted missing
   inspectedAt: Date, // when the last of it was decided
   inspectedByName: String,
   inspections: { type: [inspectionStep], default: undefined },
@@ -212,9 +219,43 @@ const vendorInvoiceSchema = new Schema({
   fileIds: [{ type: ObjectId, ref: 'FileObject' }],
   purchaseId: { type: ObjectId, ref: 'Purchase', default: null },
   byName: String,
+  // The vendor's own tax invoice, made in its portal from the dispatch (modules/vendor-invoices). It is "made in the portal" when `lines`
+  // is not empty; a row without lines is a file only (the number, date, amount and file typed with the dispatch) and works as it always did.
+  // Every field is optional, so no data is moved. Money is integer paise; a day is a plain yyyy-mm-dd; `time` is India time.
+  time: { type: String, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
+  reverseCharge: { type: String, enum: ['Y', 'N'] },
+  interState: Boolean, // decided from the two GSTINs' states when the invoice is saved; the company's bill takes it (procure/service.js billOrderNow)
+  placeOfSupply: { state: String, code: String },
+  rev: { type: Number, default: 0 }, // +1 on every save: a stale edit is a 409
+  orderNo: { type: String, trim: true, maxlength: 60 },
+  orderDate: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
+  paymentTerms: { type: String, trim: true, maxlength: 40 }, // how the order is paid, as printed
+  // Who printed it (the vendor as it was when the invoice was made) and to whom: snapshots, the same shape as a sheet's parties.
+  issuer: {
+    name: String, addressLines: [String], stateName: String, stateCode: String, gstin: String, pan: String, phones: [String], email: String,
+    cin: String, udyam: String, bankLine: String, terms: String, jurisdiction: String,
+  },
+  billedTo: { name: String, addressLines: [String], stateName: String, stateCode: String, gstin: String, phones: [String], email: String },
+  shippedTo: { name: String, addressLines: [String], stateName: String, stateCode: String, gstin: String, phones: [String], email: String },
+  transport: { name: String, vehicleNo: String, station: String, grRrNo: String, grRrDate: String, ewayBillNo: String },
+  eInvoice: { irn: String, ackNo: String, ackDate: String, qrFileId: { type: ObjectId, ref: 'FileObject' } },
+  lines: {
+    type: [new Schema({
+      lineId: { type: ObjectId, required: true }, poLineId: ObjectId, desc: String, hsn: String, box: String, qty: Number, unit: String,
+      unitPrice: Number, gstRate: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, total: Number,
+      orderPrice: Number, orderGstRate: Number, why: String, // what the order said, and the vendor's reason when it differs
+    }, { _id: false })],
+    default: undefined,
+  },
+  roundOff: Boolean,
+  totals: { subTotal: Number, discount: Number, taxable: Number, cgst: Number, sgst: Number, igst: Number, charges: Number, roundOff: Number, grandTotal: Number },
+  madeAt: Date,
+  madeByName: String,
 }, { timestamps: true });
 applyCommon(vendorInvoiceSchema, { soft: false });
 vendorInvoiceSchema.index({ tenantId: 1, vendorId: 1, key: 1 }, { unique: true, name: 'one_invoice_number' });
+// One invoice per dispatch (already one to one: saveDispatch makes at most one). Run a duplicate check on the live data before the first deploy.
+vendorInvoiceSchema.index({ tenantId: 1, shipmentId: 1 }, { unique: true, partialFilterExpression: { shipmentId: { $exists: true } }, name: 'one_invoice_per_dispatch' });
 vendorInvoiceSchema.index({ tenantId: 1, orderId: 1 });
 export const VendorInvoice = model('VendorInvoice', vendorInvoiceSchema);
 
@@ -254,7 +295,7 @@ const vendorQuoteSchema = new Schema({
   status: { type: String, enum: ['sent', 'quoted', 'accepted', 'not_chosen', 'rejected', 'declined', 'cancelled'], default: 'sent' },
   // The vendor's quote.
   terms: { type: String, enum: ['credit', 'advance', 'on_delivery'] },
-  creditDays: { type: Number, min: 0, max: 365 },
+  creditDays: { type: Number, min: 0, validate: creditDaysSchemaCheck }, // at most 30 for a new quote; a quote made before keeps what it had
   validUntil: { type: String, match: /^\d{4}-\d{2}-\d{2}$/ },
   deliveryDays: { type: Number, min: 0, max: 365 },
   vendorNote: { type: String, trim: true, maxlength: 1000 },
@@ -288,7 +329,8 @@ const creditLimitRequestSchema = new Schema({
   seq: { type: Number, required: true },
   vendorId: { type: ObjectId, ref: 'Vendor', required: true },
   vendorSnapshot: { name: String },
-  currentLimit: { type: Number, required: true, min: 0 }, // when asked
+  currentLimit: { type: Number, required: true, min: 0 }, // the limit in force when asked (the company's default when the vendor had none of its own)
+  ownLimit: { type: Number, default: null }, // the vendor's own limit when asked (0: none, so the default was the limit); the limit is changed only while it is still this
   additional: { type: Number, required: true, min: 1 },
   requestedLimit: { type: Number, required: true, min: 1 },
   outstanding: { type: Number, default: 0 }, // owed to the vendor when asked
@@ -362,6 +404,7 @@ const claimLine = new Schema({
   gstRate: { type: Number, default: 18 },
   replaced: { type: Number, default: 0 }, // received against the claim so far
   returned: { type: Number, default: 0 }, // damaged goods sent back to the vendor
+  reason: { type: String, trim: true, maxlength: 300 }, // why: what is wrong with the units, or that the serials are not on the vendor's list
 }, { _id: false });
 
 const claimEvent = new Schema({
@@ -394,6 +437,8 @@ const vendorClaimSchema = new Schema({
   receiptIds: [{ type: ObjectId, ref: 'GoodsReceipt' }], // the replacements
   returnedAt: Date, // damaged goods sent back to the vendor
   returnInfo: { carrier: String, trackingNo: String, note: String },
+  // "Report to vendor now" (procure/receiving.js): the shortage and damage claims raised by one press share this id.
+  reportId: { type: ObjectId, default: null },
   settledAt: Date,
   history: { type: [claimEvent], default: [] },
   createdBy: { type: ObjectId, ref: 'User' },

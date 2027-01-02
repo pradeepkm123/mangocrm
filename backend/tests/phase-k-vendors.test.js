@@ -327,7 +327,8 @@ describe('K1 a vendor’s documents', () => {
     await setOrgPlan(org, 'enterprise');
     tenantId = org.user.tenantId;
     vendor = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Paper Vendor' }), 201);
-    editor = await member(org, 'Docs editor', ['vendors.view', 'vendors.edit']);
+    // The Vendors tab is on the Billing page, so whoever edits vendors can open Billing (billing.view): the link in a notice is theirs to follow.
+    editor = await member(org, 'Docs editor', ['vendors.view', 'vendors.edit', 'billing.view']);
     viewer = await member(org, 'Docs viewer', ['vendors.view']);
   });
 
@@ -504,7 +505,9 @@ describe('K1 a cancelled cheque, files of documents gone, a notice nobody got', 
     const f = ok(await upload(editor), 201);
     // Before it is on a vendor, its uploader reaches it, and nobody else.
     expect(ok(await api.get(`${V}/files/${f.id}`).set(editor.auth)).id).toBe(f.id);
-    expect((await api.get(`${V}/files/${f.id}`).set(viewer.auth)).status).toBe(403);
+    // (A vendor reader used to be sent to the vendor's documents with a 403 here; an unattached file is its uploader's alone
+    // now, so a colleague is told it is not found: tests/file-guards.test.js.)
+    expect((await api.get(`${V}/files/${f.id}`).set(viewer.auth)).status).toBe(404);
     const cheque = ok(await api.post(`${V}/billing/vendors/${vendor.id}/documents`).set(editor.auth).send({ kind: 'cheque', number: CHEQUE_NO, fileId: f.id }), 201).find((d) => d.kind === 'cheque');
     const opened = ok(await api.get(`${V}/billing/vendors/${vendor.id}/documents/${cheque.id}/file`).set(editor.auth));
     const left = Number(new URL(opened.url, 'http://local').searchParams.get('exp')) * 1000 - Date.now();

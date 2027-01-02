@@ -8,7 +8,7 @@ import { fmtDate } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Segmented, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
-import { Back, Table, money, th, usePage, type List } from './ui'
+import { Back, Table, money, th, usePage, usePortalCan, type List } from './ui'
 
 /**
  * Shortage and damage claims from the company on this vendor's goods (docs/VENDOR_SCM_PLAN.md,
@@ -23,7 +23,8 @@ type Row = { id: string; number: string; kind: Kind; state: State; amount: numbe
 type ClaimView = {
   id: string; number: string; kind: Kind; state: State; answer: 'acknowledged' | 'disputed' | null; vendorNote: string; answeredAt: string | null
   orderId: string; orderNumber: string; receiptNumber: string; receivedAt: string | null
-  lines: { lineId: string; name: string; qty: number; serials: string[]; unitPrice: number; gstRate: number; replaced: number; returned: number }[]
+  lines: { lineId: string; name: string; qty: number; serials: string[]; reason?: string; unitPrice: number; gstRate: number; replaced: number; returned: number }[]
+  together?: { id: string; number: string; kind: Kind }[]
   amount: number; note: string; files: { id: string; name: string; mime: string; url: string }[]
   settledBy: SettledBy; settledAt: string | null; debitNote: { number: string; amount: number } | null
   replacements: { id: string; number: string; receivedAt: string }[]
@@ -88,6 +89,7 @@ export function PortalClaims() {
 
 export function PortalClaim() {
   const { id = '' } = useParams()
+  const can = usePortalCan()
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['portal', 'claim', id], queryFn: () => get<ClaimView>(`/portal/vendor/claims/${id}`) })
   const [disputing, setDisputing] = useState(false)
@@ -125,15 +127,27 @@ export function PortalClaim() {
       <Panel title="Claim" className="mb-4">
         <dl className="grid gap-4 sm:grid-cols-4">
           <KV k="Date" v={fmtDate(c.createdAt)} />
-          <KV k="Our order" v={<Link className="font-bold hover:text-accent" to={`/portal/orders/${c.orderId}`}>{c.orderNumber}</Link>} />
+          <KV k="Our order" v={can('orders.view') ? <Link className="font-bold hover:text-accent" to={`/portal/orders/${c.orderId}`}>{c.orderNumber}</Link> : <b>{c.orderNumber}</b>} />
           <KV k="Received" v={c.receivedAt ? `${fmtDate(c.receivedAt)} (${c.receiptNumber})` : c.receiptNumber} />
           <KV k="Value with GST" v={money(c.amount)} />
         </dl>
+        {c.together && c.together.length > 0 && (
+          <p className="mt-3 text-[13.5px]">
+            <span className="text-dim">Reported with it: </span>
+            {c.together.map((x, k) => <span key={x.id}>{k > 0 ? ', ' : ''}<Link className="font-bold hover:text-accent" to={`/portal/claims/${x.id}`}>{x.number}</Link> <span className="text-dim">({KIND[x.kind].toLowerCase()})</span></span>)}
+          </p>
+        )}
         {c.note && <p className="mt-3 text-[13.5px]"><span className="text-dim">Our note: </span>{c.note}</p>}
         {c.answer && <p className="mt-3 text-[13.5px]"><span className="text-dim">Your answer{c.answeredAt ? ` (${fmtDate(c.answeredAt)})` : ''}: </span>{c.answer === 'disputed' ? 'you dispute it' : 'you agree'}{c.vendorNote ? `. ${c.vendorNote}` : ''}</p>}
         {c.state === 'settled' && <p className="mt-3 text-[13.5px] text-ok">Settled {SETTLED[c.settledBy || 'replacement']}{c.debitNote ? `: debit note ${c.debitNote.number} of ${money(c.debitNote.amount)}` : ''}{c.settledAt ? ` on ${fmtDate(c.settledAt)}` : ''}.</p>}
         {c.state === 'cancelled' && <p className="mt-3 text-[13.5px] text-dim">We withdrew this claim.</p>}
-        {c.returnInfo && <p className="mt-3 text-[13.5px]">We sent the damaged goods back to you on {fmtDate(c.returnedAt)} by {c.returnInfo.carrier}{c.returnInfo.trackingNo ? `, tracking ${c.returnInfo.trackingNo}` : ''}{c.returnInfo.note ? `. ${c.returnInfo.note}` : ''}.</p>}
+        {c.returnInfo && (
+          <p className="mt-3 text-[13.5px]">
+            {c.returnInfo.carrier
+              ? <>We sent the damaged goods back to you on {fmtDate(c.returnedAt)} by {c.returnInfo.carrier}{c.returnInfo.trackingNo ? `, tracking ${c.returnInfo.trackingNo}` : ''}{c.returnInfo.note ? `. ${c.returnInfo.note}` : ''}.</>
+              : <>We are sending the damaged goods back to you (recorded {fmtDate(c.returnedAt)}). The courier will show here when we add it.</>}
+          </p>
+        )}
       </Panel>
       {disputing && (
         <Panel title="Dispute this claim" className="mb-4">
@@ -148,13 +162,14 @@ export function PortalClaim() {
       )}
       <Panel title={c.kind === 'damage' ? 'What arrived damaged' : 'What did not arrive'} className="mb-4">
         <Table
-          min={560}
+          min={680}
           head={
             <tr>
               <th className={th}>Item</th>
               <th className={`${th} text-right`}>Quantity</th>
               <th className={`${th} text-right`}>Price</th>
               <th className={th}>Serial numbers</th>
+              <th className={th}>Reason</th>
               <th className={`${th} text-right`}>Replaced</th>
             </tr>
           }
@@ -164,7 +179,11 @@ export function PortalClaim() {
               <td className={`${th} font-semibold`}>{l.name}</td>
               <td className={`${th} text-right tabular-nums`}>{n(l.qty)}</td>
               <td className={`${th} text-right tabular-nums`}>{money(l.unitPrice)} + {l.gstRate}%</td>
-              <td className={`${th} font-mono text-xs`}>{l.serials.join(', ') || '—'}</td>
+              <td className={`${th} font-mono text-xs`}>
+                {l.serials.length > 12 && <span className="mb-1 block font-sans font-semibold">{n(l.serials.length)} serial numbers</span>}
+                <span className="block max-h-28 overflow-y-auto break-all">{l.serials.join(', ') || '—'}</span>
+              </td>
+              <td className={`${th} text-xs`}>{l.reason || '—'}</td>
               <td className={`${th} text-right tabular-nums`}>{l.replaced ? n(l.replaced) : '—'}</td>
             </tr>
           ))}

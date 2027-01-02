@@ -36,7 +36,15 @@ export default function DocView() {
   const print = useQuery({ queryKey: ['billing', 'print-data', id, d?.balance], queryFn: () => get<PrintData>(`/billing/docs/${id}/print-data`), enabled: !!d })
   const [template, setTemplate] = useState<Template | null>(null)
   useEffect(() => setTemplate(null), [id])
-  const tpl: Template = template || print.data?.template || 'classic'
+  // The company's print format (Billing → Settings), or the one picked here; the tax invoice (GST format) when it is not known.
+  const tpl: Template = template || print.data?.template || 'gst'
+  // Until the company's format is known (or one is picked) the server's own choice is asked for: the company's format.
+  const known = template || print.data?.template
+  const pdfPath = `/billing/docs/${id}/pdf${known ? `?template=${known}` : ''}`
+  // In the tax invoice formats (GST and supplier) the pages a printer gets are the PDF's (page breaks, the header on every page, "continued ..."),
+  // so Print opens that PDF and it is printed from there; the other looks print the page as it is on the screen.
+  const fromPdf = tpl === 'gst' || tpl === 'supplier'
+  const printIt = (auto = false) => (fromPdf ? openPdf(pdfPath, { auto }) : window.print())
   // "Save and print" in the editor opens the document with ?print=1: print once it is ready, then drop the flag.
   const [sp, setSp] = useSearchParams()
   const printed = useRef(false)
@@ -52,7 +60,9 @@ export default function DocView() {
   useEffect(() => {
     if (!wantPrint || printed.current || !d || !print.data) return
     printed.current = true
-    printTimer.current = setTimeout(() => window.print(), 400) // let the logo, seal and QR images load
+    // The PDF needs no wait; the page itself waits for the logo, seal and QR images to load.
+    if (fromPdf) openPdf(pdfPath, { auto: true })
+    else printTimer.current = setTimeout(() => window.print(), 400)
     setSp(
       (p) => {
         p.delete('print')
@@ -60,7 +70,7 @@ export default function DocView() {
       },
       { replace: true },
     )
-  }, [wantPrint, d, print.data, setSp])
+  }, [wantPrint, d, print.data, setSp, fromPdf, pdfPath])
   const refresh = () => refreshBilling(qc)
   const status = useMutation({
     mutationFn: (s: string) => post(`/billing/docs/${id}/status`, { status: s }),
@@ -200,17 +210,19 @@ export default function DocView() {
           <Segmented
             value={tpl}
             onChange={setTemplate}
+            label="Print layout"
             options={[
+              { value: 'gst', label: d.type === 'invoice' ? 'Tax invoice' : 'GST format' },
+              { value: 'supplier', label: 'Supplier format' },
               { value: 'classic', label: 'Classic' },
               { value: 'modern', label: 'Modern' },
               { value: 'thermal', label: 'Thermal' },
-              { value: 'gst', label: 'GST' },
             ]}
           />
-          <Button variant="secondary" onClick={() => window.print()}>
+          <Button variant="secondary" onClick={() => printIt()} title={fromPdf ? 'Opens the PDF to print, so the printed pages are the PDF’s pages' : undefined}>
             <Printer className="h-4 w-4" /> Print
           </Button>
-          <Button variant="secondary" onClick={() => openPdf(`/billing/docs/${id}/pdf?template=${tpl}`)}>
+          <Button variant="secondary" onClick={() => openPdf(pdfPath)}>
             <FileDown className="h-4 w-4" /> PDF
           </Button>
           <SendDocEmail docId={d.id} />
@@ -239,7 +251,8 @@ export default function DocView() {
         </div>
       </div>
 
-      <PrintDoc d={d} p={print.data} template={tpl} />
+      {/* Not drawn before the company's own format is known: a company on Modern or Thermal never sees the tax invoice flash by. */}
+      {print.data || print.isError ? <PrintDoc d={d} p={print.data} template={tpl} /> : <SkeletonRows rows={10} />}
 
       {d.type === 'invoice' && (!!d.payments?.length || !!d.creditNotes?.length) && (
         <div className="no-print mx-auto mt-4 grid max-w-4xl gap-4 md:grid-cols-2">

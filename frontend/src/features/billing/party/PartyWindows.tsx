@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpen, FileText, History, IndianRupee, MessageCircle, Pencil, Receipt, ShieldCheck, ShoppingCart } from 'lucide-react'
 import { api, get, qs } from '@/lib/api'
 import { DOC_LABEL, type Customer, type DocType, type Page } from '@/lib/types'
-import { cn, fmtDate } from '@/lib/utils'
+import { cn, figureSize, fmtDate } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/form'
@@ -25,8 +25,8 @@ function Tile({ label, value, tone, sub }: { label: string; value: ReactNode; to
   return (
     <div className="rounded-2xl border border-line bg-s2 px-3 py-2.5">
       <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
-      <p className={cn('mt-0.5 text-lg font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
-      {sub && <p className="truncate text-xs text-dim">{sub}</p>}
+      <p className={cn('mt-0.5 break-words text-lg font-extrabold tabular-nums', figureSize(value), tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
+      {sub && <p className="break-words text-xs text-dim">{sub}</p>}
     </div>
   )
 }
@@ -224,9 +224,11 @@ export function VendorWindow({ vendor, onClose }: { vendor: Vendor | null; onClo
               <IndianRupee className="h-4 w-4" /> Pay
             </Button>
           )}
-          <Link to={`/billing/ledger/vendor/${v.id}`} onClick={onClose} className={buttonClass({ variant: 'secondary', size: 'sm' })}>
-            <BookOpen className="h-4 w-4" /> Ledger
-          </Link>
+          {can('billing.view') && can('vendors.view') && (
+            <Link to={`/billing/ledger/vendor/${v.id}`} onClick={onClose} className={buttonClass({ variant: 'secondary', size: 'sm' })}>
+              <BookOpen className="h-4 w-4" /> Ledger
+            </Link>
+          )}
           {can('vendors.edit') && (
             <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>
               <Pencil className="h-4 w-4" /> Edit

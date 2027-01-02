@@ -171,7 +171,7 @@ export default function InventoryTab() {
       { key: 'status', header: 'Status', cell: (p) => (p.stockState ? <Badge tone={STATE[p.stockState].tone}>{STATE[p.stockState].label}</Badge> : null) },
       { key: 'buy', header: 'Purchase price', className: 'text-right', cell: (p) => <PriceCell net={p.purchasePrice} rate={p.gstRate} typed={p.purchaseInclGst ? p.purchaseGross : null} /> },
       { key: 'sale', header: 'Sale price', className: 'text-right', cell: (p) => <PriceCell net={p.price} rate={p.gstRate} typed={p.priceInclGst ? p.priceGross : null} /> },
-      { key: 'barcode', header: 'Barcode', hidden: true, cell: (p) => (p.barcode ? <span className="whitespace-nowrap font-mono text-xs">{p.barcode}</span> : '—') },
+      { key: 'barcode', header: 'Barcode', hidden: true, added: true, cell: (p) => (p.barcode ? <span className="whitespace-nowrap font-mono text-xs">{p.barcode}</span> : '—') },
       { key: 'alert', header: 'Alert at', className: 'text-right', hidden: true, cell: (p) => <span className="tabular-nums text-dim">{p.lowStockAt || 0}</span> },
       { key: 'value', header: 'Value at cost', className: 'text-right', hidden: true, cell: (p) => <span className="tabular-nums">{money(p.value)}</span> },
       { key: 'updated', header: 'Last updated', cell: (p) => <span className="whitespace-nowrap text-xs text-dim">{p.updatedAt ? fmtDate(p.updatedAt) : '—'}</span> },

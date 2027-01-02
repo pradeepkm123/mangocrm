@@ -60,7 +60,7 @@ export async function createOrder(ctx, input) {
   const items = o.lines.reduce((a, l) => a + l.qty, 0);
   const notice = { type: 'partner.order', title: `Order ${number} from ${p.name}`, body: `${items} item${items === 1 ? '' : 's'}${input.note ? `: ${input.note}` : ''}` };
   if (seller) await tellPartner(ctx.tenantId, { _id: seller._id }, { ...notice, link: '/portal/selling?tab=orders' });
-  else await tellStaff(ctx.tenantId, 'billing.create', { ...notice, link: '/billing?tab=partners&view=orders' });
+  else await tellStaff(ctx.tenantId, 'billing.create', { ...notice, link: '/billing?tab=partners&view=orders' }, { about: p.id });
   await audit(ctx, 'partner.order', { entity: 'TradeOrder', entityId: o._id, summary: `${p.name} sent order ${number} to ${seller ? seller.name : 'the company'}` });
   changed(ctx);
   return (await orderViews(ctx, [o.toObject()]))[0];
@@ -163,7 +163,7 @@ export async function requestReturn(ctx, input) {
   const { lines } = r;
   const notice = { type: 'partner.return', title: `Return ${number} from ${p.name}`, body: `${lines.reduce((a, l) => a + l.qty, 0)} item(s) against ${t.number}, worth ${rs(r.amount)}: ${input.reason}` };
   if (t.sellerId) await tellPartner(ctx.tenantId, { _id: t.sellerId }, { ...notice, link: '/portal/selling?tab=returns' });
-  else await tellStaff(ctx.tenantId, 'billing.edit', { ...notice, link: '/billing?tab=partners&view=returns' });
+  else await tellStaff(ctx.tenantId, 'billing.edit', { ...notice, link: '/billing?tab=partners&view=returns' }, { about: p.id });
   await audit(ctx, 'partner.return', { entity: 'ReturnNote', entityId: r._id, summary: `${p.name} asked to return goods worth ${rs(r.amount)} against ${t.number}` });
   changed(ctx);
   return (await returnViews(ctx, [r.toObject()]))[0];
@@ -376,7 +376,7 @@ export async function decideReturn(ctx, id, { accept, note }) {
  * as its amountCredited is (whoever decides, and whichever branch they are held to or viewing).
  */
 async function creditAgainstInvoice(ctx, t, r, buyer, { items, notes, exact = false, ...rest }, session) {
-  const inv = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: t.invoiceId }).setOptions({ allBranches: true }).select('totals.grandTotal amountCredited taxMode').session(session).lean();
+  const inv = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: t.invoiceId }).setOptions({ allBranches: true }).select('totals.grandTotal amountCredited taxMode interState').session(session).lean();
   // The credit note's value as createDoc will work it out (a bill of supply carries no GST).
   const value = computeTotals(inv?.taxMode === 'bos' ? items.map((i) => ({ ...i, gstRate: 0 })) : items, { roundOff: false }).totals.grandTotal;
   let fit = { roundOff: !exact };
@@ -406,7 +406,8 @@ async function creditAgainstInvoice(ctx, t, r, buyer, { items, notes, exact = fa
     // Anything else is not rounding: the note is valued as it is (and refused when it does not fit).
     else if (target >= 0 && target < value && value - target < 200 + over) fit = { roundOff: false, extraDiscount: value - target };
   }
-  return createDoc(ctx, { type: 'credit_note', customerId: String(buyer.customerId), againstDocId: String(t.invoiceId), issue: true, notes, items, ...rest, ...fit }, { session });
+  // A credit note is of the kind of GST its invoice was made with (the typed states of the customer may not say the same).
+  return createDoc(ctx, { type: 'credit_note', customerId: String(buyer.customerId), againstDocId: String(t.invoiceId), issue: true, notes, items, ...(typeof inv?.interState === 'boolean' ? { interState: inv.interState } : {}), ...rest, ...fit }, { session });
 }
 
 /** A shortage's lines as credit note items, at the sale's prices; `words` say why on each. */

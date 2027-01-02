@@ -17,7 +17,7 @@ import { EngineersDialog } from './EngineersDialog'
 import { useEngineers } from './use-engineers'
 import { STAGE, type DeskTicket, type Stage } from './ops'
 
-type Attention = { serviceId: string; ticketNo: number; customer?: string }
+type Attention = { serviceId: string; ticketNo: number; customer?: string; open?: boolean } // open false: a ticket this login cannot open
 type View = 'list' | 'pipeline'
 
 /** Status cards, in work order. "free" is not a filter: it opens the engineers pop-up. */
@@ -135,14 +135,14 @@ export default function ServicesPage() {
           {!!discounts.data?.length && (
             <div className="rounded-2xl border border-warn/30 bg-warn-d px-4 py-3 text-[13px] text-warn">
               <b className="mr-1 inline-flex items-center gap-1"><Percent className="h-4 w-4" /> {discounts.data.length} discount request(s) need a decision:</b>
-              {discounts.data.slice(0, 5).map((d, i) => <span key={d.serviceId}>{i ? ', ' : ' '}<Link className="font-bold underline" to={`/services/${d.serviceId}`}>#{d.ticketNo}</Link> ({inr(d.request.amount)})</span>)}
+              {discounts.data.slice(0, 5).map((d, i) => <span key={d.serviceId}>{i ? ', ' : ' '}{d.open === false ? <b title="This ticket is not open to you">#{d.ticketNo}</b> : <Link className="font-bold underline" to={`/services/${d.serviceId}`}>#{d.ticketNo}</Link>} ({inr(d.request.amount)})</span>)}
               {discounts.data.length > 5 && <span> and {discounts.data.length - 5} more</span>}
             </div>
           )}
           {!!requests.data?.length && (
             <div className="rounded-2xl border border-line bg-surface px-4 py-3 text-[13px]">
               <b className="mr-1 inline-flex items-center gap-1"><Boxes className="h-4 w-4 text-accent" /> {requests.data.length} material request(s) waiting:</b>
-              {requests.data.slice(0, 4).map((r, i) => <span key={`${r.serviceId}-${i}`}>{i ? ', ' : ' '}<Link className="font-bold text-accent" to={`/services/${r.serviceId}`}>#{r.ticketNo}</Link> {r.line.name}</span>)}
+              {requests.data.slice(0, 4).map((r, i) => <span key={`${r.serviceId}-${i}`}>{i ? ', ' : ' '}{r.open === false ? <b title="This ticket is not open to you">#{r.ticketNo}</b> : <Link className="font-bold text-accent" to={`/services/${r.serviceId}`}>#{r.ticketNo}</Link>} {r.line.name}</span>)}
               {requests.data.length > 4 && <span> and {requests.data.length - 4} more</span>}
             </div>
           )}

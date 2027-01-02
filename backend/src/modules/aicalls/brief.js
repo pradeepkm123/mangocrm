@@ -2,6 +2,7 @@ import { Lead, Customer, BillingDoc, Service } from '../../models/index.js';
 import { can, scopeIds } from '../../middleware/auth.js';
 import { normalizePhone } from '../calls/phone.js';
 import { clean } from '../guide/ai.js';
+import { localDate } from '../../services/helpers.js';
 
 /**
  * What the assistant is told about each call: the purpose, what to find out, and what the CRM already
@@ -98,12 +99,12 @@ export async function detailsFor(ctx, matches) {
       ...(can(ctx, 'billing.view') ? {
         outstanding: {
           total: rupees(open.reduce((a, d) => a + d.balance, 0)),
-          invoices: open.slice(0, 5).map((d) => ({ number: d.number, balance: rupees(d.balance), dueDate: d.dueDate ? d.dueDate.toISOString().slice(0, 10) : null })),
+          invoices: open.slice(0, 5).map((d) => ({ number: d.number, balance: rupees(d.balance), dueDate: d.dueDate ? localDate('Asia/Kolkata', d.dueDate) : null })),
         },
       } : {}),
       lastService: sv ? {
         ticketNo: sv.ticketNo, issueType: sv.issueType || null, status: sv.status,
-        completedAt: sv.completedAt ? sv.completedAt.toISOString().slice(0, 10) : null,
+        completedAt: sv.completedAt ? localDate('Asia/Kolkata', sv.completedAt) : null,
         technician: sv.technicianId?.name || null,
       } : null,
     });

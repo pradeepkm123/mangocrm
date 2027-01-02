@@ -5,6 +5,8 @@ import mongoose from 'mongoose';
 import env from '../config/env.js';
 import { requireAuth, requirePerm, requireSuperAdmin, requireFeature } from '../middleware/auth.js';
 import { validate } from '../middleware/common.js';
+import { passwordSignInLimit, codeSignInLimit } from '../middleware/signInLimit.js';
+import { forgotPasswordLimit } from '../middleware/recoveryLimit.js';
 import { ApiError } from '../utils/errors.js';
 import * as V from '../validators/index.js';
 import * as A from '../controllers/auth.controller.js';
@@ -14,6 +16,7 @@ import * as Files from '../controllers/files.controller.js';
 import { MAX_FILE_BYTES } from '../services/files.service.js';
 import { modules } from '../modules/index.js';
 import { portalGuard } from '../modules/partners/staff.js';
+import { noStore } from '../modules/hrms/no-store.js';
 
 const r = Router();
 const P = requirePerm;
@@ -43,21 +46,28 @@ const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: env.isTest ? 10
 /** Refresh/logout use the cookie; require a custom header so cross-site forms cannot trigger them (CSRF). */
 const csrfHeader = (req, _res, next) => (req.get('x-requested-with') === 'crm' ? next() : next(ApiError.forbidden('Missing CSRF header')));
 
+// Every answer under /portal is a partner's own money, orders, stock and people: `private, no-store`, so a shared computer keeps none of it
+// in the browser's cache after sign-out (modules/hrms/no-store.js says why). Mounted once, ahead of every module's /portal route and of the
+// sign-in check (a refusal carries it too); PDFs and files set their own header afterwards. (A function of its own: /hrms has its one mount.)
+r.use('/portal', (req, res, next) => noStore(req, res, next));
+
 // ---------- Health ----------
 r.get('/health', (_req, res) => res.json({ status: 'ok', db: mongoose.connection.readyState === 1 ? 'up' : 'down', time: new Date().toISOString() }));
 
 // ---------- Auth ----------
 r.get('/auth/options', A.options);
 r.post('/auth/register', authLimiter, A.signupGate, validate({ body: V.auth.register }), A.register);
-r.post('/auth/login', authLimiter, validate({ body: V.auth.login }), A.login);
+// Signing in is limited by failed attempts, per email and address and per address, with a ceiling that only slows (middleware/signInLimit.js). The reset mail has its own
+// per-address and per-email counters (middleware/recoveryLimit.js), apart from signing in. The other routes below count every attempt per address: sign-up mails an email once (a second try is refused as taken), and verification, reset and invitation take a random one-time token, not an email.
+r.post('/auth/login', ...passwordSignInLimit, validate({ body: V.auth.login }), A.login);
 r.post('/auth/refresh', csrfHeader, A.refresh);
 r.post('/auth/logout', csrfHeader, A.logout);
 r.post('/auth/verify-email', authLimiter, validate({ body: V.auth.verify }), A.verifyEmail);
-r.post('/auth/forgot-password', authLimiter, validate({ body: V.auth.forgot }), A.forgot);
+r.post('/auth/forgot-password', ...forgotPasswordLimit, validate({ body: V.auth.forgot }), A.forgot);
 r.post('/auth/reset-password', authLimiter, validate({ body: V.auth.reset }), A.reset);
 r.post('/auth/accept-invite', authLimiter, validate({ body: V.auth.reset }), A.acceptInvite);
 // The second step of a sign-in with two-factor on: the challenge from /auth/login and a code.
-r.post('/auth/login/two-factor', authLimiter, validate({ body: V.auth.loginCode }), A.loginCode);
+r.post('/auth/login/two-factor', ...codeSignInLimit, validate({ body: V.auth.loginCode }), A.loginCode);
 
 // Signed file downloads: the HMAC signature in the URL is the capability (no session needed for <img>/<audio>).
 r.get('/files/:id/raw', Files.raw);
@@ -70,9 +80,11 @@ r.use(requireAuth); // ---- everything below needs a valid access token ----
 // A vendor's or dealer's portal login reaches the portal, its own account and its notifications;
 // every other route is closed to it, whatever the route's own checks say.
 const PARTNER_ROUTES = [/^\/portal(\/|$)/, /^\/auth\/(me|logout-all|change-password|sessions|two-factor(\/[\w-]+)?)\/?$/, /^\/notifications(\/|$)/];
+// Old Data (modules/olddata) does not exist for them: the same answer as a route that is not there (404), not "closed" (403).
+const PARTNER_HIDDEN = [/^\/old-data(\/|$)/];
 r.use((req, _res, next) => (!req.ctx?.tradePartnerId || PARTNER_ROUTES.some((re) => re.test(req.path))
   ? next()
-  : next(ApiError.forbidden('Not available in the partner portal'))));
+  : next(PARTNER_HIDDEN.some((re) => re.test(req.path)) ? ApiError.notFound('Route not found') : ApiError.forbidden('Not available in the partner portal'))));
 
 // Someone the company requires to use two-factor sign-in who has not set it up reaches only that set-up
 // and their own account until they do (services/twofactor.service.js).

@@ -67,7 +67,7 @@ export const forecastPayments = {
         hi: () => `${risky.length} ग्राहक देर से भुगतान कर सकते हैं: ${risky.slice(0, 5).map((c) => `${c.name} ${inr(c.due)}`).join(', ')}।`,
       }),
       stats: [{ label: 'High risk', value: String(risky.filter((c) => c.level === 'high').length), tone: 'bad' }, { label: 'Medium risk', value: String(risky.filter((c) => c.level === 'medium').length) }],
-      rows: risky.slice(0, 10).map((c) => ({ title: c.name, sub: `${inr(c.due)} due · ${c.reasons.join(' · ')}`, tone: c.level === 'high' ? 'bad' : undefined, to: `/customers/${c.customerId}` })),
+      rows: risky.slice(0, 10).map((c) => ({ title: c.name, sub: `${inr(c.due)} due · ${c.reasons.join(' · ')}`, tone: c.level === 'high' ? 'bad' : undefined, ...(c.open === false ? {} : { to: `/customers/${c.customerId}` }) })),
       more: { label: 'Open forecasts', to: '/mango?tab=forecasts' },
     };
   },

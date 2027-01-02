@@ -15,6 +15,8 @@ export type Column<T> = {
   sort?: string
   /** Hidden by default (user can enable via column menu). */
   hidden?: boolean
+  /** A hidden-by-default column added after people could have saved a choice in the older format: it stays hidden for them, unlike the older ones they may have turned on. */
+  added?: boolean
   /** Cannot be hidden. */
   fixed?: boolean
 }
@@ -47,10 +49,10 @@ export function DataTable<T extends { id: string }>({ id, rows, columns, loading
       if (raw) {
         // Saved as { hidden, seen }: "seen" is every column the person has been offered. A column added later that starts hidden stays
         // hidden until they turn it on (else it would appear for everyone who had saved a choice). The older format is a bare list of
-        // hidden columns: its seen columns are the ones that were shown by default.
+        // hidden columns, so a column left out of it was turned on: only the columns marked `added` are ones it never offered.
         const saved = JSON.parse(raw) as string[] | { hidden: string[]; seen: string[] }
         const list = Array.isArray(saved) ? saved : saved.hidden
-        const seen = new Set(Array.isArray(saved) ? columns.filter((c) => !c.hidden).map((c) => c.key) : saved.seen)
+        const seen = new Set(Array.isArray(saved) ? columns.filter((c) => !c.added).map((c) => c.key) : saved.seen)
         return new Set([...list, ...byDefault.filter((k) => !seen.has(k))])
       }
     } catch {
@@ -114,7 +116,8 @@ export function DataTable<T extends { id: string }>({ id, rows, columns, loading
         // scroll-pt: a row focused by Tab or Shift+Tab is scrolled clear of the sticky header (WCAG 2.4.11)
         <div className="max-h-[calc(100vh-260px)] scroll-pt-11 overflow-auto rounded-2xl border border-line scrollbar-thin">
           <table className="w-full border-collapse text-left text-[13px]">
-            <thead className="sticky top-0 z-10 bg-s2">
+            {/* The header stays while rows scroll under it, so its tint rests on a solid colour: a see-through header lets the rows show through the words. */}
+            <thead className="sticky top-0 z-10 bg-s2 [&_th]:[background:linear-gradient(var(--s2),var(--s2)),var(--surface-opaque)]">
               <tr>
                 {selectable && (
                   <th className="w-10 px-3 py-2.5">

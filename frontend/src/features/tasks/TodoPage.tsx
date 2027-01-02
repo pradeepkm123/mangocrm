@@ -7,7 +7,7 @@ import { toast } from 'sonner'
 import { AlertTriangle, CalendarCheck, CalendarDays, CheckSquare, ChevronLeft, ChevronRight, Clock, Construction, GraduationCap, ListPlus, Mic, MoreHorizontal, Pencil, Phone, Plus, Repeat, SquarePen, Target, Trash2, UserCheck, Users } from 'lucide-react'
 import { del, get, patch, qs } from '@/lib/api'
 import { STAGE_COLOR, type Lead, type Task } from '@/lib/types'
-import { addDays, cn, fmtYmd, greet, greetName, ymd } from '@/lib/utils'
+import { addDays, cn, fmtYmd, greet, greetName, isRealDay, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { useBranch } from '@/store/branch'
 import { useBranches } from '../settings/Branches'
@@ -77,7 +77,9 @@ function TaskRow({ t, today, showDate, meId, work, onToggle, onEdit, onMoveToday
           {t.type !== 'Task' && <span>{t.type}</span>}
           {t.priority === 'High' && <Badge tone="warn">High</Badge>}
           {t.recurrence !== 'none' && <span className="inline-flex items-center gap-0.5"><Repeat className="h-3 w-3" aria-hidden />{t.recurrence}</span>}
-          {t.related && <Link className="text-accent hover:underline" to={`/${t.related.kind === 'service' ? 'services' : t.related.kind + 's'}/${t.related.id}`}>{t.related.label}</Link>}
+          {t.related && (t.related.open === false
+            ? <span title="Your login cannot open this record">{t.related.label}</span>
+            : <Link className="text-accent hover:underline" to={`/${t.related.kind === 'service' ? 'services' : t.related.kind + 's'}/${t.related.id}`}>{t.related.label}</Link>)}
           {assignee && assignee.id !== meId && <span className="inline-flex items-center gap-0.5"><Users className="h-3 w-3" aria-hidden />{assignee.name}</span>}
           {t.voiceUrl && from && from.id !== meId && <span>from {from.name}</span>}
           <WorkChips t={t} work={work} />
@@ -183,7 +185,8 @@ function DatePicker({ date, today, onGo }: { date: string; today: string; onGo: 
 export default function TodoPage() {
   const [sp, setSp] = useSearchParams()
   const today = ymd()
-  const date = sp.get('date') || today
+  // A day typed into the address bar that is not a real day (2027-02-30) falls back to today.
+  const date = isRealDay(sp.get('date')) ? sp.get('date')! : today
   const say = sp.get('say') === '1'
   const can = useCan()
   const profile = useAuth((s) => s.profile)

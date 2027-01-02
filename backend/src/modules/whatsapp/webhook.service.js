@@ -9,7 +9,7 @@ import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { WaNumber, WaThread, WaMessage, WaTemplate, WaRecipient, WaOptOut } from './model.js';
 import { KEY, loadConfig, normalizePhone, systemCtx } from './config.js';
-import { findOrCreateThread, previewOf } from './common.js';
+import { findOrCreateThread, previewOf, mayOpenNumber } from './common.js';
 import { storeInboundMedia, autoLead } from './inbox.service.js';
 import { autoReply } from './send.service.js';
 import { eventsFromPayload, logEvents, logRejected } from './events.service.js';
@@ -167,7 +167,8 @@ async function inbound(ctx, cfg, number, m, profileName) {
     }
   }
 
-  if (thread.assigneeId && !wasUnread) {
+  // The person the chat is assigned to, and only while they may still open this number: its preview is the customer's own words.
+  if (thread.assigneeId && !wasUnread && await mayOpenNumber(ctx.tenantId, number, thread.assigneeId)) {
     await notify(ctx.tenantId, thread.assigneeId, { type: 'whatsapp.message', title: `WhatsApp from ${thread.name || `+${phone}`}`, body: previewOf(msg), link: `/whatsapp?t=${thread._id}` });
   }
   if (!STOP_WORDS.includes(word)) {

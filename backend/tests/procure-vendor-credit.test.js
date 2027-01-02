@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { useTestApp, api, newOrg, addMember, setOrgPlan } from './helpers.js';
 import { Notification } from '../src/models/index.js';
 import { Vendor, VendorPayment, Purchase } from '../src/modules/billing-plus/model.js';
-import { CreditLimitRequest } from '../src/modules/procure/models.js';
+import { CreditLimitRequest, PurchaseOrder } from '../src/modules/procure/models.js';
 
 useTestApp();
 
@@ -72,7 +72,8 @@ describe('vendor credit: the account, requests the vendor decides, alerts, debit
     expect(seen.requests[0]).not.toHaveProperty('raisedByName');
     expect(JSON.stringify(seen)).not.toMatch(/finance \d/); // the finance member's name
     expect((await decide(c, r1.body.data.id, { decision: 'approve' })).status).toBe(404);
-    expect((await portal(c)).body.data).toMatchObject({ vendorName: 'Vendor C', limit: 0, pendingRequest: null, requests: [] });
+    // Vendor C has no limit of its own: the company's starting limit (Rs 5,00,000) is its limit.
+    expect((await portal(c)).body.data).toMatchObject({ vendorName: 'Vendor C', limit: 50000000, ownLimit: 0, isDefault: true, pendingRequest: null, requests: [] });
     expect((await api.get(`${V}/procure/vendors/${va.id}/credit`).set(a.auth)).status).toBe(403);
 
     // Part approval must be between the current and the asked limit.
@@ -104,31 +105,45 @@ describe('vendor credit: the account, requests the vendor decides, alerts, debit
     expect(list).toEqual(['withdrawn', 'rejected', won.status]);
   });
 
-  it('going over the limit on credit raises an alert (once, when crossed), never a block', async () => {
+  it('the limit binds: an order or bill on credit past it is refused (the alert at 80% is told once); paid in advance is never refused', async () => {
+    // Was 'going over the limit raises an alert, never a block' (decision 4 of docs/VENDOR_SCM_PLAN.md): the owner wants a real limit.
     const vd = await vendor({ name: 'Vendor D', phone: '9840073004', creditLimit: 10000 });
     const d = await portalLogin(org, vd.id, 'Person at Vendor D');
     const order = (rupees, terms = 'credit') => api.post(`${V}/procure/orders`).set(org.auth).send({ vendorId: vd.id, terms, items: [{ name: 'Cable roll', qty: 1, unitPrice: rupees, gstRate: 0 }] });
     const staffAlerts = () => Notification.countDocuments({ tenantId, userId: org.user.id, type: 'vendor.credit', title: /Vendor D/ });
 
-    const o1 = await order(8000);
+    const o1 = await order(7000); // 70%: nothing yet
     expect(o1.status).toBe(201);
     expect(o1.body.data.creditAlert).toBeUndefined();
-    expect((await order(9000, 'advance')).body.data.creditAlert).toBeUndefined(); // paid ahead: not credit
-    const o2 = await order(5000);
+    expect((await order(9000, 'advance')).body.data.creditAlert).toBeUndefined(); // paid ahead: not credit, never refused
+    const o2 = await order(1500); // 85%: told once, to both sides
     expect(o2.status).toBe(201);
-    expect(o2.body.data.creditAlert).toMatchObject({ limit: 1000000, committed: 1300000, after: 1300000, over: 300000 });
+    expect(o2.body.data.creditAlert).toMatchObject({ limit: 1000000, before: 700000, after: 850000, usedPct: 85, near: true, over: 0 });
     expect(await staffAlerts()).toBe(1);
     expect(await Notification.countDocuments({ tenantId, userId: d.id, type: 'portal.credit' })).toBe(1);
-    const o3 = await order(1000);
+    const o3 = await order(500); // 90%: already told
     expect(o3.status).toBe(201);
-    expect(o3.body.data.creditAlert.over).toBe(400000);
-    expect(await staffAlerts()).toBe(1); // already over: not told again
+    expect(o3.body.data.creditAlert).toBeUndefined();
+    expect(await staffAlerts()).toBe(1);
 
-    // A bill typed directly counts too.
-    const b = await bill(vd.id, 500);
-    expect(b.status).toBe(201);
-    expect(b.body.data.creditAlert).toMatchObject({ used: 50000, committed: 1400000, over: 450000 });
-    expect((await credit(org, vd.id)).body.data).toMatchObject({ over: true, available: -450000 });
+    // Past the limit: refused, nothing is made, and it says why and what to do.
+    const before = await PurchaseOrder.countDocuments({ tenantId, vendorId: vd.id });
+    const no = await order(1500);
+    expect(no.status).toBe(409);
+    expect(no.body.error.code).toBe('CREDIT_LIMIT');
+    expect(no.body.error.message).toMatch(/₹10,000/);
+    expect(no.body.error.details.credit).toMatchObject({ limit: 1000000, used: 900000, adding: 150000, room: 100000, short: 50000, canAsk: true, vendorName: 'Vendor D' });
+    expect(await PurchaseOrder.countDocuments({ tenantId, vendorId: vd.id })).toBe(before);
+
+    // A bill typed in counts the same way, and so does editing it bigger.
+    const b = await bill(vd.id, 1500);
+    expect(b.status).toBe(409);
+    expect(b.body.error.code).toBe('CREDIT_LIMIT');
+    const small = await bill(vd.id, 1000);
+    expect(small.status).toBe(201); // exactly the room left
+    const grow = await api.patch(`${V}/billing/purchases/${small.body.data.id}`).set(org.auth).send({ items: [{ name: 'Lot', qty: 1, unitPrice: 1200, gstRate: 0 }] });
+    expect(grow.status).toBe(409);
+    expect((await credit(org, vd.id)).body.data).toMatchObject({ over: false, available: 0, used: 100000, committed: 900000 });
   });
 
   it('debit and credit notes: approved by the Super Admin, settle the bill, never money; cancelled ones come off', async () => {

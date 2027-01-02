@@ -9,10 +9,11 @@ import { Field, Input, Segmented, Select } from '@/components/ui/form'
 import { Empty, ErrorState, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { Range } from '@/features/billing/kit'
 import { ProductSearch, staffProducts, type Pick } from '@/features/partners/trade'
+import { ENTRY_LABEL, type EntryKind } from '@/features/rewards/types'
 import { PeriodPicker, ReportActions, ReportView, startRange, type Filter, type NetReport } from './ReportView'
 
 /**
- * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's twenty-one reports
+ * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18): the company's twenty-seven reports
  * on its whole network, those this person may open, grouped by what they are about. Each takes the
  * filters it uses (period, partner, vendor, product, brand or category, serial number), prints, and
  * exports as CSV or Excel to those with reports.export.
@@ -42,6 +43,7 @@ export default function ReportsCentre() {
   const [product, setProduct] = useState<Pick | null>(null)
   const [brand, setBrand] = useState('')
   const [category, setCategory] = useState('')
+  const [entry, setEntry] = useState<'' | EntryKind>('')
   const [serial, setSerial] = useState('')
   const [serialDeb, setSerialDeb] = useState('')
   useEffect(() => {
@@ -60,6 +62,7 @@ export default function ReportsCentre() {
     brand: has('product') && goods === 'brand' && brand ? brand : undefined,
     category: has('product') && goods === 'category' && category ? category : undefined,
     serial: has('serial') && serialDeb ? serialDeb : undefined,
+    entry: has('entry') && entry ? entry : undefined,
   }
   const path = active ? `/network-reports/${active.key}${qs(query || {})}` : ''
   const rep = useQuery({ queryKey: ['network-reports', 'run', path], queryFn: () => get<NetReport>(path), enabled: !!active, placeholderData: keepPreviousData })
@@ -78,7 +81,7 @@ export default function ReportsCentre() {
         <div className="grid gap-3 lg:grid-cols-5">
           {groups.map((g) => (
             <div key={g} className="min-w-0">
-              <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-faint">{g}</div>
+              <div className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-dim">{g}</div>
               <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={g}>
                 {list.data.filter((d) => d.group === g).map((d) => (
                   <button
@@ -163,6 +166,14 @@ export default function ReportsCentre() {
             {has('serial') && (
               <Field label="Serial number" className="w-48">
                 <Input value={serial} onChange={(e) => setSerial(e.target.value)} placeholder="Part of a serial" />
+              </Field>
+            )}
+            {has('entry') && (
+              <Field label="Kind of entry" className="w-48">
+                <Select value={entry} onChange={(e) => setEntry(e.target.value as '' | EntryKind)}>
+                  <option value="">Every kind</option>
+                  {(Object.keys(ENTRY_LABEL) as EntryKind[]).map((k) => <option key={k} value={k}>{ENTRY_LABEL[k]}</option>)}
+                </Select>
               </Field>
             )}
             <span className="flex-1" />

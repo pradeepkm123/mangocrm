@@ -71,9 +71,11 @@ export function CommandPalette() {
     enabled: paletteOpen && dq.length >= 2,
     staleTime: 10_000,
   })
+  // Kept per login: on a shared computer the next person must not see what the last one opened.
+  const recentKey = `${RECENT_KEY}:${profile?.user.id ?? ''}`
   const recent: SearchHit[] = (() => {
     try {
-      return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]')
+      return JSON.parse(localStorage.getItem(recentKey) || '[]')
     } catch {
       return []
     }
@@ -83,7 +85,7 @@ export function CommandPalette() {
     setQ('')
   }
   const go = (link: string, hit?: SearchHit) => {
-    if (hit) localStorage.setItem(RECENT_KEY, JSON.stringify([hit, ...recent.filter((r) => r.id !== hit.id)].slice(0, 6)))
+    if (hit) localStorage.setItem(recentKey,JSON.stringify([hit, ...recent.filter((r) => r.id !== hit.id)].slice(0, 6)))
     close()
     navigate(link)
   }

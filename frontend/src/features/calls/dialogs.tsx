@@ -34,12 +34,13 @@ export function AcceptDialog({ call, onClose }: { call: Call | null; onClose: ()
     mutationFn: () => {
       const [firstName, ...rest] = f.name.trim().split(/\s+/)
       const { company, interest, location, note } = f
-      return post<{ status: 'accepted' | 'existing'; lead: { id: string; leadNo: number; name: string } }>(`/calls/${call!.id}/accept`, { firstName, lastName: rest.join(' ') || undefined, company, interest, location, note })
+      return post<{ status: 'accepted' | 'existing'; lead: { id: string; leadNo: number; name: string; open?: boolean } }>(`/calls/${call!.id}/accept`, { firstName, lastName: rest.join(' ') || undefined, company, interest, location, note })
     },
     onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: ['calls'] })
       qc.invalidateQueries({ queryKey: ['leads'] })
-      const open = { label: 'Open lead', onClick: () => nav(`/leads/${r.lead.id}`) }
+      // The number may belong to another person's lead: then there is nothing to offer.
+      const open = r.lead.open === false ? undefined : { label: 'Open lead', onClick: () => nav(`/leads/${r.lead.id}`) }
       if (r.status === 'existing') toast.info(`This number is already lead #${r.lead.leadNo} ${r.lead.name}. The call was linked to it.`, { action: open })
       else toast.success(`Lead #${r.lead.leadNo} ${r.lead.name} created`, { action: open })
       onClose()

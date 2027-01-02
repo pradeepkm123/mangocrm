@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented, Textarea } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
 import { KV } from '@/components/ui/misc'
-import { money } from '@/features/portal/ui'
+import { Owed, money } from '@/features/portal/ui'
 import type { CreditReq } from './types'
 
 type Decision = 'approve' | 'partial' | 'reject'
@@ -64,9 +64,9 @@ export function DecideCredit({ r, path, onClose, onDone }: { r: CreditReq | null
           <section className="grid gap-1">
             <KV k={r.now?.period === 'monthly' ? 'Limit now, a month' : 'Limit now'} v={first ? 'No credit: it pays in full' : money(r.limitBefore)} />
             <KV k="Asks for" v={first ? money(r.requestedLimit) : `${money(r.requestedLimit)} (+${money(r.additional)})`} />
-            <KV k="Owed when asked" v={`${money(r.outstanding)}${r.overdue ? ` · ${money(r.overdue)} overdue` : ''}`} />
+            <KV k="Owed when asked" v={<><Owed p={r.outstanding} />{r.overdue ? ` · ${money(r.overdue)} overdue` : ''}</>} />
             {r.now?.period === 'monthly' && <KV k="Bought on credit this month" v={money(r.now.used || 0)} />}
-            {r.now && <KV k="Owed now" v={`${money(r.now.outstanding)}${r.now.overdue ? ` · ${money(r.now.overdue)} overdue` : ''}${r.now.limit !== r.limitBefore ? ` · limit now ${money(r.now.limit)}` : ''}`} />}
+            {r.now && <KV k="Owed now" v={<><Owed p={r.now.outstanding} />{`${r.now.overdue ? ` · ${money(r.now.overdue)} overdue` : ''}${r.now.limit !== r.limitBefore ? ` · limit now ${money(r.now.limit)}` : ''}`}</>} />}
             <KV k="Why" v={r.reason} />
           </section>
           {r.now && r.now.limit !== r.limitBefore && (

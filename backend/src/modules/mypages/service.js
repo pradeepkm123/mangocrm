@@ -4,7 +4,8 @@ import { assertId } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
-import { saveFile, loadFiles } from '../../services/files.service.js';
+import { loadFiles } from '../../services/files.service.js';
+import { savePortalFile, customerOrigin } from '../../services/portal-uploads.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { normalizePhone, loadSettings as waSettings } from '../whatsapp/config.js';
 import { Contact } from '../outreach/model.js';
@@ -195,7 +196,8 @@ export async function requestViews(tenantId, rows, { forCustomer = true } = {}) 
 export async function upload(cust, file) {
   if (!file) throw ApiError.badRequest('Choose a file');
   if (!/^(image\/(jpeg|png|webp)|application\/pdf)$/.test(file.mimetype)) throw ApiError.badRequest('Add a photo (JPG, PNG or WebP) or a PDF');
-  const f = await saveFile(cust.ctx, { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: `customer.${cust.customer._id}` });
+  // Counted against this customer's own daily quota and their company's customer pages together (services/portal-uploads.js).
+  const f = await savePortalFile(cust.ctx, customerOrigin(cust.customer._id), { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: `customer.${cust.customer._id}` });
   return (await loadFiles(cust.ctx, [f._id]))[0];
 }
 
@@ -232,8 +234,9 @@ export async function createRequest(cust, input) {
   // Their name, for the shop and the next request, if they had not given one.
   if (!c.name && input.contact.name) await EndCustomer.updateOne({ tenantId, _id: c._id, name: { $in: [null, ''] } }, { $set: { name: input.contact.name } });
   const what = `${u.name} · ${u.serial}: ${input.kind === 'replacement' ? 'replacement' : 'repair'}, ${input.problem.slice(0, 160)}`;
+  // To the company's service team, it is told as the shop that sold the unit is held: its branch and its account manager (the shop may be gone or switched off, the sale is still there).
   if (dealerId) await tellPartner(tenantId, { _id: dealerId }, { type: 'portal.customer_request', title: `Service request ${number} from ${input.contact.name}`, body: what, link: '/portal/warranty?tab=requests' });
-  else await tellStaff(tenantId, 'services.view', { type: 'customer.request', title: `Service request ${number} from ${input.contact.name}`, body: what, link: '/customer-requests' });
+  else await tellStaff(tenantId, 'services.view', { type: 'customer.request', title: `Service request ${number} from ${input.contact.name}`, body: what, link: '/customer-requests' }, { about: sale?.dealerId });
   await notice(tenantId, c._id, { title: `Request ${number} sent`, body: `${toName} has your request about ${u.name}.`, link: `/requests/${r._id}` });
   await audit(cust.ctx, 'customer_pages.request', { entity: 'ServiceRequest', entityId: r._id, summary: `${cust.ctx.userName} asked for service on ${u.serial} (${number}), to ${toName}` });
   emitToTenant(tenantId, 'changed', { entity: 'customer-requests' });

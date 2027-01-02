@@ -184,7 +184,7 @@ function LeadPanel({ lead, onClose }: { lead: Lead; onClose: () => void }) {
             <Trophy className="h-4 w-4" /> Won · {canJob ? 'create new job' : 'convert to customer'}
           </Button>
         )}
-        {lead.convertedAt && lead.customerId && (
+        {lead.convertedAt && lead.customerId && can('customers.view') && (
           <Link to={`/customers/${lead.customerId.id}`} className={buttonClass({ variant: 'secondary' })}>
             <UserCheck className="h-4 w-4" /> {lead.customerId.name}
           </Link>

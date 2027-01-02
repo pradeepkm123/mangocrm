@@ -1,17 +1,36 @@
+import { useQuery } from '@tanstack/react-query'
+import { get } from '@/lib/api'
 import { DOC_LABEL } from '@/lib/types'
 import { rupeesInWords } from '@/lib/money'
 import { cn, fmtDate } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
+import { ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { money } from './kit'
 import { PrintGst } from './PrintGst'
+import { SupplierInvoice } from './supplier/SupplierInvoice'
+import type { InvoiceSheet } from './supplier/types'
 import type { BDoc, PrintData, Template } from './types'
 
+const SUPPLIER_DOCS: string[] = ['invoice', 'challan', 'credit_note']
+
+/** The supplier paper of one document: the sheet the server makes (the same one its PDF draws), so the screen and the print say the same. */
+function SupplierPaper({ d }: { d: BDoc }) {
+  const sheet = useQuery({ queryKey: ['billing', 'doc-sheet', d.id], queryFn: () => get<InvoiceSheet>(`/billing/docs/${d.id}/sheet`) })
+  if (sheet.error) return <ErrorState error={sheet.error} onRetry={() => sheet.refetch()} />
+  if (!sheet.data) return <SkeletonRows rows={10} />
+  return <SupplierInvoice sheet={sheet.data} className="mx-auto max-w-4xl" />
+}
+
 /**
- * Browser print view of a billing document in the chosen template. Mirrors the server PDF:
- * classic (bordered A4), modern (colour header band), thermal (80 mm roll) and the GST format
- * (boxed tax invoice; quotations and proformas as a price sheet, see PrintGst).
+ * Browser view of a billing document in the chosen template. Mirrors the server PDF:
+ * the GST format, the default (boxed tax invoice; quotations and proformas as a price sheet, see PrintGst),
+ * classic (bordered A4), modern (colour header band) and thermal (80 mm roll).
+ * The supplier format (invoices, challans and credit notes) shows the server's sheet on the supplier paper; a quotation or a proforma in it is
+ * the GST price sheet, as in the PDF. The Print button prints this view in classic, modern and thermal; in the GST and supplier formats it opens the PDF.
  */
-export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template: Template }) {
+export function PrintDoc({ d, p, template: chosen }: { d: BDoc; p?: PrintData; template: Template }) {
+  // A format this screen does not know (a newer server's) is shown as the tax invoice, the default.
+  const template: Template = chosen === 'classic' || chosen === 'modern' || chosen === 'thermal' || chosen === 'supplier' ? chosen : 'gst'
   const tenant = useAuth((s) => s.profile?.tenant)
   const s = tenant?.settings
   const bos = d.taxMode === 'bos'
@@ -26,8 +45,9 @@ export function PrintDoc({ d, p, template }: { d: BDoc; p?: PrintData; template:
   const credited = d.amountCredited || 0
   const showBalance = d.type === 'invoice' && d.status !== 'Cancelled'
 
-  if (template === 'gst')
-    return <PrintGst d={d} p={p} org={{ name: s?.legalName || tenant?.name || '', address: s?.address, state: s?.state, phone: s?.phone, email: s?.email, gstin: s?.gstin }} />
+  if (template === 'supplier' && SUPPLIER_DOCS.includes(d.type)) return <SupplierPaper d={d} />
+  if (template === 'gst' || template === 'supplier')
+    return <PrintGst d={d} p={p} org={{ name: s?.legalName || tenant?.name || '', address: s?.address, state: s?.state, phone: s?.phone, email: s?.email, gstin: s?.gstin, pan: s?.pan }} />
 
   if (template === 'thermal') {
     return (

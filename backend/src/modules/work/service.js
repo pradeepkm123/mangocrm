@@ -8,7 +8,7 @@ import { can, contextForUser, assertId } from '../../middleware/auth.js';
 import { findScoped, localDate } from '../../services/helpers.js';
 import { OPEN_SERVICE_STATUSES } from '../../config/permissions.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, notifyMany, recipientsWithPerm } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { emitEvent } from '../../jobs/events.js';
 import { inr } from '../assist/agents/common.js';
@@ -186,9 +186,6 @@ export async function saveProfile(ctx, userId, body) {
   return { userId: String(u._id), name: u.name, ...profileView(p) };
 }
 
-/** HR people: whoever may mark attendance for staff or manage users. */
-const hrTest = (c) => can(c, 'attendance.manage') || can(c, 'users.manage');
-
 export async function askCorrection(ctx, body) {
   const open = await ProfileCorrection.countDocuments({ tenantId: ctx.tenantId, userId: ctx.userId, status: 'pending' });
   if (open >= 3) throw ApiError.conflict('You already have requests waiting for HR');
@@ -196,12 +193,10 @@ export async function askCorrection(ctx, body) {
     tenantId: ctx.tenantId, userId: ctx.userId, userName: ctx.userName, note: body.note,
     ...(body.department !== undefined ? { department: body.department } : {}), ...(body.skills ? { skills: cleanSkills(body.skills) } : {}),
   });
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $ne: ctx.userId } }).limit(500);
-  for (const u of users) {
-    let c2;
-    try { c2 = await contextForUser(u); } catch { continue; }
-    if (hrTest(c2)) await notify(ctx.tenantId, u._id, { type: 'work.correction', title: `Profile correction from ${ctx.userName}`, body: body.note || 'Department or skills', link: '/todo?tab=people' });
-  }
+  // HR: whoever holds attendance.manage now (the gate of the decide route), never the asker, and a login held to one branch only for
+  // a person of that branch (heldUser above refuses it otherwise). Nobody is left out by a cap: every holder is told.
+  const hr = await recipientsWithPerm(ctx, 'attendance.manage', { exclude: [ctx.userId], branchId: ctx.homeBranchId || null, limit: 0 });
+  await notifyMany(ctx.tenantId, hr.map((u) => u._id), { type: 'work.correction', title: `Profile correction from ${ctx.userName}`, body: body.note || 'Department or skills', link: '/todo?tab=people', branchId: ctx.homeBranchId || undefined });
   return correctionView(c.toObject());
 }
 

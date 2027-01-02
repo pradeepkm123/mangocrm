@@ -30,7 +30,8 @@ export function Badge({ children, tone = 'neutral', className, color }: { childr
   return (
     <span
       className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-0.5 text-[11.5px] font-bold', !color && tones[tone], className)}
-      style={color ? { background: `color-mix(in srgb, ${color} 14%, transparent)`, color } : undefined}
+      // The words are the colour mixed with the text colour (deeper on light, paler on dark): a plain orange or green is under 3:1 on its own tint.
+      style={color ? { background: `color-mix(in srgb, ${color} 14%, transparent)`, color: `color-mix(in srgb, ${color} 60%, var(--text))` } : undefined}
     >
       {children}
     </span>
@@ -64,11 +65,12 @@ export function Empty({ title, children, icon, action }: { title: string; childr
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   return (
-    <div className="rounded-panel border border-bad/30 bg-bad-d p-5 text-sm">
+    <div role="alert" className="rounded-panel border border-bad/30 bg-bad-d p-5 text-sm">
       <p className="font-bold text-bad">Could not load this data</p>
       <p className="mt-1 text-dim">{(error as Error)?.message || 'Unknown error'}</p>
       {onRetry && (
-        <Button size="sm" variant="secondary" className="mt-3" onClick={onRetry}>
+        // 44 px on a phone: a finger's target.
+        <Button size="sm" variant="secondary" className="mt-3 max-sm:min-h-11" onClick={onRetry}>
           Try again
         </Button>
       )}
@@ -76,7 +78,8 @@ export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () =>
   )
 }
 
-const AV = ['#6d4aff', '#2fa38a', '#e07b2e', '#2f6fe4', '#d9363e', '#8a63d2', '#b07d0e']
+// Every colour keeps white initials at 4.5:1 or more.
+const AV = ['#6d4aff', '#26826e', '#af6024', '#2f6fe4', '#d9363e', '#8660cc', '#996d0c']
 export function Avatar({ name, size = 'md', className, src }: { name?: string; size?: 'sm' | 'md' | 'lg'; className?: string; src?: string | null }) {
   const c = AV[(name || '').split('').reduce((a, ch) => a + ch.charCodeAt(0), 0) % AV.length]
   const dim = size === 'sm' ? 'h-7 w-7' : size === 'lg' ? 'h-14 w-14' : 'h-10 w-10'
@@ -98,8 +101,8 @@ export function PageHeader({ kicker, title, subtitle, actions }: { kicker?: stri
     <div className="mb-6 mt-2 flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
         {kicker && <div className="kick mb-1">{kicker}</div>}
-        <h1 className="page-title text-[27px] font-extrabold leading-[1.15] tracking-tight md:text-[32px]">{title}</h1>
-        {subtitle && <p className="mt-1.5 text-[14px] text-dim">{subtitle}</p>}
+        <h1 className="page-title break-words text-[27px] font-extrabold leading-[1.15] tracking-tight md:text-[32px]">{title}</h1>
+        {subtitle && <p className="mt-1.5 break-words text-[14px] text-dim">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -184,7 +187,7 @@ export function ScrollRow({
           onClick={() => scroll(-1)}
           disabled={!canLeft}
           aria-label="Scroll left"
-          className="grid h-8 w-7 shrink-0 place-items-center rounded-xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30 sm:h-8 sm:w-7"
         >
           <ChevronLeft className="h-4 w-4" />
         </button>
@@ -202,7 +205,7 @@ export function ScrollRow({
           onClick={() => scroll(1)}
           disabled={!canRight}
           aria-label="Scroll right"
-          className="grid h-8 w-7 shrink-0 place-items-center rounded-xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-line bg-surface text-dim transition hover:border-accent/40 hover:text-fg disabled:pointer-events-none disabled:opacity-30 sm:h-8 sm:w-7"
         >
           <ChevronRight className="h-4 w-4" />
         </button>

@@ -1,7 +1,9 @@
 import { User } from '../../models/index.js';
-import { notify } from '../../services/notification.service.js';
+import { notifyMany } from '../../services/notification.service.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { TradePartner } from './model.js';
+import { dayText } from '../procure/words.js';
+import { ymdOf } from '../billing-plus/util.js';
 
 /**
  * Notices to partners' portal logins. A partner's portal request may not create notifications for
@@ -9,6 +11,9 @@ import { TradePartner } from './model.js';
  * the recipients here are always the active logins of one named partner, nobody else.
  */
 export const rs = (p) => `₹${((p || 0) / 100).toLocaleString('en-IN')}`;
+
+/** A moment as its India-time day in words ("16 Jan 2027"), as the sheets show it: never the UTC day, which is the day before until 05:30. */
+export const dayIst = (d) => dayText(ymdOf(d));
 
 /** The active portal logins of one partner: { _id }, or the partner of a { vendorId } / { customerId }. */
 export function loginIds(tenantId, which) {
@@ -19,14 +24,16 @@ export function loginIds(tenantId, which) {
   });
 }
 
-/** Tells one partner's logins. Never fails what it is called from. Returns how many were told. */
+/**
+ * Tells one partner's logins. Never fails what it is called from. Returns how many logins were actually told: the guard
+ * (services/notification-guard.js) sends to each login only if its role in the partner may open the page the link names, so a login
+ * it refuses is not counted, and "the vendor was told" is never said when nobody was.
+ */
 export async function tellPartner(tenantId, which, notice) {
   try {
     const ids = await loginIds(tenantId, which);
-    await asCompany(async () => {
-      for (const id of ids) await notify(tenantId, id, notice);
-    });
-    return ids.length;
+    if (!ids.length) return 0;
+    return (await asCompany(() => notifyMany(tenantId, ids, notice))).length;
   } catch {
     return 0;
   }

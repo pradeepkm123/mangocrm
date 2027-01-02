@@ -88,7 +88,7 @@ export function Highlights({ h, onOpen }: { h: StaffReport['highlights']; onOpen
 export function StaffTable({ data, onDetails, onHistory }: { data: StaffReport; onDetails: (id: string) => void; onHistory: (r: StaffRow) => void }) {
   const cols = tableColumns(data.columns)
   return (
-    <div className="overflow-x-auto print:overflow-visible">
+    <div className="relative overflow-x-auto print:overflow-visible">
       <table className="w-full min-w-[900px] text-[13px] print:min-w-0 print:text-[10px]" data-testid="staff-table">
         <thead>
           <tr className="border-b border-line">

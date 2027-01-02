@@ -261,13 +261,13 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
                 {thread.status === 'open' ? 'Close chat' : 'Reopen chat'}
               </MenuItem>
             )}
-            {(thread.lead || thread.customer) && <MenuSep />}
-            {thread.lead && (
+            {((thread.lead && thread.lead.open !== false) || (thread.customer && thread.customer.open !== false)) && <MenuSep />}
+            {thread.lead && thread.lead.open !== false && (
               <MenuItem onSelect={() => navigate(`/leads/${thread.lead!.id}`)}>
                 <ExternalLink className="h-4 w-4 text-faint" /> Open lead{thread.lead.leadNo ? ` #${thread.lead.leadNo}` : ''}
               </MenuItem>
             )}
-            {thread.customer && (
+            {thread.customer && thread.customer.open !== false && (
               <MenuItem onSelect={() => navigate(`/customers/${thread.customer!.id}`)}>
                 <ExternalLink className="h-4 w-4 text-faint" /> Open customer{thread.customer.name ? ` ${thread.customer.name}` : ''}
               </MenuItem>
@@ -277,16 +277,24 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {thread.status === 'closed' && <Badge>Closed</Badge>}
-        {thread.lead && (
+        {thread.lead && (thread.lead.open === false ? (
+          <span title="Your login cannot open this lead" className="rounded-lg bg-s2 px-2 py-0.5 text-[11.5px] font-extrabold text-dim">
+            Lead {thread.lead.leadNo ? `#${thread.lead.leadNo}` : ''} {thread.lead.stage ? `· ${thread.lead.stage}` : ''}
+          </span>
+        ) : (
           <Link to={`/leads/${thread.lead.id}`} className="rounded-lg bg-tint px-2 py-0.5 text-[11.5px] font-extrabold text-accent hover:underline">
             Lead {thread.lead.leadNo ? `#${thread.lead.leadNo}` : ''} {thread.lead.stage ? `· ${thread.lead.stage}` : ''}
           </Link>
-        )}
-        {thread.customer && (
+        ))}
+        {thread.customer && (thread.customer.open === false ? (
+          <span title="Your login cannot open this customer" className="rounded-lg bg-s2 px-2 py-0.5 text-[11.5px] font-extrabold text-dim">
+            Customer{thread.customer.name ? `: ${thread.customer.name}` : ''}
+          </span>
+        ) : (
           <Link to={`/customers/${thread.customer.id}`} className="rounded-lg bg-info-d px-2 py-0.5 text-[11.5px] font-extrabold text-info hover:underline">
             Customer{thread.customer.name ? `: ${thread.customer.name}` : ''}
           </Link>
-        )}
+        ))}
         {tLabels.map((l) => (
           <Badge key={l.id} color={l.color}>
             {l.name}
@@ -322,7 +330,7 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
             </MenuContent>
           </Menu>
         )}
-        {status.can.leads && !thread.lead && (
+        {status.can.leads && !thread.lead && !thread.leadElsewhere && (
           <Button size="sm" variant="soft" onClick={() => setLeadOpen(true)}>
             <UserPlus className="h-4 w-4" /> Create lead
           </Button>
@@ -332,7 +340,7 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
         thread={thread}
         open={contact}
         onOpenChange={setContact}
-        onLead={status.can.leads && !thread.lead ? () => setLeadOpen(true) : undefined}
+        onLead={status.can.leads && !thread.lead && !thread.leadElsewhere ? () => setLeadOpen(true) : undefined}
         onTicket={canTicket ? openTicket : undefined}
       />
       {status.can.send && handlersOpen && (
@@ -346,7 +354,7 @@ function ThreadHeader({ thread, status, onBack, onChanged, embedded }: { thread:
           onLeft={onBack}
         />
       )}
-      {leadOpen && <LeadFromChat thread={thread} onClose={() => setLeadOpen(false)} onDone={onChanged} />}
+      {leadOpen && <LeadFromChat thread={thread} canLink={status.can.send} onClose={() => setLeadOpen(false)} onDone={onChanged} />}
       {ticket && (
         <Suspense fallback={null}>
           <ServiceForm open={ticket} onOpenChange={setTicket} customer={ticketCustomer} draft={{ name: contactName(thread) || undefined, phone: `+${thread.phone}` }} />
@@ -395,12 +403,12 @@ function ContactDialog({ thread, open, onOpenChange, onLead, onTicket }: { threa
             <UserPlus className="h-4 w-4 text-accent" /> <span className="flex-1">Make a lead from this chat</span> <ChevronRight className="h-4 w-4 text-faint" />
           </button>
         )}
-        {thread.lead && (
+        {thread.lead && thread.lead.open !== false && (
           <button type="button" className={row} onClick={go(() => navigate(`/leads/${thread.lead!.id}`))}>
             <ExternalLink className="h-4 w-4 text-accent" /> <span className="flex-1">Open lead{thread.lead.leadNo ? ` #${thread.lead.leadNo}` : ''}{thread.lead.stage ? ` · ${thread.lead.stage}` : ''}</span> <ChevronRight className="h-4 w-4 text-faint" />
           </button>
         )}
-        {thread.customer && seeCustomer && (
+        {thread.customer && seeCustomer && thread.customer.open !== false && (
           <button type="button" className={row} onClick={go(() => useCustomerSheet.getState().open(thread.customer!.id))}>
             <History className="h-4 w-4 text-accent" /> <span className="flex-1">Customer history{thread.customer.name ? ` · ${thread.customer.name}` : ''}</span> <ChevronRight className="h-4 w-4 text-faint" />
           </button>
@@ -812,9 +820,9 @@ function EmojiPicker({ disabled, onPick, onDone }: { disabled?: boolean; onPick:
   )
 }
 
-type Dup = { id?: string; _id?: string; leadNo: number; firstName: string; lastName?: string; phone?: string; stage?: string }
+type Dup = { id?: string; _id?: string; leadNo: number; firstName: string; lastName?: string; phone?: string; stage?: string; open?: boolean }
 
-function LeadFromChat({ thread, onClose, onDone }: { thread: Thread; onClose: () => void; onDone: () => void }) {
+function LeadFromChat({ thread, canLink, onClose, onDone }: { thread: Thread; canLink: boolean; onClose: () => void; onDone: () => void }) {
   const [first, ...rest] = (thread.name || '').split(' ')
   const [f, setF] = useState({ firstName: first || '', lastName: rest.join(' '), company: '', email: '', location: '', interest: '', priority: 'Warm', note: '' })
   const [dups, setDups] = useState<Dup[] | null>(null)
@@ -880,14 +888,20 @@ function LeadFromChat({ thread, onClose, onDone }: { thread: Thread; onClose: ()
             return (
               <div key={did} className="flex items-center gap-3 rounded-xl border border-line px-3 py-2">
                 <div className="min-w-0 flex-1">
-                  <Link to={`/leads/${did}`} className="block truncate text-[13.5px] font-bold hover:text-accent">
-                    #{d.leadNo} {d.firstName} {d.lastName}
-                  </Link>
-                  <span className="text-xs text-dim">{[d.phone, d.stage].filter(Boolean).join(' · ')}</span>
+                  {d.open === false ? (
+                    <b className="block truncate text-[13.5px]">#{d.leadNo} {d.firstName} {d.lastName}</b>
+                  ) : (
+                    <Link to={`/leads/${did}`} className="block truncate text-[13.5px] font-bold hover:text-accent">
+                      #{d.leadNo} {d.firstName} {d.lastName}
+                    </Link>
+                  )}
+                  <span className="text-xs text-dim">{[d.phone, d.stage, d.open === false ? 'another person’s lead' : ''].filter(Boolean).join(' · ')}</span>
                 </div>
-                <Button size="sm" variant="soft" loading={link.isPending && link.variables === did} onClick={() => link.mutate(did)}>
-                  Link to this chat
-                </Button>
+                {d.open !== false && canLink && (
+                  <Button size="sm" variant="soft" loading={link.isPending && link.variables === did} onClick={() => link.mutate(did)}>
+                    Link to this chat
+                  </Button>
+                )}
               </div>
             )
           })}

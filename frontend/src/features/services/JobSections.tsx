@@ -268,6 +268,16 @@ export function CustomerCard({ s, job, compact, onHistory, onChat }: { s: Job; j
   const [editing, setEditing] = useState(false)
   const can = useCan()
   const c = s.customerId
+  if (c.hidden) {
+    const note = (
+      <>
+        <p className="text-[15px] font-extrabold">{c.name}</p>
+        <p className="mt-0.5 text-[13px] text-dim">Your login cannot see this customer (they may belong to another branch), or the record was removed. Ask your administrator for the details.</p>
+        {s.address && <p className="mt-1 flex items-start gap-1 text-[13px] text-dim"><MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" aria-hidden /><span className="min-w-0 break-words">{s.address}</span></p>}
+      </>
+    )
+    return compact ? <section aria-label="Customer" className="rounded-2xl bg-s2 p-4">{note}</section> : <Panel title="Customer">{note}</Panel>
+  }
   // The customer's quick view (contact, totals, bills, payments, ledger, every ticket) opens on top.
   const seeCustomer = can('customers.view')
   const openCustomer = () => useCustomerSheet.getState().open(c.id)
@@ -330,7 +340,9 @@ export function CustomerCard({ s, job, compact, onHistory, onChat }: { s: Job; j
     >
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 flex-1">
-          <Link to={`/customers/${c.id}`} className="text-[15px] font-extrabold hover:text-accent">{c.name}</Link>
+          {seeCustomer
+            ? <Link to={`/customers/${c.id}`} className="text-[15px] font-extrabold hover:text-accent">{c.name}</Link>
+            : <b className="block text-[15px] font-extrabold">{c.name}</b>}
           {c.company && <p className="text-[13px] text-dim">{c.company}</p>}
           <p className="mt-0.5 text-xs text-faint">{[job?.createdByName && `Created by ${job.createdByName}`, area].filter(Boolean).join(' · ')}</p>
         </div>
@@ -386,7 +398,7 @@ function EditCustomerDialog({ s, onClose }: { s: Job; onClose: () => void }) {
  */
 export function WhatsAppSection({ s, job, bare, sectionRef }: { s: Job; job?: JobDetail; bare?: boolean; sectionRef?: Ref<HTMLElement> }) {
   const can = useCan()
-  const status = useWaStatus()
+  const status = useWaStatus(!!job?.wa.available) // false when this login has no WhatsApp
   const [threadId, setThreadId] = useState<string | null>(null)
   const [missing, setMissing] = useState('')
   const phone = s.customerId.whatsapp || s.customerId.phone || ''
@@ -406,7 +418,7 @@ export function WhatsAppSection({ s, job, bare, sectionRef }: { s: Job; job?: Jo
     },
     onError: (e) => (e instanceof ApiError ? errMsg(e) : toast.error((e as Error).message)),
   })
-  if (!job || !job.wa.available) return null
+  if (!job || !job.wa.available || s.customerId.hidden) return null
   const note = bare ? 'rounded-2xl border border-dashed border-line px-4 py-4 text-[13px] text-dim' : 'text-[13px] text-dim'
   return (
     <JobFrame
@@ -818,7 +830,7 @@ export function CustomerHistory({ s, job, bare, open = true, onToggle, sectionRe
           return (
             <li key={p.id}>
               <span className="absolute -left-[7px] mt-4 h-3 w-3 rounded-full border-2 border-surface" style={{ background: SERVICE_COLOR[p.status] }} />
-              <button type="button" onClick={() => setVisit(p.id)} className="flex w-full items-center gap-2 rounded-2xl border border-line bg-surface p-3 text-left text-[13px] transition-colors hover:bg-hover" aria-label={`Open visit #${p.ticketNo} of ${fmtDate(p.createdAt)}`}>
+              <button type="button" disabled={p.readable === false} title={p.readable === false ? 'Done by another branch: your login sees this summary only' : undefined} onClick={() => setVisit(p.id)} className="flex w-full items-center gap-2 rounded-2xl border border-line bg-surface p-3 text-left text-[13px] transition-colors enabled:hover:bg-hover disabled:cursor-default" aria-label={p.readable === false ? `Visit #${p.ticketNo} of ${fmtDate(p.createdAt)}` : `Open visit #${p.ticketNo} of ${fmtDate(p.createdAt)}`}>
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-1.5">
                     <b className="mr-0.5 text-[14px] font-extrabold">{fmtDate(p.createdAt)}</b>
@@ -833,7 +845,7 @@ export function CustomerHistory({ s, job, bare, open = true, onToggle, sectionRe
                     {p.branch && <span className="text-faint">{p.branch}</span>}
                   </span>
                 </span>
-                <ChevronRight className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+                {p.readable !== false && <ChevronRight className="h-4 w-4 shrink-0 text-faint" aria-hidden />}
               </button>
             </li>
           )

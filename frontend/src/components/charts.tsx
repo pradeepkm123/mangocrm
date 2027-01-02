@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, LabelList } from 'recharts'
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, LabelList, type XAxisTickContentProps } from 'recharts'
 import { Empty } from '@/components/ui/misc'
 
 /**
@@ -182,20 +182,36 @@ function TrendTip({ active, payload, series, format, xLabel }: { active?: boolea
 
 const withX = (data: TrendRow[], x: string) => data.map((d) => ({ ...d, __x: d[x] }))
 
-/** Lines over time on one axis (e.g. tickets opened vs finished per day), with a legend above. */
-export function TrendLines({ data, x, series, xLabel = String, format = String, height = 220, ariaLabel, caption }: {
-  data: TrendRow[]; x: string; series: SeriesDef[]; xLabel?: (x: string) => string; format?: (v: number) => string; height?: number; ariaLabel: string; caption: string
+/** A tick that names its point on two lines, split at the first space (`Jan 2027` as `Jan` over `2027`): six of them sit side by side on a phone. */
+function StackedTick({ x, y, payload, label }: Pick<XAxisTickContentProps, 'x' | 'y' | 'payload'> & { label: (v: string) => string }) {
+  const [first, ...rest] = label(String(payload.value)).split(' ')
+  return (
+    <text x={x} y={y} textAnchor="middle" {...axis}>
+      <tspan x={x} dy="0.71em">{first}</tspan>
+      {rest.length > 0 && <> <tspan x={x} dy="1.2em">{rest.join(' ')}</tspan></>}
+    </text>
+  )
+}
+
+/**
+ * Lines over time on one axis (e.g. tickets opened vs finished per day), with a legend above. `xLabel` names a point on the axis (keep it short);
+ * `xStack` sets each name on two lines, split at its first space, for names that are too wide side by side on a phone (a month and its year);
+ * `xTip` names it in the tooltip and the screen-reader table, where it may say more (the default is `xLabel`). The drawing is a picture (its
+ * name is `ariaLabel`); a keyboard walks its points unless `keyboard` is false, for a page that gives the same figures as a table of its own.
+ */
+export function TrendLines({ data, x, series, xLabel = String, xStack = false, xTip = xLabel, format = String, axisFormat = format, height = 220, ariaLabel, caption, keyboard = true }: {
+  data: TrendRow[]; x: string; series: SeriesDef[]; xLabel?: (x: string) => string; xStack?: boolean; xTip?: (x: string) => string; format?: (v: number) => string; axisFormat?: (v: number) => string; height?: number; ariaLabel: string; caption: string; keyboard?: boolean
 }) {
   return (
     <div className="min-w-0">
       {series.length > 1 && <div className="mb-2"><LineLegend series={series} /></div>}
       <div role="img" aria-label={ariaLabel} style={{ height }}>
         <ResponsiveContainer>
-          <LineChart data={withX(data, x)} margin={{ top: 8, right: 20, left: 0, bottom: 0 }}>
+          <LineChart data={withX(data, x)} margin={{ top: 8, right: 20, left: 0, bottom: 0 }} accessibilityLayer={keyboard}>
             <CartesianGrid vertical={false} stroke="var(--grid)" />
-            <XAxis dataKey={x} tick={axis} axisLine={false} tickLine={false} tickFormatter={(v) => xLabel(String(v))} ticks={evenTicks(data, x)} interval={0} tickMargin={6} />
-            <YAxis tick={axis} axisLine={false} tickLine={false} allowDecimals={false} tickFormatter={(v) => format(Number(v))} width={52} />
-            <Tooltip cursor={{ stroke: 'var(--faint)', strokeWidth: 1 }} content={(p) => <TrendTip active={p.active} payload={p.payload as readonly TipEntry[]} series={series} format={format} xLabel={xLabel} x={x} />} />
+            <XAxis dataKey={x} tick={xStack ? (p: XAxisTickContentProps) => <StackedTick x={p.x} y={p.y} payload={p.payload} label={xLabel} /> : axis} height={xStack ? 42 : undefined} axisLine={false} tickLine={false} tickFormatter={(v) => xLabel(String(v))} ticks={evenTicks(data, x)} interval={0} tickMargin={6} />
+            <YAxis tick={axis} axisLine={false} tickLine={false} allowDecimals={false} tickFormatter={(v) => axisFormat(Number(v))} width={52} />
+            <Tooltip cursor={{ stroke: 'var(--faint)', strokeWidth: 1 }} content={(p) => <TrendTip active={p.active} payload={p.payload as readonly TipEntry[]} series={series} format={format} xLabel={xTip} x={x} />} />
             {series.map((s) => (
               <Line key={s.key} dataKey={s.key} name={s.label} type="linear" stroke={s.color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" dot={false}
                 activeDot={{ r: 4, fill: s.color, stroke: 'var(--surface)', strokeWidth: 2 }} isAnimationActive={false} />
@@ -203,7 +219,7 @@ export function TrendLines({ data, x, series, xLabel = String, format = String, 
           </LineChart>
         </ResponsiveContainer>
       </div>
-      <SrTable caption={caption} columns={[x === 'day' ? 'Day' : x, ...series.map((s) => s.label)]} rows={data.map((d) => [xLabel(String(d[x])), ...series.map((s) => format(Number(d[s.key] || 0)))])} />
+      <SrTable caption={caption} columns={[x.charAt(0).toUpperCase() + x.slice(1), ...series.map((s) => s.label)]} rows={data.map((d) => [xTip(String(d[x])), ...series.map((s) => format(Number(d[s.key] || 0)))])} />
     </div>
   )
 }

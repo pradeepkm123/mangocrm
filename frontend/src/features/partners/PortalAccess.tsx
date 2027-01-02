@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { KeyRound, Mail, Power, UserPlus } from 'lucide-react'
@@ -9,10 +9,11 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
 import { Badge } from '@/components/ui/misc'
 import { ResetTwoFactor } from '@/features/auth/TwoFactor'
+import { InviteLine, NoMailNotice, ResendInvite } from '@/components/ui/invite-mail'
+import { announceMail, mailFail, type LastMail, type MailReply } from '@/lib/inviteOutcome'
 
-type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor?: boolean }
+type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor?: boolean; lastInviteMail?: LastMail }
 type Access = { vendor: { id: string; name: string; blocked?: boolean }; partner: { id: string; status: 'active' | 'disabled' } | null; logins: Login[]; canManage: boolean }
-type Invite = { emailDelivered: boolean; devInviteLink?: string }
 
 const STATUS: Record<Login['status'], [string, 'ok' | 'warn' | 'neutral']> = { active: ['Active', 'ok'], invited: ['Invited', 'warn'], disabled: ['Off', 'neutral'] }
 
@@ -26,25 +27,37 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
   const key = ['partners', 'vendor', vendorId]
   const q = useQuery({ queryKey: key, queryFn: () => get<Access>(`/partners/vendor/${vendorId}`) })
   const [adding, setAdding] = useState(false)
+  const give = useRef<HTMLButtonElement>(null)
+  // The form takes the place of the Give a login button: when it closes, the button takes the keyboard's place back.
+  const closeForm = () => {
+    setAdding(false)
+    setTimeout(() => give.current?.focus(), 0)
+  }
   const [form, setForm] = useState({ name: '', email: '', phone: '' })
   const fail = (e: unknown) => toast.error((e as Error).message)
   const refresh = () => qc.invalidateQueries({ queryKey: key })
-  const sent = (r: Invite, who: string) => {
-    if (r.emailDelivered) toast.success(`Invitation emailed to ${who}`)
-    else if (r.devInviteLink) toast.success('Login made', { description: `Email is not set up, so share this link with them: ${r.devInviteLink}`, duration: 20000 })
-    else toast.warning('Login made, but the invitation email could not be sent. Send it again later.')
-  }
   const add = useMutation({
-    mutationFn: () => post<{ login: Login } & Invite>(`/partners/vendor/${vendorId}/logins`, { name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim() || undefined }),
+    mutationFn: () => post<{ login: Login } & MailReply>(`/partners/vendor/${vendorId}/logins`, { name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim() || undefined }),
     onSuccess: (r) => {
-      sent(r, r.login.email)
+      announceMail(r, { lead: 'The login was made', to: r.login.email, devLink: 'toast' })
       setForm({ name: '', email: '', phone: '' })
-      setAdding(false)
+      closeForm()
       refresh()
     },
     onError: fail,
   })
-  const resend = useMutation({ mutationFn: (l: Login) => post<Invite>(`/partners/vendor/${vendorId}/logins/${l.id}/invite`), onSuccess: (r, l) => sent(r, l.email), onError: fail })
+  // Send again: the list is read again before the press is over, so the button already waits (lastInviteMail) when it is free again.
+  const resend = useMutation({
+    mutationFn: (l: Login) => post<MailReply>(`/partners/vendor/${vendorId}/logins/${l.id}/invite`),
+    onSuccess: async (r, l) => {
+      announceMail(r, { to: l.email, devLink: 'toast' })
+      await refresh()
+    },
+    onError: (e) => {
+      mailFail(e)
+      refresh()
+    },
+  })
   const setLogin = useMutation({ mutationFn: ({ l, status }: { l: Login; status: 'active' | 'disabled' }) => patch(`/partners/vendor/${vendorId}/logins/${l.id}`, { status }), onSuccess: refresh, onError: fail })
   const setAll = useMutation({ mutationFn: (status: 'active' | 'disabled') => patch(`/partners/vendor/${vendorId}`, { status }), onSuccess: refresh, onError: fail })
 
@@ -69,7 +82,7 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
           </Button>
         )}
         {a.canManage && !off && !adding && !a.vendor.blocked && (
-          <Button size="sm" variant="secondary" onClick={() => setAdding(true)}>
+          <Button ref={give} size="sm" variant="secondary" onClick={() => setAdding(true)}>
             <UserPlus className="h-4 w-4" /> Give a login
           </Button>
         )}
@@ -84,6 +97,7 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
             add.mutate()
           }}
         >
+          <NoMailNotice open={adding} className="sm:col-span-3" />
           <Field label="Name">
             <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required minLength={2} maxLength={100} autoFocus />
           </Field>
@@ -97,7 +111,7 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
             <Button type="submit" size="sm" loading={add.isPending}>
               <Mail className="h-4 w-4" /> Send invitation
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>
+            <Button size="sm" variant="ghost" onClick={closeForm}>
               Cancel
             </Button>
           </div>
@@ -108,17 +122,14 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
           {a.logins.map((l) => (
             <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-[13px]">
               <KeyRound className="h-4 w-4 shrink-0 text-faint" aria-hidden />
-              <span className="min-w-0 flex-1">
-                <b>{l.name}</b> <span className="text-dim">{l.email}</span>
+              <span className="min-w-[10rem] flex-1">
+                <b>{l.name}</b> <span className="break-all text-dim">{l.email}</span>
                 <span className="block text-xs text-faint">{l.lastLoginAt ? `Last signed in ${fmtDateTime(l.lastLoginAt)}` : `Added ${fmtDate(l.createdAt)}, not signed in yet`}</span>
+                {l.status === 'invited' && <InviteLine last={l.lastInviteMail} />}
               </span>
               <Badge tone={STATUS[l.status][1]}>{STATUS[l.status][0]}</Badge>
               <ResetTwoFactor login={l} onDone={refresh} />
-              {a.canManage && l.status === 'invited' && (
-                <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === l.id} onClick={() => resend.mutate(l)}>
-                  Send again
-                </Button>
-              )}
+              {a.canManage && !off && l.status === 'invited' && <ResendInvite last={l.lastInviteMail} name={l.name} send={() => resend.mutateAsync(l)} />}
               {a.canManage && (
                 <Button size="sm" variant="ghost" onClick={() => setLogin.mutate({ l, status: l.status === 'disabled' ? 'active' : 'disabled' })}>
                   {l.status === 'disabled' ? 'Switch on' : 'Switch off'}
@@ -128,7 +139,7 @@ export function PortalAccess({ vendorId }: { vendorId: string }) {
           ))}
         </ul>
       ) : (
-        !adding && <p className="mt-2 text-[13px] text-dim">{a.canManage ? 'No logins yet. Give one to someone at this vendor.' : 'No logins yet. The Super Admin can give one.'}</p>
+        !adding && <p className="mt-2 text-[13px] text-dim">{a.vendor.blocked ? 'No logins yet.' : a.canManage ? 'No logins yet. Give one to someone at this vendor.' : 'No logins yet. The Super Admin can give one.'}</p>
       )}
     </section>
   )

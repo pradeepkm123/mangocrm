@@ -15,7 +15,7 @@ import { GST_RATES, refreshBilling, rupeeInput } from '../kit'
 import type { BProduct } from '../types'
 import { pickLabel, type VendorProfile } from '../vendor/types'
 import { isService, withGst, type ProductFacets, type ProductX } from './lib'
-import { barcodeProblem } from './scan'
+import { barcodeProblem, isGtin, sameCode } from './scan'
 
 const MAX_SPECS = 30
 /** What an empty value means: the product page shows it as "Yes" (a feature the product simply has). */
@@ -23,6 +23,21 @@ const SPEC_HINT = 'Leave the value empty for a feature the product simply has (s
 type SpecRow = { key: number; name: string; value: string }
 let specKey = 0
 const specRow = (name = '', value = ''): SpecRow => ({ key: ++specKey, name, value })
+
+/**
+ * Two whole codes in one box: digits that split into two GTINs (EAN-13, UPC-A or EAN-8), each with a right
+ * check digit, as when a scan lands after the code that was already there. [the first, the second], or null.
+ */
+function joinedCodes(raw: string): [string, string] | null {
+  const s = raw.trim()
+  if (!/^\d{16,26}$/.test(s)) return null
+  for (const n of [13, 12, 8]) {
+    const a = s.slice(0, n)
+    const b = s.slice(n)
+    if (isGtin(a) && isGtin(b)) return [a, b]
+  }
+  return null
+}
 
 /** What is wrong with the specifications as typed (the server's rules), or null: the message, and the rows whose name or value it is about. */
 type SpecProblem = { message: string; name: Set<number>; value: Set<number> }
@@ -181,7 +196,10 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
     setV({ ...v, category: name })
     setNewCat(null)
   }
-  const barcodeErr = barcodeProblem(v.barcode)
+  // The product's own saved code is never called two joined (a long numeric label can split by chance); only a code changed here is.
+  const savedCode = (product as ProductX | null)?.barcode
+  const joined = sameCode(savedCode, v.barcode) ? null : joinedCodes(v.barcode)
+  const barcodeErr = barcodeProblem(v.barcode) || (joined ? `This is two barcodes joined (${joined[0]} and ${joined[1]}): keep one of them` : '')
   const specErr = specsProblem(specs)
   // One message under the list; only the boxes it is about are marked, and the "n of 30" counter stays.
   const specMsg = specErr?.message || errors.specs
@@ -236,8 +254,15 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
               setV({ ...v, barcode: e.target.value })
               if (errors.barcode) setErrors({ ...errors, barcode: '' })
             }}
-            // A scanner ends with Enter: keep it from doing anything else here.
-            onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+            // Clicking in selects the code, so a scan replaces it. A scanner ends with Enter: keep that from doing anything else here, and
+            // when the scan still landed after the product's saved code (the caret was at its end), the new code alone is kept. Any other
+            // number that happens to split in two is left as typed: the message above says what it looks like.
+            onFocus={(e) => e.currentTarget.select()}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return
+              e.preventDefault()
+              if (joined && sameCode(savedCode, joined[0])) setV({ ...v, barcode: joined[1] })
+            }}
             maxLength={48}
             inputMode="text"
             autoComplete="off"

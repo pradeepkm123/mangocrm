@@ -4,13 +4,14 @@ import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { LayoutGroup } from 'motion/react'
 import { ChevronDown, ChevronsLeft, ChevronsRight, LayoutGrid, LogOut, Moon, Plus, Search, Settings, Sun, Monitor, UserCog, Sparkles } from 'lucide-react'
 import { Sheet } from '@/components/ui/dialog'
+import { watchSheetHeader } from '@/components/ui/sheet-state'
 import { cn, APP_NAME } from '@/lib/utils'
 import { api } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { useAuth, useCan } from '@/store/auth'
 import { useUi } from '@/store/ui'
 import { disconnectSocket } from '@/lib/socket'
-import { visibleNav, navTree, navLabel, badgeText, NAV, type NavItem } from './nav'
+import { visibleNav, navTree, navSections, navLabel, badgeText, NAV, type NavItem } from './nav'
 import { Avatar, SkeletonRows } from '@/components/ui/misc'
 import { Menu, MenuTrigger, MenuContent, MenuItem, MenuSep, MenuLabel, MenuCheck } from '@/components/ui/menu'
 import { Tip, TipProvider } from '@/components/ui/tooltip'
@@ -150,7 +151,25 @@ function Sidebar() {
                 </div>
                 {isOpen && (
                   <div id={listId} className={cn('flex flex-col gap-1', collapsed ? 'items-center' : 'ml-[25px] border-l border-line pl-2')}>
-                    {children.map((c) => entry(c, true))}
+                    {navSections(children).map((s) => {
+                      // A page with no heading (Partners) is drawn as before. A heading is a small label, not a link; the icon-only rail
+                      // has no room for the words, so there it is a thin divider (the group still carries the heading as its name).
+                      if (!s.heading) return s.items.map((c) => entry(c, true))
+                      const headId = `${listId}-${s.heading.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
+                      return (
+                        <div key={s.heading} role="group" aria-labelledby={headId} className={cn('flex flex-col gap-1', collapsed && 'items-center')}>
+                          {collapsed ? (
+                            <>
+                              <span id={headId} className="sr-only">{s.heading}</span>
+                              <span aria-hidden className="my-0.5 h-px w-6 bg-line" />
+                            </>
+                          ) : (
+                            <p id={headId} className="px-3 pb-0.5 pt-2 text-[10.5px] font-extrabold uppercase tracking-wider text-faint">{s.heading}</p>
+                          )}
+                          {s.items.map((c) => entry(c, true))}
+                        </div>
+                      )
+                    })}
                   </div>
                 )}
               </div>
@@ -264,7 +283,8 @@ function Topbar() {
     can('billing.create') && (['quotation', 'New quotation'] as const),
   ].filter(Boolean) as [NonNullable<ReturnType<typeof useUi.getState>['quick']>, string][]
   return (
-    <header className="no-print sticky top-0 z-20 px-3 pb-2 pt-[calc(0.75rem+env(safe-area-inset-top))] md:px-5 md:pt-3">
+    // The ref tells the toasts where the top bar ends, so they start below it and never cover the bell, the search or the account menu.
+    <header ref={watchSheetHeader} className="no-print sticky top-0 z-20 px-3 pb-2 pt-[calc(0.75rem+env(safe-area-inset-top))] md:px-5 md:pt-3">
       <div className="glass-clear flex h-[60px] items-center gap-1.5 rounded-[22px] pl-3 pr-2 md:gap-2 md:rounded-full md:pl-2">
         <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
           <Logo size={32} />
@@ -289,7 +309,7 @@ function Topbar() {
         </LayoutGroup>
         <button
           onClick={() => setPalette(true)}
-          className="press hidden h-10 min-w-[180px] flex-1 items-center gap-2.5 rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] px-4 text-[13px] font-semibold text-faint hover:bg-[color-mix(in_srgb,var(--text)_9%,transparent)] hover:text-dim md:flex md:max-w-[420px] lg:min-w-[240px]"
+          className="press hidden h-10 min-w-[180px] flex-1 items-center gap-2.5 rounded-full bg-[color-mix(in_srgb,var(--text)_6%,transparent)] px-4 text-[13px] font-semibold text-dim hover:bg-[color-mix(in_srgb,var(--text)_9%,transparent)] hover:text-fg md:flex md:max-w-[420px] lg:min-w-[240px] xl:min-w-[180px] 2xl:min-w-[240px]"
           aria-label="Search (Ctrl+K)"
         >
           <Search className="h-[18px] w-[18px] shrink-0" />
@@ -394,9 +414,20 @@ function BottomNav() {
         <div className="grid grid-cols-3 gap-2">
           {navTree(rest).map(({ item, children }) =>
             children.length ? (
-              // A page with pages filed under it (Partners): one tinted box, the page first and its pages after it.
+              // A page with pages filed under it (Partners, Human Resources): one tinted box, the page first and its pages after it,
+              // each run of pages under its heading when the group has headings.
               <div key={item.to} role="group" aria-label={navLabel(item, profile)} className="col-span-3 grid grid-cols-3 gap-2 rounded-3xl bg-[color-mix(in_srgb,var(--text)_5%,transparent)] p-2 ring-1 ring-inset ring-edge">
-                {[item, ...children].map(tile)}
+                {tile(item)}
+                {navSections(children).map((s) =>
+                  s.heading ? (
+                    <div key={s.heading} role="group" aria-label={s.heading} className="col-span-3 grid grid-cols-3 gap-2">
+                      <p aria-hidden className="col-span-3 px-1 pt-1.5 text-[10.5px] font-extrabold uppercase tracking-wider text-faint">{s.heading}</p>
+                      {s.items.map(tile)}
+                    </div>
+                  ) : (
+                    s.items.map(tile)
+                  ),
+                )}
               </div>
             ) : (
               tile(item)
@@ -440,12 +471,23 @@ export function AppShell({ children }: { children?: ReactNode }) {
           <i />
           <i />
         </div>
+        {/* One press past the menu for keyboard and screen-reader users. Focus moves without putting a hash in the address. */}
+        <a
+          href="#main-content"
+          onClick={(e) => {
+            e.preventDefault()
+            document.getElementById("main-content")?.focus()
+          }}
+          className="fixed left-3 top-3 z-[100] -translate-y-20 rounded-full bg-accent px-4 py-2 text-[13px] font-bold text-accent-fg shadow-pop focus:translate-y-0"
+        >
+          Skip to content
+        </a>
         <div className="app-shell relative z-[1] md:flex md:h-full md:overflow-hidden">
           <Sidebar />
           <div ref={canvas} className="app-canvas min-w-0 flex-1 md:h-full md:overflow-y-auto">
             <Topbar />
             {/* Pages use the full width of the screen, however wide. */}
-            <main className="w-full px-4 pb-28 pt-2 md:px-6 md:pb-12">
+            <main id="main-content" tabIndex={-1} className="w-full px-4 pb-28 pt-2 outline-none md:px-6 md:pb-12">
               <PlanBanner />
               <PageBoundary resetKey={pathname}>
                 <Suspense fallback={<SkeletonRows />}>{children ?? <Outlet />}</Suspense>

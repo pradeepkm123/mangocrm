@@ -6,7 +6,9 @@ import { BookOpen, IndianRupee, Plus, ShieldCheck } from 'lucide-react'
 import { api, get, put, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
 import { toRupees } from '@/lib/utils'
+import { CREDIT_DAYS_HINT, REMINDED_PARTNER, creditDaysText } from '@/lib/credit'
 import { useCan } from '@/store/auth'
+import { useOpenerFocus } from '@/lib/useOpenerFocus'
 import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Input, Segmented, Select } from '@/components/ui/form'
 import { DataTable, type Column } from '@/components/ui/data-table'
@@ -137,14 +139,25 @@ export default function CustomersTab() {
   )
 }
 
-/** Opening balance, credit limit and credit days of one customer. */
-export function TermsDialog({ customer, onOpenChange }: { customer: { id: string; name: string } | null; onOpenChange: (o: boolean) => void }) {
+/** Opening balance, credit limit and credit days of one customer. `partner`: the customer is a distributor or a dealer, who is reminded before each bill falls due (a plain customer is not). */
+export function TermsDialog({ customer, onOpenChange, partner = false }: { customer: { id: string; name: string } | null; onOpenChange: (o: boolean) => void; partner?: boolean }) {
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['billing', 'profile', customer?.id], queryFn: () => get<CreditProfile>(`/billing/customers/${customer!.id}/profile`), enabled: !!customer })
+  // A dialog with no trigger of its own gives the keyboard back to the button that opened it (the pencil on a row).
+  const back = useOpenerFocus(!!customer)
   const [v, setV] = useState({ openingBalance: '', creditLimit: '', creditDays: '', blockOverdue: 'default', creditPeriod: 'total', reason: '' })
   useEffect(() => {
-    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? String(q.data.creditDays) : '', blockOverdue: q.data.blockOverdue == null ? 'default' : q.data.blockOverdue ? 'yes' : 'no', creditPeriod: q.data.creditPeriod || 'total', reason: '' })
+    if (q.data) setV({ openingBalance: q.data.openingBalance ? toRupees(q.data.openingBalance) : '', creditLimit: q.data.creditLimit ? toRupees(q.data.creditLimit) : '', creditDays: q.data.creditDays ? creditDaysText(q.data.creditDays) : '', blockOverdue: q.data.blockOverdue == null ? 'default' : q.data.blockOverdue ? 'yes' : 'no', creditPeriod: q.data.creditPeriod || 'total', reason: '' })
   }, [q.data])
+  // Save waits until something has changed (the amounts are compared in paise, the way the server holds them).
+  const was = q.data
+  const same =
+    !!was &&
+    Math.round(Number(v.openingBalance || 0) * 100) === (was.openingBalance || 0) &&
+    Math.round(Number(v.creditLimit || 0) * 100) === (was.creditLimit || 0) &&
+    Number(v.creditDays || 0) === (was.creditDays || 0) &&
+    v.blockOverdue === (was.blockOverdue == null ? 'default' : was.blockOverdue ? 'yes' : 'no') &&
+    v.creditPeriod === (was.creditPeriod || 'total')
   const m = useMutation({
     mutationFn: () =>
       put(`/billing/customers/${customer!.id}/profile`, {
@@ -164,27 +177,33 @@ export function TermsDialog({ customer, onOpenChange }: { customer: { id: string
       onOpenChange={onOpenChange}
       title={`Billing terms · ${customer?.name || ''}`}
       description="Invoices that take the customer over the limit need approval."
+      className="wrap-anywhere"
+      onCloseAutoFocus={back}
       footer={
         <>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button loading={m.isPending} disabled={q.isLoading} onClick={() => m.mutate()}>
+          {/* Not while the terms are unread or failed to load (a blank form saved would wipe them), and not while nothing has changed. Enter in a box saves too. */}
+          <Button type="submit" form="billing-terms-form" loading={m.isPending} disabled={!q.data || same}>
             Save
           </Button>
         </>
       }
     >
-      {q.isLoading ? (
+      {q.error ? (
+        <ErrorState error={q.error} onRetry={() => q.refetch()} />
+      ) : q.isLoading ? (
         <SkeletonRows rows={3} />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <form id="billing-terms-form" noValidate onSubmit={(e) => { e.preventDefault(); if (q.data && !same && !m.isPending) m.mutate() }} className="grid gap-4 sm:grid-cols-2">
           <Field label={v.creditPeriod === 'monthly' ? 'Credit limit a month (₹)' : 'Credit limit (₹)'} hint="0 = no limit">
             <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
           </Field>
-          <Field label="Credit days" hint="Sets the invoice due date; 0 = organization default">
-            <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '') })} />
+          <Field label="Credit days" hint={`${CREDIT_DAYS_HINT}. Sets the invoice due date; 0 = the company default`}>
+            <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: creditDaysText(e.target.value) })} />
           </Field>
+          {partner && <p className="text-xs text-dim sm:col-span-2">{REMINDED_PARTNER}</p>}
           <Field
             label="The limit is"
             hint={v.creditPeriod === 'monthly' ? 'Bought on credit from the 1st to the end of each month; it starts again on the 1st. A sale paid in full does not count.' : 'Everything they owe you at one time, whenever it was bought'}
@@ -208,7 +227,7 @@ export function TermsDialog({ customer, onOpenChange }: { customer: { id: string
           <Field label="Why the limit or days change (optional)" hint="Kept with the change in Finance › credit history" className="sm:col-span-2">
             <Input value={v.reason} onChange={(e) => setV({ ...v, reason: e.target.value })} maxLength={300} />
           </Field>
-        </div>
+        </form>
       )}
     </Dialog>
   )

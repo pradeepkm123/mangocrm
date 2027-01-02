@@ -246,7 +246,7 @@ function AcceptDialog({ q, onClose }: { q: Quote | null; onClose: () => void }) 
           <p className="text-[13.5px]">{q.items.filter((i) => (i.available || 0) > 0).map((i) => `${i.available} × ${i.name} at ${money(i.unitPrice || 0)}`).join(', ')} · <b>{q.totals ? money(q.totals.grandTotal) : ''}</b> with GST · {termsShort(q)}</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Wanted by (optional)" hint={q.deliveryDays != null ? `Blank: in the vendor's ${q.deliveryDays} days` : undefined}><Input type="date" value={expectedAt} onChange={(e) => setExpectedAt(e.target.value)} /></Field>
-            <Field label="Note on the order (optional)"><Input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} /></Field>
+            <Field label="Note to the vendor (optional)" hint="The vendor sees this on the order"><Input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={2000} /></Field>
           </div>
         </div>
       )}

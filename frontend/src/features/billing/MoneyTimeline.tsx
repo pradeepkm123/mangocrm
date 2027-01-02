@@ -4,7 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { toast } from 'sonner'
 import { ArrowDownLeft, ArrowRightLeft, ArrowUpRight, FileText, Landmark, ShoppingCart, Tag, Wallet, Wrench, X } from 'lucide-react'
 import { api, get, patch, qs } from '@/lib/api'
-import { addDays, cn, fmtDateTime, ymd } from '@/lib/utils'
+import { addDays, cn, fmtDateTime, isRealDay, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { allowed } from '@/components/layout/nav'
 import { Button } from '@/components/ui/button'
@@ -21,7 +21,7 @@ import { ExportButton, SearchBox, money, periodLabel, refreshBilling, useAccount
 import type { AccountsList } from './types'
 
 type AccRef = { id: string; name: string; kind: 'cash' | 'bank' | null }
-type MoneyLink = { kind: 'ticket' | 'doc' | 'purchase' | 'expense'; id: string; label: string; docType?: string }
+type MoneyLink = { kind: 'ticket' | 'doc' | 'purchase' | 'expense'; id: string; label: string; docType?: string; open?: boolean }
 export type MoneyRow = {
   id: string
   source: 'payment' | 'vendor_payment' | 'expense' | 'entry'
@@ -56,7 +56,6 @@ const openPicker = (el: HTMLInputElement | null) => {
   el.focus()
   try { el.showPicker?.() } catch { /* not allowed here; focus is enough */ }
 }
-const isDay = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v))
 const isId = (v: string | null): v is string => !!v && (v === 'none' || /^[a-f0-9]{24}$/i.test(v))
 
 /** Period chips. Weeks start on Monday; "This year" is the calendar year. */
@@ -77,10 +76,11 @@ export function MoneyTimeline({ tabs }: { tabs: ReactNode }) {
   const can = useCan()
   const [sp] = useSearchParams()
   // A link can pick the range and account, e.g. the dashboard's Collections chart: /payments?from=2026-11-01&to=2026-11-30
-  const linked = isDay(sp.get('from')) && isDay(sp.get('to')) && sp.get('from')! <= sp.get('to')!
+  const linked = isRealDay(sp.get('from')) && isRealDay(sp.get('to')) && sp.get('from')! <= sp.get('to')!
   // "Choose their account →" on Cash & bank opens ?account=none; those may be older than this month, so it opens on this year.
   const [range, setRange] = useState(() => (linked ? { from: sp.get('from')!, to: sp.get('to')! } : (sp.get('account') === 'none' ? CHIPS[4] : CHIPS[2]).range()))
   const [account, setAccount] = useState(() => (isId(sp.get('account')) ? sp.get('account')! : ''))
+  const [picked, setPicked] = useState('')
   const [dir, setDir] = useState<'all' | 'in' | 'out'>('all')
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
@@ -97,7 +97,9 @@ export function MoneyTimeline({ tabs }: { tabs: ReactNode }) {
 
   const reset = () => setPage(1)
   const pickRange = (r: { from: string; to: string }) => { setRange(r); reset() }
-  const chip = CHIPS.find((c) => { const r = c.range(); return r.from === range.from && r.to === range.to })?.key || 'custom'
+  // In January "This month" and "This year" are the same days: the chip the person pressed stays the lit one while its range still holds.
+  const sameAsRange = (c: (typeof CHIPS)[number]) => { const r = c.range(); return r.from === range.from && r.to === range.to }
+  const chip = (CHIPS.find((c) => c.key === picked && sameAsRange(c)) || CHIPS.find(sameAsRange))?.key || 'custom'
   const activeAccounts = accounts.data?.accounts.filter((a) => a.active) || []
   const shownAccounts = accounts.data?.accounts.filter((a) => a.active || (a.balance || 0) !== 0) || []
   const chosen = account === 'none' ? 'No account chosen' : accounts.data?.accounts.find((a) => a.id === account)?.name || data?.data.find((r) => r.account?.id === account)?.account?.name || 'the chosen account'
@@ -210,14 +212,14 @@ export function MoneyTimeline({ tabs }: { tabs: ReactNode }) {
         <div className="mb-3 flex flex-wrap items-end gap-2">
           <div className="flex flex-wrap gap-1.5" role="group" aria-label="Period">
             {CHIPS.map((c) => (
-              <ChipButton key={c.key} on={chip === c.key} onClick={() => pickRange(c.range())}>{c.label}</ChipButton>
+              <ChipButton key={c.key} on={chip === c.key} onClick={() => { setPicked(c.key); pickRange(c.range()) }}>{c.label}</ChipButton>
             ))}
             <ChipButton on={chip === 'custom'} onClick={() => openPicker(fromRef.current)}>Custom</ChipButton>
           </div>
           <div className="flex items-center gap-1.5">
-            <Input ref={fromRef} type="date" className="h-9 w-auto" value={range.from} max={range.to} onChange={(e) => isDay(e.target.value) && pickRange({ ...range, from: e.target.value })} aria-label="From" />
+            <Input ref={fromRef} type="date" className="h-9 w-auto" value={range.from} max={range.to} onChange={(e) => isRealDay(e.target.value) && pickRange({ ...range, from: e.target.value })} aria-label="From" />
             <span className="text-faint">→</span>
-            <Input type="date" className="h-9 w-auto" value={range.to} min={range.from} onChange={(e) => isDay(e.target.value) && pickRange({ ...range, to: e.target.value })} aria-label="To" />
+            <Input type="date" className="h-9 w-auto" value={range.to} min={range.from} onChange={(e) => isRealDay(e.target.value) && pickRange({ ...range, to: e.target.value })} aria-label="To" />
           </div>
         </div>
         {error ? (
@@ -272,7 +274,7 @@ function useMoneyColumns(onFile: (r: MoneyRow) => void) {
     const seeCustomers = can('customers.view')
     const linkCell = (l: MoneyLink) => {
       const btn = 'inline-flex items-center gap-1 font-bold text-accent hover:underline'
-      if (l.kind === 'ticket') return seeTickets ? <button type="button" className={btn} onClick={() => useTicketSheet.getState().open(l.id)}><Wrench className="h-3.5 w-3.5" />{l.label}</button> : <span>{l.label}</span>
+      if (l.kind === 'ticket') return seeTickets && l.open !== false ? <button type="button" className={btn} onClick={() => useTicketSheet.getState().open(l.id)}><Wrench className="h-3.5 w-3.5" />{l.label}</button> : <span>{l.label}</span>
       if (l.kind === 'doc') return seeDocs ? <button type="button" className={btn} onClick={() => useDocSheet.getState().open(l.id)}><FileText className="h-3.5 w-3.5" />{l.label}</button> : <span>{l.label}</span>
       if (l.kind === 'purchase') return can('purchases.view') ? <Link className={btn} to={`/billing/purchases/${l.id}`}><ShoppingCart className="h-3.5 w-3.5" />{l.label}</Link> : <span>{l.label}</span>
       return can('expenses.view') ? <Link className="inline-flex items-center gap-1 font-bold text-dim hover:text-accent" to="/billing?tab=expenses"><Tag className="h-3.5 w-3.5" />Expense · {l.label}</Link> : <span>Expense · {l.label}</span>

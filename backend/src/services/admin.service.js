@@ -3,7 +3,11 @@ import { OPEN_LEAD_STAGES, PLANS } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { assertId } from '../middleware/auth.js';
 import { parsePaging, pageMeta, escapeRegex } from '../utils/query.js';
-import { audit } from './audit.service.js';
+import { audit, diff } from './audit.service.js';
+import { disconnectTenantSockets } from '../realtime/socket.js';
+import { hrPrivateAuditHidden, ownExitAuditHidden } from '../modules/hrms/audit-scope.js';
+import { oldDataAuditHidden } from '../modules/olddata/audit-scope.js';
+import { purchasingAuditHidden } from '../modules/procure/audit-scope.js';
 import { lastMonths, resolveRange } from './helpers.js';
 import { entitlement, platformConfig, plansOn } from './plan.service.js';
 
@@ -13,19 +17,29 @@ export async function getOrg(ctx) {
   return { id: String(t._id), name: t.name, slug: t.slug, plan: t.plan, planInfo: PLANS[t.plan], status: t.status, settings: t.settings };
 }
 
+/**
+ * Saves the company profile and lists what changed (from, to) on the audit row. A detail sent as '' is CLEARED (the validator keeps
+ * the empty text: the Settings screen sends every field it shows); a field that is left out stays as it is.
+ */
 export async function updateOrg(ctx, data) {
   const t = await Tenant.findById(ctx.tenantId);
+  const view = () => ({ name: t.name, ...t.toObject().settings });
+  const was = view();
   const { name, ...settings } = data;
   if (name) t.name = name;
   for (const [k, v] of Object.entries(settings)) if (v !== undefined) t.settings[k] = v;
   await t.save();
-  await audit(ctx, 'settings.update', { entity: 'Tenant', entityId: t._id, summary: 'Updated organization settings', changes: Object.keys(data) });
+  await audit(ctx, 'settings.update', { entity: 'Tenant', entityId: t._id, summary: 'Updated organization settings', changes: diff(was, view(), Object.keys(data)) });
   return getOrg(ctx);
 }
 
 // ---------- Audit log viewer ----------
 export async function auditList(ctx, q) {
-  const f = { tenantId: ctx.tenantId };
+  // Feedback and complaint tickets are not listed here: the HR audit history shows them to the officers who may see each ticket.
+  // The traces of employee papers (documents, templates, pay looks) are left out for anyone who is not HR or the Super Admin (modules/hrms/audit-scope.js).
+  // The traces of Old Data are left out for anyone who does not hold olddata.manage (modules/olddata/audit-scope.js).
+  // The vendor's invoice, courier and credit lines are left out for anyone who may not see purchasing (modules/procure/audit-scope.js).
+  const f = { tenantId: ctx.tenantId, $and: [{ entity: { $ne: 'Grievance' } }, hrPrivateAuditHidden(ctx), await ownExitAuditHidden(ctx), oldDataAuditHidden(ctx), purchasingAuditHidden(ctx)] };
   if (q.entity) f.entity = q.entity;
   if (q.userId) f.userId = assertId(q.userId);
   if (q.q) f.summary = new RegExp(escapeRegex(q.q), 'i');
@@ -94,6 +108,8 @@ export async function platformUpdateTenant(ctx, id, data) {
   if (String(t._id) === String(ctx.tenantId) && data.status === 'suspended') throw ApiError.badRequest('You cannot suspend the platform organization');
   Object.assign(t, data);
   await t.save();
+  // A suspended company hears nothing more: its open sockets (its partners' too) are closed.
+  if (data.status && data.status !== 'active') await disconnectTenantSockets(t._id);
   await audit(ctx, 'platform.tenant_update', { entity: 'Tenant', entityId: t._id, summary: `Updated ${t.name}: ${JSON.stringify(data)}` });
   return t;
 }

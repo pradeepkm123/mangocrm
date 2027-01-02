@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fields } from '../../validators/index.js';
+import { creditDaysField } from '../../utils/creditDays.js';
 
 /**
  * Inputs of the distributor and dealer network (phases 3 to 8). Money is typed in rupees and kept as
@@ -48,7 +49,7 @@ const pincode = z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits'
 const contact = { phone: optPhone, email: optEmail, gstin };
 const downScope = { from: ymd.optional(), to: ymd.optional(), productId: id.optional(), brand: optStr(80), category: optStr(80) };
 const anyContact = (x) => Boolean(x.phone || x.email || x.gstin);
-const termsShape = { creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional() };
+const termsShape = { creditDays: creditDaysField.optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional() };
 
 export const V = {
   idParam: z.object({ id }),
@@ -64,13 +65,13 @@ export const V = {
   login: z.object({ name: z.string().trim().min(2, 'Enter a name').max(100), email: fields.email, phone: optPhone }),
   link: z.object({
     distributorId: id, dealerId: id,
-    creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(),
+    creditDays: creditDaysField.optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(),
   }),
   linkUpdate: z.object({
-    creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), active: z.boolean().optional(),
+    creditDays: creditDaysField.optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), active: z.boolean().optional(),
     reason: optStr(300), // why the terms change (kept in the account's credit history)
   }),
-  terms: z.object({ creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), reason: optStr(300) }),
+  terms: z.object({ creditDays: creditDaysField.optional(), creditLimit: rupees.optional(), blockOverdue: z.boolean().optional(), reason: optStr(300) }),
 
   // A distributor adds its own dealers (docs/CHANNEL_NETWORK_PLAN.md, phase A)
   dealerCheck: z.object(contact).refine(anyContact, { message: 'Enter a phone number, email or GSTIN', path: ['phone'] }),
@@ -92,7 +93,8 @@ export const V = {
   transfers: z.object({ ...page, state: z.enum(['packed', 'dispatched', 'received', 'cancelled']).optional(), buyer: id.optional(), seller: z.union([id, z.literal('company')]).optional() }),
   // payment: 'full' = paid in full at once (due the day of the sale, so it does not count against a monthly credit limit); 'credit' (default) = on the buyer's credit terms or the due date given.
   companySale: z.object({ buyerId: id, lines, orderId: id.optional(), dueDate: date.optional(), payment: z.enum(['credit', 'full']).optional(), note: optStr(500), couponCode, rewards: withSale }),
-  couponCheck: z.object({ code: z.string().trim().toUpperCase().min(3).max(30), buyerId: id, lines }),
+  // `payment` and `dueDate`: what the company's sale form has, for a coupon that is only for credit or only for full payment.
+  couponCheck: z.object({ code: z.string().trim().toUpperCase().min(3).max(30), buyerId: id, lines, payment: z.enum(['credit', 'full']).optional(), dueDate: date.optional() }),
   // The sale form asks what the buyer gets with a sale of these lines (none yet is fine: the coupons and gifts still show).
   saleOptions: z.object({ buyerId: id, lines: z.array(line).max(100).default([]), couponCode }),
   dealerSale: z.object({

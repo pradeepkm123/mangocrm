@@ -172,7 +172,7 @@ const campaignSchema = new Schema({
   audience: {
     source: { type: String, enum: ['leads', 'customers', 'csv', 'paste', 'campaign'] },
     stages: [String], priorities: [String], sources: [String], assigneeId: ObjectId, tag: String, city: String,
-    csvFileId: ObjectId, csvName: String, pastedLines: Number,
+    csvFileId: { type: ObjectId, ref: 'FileObject' }, csvName: String, pastedLines: Number,
     campaignId: { type: ObjectId, ref: 'WaCampaign' }, who: { type: String, enum: ['no_reply', 'read_no_reply', 'failed', 'all'] },
   },
   status: { type: String, enum: ['scheduled', 'sending', 'sent', 'stopped', 'cancelled'], default: 'sending' },

@@ -78,7 +78,8 @@ describe('service response time', () => {
     const org = await newOrg('Response');
     await setOrgPlan(org, 'enterprise');
     const tenantId = org.user.tenantId;
-    const lead = await addMember(org, 'sales_executive');
+    // The technician's manager is told of a late ticket only while their own role can read tickets (a sales role cannot, and is not told).
+    const lead = await addMember(org, 'technician');
     const tech = await addMember(org, 'technician');
     await User.updateOne({ tenantId, _id: tech.id }, { $set: { managerId: lead.id } });
     const cust = (await api.post(`${V}/customers`).set(org.auth).send({ name: 'Harbour Clinic', phone: '9840077777' })).body.data;

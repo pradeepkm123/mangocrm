@@ -88,7 +88,7 @@ export default function ProductsTab() {
     },
     { key: 'type', header: 'Type', cell: (p) => (isService(p) ? <Badge tone="info">Service</Badge> : <Badge tone="accent">Product</Badge>) },
     { key: 'hsn', header: 'HSN/SAC', cell: (p) => p.hsn || '—', hidden: true },
-    { key: 'barcode', header: 'Barcode', cell: (p) => (p.barcode ? <span className="whitespace-nowrap font-mono text-xs">{p.barcode}</span> : '—'), hidden: true },
+    { key: 'barcode', header: 'Barcode', cell: (p) => (p.barcode ? <span className="whitespace-nowrap font-mono text-xs">{p.barcode}</span> : '—'), hidden: true, added: true },
     {
       key: 'price',
       header: 'Sale price',

@@ -362,9 +362,13 @@ function CallDialog({ id, onClose }: { id: string; onClose: () => void }) {
             <div className="rounded-xl border border-line p-3">
               <span className="flex flex-wrap items-center gap-1.5">
                 <Badge tone={it.match.kind === 'lead' ? 'accent' : 'info'}>{it.match.kind === 'lead' ? 'Lead' : 'Customer'}</Badge>
-                <Link to={it.match.kind === 'lead' ? `/leads/${it.match.id}` : `/customers/${it.match.id}`} className="font-bold text-accent hover:underline">
-                  {it.match.label}
-                </Link>
+                {it.details ? (
+                  <Link to={it.match.kind === 'lead' ? `/leads/${it.match.id}` : `/customers/${it.match.id}`} className="font-bold text-accent hover:underline">
+                    {it.match.label}
+                  </Link>
+                ) : (
+                  <b>{it.match.label}</b>
+                )}
               </span>
               {it.details && <DetailFacts d={it.details} className="mt-1" />}
             </div>
@@ -404,7 +408,7 @@ function CallDialog({ id, onClose }: { id: string; onClose: () => void }) {
                     <span aria-hidden className="text-faint">
                       •
                     </span>
-                    {s.link ? (
+                    {s.link && (it.details || !/^\/(leads|customers)\//.test(s.link)) ? (
                       <Link to={s.link} className="text-accent hover:underline">
                         {s.text}
                       </Link>

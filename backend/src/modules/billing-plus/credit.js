@@ -1,13 +1,13 @@
-import { Customer, User } from '../../models/index.js';
-import { permissionFilter, branchAudience } from '../../services/access.service.js';
+import { Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
+import { clampCreditDays } from '../../utils/creditDays.js';
 import { assertId, can } from '../../middleware/auth.js';
 import { localDate, resolveRange } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, notifyPerm } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { CreditApproval } from './model.js';
-import { customerBalance, overdueInvoices } from './balances.js';
+import { customerBalance, overdueInvoices, overdueByCustomer } from './balances.js';
 import { getBillingSettings } from './settings.js';
 import { creditBought, onCredit } from './monthly-credit.js';
 import { isDealerCustomer } from '../partners/credit-gate.js';
@@ -25,8 +25,14 @@ export async function creditCheck(ctx, customerId, amount = 0, settings, propose
   const customer = await Customer.findOne({ tenantId: ctx.tenantId, _id: cid }).select('name');
   if (!customer) throw ApiError.notFound('Customer not found');
   const bal = await customerBalance(ctx, cid);
-  const overdue = await overdueInvoices(ctx, cid, { graceDays: s.credit.graceDays || 0 });
-  const overdueAmount = overdue.reduce((a, d) => a + due(d), 0);
+  // What is overdue is every overdue invoice of the customer, whichever branch wrote it and however many there are (the count and the money
+  // are the company's, as on Credit accounts and the partner lists); the bills named below are the ones this reader may open (the oldest 5).
+  const graceDays = s.credit.graceDays || 0;
+  const [overdue, lateAll] = await Promise.all([
+    overdueInvoices(ctx, cid, { graceDays }),
+    overdueByCustomer(ctx, [cid], new Date(Date.now() - graceDays * 864e5)),
+  ]);
+  const late = lateAll.get(String(cid)) || { n: 0, amount: 0 };
   const limit = bal.creditLimit || 0;
   // A total limit is the most owed at once; a monthly one, the most bought on credit in the invoice's month (monthly-credit.js).
   const monthly = bal.creditPeriod === 'monthly';
@@ -40,26 +46,29 @@ export async function creditCheck(ctx, customerId, amount = 0, settings, propose
   // through (partners/credit-gate.js). An invoice is bought on credit when it falls due after the day it is dated.
   const noCredit = !limit && (proposed ? onCredit(proposed.date, proposed.dueDate) : true) && await isDealerCustomer(ctx.tenantId, cid);
   // The customer's own rule when set (Billing → customer → credit terms), else the organization's.
-  const overdueBlock = (bal.blockOverdue ?? !!s.credit.blockOverdue) && overdue.length > 0;
+  const overdueBlock = (bal.blockOverdue ?? !!s.credit.blockOverdue) && late.n > 0;
   const [pending, approved] = await Promise.all([
     CreditApproval.findOne({ tenantId: ctx.tenantId, customerId: cid, status: 'pending' }).sort({ createdAt: -1 }),
     CreditApproval.findOne({ tenantId: ctx.tenantId, customerId: cid, status: 'approved', expiresAt: { $gt: new Date() } }).sort({ decidedAt: -1 }),
   ]);
   return {
     customerId: String(cid), customerName: customer.name,
-    outstanding: bal.balance, creditLimit: limit, period: monthly ? 'monthly' : 'total', monthly: month, creditDays: bal.creditDays || s.credit.defaultDays || 0, amount,
+    outstanding: bal.balance, creditLimit: limit, period: monthly ? 'monthly' : 'total', monthly: month, creditDays: clampCreditDays(bal.creditDays || s.credit.defaultDays || 0), amount,
     available: monthly ? month.available : limit > 0 ? limit - bal.balance : null,
-    overdue: { n: overdue.length, amount: overdueAmount, bills: overdue.slice(0, 5).map((d) => ({ id: String(d._id), number: d.number, dueDate: d.dueDate, balance: due(d) })) },
+    overdue: { n: late.n, amount: late.amount, bills: overdue.slice(0, 5).map((d) => ({ id: String(d._id), number: d.number, dueDate: d.dueDate, balance: due(d) })) },
     overLimit, overdueBlock, noCredit, blocked: overLimit || overdueBlock || noCredit,
     pending: pending ? { id: String(pending._id), requestedByName: pending.requestedByName, createdAt: pending.createdAt } : null,
     approved: approved ? { id: String(approved._id), decidedByName: approved.decidedByName, expiresAt: approved.expiresAt } : null,
   };
 }
 
-/** Credit days for a customer (its own, else the organization default). */
+/**
+ * Credit days for a customer (its own, else the organization default): at most 30. A value stored above 30 before the limit
+ * (an old row, a restored backup) is cut here, so no due date is ever worked out from more.
+ */
 export async function creditDaysFor(ctx, customerId, settings) {
   const bal = await customerBalance(ctx, customerId);
-  return bal.creditDays || settings?.credit?.defaultDays || 0;
+  return clampCreditDays(bal.creditDays || settings?.credit?.defaultDays || 0);
 }
 
 /**
@@ -92,11 +101,6 @@ export async function markApprovalUsed(approval, doc, session) {
   await approval.save({ session });
 }
 
-/** People who may approve credit for a customer of `branchId`: that branch's approvers and organization-wide ones. */
-async function approvers(ctx, branchId) {
-  return User.find({ tenantId: ctx.tenantId, status: 'active', $and: [await permissionFilter(ctx.tenantId, 'billing.approve'), await branchAudience(ctx.tenantId, branchId)] }).select('_id');
-}
-
 export async function requestApproval(ctx, { customerId, amount = 0, note }) {
   const c = await creditCheck(ctx, customerId, amount);
   if (!c.blocked) return { notNeeded: true, credit: c };
@@ -106,10 +110,15 @@ export async function requestApproval(ctx, { customerId, amount = 0, note }) {
     tenantId: ctx.tenantId, branchId: customer?.branchId || null, customerId: assertId(c.customerId), customerName: c.customerName, amount, outstanding: c.outstanding,
     creditLimit: c.creditLimit, overdue: c.overdue.amount, note, requestedBy: ctx.userId, requestedByName: ctx.userName,
   });
-  for (const u of await approvers(ctx, a.branchId)) {
-    if (String(u._id) === String(ctx.userId)) continue;
-    await notify(ctx.tenantId, u._id, { type: 'billing.credit_request', title: `Credit approval needed: ${c.customerName}`, body: `${ctx.userName} wants to invoice ₹${(amount / 100).toLocaleString('en-IN')} (outstanding ₹${(c.outstanding / 100).toLocaleString('en-IN')})${note ? ` — ${note}` : ''}`, link: '/billing?tab=invoice&approvals=1' });
-  }
+  // Told: whoever may approve credit now (billing.approve), in the customer's branch or organization-wide, never the person asking.
+  // The permission and the branch are checked again as each notice is sent (services/notification-guard.js); a notice never fails the request.
+  try {
+    await notifyPerm(ctx, 'billing.approve', {
+      type: 'billing.credit_request', title: `Credit approval needed: ${c.customerName}`,
+      body: `${ctx.userName} wants to invoice ₹${(amount / 100).toLocaleString('en-IN')} (outstanding ₹${(c.outstanding / 100).toLocaleString('en-IN')})${note ? ` — ${note}` : ''}`,
+      link: '/billing?tab=invoice&approvals=1',
+    }, { exclude: [ctx.userId], branchId: a.branchId, limit: 0 });
+  } catch { /* the request stands without it */ }
   await audit(ctx, 'billing.credit_request', { entity: 'CreditApproval', entityId: a._id, summary: `Asked to invoice ${c.customerName} beyond credit control` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return { approval: a, credit: c };
@@ -130,10 +139,13 @@ export async function decideApproval(ctx, id, { approve, note }) {
   a.decidedBy = ctx.userId; a.decidedByName = ctx.userName; a.decidedAt = new Date(); a.decideNote = note;
   if (approve) a.expiresAt = resolveRange({ range: 'today' }).to; // valid until midnight IST
   await a.save();
-  await notify(ctx.tenantId, a.requestedBy, {
-    type: 'billing.credit_decision', title: `Credit request ${approve ? 'approved' : 'rejected'}: ${a.customerName}`,
-    body: approve ? `You can create the invoice today (${localDate()}).` : note || 'The request was rejected.', link: '/billing?tab=invoice',
-  });
+  // The person who asked hears the answer (an approver who decides their own request needs no notice of it).
+  if (String(a.requestedBy) !== String(ctx.userId)) {
+    await notify(ctx.tenantId, a.requestedBy, {
+      type: 'billing.credit_decision', title: `Credit request ${approve ? 'approved' : 'rejected'}: ${a.customerName}`,
+      body: approve ? `You can create the invoice today (${localDate()}).` : note || 'The request was rejected.', link: '/billing?tab=invoice',
+    });
+  }
   await audit(ctx, approve ? 'billing.credit_approve' : 'billing.credit_reject', { entity: 'CreditApproval', entityId: a._id, summary: `${approve ? 'Approved' : 'Rejected'} credit for ${a.customerName}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   return a;

@@ -125,6 +125,28 @@ test.describe('Billing Desk lists', () => {
     await expect(page).not.toHaveURL(/from=/)
   })
 
+  test('the filter panel stays on a short window and scrolls inside, so "Apply filter" can always be reached', async ({ page }) => {
+    await signIn(page, 'admin@demo.local')
+    await page.setViewportSize({ width: 1440, height: 420 })
+    await page.goto('/billing?tab=invoice&period=all')
+    await expect(page.getByRole('combobox', { name: 'Period' })).toHaveValue('all')
+    await page.getByRole('button', { name: /^Filter/ }).click()
+    const panel = page.getByRole('dialog', { name: 'Filter the list' })
+    await expect(panel.getByLabel('Delivery')).toBeVisible()
+    // Neither above nor below the button is room for the whole panel: it takes the room there is and scrolls inside.
+    await expect(async () => {
+      const box = (await panel.boundingBox())!
+      expect(box.y).toBeGreaterThanOrEqual(0)
+      expect(box.y + box.height).toBeLessThanOrEqual(420)
+    }).toPass({ timeout: 10_000 })
+    expect(await panel.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+    await panel.getByLabel('Amount from (₹)').fill('20000')
+    const filtered = nextList(page, '/billing/docs', (u) => u.searchParams.get('amountMin') === '20000')
+    await panel.getByRole('button', { name: 'Apply filter' }).click()
+    await filtered
+    await expect(page).toHaveURL(/amountMin=20000/)
+  })
+
   test('row actions: payment, quick view, send and the menu follow the document', async ({ page }) => {
     await signIn(page, 'admin@demo.local')
     const unpaid = nextList(page, '/billing/docs', (u) => u.searchParams.get('tab') === 'unpaid')

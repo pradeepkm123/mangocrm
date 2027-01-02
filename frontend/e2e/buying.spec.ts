@@ -38,7 +38,7 @@ test.describe('Billing → Buying', () => {
     await expect(req).toContainText('Approved')
     await req.getByRole('button', { name: 'Order', exact: true }).click()
     const order = page.getByRole('dialog', { name: /^Order for PR\// })
-    await order.getByLabel('Vendor').selectOption(vendor.id)
+    await order.getByLabel('Vendor', { exact: true }).selectOption(vendor.id)
     await order.getByLabel(`Price of ${name}`).fill('55')
     await order.getByRole('button', { name: 'Make the order' }).click()
     // 6 × ₹55 = ₹330 + 18% GST = ₹389.40
@@ -59,13 +59,13 @@ test.describe('Billing → Buying', () => {
     const stock = (await (await page.request.get(`/api/v1/billing/products/${product.id}/detail`, h)).json()).data.product.stock
     expect(stock).toBe(7)
 
-    await sheet.getByLabel('Vendor’s bill no.').fill(`INV-${stamp}`)
+    await sheet.getByLabel('Vendor’s bill number').fill(`INV-${stamp}`)
     await sheet.getByRole('button', { name: 'Record the bill' }).click()
     // The bill is the order's lines at the order's prices; a purchase bill rounds to the rupee.
     await expect(sheet).toContainText(/Bills: PUR\/\S+ \(₹389\.00, ₹389\.00 to pay\)/)
     await expect(sheet).toContainText('Billed · ₹389.40 with GST')
     // The bill opens in Purchases; receiving moved the stock, the bill did not move it again.
-    await sheet.getByRole('link').first().click()
+    await sheet.getByRole('link', { name: /^PUR\// }).first().click()
     await expect(page).toHaveURL(/\/billing\/purchases\/[a-f\d]{24}$/)
     expect((await (await page.request.get(`/api/v1/billing/products/${product.id}/detail`, h)).json()).data.product.stock).toBe(7)
   })

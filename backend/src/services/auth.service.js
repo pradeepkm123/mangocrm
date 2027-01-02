@@ -6,20 +6,25 @@ import env from '../config/env.js';
 import { Tenant, Role, User, Session, OneTimeToken, LoginEvent } from '../models/index.js';
 import { SYSTEM_ROLES, DEFAULT_LEAD_SOURCES, PLANS } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
-import { sendMail } from '../utils/mailer.js';
+import { logger } from '../utils/logger.js';
 import { audit } from './audit.service.js';
+import { auditStatus, selfCtx } from './access-audit.js';
+import { sendAccountMail, mailFields, claimInviteSlot, releaseInviteSlot, recordInviteMail } from './account-mail.js';
+import { inviteMail, resetMail, verifyMail, emailChangedNotice, INVITE_HOURS, RESET_HOURS, VERIFY_HOURS } from './account-mail-text.js';
 import { addDays, entitlement, platformConfig, plansOn, todayIst } from './plan.service.js';
 import { SECRET_FIELDS, checkCode } from './twofactor.service.js';
+import { lockedUntil, recordFailure, clearFailures, clearAll } from './sign-in-lock.js';
+import { loginEnded } from './notification.service.js';
+import { disconnectUserSockets } from '../realtime/socket.js';
 
 const X = { crossTenant: true }; // lookups by globally-unique keys (email, token hash) before tenant is known
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const randomToken = () => crypto.randomBytes(32).toString('base64url');
-const MAX_FAILED = 5;
-const LOCK_MINUTES = 15;
 let DUMMY;
 const dummyHash = () => (DUMMY ??= bcrypt.hashSync('not-a-real-password', 12));
 
 export const hashPassword = (pw) => bcrypt.hash(pw, 12);
+const lockedError = (until) => new ApiError(423, 'LOCKED', `Too many failed attempts. Try again after ${until.toLocaleTimeString('en-IN')}`);
 
 export function signAccess(user) {
   return jwt.sign({ sub: String(user._id), tid: String(user.tenantId) }, env.JWT_ACCESS_SECRET, { expiresIn: env.ACCESS_TOKEN_TTL, algorithm: 'HS256' });
@@ -62,6 +67,9 @@ async function consumeToken(token, purpose) {
 /** In non-production, return links so flows can be exercised without SMTP. Never in production. */
 const devLink = (path) => (env.isProd ? undefined : `${env.APP_URL}${path}`);
 
+/** The name of the company an account belongs to, for the emails sent to it. */
+const companyName = async (tenantId) => (await Tenant.findById(tenantId).select('name').lean().catch(() => null))?.name || '';
+
 /**
  * Creates an organization with the system roles and its first Super Admin, in one transaction.
  * Used by self sign-up and by the platform owner's "New company".
@@ -101,32 +109,38 @@ export async function registerOrganization({ organization, name, email, password
   if (!(await signupOpen())) throw signupClosed();
   const user = await createOrganization({ organization, name, email, password, phone });
 
-  const token = await createOneTimeToken(user, 'verify_email', 48);
+  const token = await createOneTimeToken(user, 'verify_email', VERIFY_HOURS);
   const link = `${env.APP_URL}/verify-email?token=${token}`;
-  const mail = await sendMail({ to: email, subject: 'Verify your email', text: `Welcome! Verify your email: ${link}` });
+  const mail = await sendAccountMail(user.tenantId, { to: email, ...verifyMail({ company: organization, name: user.name, email, link }) });
   const tokens = await issueSession(user, meta);
   await audit({ tenantId: user.tenantId, userId: user._id, userName: user.name, ip: meta.ip }, 'tenant.register', { entity: 'Tenant', entityId: user.tenantId, summary: `Organization "${organization}" registered` });
-  return { user, ...tokens, emailDelivered: mail.delivered, devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
+  return { user, ...tokens, ...mailFields(mail, email), devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
 }
 
+/**
+ * Signing in. Wrong passwords are counted per email AND address (services/sign-in-lock.js), so a stranger guessing at someone's
+ * account locks only their own address out of it; a device the person has signed in from before (meta.knownDevice) is not held
+ * by the lock at all. An email with no account is counted and locked like any other, so the answers never tell whether one exists.
+ */
 export async function login({ email, password }, meta) {
   const user = await User.findOne({ email }).setOptions(X);
+  const known = Boolean(meta.knownDevice?.(email));
   const record = (success, reason, method) => LoginEvent.create({ tenantId: user?.tenantId ?? new mongoose.Types.ObjectId('000000000000000000000000'), userId: user?._id, email, success, reason, method, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300) });
 
+  const lockedFor = known ? null : await lockedUntil(email, meta.ip);
+  if (lockedFor) {
+    if (user) await record(false, 'locked');
+    throw lockedError(lockedFor);
+  }
   if (!user || !user.passwordHash) {
     await bcrypt.compare(password, dummyHash()); // equalise timing for unknown accounts
     if (user) await record(false, 'no_password');
+    if (!known) await recordFailure(email, meta.ip);
     throw ApiError.unauthorized('Incorrect email or password');
-  }
-  if (user.lockedUntil && user.lockedUntil > new Date()) {
-    await record(false, 'locked');
-    throw new ApiError(423, 'LOCKED', `Too many failed attempts. Try again after ${user.lockedUntil.toLocaleTimeString('en-IN')}`);
   }
   const okPw = await bcrypt.compare(password, user.passwordHash);
   if (!okPw) {
-    user.failedLogins += 1;
-    if (user.failedLogins >= MAX_FAILED) { user.lockedUntil = new Date(Date.now() + LOCK_MINUTES * 6e4); user.failedLogins = 0; }
-    await user.save();
+    if (!known) await recordFailure(email, meta.ip);
     await record(false, 'bad_password');
     throw ApiError.unauthorized('Incorrect email or password');
   }
@@ -149,8 +163,9 @@ export async function login({ email, password }, meta) {
     await record(false, 'code_needed');
     return { twoFactor: true, challenge };
   }
-  user.failedLogins = 0; user.lockedUntil = null; user.lastLoginAt = new Date();
+  user.lastLoginAt = new Date();
   await user.save();
+  await clearFailures(email, meta.ip);
   await record(true, undefined, 'password');
   return { user, ...(await issueSession(user, meta)) };
 }
@@ -166,26 +181,26 @@ export async function loginCode({ challenge, code }, meta) {
   const user = await User.findOne({ _id: t.userId, tenantId: t.tenantId }).select(SECRET_FIELDS);
   if (!user) throw expired();
   const record = (success, reason, method) => LoginEvent.create({ tenantId: user.tenantId, userId: user._id, email: user.email, success, reason, method, ip: meta.ip, userAgent: meta.userAgent?.slice(0, 300) });
-  if (user.lockedUntil && user.lockedUntil > new Date()) {
+  const known = Boolean(meta.knownDevice?.(user.email));
+  const lockedFor = known ? null : await lockedUntil(user.email, meta.ip);
+  if (lockedFor) {
     await record(false, 'locked');
-    throw new ApiError(423, 'LOCKED', `Too many failed attempts. Try again after ${user.lockedUntil.toLocaleTimeString('en-IN')}`);
+    throw lockedError(lockedFor);
   }
   if (user.status !== 'active' || !user.twoFactor?.enabled) throw expired();
   const method = checkCode(user, code);
   if (!method) {
-    user.failedLogins += 1;
-    const locked = user.failedLogins >= MAX_FAILED;
-    if (locked) { user.lockedUntil = new Date(Date.now() + LOCK_MINUTES * 6e4); user.failedLogins = 0; }
-    await user.save();
-    if (locked) await OneTimeToken.updateOne({ tenantId: t.tenantId, _id: t._id }, { $set: { usedAt: new Date() } });
+    const lockedNow = known ? null : await recordFailure(user.email, meta.ip);
+    if (lockedNow) await OneTimeToken.updateOne({ tenantId: t.tenantId, _id: t._id }, { $set: { usedAt: new Date() } });
     await record(false, 'bad_code');
-    throw locked ? new ApiError(423, 'LOCKED', `Too many failed attempts. Try again after ${user.lockedUntil.toLocaleTimeString('en-IN')}`) : ApiError.unauthorized('That code is not right');
+    throw lockedNow ? lockedError(lockedNow) : ApiError.unauthorized('That code is not right');
   }
   // The challenge is used once, even by two requests at the same moment.
   const claimed = await OneTimeToken.updateOne({ tenantId: t.tenantId, _id: t._id, usedAt: null }, { $set: { usedAt: new Date() } });
   if (!claimed.modifiedCount) throw expired();
-  user.failedLogins = 0; user.lockedUntil = null; user.lastLoginAt = new Date();
+  user.lastLoginAt = new Date();
   await user.save();
+  await clearFailures(user.email, meta.ip);
   await record(true, undefined, method);
   const recoveryLeft = method === 'recovery_code' ? (user.twoFactor.recovery || []).length : undefined;
   return { user, method, recoveryLeft, ...(await issueSession(user, meta)) };
@@ -230,26 +245,42 @@ export async function verifyEmail(token) {
 export async function resendVerification(ctx) {
   const user = await User.findOne({ _id: ctx.userId, tenantId: ctx.tenantId });
   if (user.emailVerified) return { alreadyVerified: true };
-  const token = await createOneTimeToken(user, 'verify_email', 48);
-  const mail = await sendMail({ to: user.email, subject: 'Verify your email', text: `Verify your email: ${env.APP_URL}/verify-email?token=${token}` });
-  return { emailDelivered: mail.delivered, devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
+  const token = await createOneTimeToken(user, 'verify_email', VERIFY_HOURS);
+  const link = `${env.APP_URL}/verify-email?token=${token}`;
+  const mail = await sendAccountMail(user.tenantId, { to: user.email, ...verifyMail({ company: await companyName(user.tenantId), name: user.name, email: user.email, link }) });
+  return { ...mailFields(mail, user.email), devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
 }
 
-/** Always responds the same way so the endpoint cannot be used to discover accounts. */
+/**
+ * Always responds the same way so the endpoint cannot be used to discover accounts: in production the reply is sent as soon as the
+ * account is looked up, before the link is made or the mail is handed to a mail server, so an address that has an account does not
+ * answer later than one that has none (a mail server can take a second, or ten). The mail follows a moment after; a failure is
+ * logged by its code only. Outside production the reply waits for it, because it carries the dev link when nothing was delivered.
+ */
 export async function forgotPassword(email) {
   const user = await User.findOne({ email }).setOptions(X);
   if (!user || user.status === 'disabled') return {};
-  const token = await createOneTimeToken(user, 'reset_password', 1);
-  const mail = await sendMail({ to: email, subject: 'Reset your password', text: `Reset your password (valid for 1 hour): ${env.APP_URL}/reset-password?token=${token}` });
-  return { devResetLink: mail.delivered ? undefined : devLink(`/reset-password?token=${token}`) };
+  const send = async () => {
+    const token = await createOneTimeToken(user, 'reset_password', RESET_HOURS);
+    const link = `${env.APP_URL}/reset-password?token=${token}`;
+    // The reply must not tell whether the account exists, so it carries no delivery fields (only the non-production dev link, as before).
+    const mail = await sendAccountMail(user.tenantId, { to: user.email, ...resetMail({ company: await companyName(user.tenantId), name: user.name, email: user.email, link }) });
+    return { devResetLink: mail.delivered ? undefined : devLink(`/reset-password?token=${token}`) };
+  };
+  if (!env.isProd) return send();
+  send().catch((err) => logger.error({ tenantId: String(user.tenantId), errCode: typeof err?.code === 'string' ? err.code.slice(0, 30) : undefined }, 'Password reset email could not be made'));
+  return {};
 }
 
 export async function resetPassword(token, password) {
   const user = await consumeToken(token, 'reset_password');
   user.passwordHash = await hashPassword(password);
-  user.failedLogins = 0; user.lockedUntil = null;
   await user.save();
+  await clearAll(user.email); // whoever reaches the mailbox starts clean: no address stays locked out of the account
   await Session.updateMany({ tenantId: user.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  // Every session of theirs ended: no open connection outlives it, and no phone or browser they had is told anything more (they are handed one again at their next sign-in).
+  await disconnectUserSockets(user._id);
+  loginEnded(user.tenantId, user._id);
   await audit({ tenantId: user.tenantId, userId: user._id, userName: user.name }, 'auth.password_reset', { entity: 'User', entityId: user._id });
 }
 
@@ -284,31 +315,63 @@ export async function changeEmail(ctx, user, { email, currentPassword }) {
     // Call once the user is saved: retires older links, then mails the new and the old address.
     send: async () => {
       await OneTimeToken.updateMany({ tenantId: user.tenantId, userId: user._id, purpose: 'verify_email', usedAt: null }, { $set: { usedAt: new Date() } });
-      const token = await createOneTimeToken(user, 'verify_email', 48);
-      const mail = await sendMail({ to: next, subject: 'Verify your new email', text: `Your login email was changed to this address. Verify it: ${env.APP_URL}/verify-email?token=${token}` });
-      await sendMail({ to: previous, subject: 'Your login email was changed', text: `The login email of your account was changed to ${next}. If you did not do this, reset your password and contact your administrator.` }).catch(() => undefined);
+      const token = await createOneTimeToken(user, 'verify_email', VERIFY_HOURS);
+      const link = `${env.APP_URL}/verify-email?token=${token}`;
+      const company = await companyName(user.tenantId);
+      // The notice to the old address carries no link; whether it arrived is not reported (nothing depends on it). Both go at once, so
+      // the person waits for one mail server's answer, not two.
+      const [mail] = await Promise.all([
+        sendAccountMail(user.tenantId, { to: next, ...verifyMail({ company, name: user.name, email: next, link, changed: true }) }),
+        sendAccountMail(user.tenantId, { to: previous, ...emailChangedNotice({ company, name: user.name, newEmail: next }) }),
+      ]);
       await audit(ctx, 'auth.email_change', { entity: 'User', entityId: user._id, summary: `Changed login email from ${previous} to ${next}` });
-      return { emailDelivered: mail.delivered, devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
+      return { ...mailFields(mail, next), devVerifyLink: mail.delivered ? undefined : devLink(`/verify-email?token=${token}`) };
     },
   };
 }
 
-export async function createInvite(user, { portalOf } = {}) {
-  const token = await createOneTimeToken(user, 'invite', 72);
-  const link = `${env.APP_URL}/accept-invite?token=${token}`;
-  // A portal login (portalOf = the company's name) is told what it is invited to.
-  const mail = portalOf
-    ? await sendMail({ to: user.email, subject: `Your partner portal login for ${portalOf}`, text: `${portalOf} has given you a login to its partner portal, where you can see your orders, bills, payments and statement. Set your password: ${link}` })
-    : await sendMail({ to: user.email, subject: 'You have been invited to the CRM', text: `You have been invited. Set your password: ${link}` });
-  return { emailDelivered: mail.delivered, devInviteLink: mail.delivered ? undefined : devLink(`/accept-invite?token=${token}`) };
+/**
+ * Emails a login its invitation (the link to set a password, good once for 72 hours) to the login's own address, by the best
+ * channel that is really set up (services/account-mail.js: the platform's SMTP, else the company's own mail relay), and
+ * says what happened: emailDelivered is true only when a mail server took it; emailVia names the channel ('platform' or
+ * 'company'); emailReason says why not (NO_MAIL_CHANNEL, RECIPIENT_REJECTED, SEND_FAILED); emailTo is the address masked.
+ * The link is never in the reply in production; outside it, a send that did not deliver returns devInviteLink.
+ * `portalOf` is the company's name for a partner portal login (its wording says what the partner sees); `partnerName` is the
+ * partner; `ctx` is who pressed (for the audit row). At most one email a minute and five in 24 hours go to one login: a
+ * faster resend answers 429, before any link is made. The last send is kept on the login (lastInviteMail).
+ */
+export async function createInvite(user, { portalOf, partnerName, ctx } = {}) {
+  const slot = await claimInviteSlot(user);
+  const token = await createOneTimeToken(user, 'invite', INVITE_HOURS);
+  const path = `/accept-invite?token=${token}`;
+  const company = portalOf || (await companyName(user.tenantId));
+  const message = inviteMail({ company, name: user.name, email: user.email, link: `${env.APP_URL}${path}`, portal: Boolean(portalOf || user.tradePartnerId), partnerName });
+  const mail = await sendAccountMail(user.tenantId, { to: user.email, ...message });
+  // Nothing left the server (no mail channel): it does not count among the invitation emails, so it cannot lock a login out of the
+  // one that works once the company's mail is connected.
+  if (mail.reason === 'NO_MAIL_CHANNEL') await releaseInviteSlot(user, slot);
+  await recordInviteMail(user, mail);
+  // Who pressed, for which login, and what came of it: no link and no address.
+  await audit({ userName: 'System', ...ctx, tenantId: user.tenantId }, 'auth.invite_mail', {
+    entity: 'User', entityId: user._id,
+    summary: `Invitation email for ${user.name}: ${mail.delivered ? `delivered (${mail.via})` : `not delivered (${mail.reason})`}`,
+    changes: { delivered: mail.delivered, via: mail.via, reason: mail.reason },
+  });
+  return { ...mailFields(mail, user.email), devInviteLink: mail.delivered ? undefined : devLink(path) };
 }
 
 export async function acceptInvite(token, password, meta) {
   const user = await consumeToken(token, 'invite');
+  // An account an administrator switched off after inviting is not switched on again by the old link.
+  if (user.status === 'disabled') throw ApiError.badRequest('This link is invalid or has expired');
   user.passwordHash = await hashPassword(password);
   user.status = 'active';
   user.emailVerified = true;
+  // The invitation is answered: its last send and its resend count are no longer kept.
+  user.set({ lastInviteMail: undefined, inviteMailTimes: undefined });
   await user.save();
+  // A person who holds the HR rights starts to hold them now, not when they were invited: the private record, the same one as for every change to who holds them (access-audit.js).
+  await auditStatus(selfCtx(user, meta), user, 'active', { via: 'invite' });
   return { user, ...(await issueSession(user, meta)) };
 }
 

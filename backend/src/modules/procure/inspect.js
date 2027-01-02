@@ -35,10 +35,13 @@ const r3 = (n) => Math.round(n * 1000) / 1000;
 const same = (a, b) => a != null && b != null && String(a) === String(b);
 const list = (arr, n = 10) => `${arr.slice(0, n).join(', ')}${arr.length > n ? ` and ${arr.length - n} more` : ''}`;
 const changed = (tenantId) => emitToTenant(tenantId, 'changed', { entity: 'billing' });
+/** A receipt's own reply carries this many units a line at most: a receipt of thousands is read page by page (receiving.js unitsPage). */
+export const UNIT_CAP = 100;
 
 /** Added to the receive form (service.js S.receive): per line, and for the whole receipt. */
-export const receiveLine = { serials: z.array(serial).max(2000).optional(), batch: z.string().trim().max(60).optional() };
-export const receiveWhole = { inspection: z.boolean().optional(), shipmentId: id.optional() };
+export const receiveLine = { serials: z.array(serial).max(2000, 'At most 2,000 serial numbers of one item can be received in one go: save this part as a sitting, then receive the rest').optional(), batch: z.string().trim().max(60).optional() };
+// partial: one sitting of a delivery that is still being scanned: what the vendor listed and was not scanned yet is not counted missing.
+export const receiveWhole = { inspection: z.boolean().optional(), shipmentId: id.optional(), partial: z.boolean().optional() };
 
 export const IS = {
   inspect: z.object({
@@ -47,7 +50,9 @@ export const IS = {
     reason: reason.optional(), // for damage that has no reason of its own
     fileIds: z.array(id).max(10).optional(), // photos of the damage
     note: z.string().trim().max(500).optional(),
-  }).refine((v) => v.units?.length || v.lines?.some((l) => l.passed || l.damaged), { message: 'Pass or mark damaged at least one unit', path: ['units'] }),
+    // Pass everything still waiting except what this step marks damaged (no list of thousands of serials to send back and forth).
+    passRest: z.boolean().optional(),
+  }).refine((v) => v.passRest || v.units?.length || v.lines?.some((l) => l.passed || l.damaged), { message: 'Pass or mark damaged at least one unit', path: ['units'] }),
   list: z.object({
     state: z.enum(['inspecting', 'done']).optional(),
     orderId: id.optional(),
@@ -110,8 +115,8 @@ export async function checkSerials(ctx, po, input, items, session) {
   const matchedSet = new Set(matched.map((x) => x.serial));
   const listedFor = new Set(listedLines.map(String));
   const unexpected = all.filter((s) => !matchedSet.has(s) && listedFor.has(String(where.get(s).lineId)));
-  // With the vendor's dispatch chosen, whatever it listed and was not scanned did not come.
-  const missing = shipment
+  // With the vendor's dispatch chosen, whatever it listed and was not scanned did not come (unless this is one sitting of a delivery still being scanned).
+  const missing = shipment && !input.partial
     ? await DispatchSerial.find({ ...t, orderId: po._id, shipmentId: shipment._id, status: 'expected' }).select('serial').session(session).lean().then((rows) => rows.filter((r) => !where.has(r.serial)))
     : [];
   return { shipment, matched, late: late.filter((x) => !liveSet.has(x.serial)), missing, unexpected, back };
@@ -142,7 +147,7 @@ export async function saveSerials(ctx, { po, grn, items, plan, inspection, sessi
     const rows = withSerials.flatMap((i) => i.serials.filter((s) => !backIds.has(s)).map((s) => ({ tenantId: ctx.tenantId, serial: s, trail: [], ...fields(i) })));
     let units = [];
     try {
-      if (rows.length) units = await SerialUnit.create(rows, { session, ordered: true });
+      if (rows.length) units = await SerialUnit.insertMany(rows, { session, ordered: true }); // one bulk insert: thousands of units in one receipt
     } catch (e) {
       if (e?.code === 11000) throw ApiError.conflict('One of these serial numbers was received a moment ago: check them and save again');
       throw e;
@@ -208,6 +213,13 @@ export async function inspectReceipt(ctx, grnId, input) {
       if (asked.has(s)) throw ApiError.badRequest(`${s} is in the list twice`);
       asked.set(s, u);
     }
+    // Everything still waiting passes, except what this step marks damaged and the serial numbers the vendor never listed:
+    // those wait until someone decides them by name, or 'Report to vendor now' rejects them (procure/receiving.js).
+    if (input.passRest) {
+      const notListed = new Set(grn.unexpected || []);
+      const waiting = await SerialUnit.find({ tenantId: ctx.tenantId, receiptId: grn._id, status: 'inspection', 'quality.state': 'pending' }).select('serial').session(session).lean();
+      for (const u of waiting) if (!asked.has(u.serial) && !notListed.has(u.serial)) asked.set(u.serial, { serial: u.serial, result: 'passed' });
+    }
     if (asked.size) {
       const units = await SerialUnit.find({ tenantId: ctx.tenantId, receiptId: grn._id, serial: { $in: [...asked.keys()] } }).select('serial status quality').session(session).lean();
       const found = new Set(units.map((u) => u.serial));
@@ -252,6 +264,14 @@ export async function inspectReceipt(ctx, grnId, input) {
       }
       passed += p;
       damaged += d;
+    }
+    if (input.passRest) {
+      for (const line of grn.items) {
+        if (line.serials?.length || left(line) <= 1e-9) continue;
+        const rest = left(line);
+        line.passed = r3((line.passed || 0) + rest);
+        passed += rest;
+      }
     }
     if (!passed && !damaged) throw ApiError.badRequest('Pass or mark damaged at least one unit');
 
@@ -370,7 +390,10 @@ export async function getReceipt(ctx, grnId) {
   const goneBy = new Map();
   for (const x of gone) goneBy.set(String(x.lineId), [...(goneBy.get(String(x.lineId)) || []), x.serial]);
   const unit = new Map(units.map((u) => [u.serial, u]));
-  const fileIds = [...new Set([...r.items.flatMap((i) => i.fileIds || []), ...units.flatMap((u) => u.quality?.fileIds || [])].map(String))].map((x) => new mongoose.Types.ObjectId(x));
+  const wrong = new Set(r.unexpected || []);
+  // Photos of the units this reply carries only (a receipt of thousands is read page by page).
+  const shown = new Set(r.items.flatMap((i) => (i.serials || []).slice(0, UNIT_CAP)));
+  const fileIds = [...new Set([...r.items.flatMap((i) => i.fileIds || []), ...units.filter((u) => shown.has(u.serial)).flatMap((u) => u.quality?.fileIds || [])].map(String))].map((x) => new mongoose.Types.ObjectId(x));
   const files = await loadFiles(ctx, fileIds);
   const fileOf = new Map(files.map((f) => [String(f.id), { id: String(f.id), name: f.name, mime: f.mime, url: f.url }]));
   const pick = (ids) => (ids || []).map((x) => fileOf.get(String(x))).filter(Boolean);
@@ -380,7 +403,12 @@ export async function getReceipt(ctx, grnId) {
     ...row,
     shipmentId: r.shipmentId ? String(r.shipmentId) : null, claimId: r.claimId ? String(r.claimId) : null,
     claims: claims.map((c) => ({ id: String(c._id), number: c.number, kind: c.kind, state: c.state, lines: c.lines.map((l) => ({ lineId: String(l.lineId), qty: l.qty, serials: l.serials || [] })) })),
-    missingSerials: r.missing || [], unexpectedSerials: r.unexpected || [],
+    missingSerials: (r.missing || []).slice(0, 200), unexpectedSerials: (r.unexpected || []).slice(0, 200),
+    // How the goods compare with the vendor's list and with inspection (the whole receipt, whatever a page shows).
+    check: {
+      serials: units.length, correct: units.length - wrong.size, wrong: wrong.size, missing: (r.missing || []).length,
+      waiting: units.filter((u) => u.quality?.state === 'pending').length, waitingWrong: units.filter((u) => u.quality?.state === 'pending' && wrong.has(u.serial)).length, passed: units.filter((u) => u.quality?.state === 'passed').length, damaged: units.filter((u) => u.quality?.state === 'damaged').length,
+    },
     dispatch: sent.map((l) => ({ lineId: String(l.lineId), name: lineName(l.lineId), qty: l.qty, serialCount: l.serialCount || 0 })),
     missingByLine: [...goneBy].map(([lineId, serials]) => ({ lineId, name: lineName(lineId), serials })),
     inspections: (r.inspections || []).map((s) => ({ at: s.at, byName: s.byName || '', passed: s.passed || 0, damaged: s.damaged || 0, note: s.note || '' })),
@@ -388,10 +416,10 @@ export async function getReceipt(ctx, grnId) {
       const i = r.items[k];
       return {
         ...it, reason: i.reason || '', files: pick(i.fileIds),
-        units: (i.serials || []).map((s) => {
+        units: (i.serials || []).slice(0, UNIT_CAP).map((s) => {
           const u = unit.get(s);
           // With the company, or gone on: an inspected unit keeps its result whatever happens to it later.
-          return { serial: s, status: u?.status || null, result: u?.quality?.state || null, reason: u?.quality?.reason || '', files: pick(u?.quality?.fileIds), at: u?.quality?.at || null, byName: u?.quality?.byName || '', withUs: u ? u.ownerId == null : false };
+          return { serial: s, status: u?.status || null, result: u?.quality?.state || null, reason: u?.quality?.reason || '', files: pick(u?.quality?.fileIds), at: u?.quality?.at || null, byName: u?.quality?.byName || '', withUs: u ? u.ownerId == null : false, notListed: wrong.has(s) };
         }),
       };
     }),

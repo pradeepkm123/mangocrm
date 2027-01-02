@@ -48,6 +48,11 @@ self.addEventListener('fetch', (event) => {
   }
 })
 
+/* A notice about someone's resignation or settlement names them in its text (the case number and the person). On a lock screen or a shared desktop
+ * anyone can read that, so these show their title alone; the bell inside the app, behind the sign-in, holds the whole text. The tag of a push is
+ * the notice's type. Keep in step with HR_PRIVATE_TOAST in src/lib/socket.ts. */
+const PRIVATE_NOTICE = /^hrms\.(exit|settlement)\./
+
 self.addEventListener('push', (event) => {
   let data = {}
   try {
@@ -57,7 +62,7 @@ self.addEventListener('push', (event) => {
   }
   event.waitUntil(
     self.registration.showNotification(data.title || 'Notification', {
-      body: data.body || '',
+      body: PRIVATE_NOTICE.test(String(data.tag || '')) ? '' : data.body || '',
       icon: '/icon-192.png',
       badge: '/icon-192.png',
       tag: data.tag,

@@ -36,7 +36,8 @@ type Reports = { from: string; to: string; months: { month: string; bought: numb
 
 const monthName = (m: string) => new Date(`${m}-01T12:00:00+05:30`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' })
 
-export function TransferRows({ list, side, base }: { list: Transfer[]; side: 'buy' | 'sell'; base: string }) {
+/** `side` names the column: 'buy' lists who it came from, 'sell' who it went to, 'both' (the company's own screen, every sale in the network) the two. */
+export function TransferRows({ list, side, base }: { list: Transfer[]; side: 'buy' | 'sell' | 'both'; base: string }) {
   return (
     <Table
       min={540}
@@ -44,7 +45,7 @@ export function TransferRows({ list, side, base }: { list: Transfer[]; side: 'bu
       head={
         <tr>
           <th className={th}>Bill</th>
-          <th className={th}>{side === 'buy' ? 'From' : 'To'}</th>
+          <th className={th}>{side === 'buy' ? 'From' : side === 'both' ? 'From → to' : 'To'}</th>
           <th className={th}>Date</th>
           <th className={th}>Status</th>
           <th className={`${th} text-right`}>Total</th>
@@ -60,7 +61,7 @@ export function TransferRows({ list, side, base }: { list: Transfer[]; side: 'bu
             </Link>
             <span className="block text-xs text-faint">{t.items} item{t.items === 1 ? '' : 's'}</span>
           </td>
-          <td className={th} data-label={side === 'buy' ? 'From' : 'To'}>{side === 'buy' ? t.seller.name : t.buyer.name}</td>
+          <td className={th} data-label={side === 'buy' ? 'From' : side === 'both' ? 'From → to' : 'To'}>{side === 'buy' ? t.seller.name : side === 'both' ? `${t.seller.name} → ${t.buyer.name}` : t.buyer.name}</td>
           <td className={`${th} text-dim`} data-label="Date">
             {fmtDate(t.date)}
             {t.dueDate && t.state !== 'cancelled' && <span className={`block text-xs ${t.overdue ? 'font-bold text-bad' : 'text-faint'}`}>due {fmtDate(t.dueDate)}</span>}

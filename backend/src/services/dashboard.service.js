@@ -6,6 +6,10 @@ import { branchMatch } from '../models/plugins.js';
 import { leadScoreExpr } from '../utils/leadScore.js';
 import { performance } from './team.service.js';
 import { branchTaskFilter } from './task.service.js';
+import { hrPrivateAuditHidden, ownExitAuditHidden, mergeHidden } from '../modules/hrms/audit-scope.js';
+import { oldDataAuditHidden } from '../modules/olddata/audit-scope.js';
+import { purchasingAuditHidden } from '../modules/procure/audit-scope.js';
+import { openableIds } from './openable.js';
 
 /**
  * Every number on the dashboard comes from these aggregations — nothing is hard-coded.
@@ -14,6 +18,19 @@ import { branchTaskFilter } from './task.service.js';
  * `sections` limits the work to some parts (e.g. ['leads', 'services', 'revenue'] for the help
  * assistant's summary); by default everything is computed.
  */
+const ACTIVITY_PAGES = { Lead: 'lead', Service: 'service', Customer: 'customer', BillingDoc: 'doc', Project: 'project' };
+
+/** An activity line about a record this login cannot open (or a deleted one) keeps its words and loses its link. */
+async function markClosedActivity(ctx, rows) {
+  const closed = new Set();
+  for (const [entity, kind] of Object.entries(ACTIVITY_PAGES)) {
+    const ids = rows.filter((a) => a.entity === entity && a.entityId).map((a) => String(a.entityId));
+    const open = await openableIds(ctx, kind, ids);
+    for (const id of ids) if (!open.has(id)) closed.add(id);
+  }
+  return rows.map((a) => (closed.has(String(a.entityId)) ? { ...a.toJSON(), open: false } : a));
+}
+
 export async function overview(ctx, q, { sections } = {}) {
   const want = (s) => !sections || sections.includes(s);
   const r = resolveRange(q);
@@ -104,8 +121,8 @@ export async function overview(ctx, q, { sections } = {}) {
   }).then(([pending, meetings]) => { out.tasks = { pending, todayMeetings: meetings }; }));
 
   if (want('activity') && (can(ctx, 'audit.view') || ctx.scope === 'all')) {
-    jobs.push(AuditLog.find({ tenantId: t, action: { $not: /^auth\./ } }).sort({ createdAt: -1 }).limit(12).select('userName action summary createdAt entity entityId')
-      .then((a) => { out.activity = a; }));
+    jobs.push(AuditLog.find({ tenantId: t, action: { $not: /^auth\./ }, entity: { $ne: 'Grievance' }, ...mergeHidden(hrPrivateAuditHidden(ctx), await ownExitAuditHidden(ctx), oldDataAuditHidden(ctx, { everyone: true }), purchasingAuditHidden(ctx)) }).sort({ createdAt: -1 }).limit(12).select('userName action summary createdAt entity entityId')
+      .then(async (a) => { out.activity = await markClosedActivity(ctx, a); }));
   }
   if (want('performance') && can(ctx, 'reports.view')) {
     jobs.push(performance(ctx, r).then((p) => { out.performance = p.slice(0, 8); }));

@@ -76,15 +76,16 @@ export const ODD_QUANTITY = 1_000_000;
 
 /**
  * Whether the inventory software is connected; details only for those who see the Inventory page.
- * `server`: through the address in the server's settings (nothing saved for the company).
+ * `server`: through the address in the server's settings (nothing of the company's own saved; the
+ * demo's sample does not count, see addressOf in connection.js).
  */
 export async function status(ctx) {
   const saved = await hasSecret(ctx, KEY);
-  const server = saved ? null : serverAddress(ctx);
+  const s = saved ? await getSetting(ctx, KEY) : null;
+  const server = !saved || s.demo ? serverAddress(ctx) : null;
   if (!saved && !server) return { connected: false };
   if (!can(ctx, 'warehouse.view')) return { connected: true };
   if (server) return { connected: true, demo: false, server: true, ...describe(server), savedAt: null, savedBy: null };
-  const s = await getSetting(ctx, KEY);
   return { connected: true, demo: Boolean(s.demo), server: false, host: s.host || null, database: s.database || null, user: s.user || null, savedAt: s.savedAt || null, savedBy: s.savedBy || null };
 }
 

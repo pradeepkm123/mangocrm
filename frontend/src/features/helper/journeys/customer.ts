@@ -72,12 +72,12 @@ export const CUSTOMER: Journey = {
       steps: [
         'Tap **Bills**.',
         'Each bill shows its number, the shop, the products with their serial numbers, and whether it is paid in full or in part.',
-        'Tap **Open the bill**. The bill opens as a PDF in a new tab.',
+        'Tap **Open the bill**. The bill opens as a PDF in a new tab. If the shop set a due date, the PDF shows it as **Due date**. A new bill falls due at most 30 days after its date.',
         'A bill is listed only when the shop wrote the same mobile number or email you signed in with. If one is missing, ask the shop to check what it wrote on the bill.',
       ],
       to: 'bills',
       page: 'Bills',
-      note: 'You cannot pay on these pages. They only show the bill and what was paid.',
+      note: 'You cannot pay on these pages. They only show the bill and what was paid, and they do not remind you of a due date: ask the shop how much time you have.',
       ask: 'see my bills, check my bills, invoice, receipt, download, pdf, copy of bill, paid, part paid, lost bill, bill copy',
     },
     {

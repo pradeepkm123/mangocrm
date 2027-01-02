@@ -28,7 +28,7 @@ type Counts = {
 type CrewRow = Counts & { id: string; name: string; role: string | null; photoUrl: string | null; branch: string | null }
 type PaymentRow = {
   id: string; amount: number; mode: string; reference: string | null; receivedAt: string; customer: Who | null
-  for: { kind: 'ticket' | 'invoice'; id: string; ref: string } | null; receivedBy: string | null
+  for: { kind: 'ticket' | 'invoice'; id: string; ref: string; open?: boolean } | null; receivedBy: string | null
 }
 type Desk = {
   month: string
@@ -81,7 +81,7 @@ function DeskSection() {
   })
   const d = q.data
   return (
-    <section className="mb-10" aria-labelledby="service-desk-title">
+    <section aria-labelledby="service-desk-title">
       <div className="mb-4">
         <h2 id="service-desk-title" className="text-[22px] font-extrabold tracking-tight">Service desk</h2>
         <p className="text-[13.5px] text-dim">Live tickets, money and crew</p>
@@ -93,7 +93,7 @@ function DeskSection() {
       ) : (
         <div className="space-y-4">
           <TileRow d={d} />
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <div className="grid gap-4 @min-[680px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
             <Panel title={<Titled main="Tickets" sub="last 14 days" />} className="min-w-0">
               <TrendLines
                 data={d.tickets14}
@@ -109,7 +109,7 @@ function DeskSection() {
             </Panel>
           </div>
           {d.collected && <Money d={d} />}
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid gap-4 @min-[680px]:grid-cols-2">
             <Panel title="Issue types" actions={<span className="text-xs text-faint">All tickets</span>} className="min-w-0">
               <DonutWithTable
                 parts={d.issueTypes.items.map((t, i): Part => ({ key: t.type, label: t.type, value: t.n, color: t.other ? 'var(--series-other)' : SLOTS[i % SLOTS.length] }))}
@@ -140,10 +140,10 @@ function Titled({ main, sub }: { main: string; sub: string }) {
 function DeskSkeleton() {
   return (
     <div className="space-y-4" aria-busy="true" aria-label="Loading the service desk">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
-        {Array.from({ length: 9 }).map((_, i) => <Skeleton key={i} className={cn('h-[118px] rounded-[22px]', i === 0 && 'col-span-2 sm:col-span-4 lg:col-span-2')} />)}
+      <div className="grid grid-cols-2 gap-3 @min-[480px]:grid-cols-4 @min-[680px]:grid-cols-5">
+        {Array.from({ length: 9 }).map((_, i) => <Skeleton key={i} className={cn('h-[118px] rounded-[22px]', i === 0 && 'col-span-2 @min-[480px]:col-span-4 @min-[680px]:col-span-2')} />)}
       </div>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <div className="grid gap-4 @min-[680px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <Skeleton className="h-[300px] rounded-[26px]" />
         <Skeleton className="h-[300px] rounded-[26px]" />
       </div>
@@ -168,7 +168,7 @@ const TILES: TileDef[] = [
 function TileRow({ d }: { d: Desk }) {
   const money = !!d.collected
   return (
-    <div className={cn('grid grid-cols-2 gap-3 sm:grid-cols-4', money ? 'lg:grid-cols-5 2xl:grid-cols-[minmax(0,1.9fr)_repeat(8,minmax(0,1fr))]' : '2xl:grid-cols-8')}>
+    <div className={cn('grid grid-cols-2 gap-3 @min-[480px]:grid-cols-4', money ? '@min-[680px]:grid-cols-5 @min-[1340px]:grid-cols-[minmax(0,1.9fr)_repeat(8,minmax(0,1fr))]' : '@min-[1340px]:grid-cols-8')}>
       {money && <CollectedTile d={d} />}
       {TILES.map((t) => <Tile key={t.key} def={t} value={d.tiles[t.key]} />)}
     </div>
@@ -207,13 +207,13 @@ function CollectedTile({ d }: { d: Desk }) {
         {plural(c.payments, 'payment')} from {plural(c.customers, 'customer')} · {inr(c.month)} this month
       </span>
       {sc && (
-        <span className="block text-[12px] leading-snug opacity-90" title="Service charges on tickets opened this month (cancelled tickets left out), after discounts">
+        <span className="block text-[12px] leading-snug" title="Service charges on tickets opened this month (cancelled tickets left out), after discounts">
           {inr(sc.outstanding)} outstanding of {inr(sc.billed)} billed on this month’s tickets
         </span>
       )}
     </>
   )
-  const cls = 'col-span-2 block min-w-0 rounded-[22px] bg-accent p-4 text-accent-fg shadow-[0_14px_30px_color-mix(in_srgb,var(--accent)_32%,transparent)] outline-none sm:col-span-4 lg:col-span-2 2xl:col-span-1'
+  const cls = 'col-span-2 block min-w-0 rounded-[22px] bg-accent p-4 text-accent-fg shadow-[0_14px_30px_color-mix(in_srgb,var(--accent)_32%,transparent)] outline-none @min-[480px]:col-span-4 @min-[680px]:col-span-2 @min-[1340px]:col-span-1'
   return can('payments.view') ? (
     <Link to="/payments" aria-label={`Collected today: ${inr(c.today)}. Open payments`} className={cn(cls, 'transition hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2')}>{body}</Link>
   ) : (
@@ -240,7 +240,7 @@ function OpenNow({ d }: { d: Desk }) {
 function Money({ d }: { d: Desk }) {
   const total14 = sum(d.money14 || [], 'total')
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+    <div className="grid gap-4 @min-[680px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
       <div className="grid min-w-0 content-start gap-4">
         <Panel title={<Titled main="Money collected" sub="last 14 days" />} actions={<Badge tone="ok">{inr(total14)}</Badge>} className="min-w-0">
           <TrendArea
@@ -289,14 +289,23 @@ const timeOf = (d: string) => new Date(d).toLocaleTimeString('en-IN', { timeZone
 
 function PaymentsToday({ rows, count }: { rows: PaymentRow[]; count: number }) {
   const can = useCan()
+  // Beside the chart the card is exactly as tall as the chart and the collection bar together, and a long list scrolls inside it:
+  // twenty payments must not make the row (and the white space under the chart) twenty rows tall. Stacked on a phone it is capped at about nine rows.
   return (
+    <div className="relative min-h-[22rem] min-w-0">
     <Panel
       title="Payments received today"
-      className="min-w-0"
+      className="flex min-w-0 flex-col @min-[680px]:absolute @min-[680px]:inset-0"
       actions={can('payments.view') && <Link to="/payments" className="inline-flex items-center gap-0.5 text-xs font-bold text-accent hover:underline">All payments <ChevronRight className="h-3.5 w-3.5" /></Link>}
     >
       {rows.length ? (
-        <>
+        <div className="-mx-2 flex min-h-0 flex-1 flex-col px-2">
+          <div
+            role="region"
+            aria-label="Payments received today, latest first"
+            tabIndex={0}
+            className="max-h-[26rem] min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent @min-[680px]:max-h-none"
+          >
           <ul className="divide-y divide-line">
             {rows.map((p) => (
               <li key={p.id} className="flex items-start gap-3 py-2.5 first:pt-0">
@@ -314,21 +323,24 @@ function PaymentsToday({ rows, count }: { rows: PaymentRow[]; count: number }) {
               </li>
             ))}
           </ul>
-          {count > rows.length && <p className="mt-2 text-xs text-faint">The latest {rows.length} of {count} payments today.</p>}
-        </>
+          </div>
+          {count > rows.length && <p className="mt-2 shrink-0 text-xs text-faint">The latest {rows.length} of {count} payments today.</p>}
+        </div>
       ) : (
         <p className="py-8 text-center text-[13px] text-faint">No payments received yet today.</p>
       )}
     </Panel>
+    </div>
   )
 }
 
 function PaidFor({ p }: { p: PaymentRow }) {
   const can = useCan()
   if (!p.for) return <>On account</>
+  if (p.for.kind === 'ticket' && p.for.open === false) return <>Ticket {p.for.ref}</>
   if (p.for.kind === 'ticket')
     return <button type="button" className="font-semibold text-accent hover:underline" onClick={() => openTicket(p.for!.id)}>Ticket {p.for.ref}</button>
-  return can('billing.view') ? <Link to={`/billing/${p.for.id}`} className="font-semibold text-accent hover:underline">Invoice {p.for.ref}</Link> : <>Invoice {p.for.ref}</>
+  return can('billing.view') && p.for.open !== false ? <Link to={`/billing/${p.for.id}`} className="font-semibold text-accent hover:underline">Invoice {p.for.ref}</Link> : <>Invoice {p.for.ref}</>
 }
 
 // ---------- Workload ----------
@@ -354,7 +366,7 @@ function Workload({ d, onPick }: { d: Desk; onPick?: (p: { id: string; name: str
                 <b className="text-right text-[13px] tabular-nums">{w.n}</b>
               </>
             )
-            const cls = 'grid w-full grid-cols-[minmax(0,9.5rem)_minmax(0,1fr)_2rem] items-center gap-3 rounded-xl px-1.5 py-1.5 text-left sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_2rem]'
+            const cls = 'grid w-full grid-cols-[minmax(0,9.5rem)_minmax(0,1fr)_2rem] items-center gap-3 rounded-xl px-1.5 py-1.5 text-left @min-[480px]:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_2rem]'
             const label = `${w.name}: ${plural(w.n, 'open job')}${w.branches.length ? ` · ${w.branches.join(', ')}` : ''}`
             return (
               <li key={w.id} title={label}>
@@ -378,10 +390,10 @@ function Workload({ d, onPick }: { d: Desk; onPick?: (p: { id: string; name: str
 function CrewTable({ crew, month, now, onMonth, loading, onPick }: { crew: NonNullable<Desk['crew']>; month: string; now: string; onMonth: (m: string) => void; loading: boolean; onPick: (p: CrewRow) => void }) {
   return (
     <Panel title="Technicians & helpers" pad={false} className="min-w-0" actions={<MonthNav month={month} onChange={onMonth} max={now} />}>
-      <div className={cn('px-5 pb-5 transition-opacity md:px-6', loading && 'opacity-60')} aria-busy={loading}>
+      <div className={cn('px-5 pb-5 transition-opacity @min-[560px]:px-6', loading && 'opacity-60')} aria-busy={loading}>
         {crew.rows.length > 0 && (
           // Phones get one card per person instead of a table that scrolls sideways.
-          <ul className="divide-y divide-line sm:hidden">
+          <ul className="divide-y divide-line @min-[480px]:hidden">
             {crew.rows.map((r) => (
               <li key={r.id}>
                 <button type="button" onClick={() => onPick(r)} className="flex w-full items-start gap-2.5 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -403,7 +415,7 @@ function CrewTable({ crew, month, now, onMonth, loading, onPick }: { crew: NonNu
           </ul>
         )}
         {crew.rows.length ? (
-          <div className="hidden overflow-x-auto sm:block">
+          <div className="hidden overflow-x-auto @min-[480px]:block">
           <table className="w-full min-w-[620px] text-[13px]">
             <caption className="sr-only">Open jobs and jobs finished per person, {monthLabel(crew.month)}</caption>
             <thead>
@@ -531,7 +543,7 @@ function Latest({ tickets }: { tickets: Ticket[] }) {
   return (
     <Panel title="Latest tickets" actions={<Link to="/services" className="inline-flex items-center gap-0.5 text-xs font-bold text-accent hover:underline">See all <ChevronRight className="h-3.5 w-3.5" /></Link>}>
       {tickets.length ? (
-        <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
+        <ul className="grid gap-3 @min-[480px]:grid-cols-2 @min-[680px]:grid-cols-3 @min-[1340px]:grid-cols-5">
           {tickets.map((t) => <li key={t.id} className="min-w-0"><TicketCard t={t} canAssign={can('services.assign')} /></li>)}
         </ul>
       ) : (

@@ -86,7 +86,7 @@ export function SaleRewards({ r, coupon, hasLines }: { r: ReturnType<typeof useS
       ) : (
         <p className="flex items-center gap-2 text-xs text-dim">
           <Gift className="h-4 w-4 shrink-0 text-faint" aria-hidden="true" /> No gift is in stock to send with this sale.
-          <Link to="/rewards?tab=gifts" className="font-bold text-accent underline">Gifts</Link>
+          <Link to="/rewards?tab=gifts&view=catalogue" className="font-bold text-accent underline">Gifts</Link>
         </p>
       ))}
 

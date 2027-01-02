@@ -2,7 +2,7 @@ import { Lead, Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter } from '../../middleware/auth.js';
 import { findScoped, parseCsv, toCsv, resolveRange } from '../../services/helpers.js';
-import { assertFiles, loadFiles, readFileBuffer } from '../../services/files.service.js';
+import { assertFiles, linkFiles, loadFiles, readFileBuffer } from '../../services/files.service.js';
 import { parsePaging, pageMeta, escapeRegex } from '../../utils/query.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
@@ -365,6 +365,12 @@ export async function create(ctx, input) {
     createdBy: ctx.userId, createdByName: ctx.userName,
   });
   await WaRecipient.insertMany(recipients.map((r) => ({ ...r, tenantId: ctx.tenantId, campaignId: c._id, numberId: number._id })));
+  // A picture picked for this campaign goes with it; the one already stored on the template stays the template's.
+  if (photo && !photo.ref?.id) await linkFiles(ctx, [photo._id], { kind: 'WaCampaign', id: c._id });
+  // The list of people it was built from goes with it too (only its uploader may open it: services/file-guards.js); a file that
+  // is on no record counts against what a person may upload without using it (services/files.service.js).
+  const list = ['csv', 'paste'].includes(input.audience?.source) ? input.audience.csvFileId : null;
+  if (list) await linkFiles(ctx, [list], { kind: 'WaCampaign', id: c._id });
   await audit(ctx, later ? 'whatsapp.campaign_schedule' : 'whatsapp.campaign_create', {
     entity: 'WaCampaign', entityId: c._id,
     summary: later ? `Scheduled bulk WhatsApp "${c.name}" to ${stats.count} people for ${istTime(at)}` : `Started bulk WhatsApp "${c.name}" to ${stats.count} people`,

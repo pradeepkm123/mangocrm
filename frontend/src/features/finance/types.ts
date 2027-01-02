@@ -16,11 +16,19 @@ export type Account = {
   linkId: string | null
   vendorId: string | null
   active: boolean
+  /** The reader may change this row's terms (the pencil): the server worked it out with the rules of the save behind it. */
+  canEdit: boolean
+  /** False when this login cannot open the account's statement (another branch's customer). */
+  open?: boolean
   portal?: boolean
   limit: number
   /** 'monthly': the limit is the most bought on credit in a calendar month, and `used` is what was bought this month. */
   period?: 'total' | 'monthly'
   days: number
+  /** The days come from the company's default (a partner whose billing terms have none of their own). */
+  daysIsDefault?: boolean
+  /** A vendor with no limit of its own, given the company's default limit. */
+  isDefault?: boolean
   blockOverdue: boolean | null
   outstanding: number
   committed: number
@@ -72,6 +80,8 @@ export type Change = {
   requestNumber: string
   note: string
   byName: string
+  /** No person made it (the start-up limit of 30 credit days): it is not "changed by hand". */
+  auto?: boolean
   providerName?: string
   partyName?: string
   /** The portal's view: whose account, as "from" and "to" ("You" for the partner itself). */
@@ -100,6 +110,10 @@ export type AgingRow = {
   customerId: string | null
   vendorId: string | null
   provider: { id: string; name: string } | null
+  /** Receivables: false when this login cannot read the customer (another branch's): no statement, no to-do. */
+  open?: boolean
+  /** Receivables: the customer was archived. The statement opens; no to-do can be linked to the record. */
+  archived?: boolean
   bills: number
   total: number
   overdue: number

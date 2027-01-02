@@ -1,11 +1,11 @@
-import { Product, User, nextSeq } from '../../models/index.js';
+import { Product, nextSeq } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { parsePaging } from '../../utils/query.js';
 import { withTxn, fyLabel } from '../../services/billing.service.js';
 import { moveStock } from '../../services/stock.service.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, notifyMany } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { SerialUnit } from '../partners/model.js';
 import { Warehouse, StoreTransfer } from './model.js';
@@ -158,7 +158,8 @@ export async function dispatchTransfer(ctx, id, input = {}) {
     await d.save({ session });
   });
   if (to.managerId && String(to.managerId) !== String(ctx.userId)) {
-    await notify(ctx.tenantId, to.managerId, { type: 'stores.transfer', title: `Transfer ${t.number} is on its way`, body: `${t.lines.reduce((a, l) => a + l.qty, 0)} units from ${from.name} to ${to.name}. Confirm what arrives.`, link: `/warehouses?tab=transfers&id=${t._id}` });
+    // A login held to one branch opens a transfer when either end is in it (transferOf): the notice goes by the same rule.
+    await notify(ctx.tenantId, to.managerId, { type: 'stores.transfer', title: `Transfer ${t.number} is on its way`, body: `${t.lines.reduce((a, l) => a + l.qty, 0)} units from ${from.name} to ${to.name}. Confirm what arrives.`, link: `/warehouses?tab=transfers&id=${t._id}`, branchId: [from.branchId, to.branchId].filter(Boolean) });
   }
   await audit(ctx, 'stores.dispatch', { entity: 'StoreTransfer', entityId: t._id, summary: `Dispatched transfer ${t.number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'warehouses' });
@@ -217,8 +218,9 @@ export async function receiveTransfer(ctx, id, input) {
 /** Whoever asked for it and whoever dispatched it hear of a shortage. */
 async function tellApprovers(ctx, t, title, body) {
   const ids = [...new Set([t.requestedById, t.dispatchedById].filter(Boolean).map(String))].filter((x) => x !== String(ctx.userId));
-  const people = await User.find({ tenantId: ctx.tenantId, _id: { $in: ids }, status: 'active' }).select('_id').lean();
-  for (const u of people) await notify(ctx.tenantId, u._id, { type: 'stores.transfer', title, body, link: `/warehouses?tab=transfers&id=${t._id}` });
+  const ends = await Warehouse.find({ tenantId: ctx.tenantId, _id: { $in: [t.fromId, t.toId] } }).select('branchId').lean();
+  // Active logins only, and only those who may open this transfer now (the guard: stock permission, and a branch of either end).
+  await notifyMany(ctx.tenantId, ids, { type: 'stores.transfer', title, body, link: `/warehouses?tab=transfers&id=${t._id}`, branchId: ends.map((w) => w.branchId).filter(Boolean) });
 }
 
 /**

@@ -5,10 +5,12 @@ import { PurchaseRequest, PurchaseOrder, VendorQuote } from './models.js';
 import { Product } from '../../models/index.js';
 import { Vendor, vendorStatus } from '../billing-plus/model.js';
 import { ApiError } from '../../utils/errors.js';
+import { creditDaysField } from '../../utils/creditDays.js';
 import { assertId } from '../../middleware/auth.js';
 import { audit } from '../../services/audit.service.js';
 import { localDate } from '../../services/helpers.js';
 import { escapeRegex } from '../../utils/query.js';
+import { asCompany } from '../../utils/tenantContext.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { tellPartner, rs } from '../partners/notices.js';
 import { tellStaff } from '../partners/common.js';
@@ -57,7 +59,7 @@ export const QS = {
       remark: z.string().trim().max(200).optional(),
     })).min(1).max(50),
     terms: z.enum(TERMS),
-    creditDays: z.coerce.number().int().min(0).max(365).optional(),
+    creditDays: creditDaysField.optional(),
     validUntil: ymd.optional(),
     deliveryDays: z.coerce.number().int().min(0).max(365).optional(),
     note: z.string().trim().max(1000).optional(),
@@ -172,7 +174,13 @@ export async function listQuotes(ctx, q = {}) {
   const reqIds = [...new Set(rows.filter((r) => r.requestId).map((r) => String(r.requestId)))];
   const reqs = reqIds.length ? await PurchaseRequest.find({ tenantId: ctx.tenantId, _id: { $in: reqIds } }).select('number').lean() : [];
   const numberOf = new Map(reqs.map((r) => [String(r._id), r.number]));
-  return rows.map((r) => staffView(r, { requestNumber: r.requestId ? numberOf.get(String(r.requestId)) || null : null }));
+  // An order raised in another branch is not one this screen can open.
+  const orderIds = rows.map((r) => r.orderId).filter(Boolean);
+  const orders = new Set(orderIds.length ? (await PurchaseOrder.find({ tenantId: ctx.tenantId, _id: { $in: orderIds } }).select('_id').lean()).map((o) => String(o._id)) : []);
+  return rows.map((r) => ({
+    ...staffView(r, { requestNumber: r.requestId ? numberOf.get(String(r.requestId)) || null : null }),
+    ...(r.orderId && !orders.has(String(r.orderId)) ? { orderId: null } : {}),
+  }));
 }
 
 export async function getQuote(ctx, quoteId) {
@@ -325,8 +333,20 @@ export async function answerQuote(ctx, quoteId, input) {
     type: 'purchase.quote', title: `${ctx.partner.name} ${again ? 'revised its' : 'sent a'} quote: ${q.number}`,
     body: `${rs(totals.grandTotal)} for ${items.filter((i) => i.available > 0).length} of ${items.length} item${items.length === 1 ? '' : 's'}${input.deliveryDays != null ? `, delivery in ${input.deliveryDays} days` : ''}.`,
     link: `/billing?tab=buying&view=quotes&rfq=${q._id}`,
+    ...(await quoteBranch(ctx, q)),
   });
   return vendorQuote(ctx, q._id);
+}
+
+/**
+ * The branch of the purchase request a quote answers, as a notice field: the buyers of another branch are not told of a quote for a request
+ * they cannot open. A quote asked without a request belongs to no branch: every buyer may hear of it. The request is the company's record,
+ * out of the partner's reach, so it is read as the company.
+ */
+async function quoteBranch(ctx, q) {
+  if (!q.requestId) return {};
+  const pr = await asCompany(() => PurchaseRequest.findOne({ tenantId: ctx.tenantId, _id: q.requestId }).select('branchId').lean());
+  return pr?.branchId ? { branchId: pr.branchId } : {};
 }
 
 /** The vendor cannot supply: the request is closed on its side with its reason. */
@@ -337,7 +357,7 @@ export async function declineQuote(ctx, quoteId, { reason }) {
   if (!r.modifiedCount) throw ApiError.conflict('This request changed a moment ago: open it again');
   await audit(ctx, 'portal.quote.decline', { entity: 'VendorQuote', entityId: q._id, summary: `${ctx.partner.name} declined request ${q.number}: ${reason}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
-  await tellStaff(ctx.tenantId, 'purchases.view', { type: 'purchase.quote', title: `${ctx.partner.name} cannot quote ${q.number}`, body: `Reason: ${reason}.`, link: `/billing?tab=buying&view=quotes&rfq=${q._id}` });
+  await tellStaff(ctx.tenantId, 'purchases.view', { type: 'purchase.quote', title: `${ctx.partner.name} cannot quote ${q.number}`, body: `Reason: ${reason}.`, link: `/billing?tab=buying&view=quotes&rfq=${q._id}`, ...(await quoteBranch(ctx, q)) });
   return vendorQuote(ctx, q._id);
 }
 

@@ -10,7 +10,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Panel } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 
-type Status = { last: { at: string; by: string; rows: number; files: number; withFiles: boolean } | null; due: boolean; month: string | null; tables: string[] }
+type Status = { allowed?: boolean; refusal?: string | null; last: { at: string; by: string; rows: number; files: number; withFiles: boolean } | null; due: boolean; month: string | null; tables: string[] }
 
 const monthName = (m?: string | null) => (m ? new Date(`${m}-15T12:00:00`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }) : '')
 
@@ -42,13 +42,14 @@ export function BackupPanel() {
       <p className="text-[13px] text-dim">
         {data?.last ? <>Last backup: <b className="text-fg">{fmtDateTime(data.last.at)}</b> by {data.last.by} · {data.last.rows.toLocaleString('en-IN')} rows{data.last.withFiles ? ` · ${data.last.files} files` : ''}</> : 'No backup downloaded yet.'}
       </p>
-      {data?.due && <p className="mt-2 rounded-xl bg-warn-d px-3 py-2 text-[13px]"><b>Time for the {monthName(data.month)} backup.</b> Download it and keep it safe (a pen drive or your own cloud storage).</p>}
-      <div className="mt-3 flex flex-wrap gap-2">
+      {data?.allowed === false && <p className="mt-2 rounded-xl bg-warn-d px-3 py-2 text-[13px]">{data.refusal}</p>}
+      {data?.due && data.allowed !== false && <p className="mt-2 rounded-xl bg-warn-d px-3 py-2 text-[13px]"><b>Time for the {monthName(data.month)} backup.</b> Download it and keep it safe (a pen drive or your own cloud storage).</p>}
+      {data?.allowed !== false && <div className="mt-3 flex flex-wrap gap-2">
         <Button onClick={() => run(false)} loading={busy === 'data'} disabled={!!busy}><Download className="h-4 w-4" /> Download backup</Button>
         <Button variant="secondary" onClick={() => run(true)} loading={busy === 'files'} disabled={!!busy}><Images className="h-4 w-4" /> With photos & files</Button>
-      </div>
+      </div>}
       {/* The backup module's monthly job sends this reminder (a notification) until the month's backup is downloaded. */}
-      <p className="mt-3 text-[13px] text-dim">You get a reminder at the end of every month.</p>
+      {data?.allowed !== false && <p className="mt-3 text-[13px] text-dim">You get a reminder at the end of every month.</p>}
       <p className="mt-1 text-xs text-faint">One ZIP: an Excel file with a sheet per table ({data?.tables.length ?? '…'} tables — leads, customers, tickets, bills, payments and more) and an exact copy for restoring. Passwords are never included. Keep it private: it holds your customers’ details.</p>
     </Panel>
   )
@@ -62,13 +63,13 @@ export function BackupReminder() {
   const [open, setOpen] = useState(false)
   const { busy, run } = useBackup()
   useEffect(() => {
-    if (!data?.due) return
+    if (!data?.due || data.allowed === false) return
     try { if (sessionStorage.getItem('backup:later')) return } catch { /* private mode */ }
     const t = setTimeout(() => { if (!document.querySelector('[role="dialog"]')) setOpen(true) }, 2500)
     return () => clearTimeout(t)
-  }, [data?.due])
+  }, [data?.due, data?.allowed])
   const later = () => { try { sessionStorage.setItem('backup:later', '1') } catch { /* private mode */ } setOpen(false) }
-  if (!admin || !data?.due) return null
+  if (!admin || !data?.due || data.allowed === false) return null
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? setOpen(true) : later())} title={`Download the ${monthName(data.month)} backup`} description="Month-end backup">
       <div className="flex gap-3">

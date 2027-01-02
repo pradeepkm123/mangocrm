@@ -86,11 +86,11 @@ describe('requests for quotation: the vendor quotes in its portal, the company a
     expect((await answer(a, qa.id, { terms: 'credit', validUntil: ymd(-1), items: [{ lineId: l1.id, available: 20, unitPrice: 950 }, { lineId: l2.id, available: 0 }] })).status).toBe(400);
     expect((await answer(a, qa.id, { terms: 'credit', items: [{ lineId: l1.id, available: 0 }, { lineId: l2.id, available: 0 }] })).status).toBe(400);
 
-    const first = await answer(a, qa.id, { terms: 'credit', creditDays: 45, validUntil: ymd(7), deliveryDays: 5, note: 'Ex stock', items: [{ lineId: l1.id, available: 20, unitPrice: 950, gstRate: 18, warrantyMonths: 24 }, { lineId: l2.id, available: 0, remark: 'Out of stock' }] });
+    const first = await answer(a, qa.id, { terms: 'credit', creditDays: 30, validUntil: ymd(7), deliveryDays: 5, note: 'Ex stock', items: [{ lineId: l1.id, available: 20, unitPrice: 950, gstRate: 18, warrantyMonths: 24 }, { lineId: l2.id, available: 0, remark: 'Out of stock' }] });
     expect(first.status).toBe(200);
-    expect(first.body.data).toMatchObject({ status: 'quoted', revision: 1, terms: 'credit', creditDays: 45, totals: { taxable: 1900000, tax: 342000, grandTotal: 2242000 } });
+    expect(first.body.data).toMatchObject({ status: 'quoted', revision: 1, terms: 'credit', creditDays: 30, totals: { taxable: 1900000, tax: 342000, grandTotal: 2242000 } });
     // Revised before the company decides: the newer price stands.
-    const second = await answer(a, qa.id, { terms: 'advance', creditDays: 45, validUntil: ymd(7), deliveryDays: 3, items: [{ lineId: l1.id, available: 18, unitPrice: 900, gstRate: 18 }, { lineId: l2.id, available: 2, unitPrice: 3800, gstRate: 18 }] });
+    const second = await answer(a, qa.id, { terms: 'advance', creditDays: 30, validUntil: ymd(7), deliveryDays: 3, items: [{ lineId: l1.id, available: 18, unitPrice: 900, gstRate: 18 }, { lineId: l2.id, available: 2, unitPrice: 3800, gstRate: 18 }] });
     expect(second.body.data).toMatchObject({ status: 'quoted', revision: 2, terms: 'advance', creditDays: 0 });
     expect(await Notification.countDocuments({ tenantId, userId: org.user.id, type: 'purchase.quote' })).toBe(2);
 

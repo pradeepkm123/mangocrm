@@ -10,6 +10,7 @@ import { statusGuard } from './materials.service.js';
 import { billingGuard } from './jobs.service.js';
 import { overdueDigest } from './warranty.service.js';
 import { seed, seedPeople } from './seed.js';
+import { backupRedactions } from './backup.js';
 
 // A ticket cannot be resolved while it has an open material issue, nor lose track of issued stock.
 if (!statusGuards.includes(statusGuard)) statusGuards.push(statusGuard);
@@ -30,6 +31,8 @@ const reportLimiter = rateLimit({
  */
 export default {
   key: 'serviceops',
+  // A backup blanks the salary cuts written into material issues and ticket histories unless the downloader may give advances (backup.js).
+  backupRedactions,
   wipe: [
     { key: 'services', models: ['MaterialIssue', 'FieldCollection'] }, // with "Tickets, jobs & customers"
     { key: 'warranty', label: 'Warranty & service — cases, partners and their payments', models: ['WarrantyCase', 'ServicePartner', 'PartnerPayment'] },

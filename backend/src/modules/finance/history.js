@@ -35,12 +35,20 @@ export function noteCreditChange(ctx, change) {
   });
 }
 
-export const changeView = (c, { portal = false } = {}) => ({
+/**
+ * A change as a screen reads it. A partner reading it in its portal (`portal`, with `company` the company's name) sees who decided as
+ * the company, never which of the company's staff did it (the same rule as a request's decision), and not the reason a member of staff
+ * typed with a change made by hand: that stays in the company's own history. The decision of a request, the reason a distributor gave
+ * for its dealer's terms, and what the system wrote (no person behind it) are for the partner to read.
+ */
+export const changeView = (c, { portal = false, company = 'The company' } = {}) => ({
   id: String(c._id), kind: c.kind, at: c.createdAt,
   from: { limit: c.from?.limit || 0, days: c.from?.days || 0 },
   to: { limit: c.to?.limit || 0, days: c.to?.days || 0 },
-  why: c.why, requestNumber: c.requestNumber || '', note: c.note || '',
-  byName: c.byPartner ? (portal ? c.byPartner : `${c.byName || ''}${c.byName ? ' · ' : ''}${c.byPartner}`) : (c.byName || ''),
+  why: c.why, requestNumber: c.requestNumber || '', note: portal && !c.byPartner && c.byId && c.why === 'edit' ? '' : c.note || '',
+  // Nobody's hand behind it: the start-up clamp of credit days to 30 (services/migrations.service.js). The screens say "Changed automatically", not "by hand".
+  auto: c.why === 'edit' && !c.byId && !c.byPartner,
+  byName: c.byPartner ? (portal ? c.byPartner : `${c.byName || ''}${c.byName ? ' · ' : ''}${c.byPartner}`) : portal ? company : (c.byName || ''),
   ...(portal ? {} : {
     customerId: c.customerId ? String(c.customerId) : null, linkId: c.linkId ? String(c.linkId) : null, vendorId: c.vendorId ? String(c.vendorId) : null,
     partnerId: c.partnerId ? String(c.partnerId) : null, providerId: c.providerId ? String(c.providerId) : null,

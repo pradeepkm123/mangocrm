@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { applyCommon, branchPlugin } from '../../models/plugins.js';
+import { creditDaysSchemaCheck } from '../../utils/creditDays.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -45,9 +46,14 @@ const vendorSchema = new Schema({
   state: { type: String, trim: true, maxlength: 80 },
   openingBalance: { type: Number, default: 0 }, // amount we owed the vendor before using the CRM (+ = payable)
   // Credit the vendor gives us: a new bill is due this many days after its date (0: typed by hand),
-  // and the most we may owe them at once (paise, 0: no limit). Shown in their portal too.
-  creditDays: { type: Number, default: 0, min: 0, max: 365 },
+  // and the most we may owe them at once (paise). 0: the vendor has no limit of its own, so the company's
+  // "Default credit limit with a new vendor" applies (procure/credit.js effectiveLimit). Shown in their portal too.
+  // At most 30 days (utils/creditDays.js).
+  creditDays: { type: Number, default: 0, min: 0, validate: creditDaysSchemaCheck },
   creditLimit: { type: Number, default: 0, min: 0 },
+  // A counter only written to take the vendor's credit gate: every credit order or bill is made in a transaction that
+  // first counts it, so two made at the same moment cannot both pass the limit (procure/credit.js takeCredit).
+  creditGate: { type: Number, default: 0, select: false },
   // The warranty the vendor gives the company on its goods, in months (null: not set). A purchase order
   // line's own months, from the vendor's quote, come first (docs/VENDOR_SCM_PLAN.md phase 7).
   warrantyMonths: { type: Number, min: 0, max: 120, default: null },
@@ -56,6 +62,16 @@ const vendorSchema = new Schema({
   // Brief §3: PAN (characters 3 to 12 of its GSTIN), the brands it supplies (spelt as the products'
   // brands), its standing, its bank account and its documents.
   pan: { type: String, trim: true, uppercase: true, maxlength: 10 },
+  // What the vendor's own tax invoice and ledger print about it (billing-plus/identity-fields.js gives the shapes). The vendor's business
+  // administrator may edit these in its portal (modules/vendor-identity); GSTIN, PAN, state, bank and credit stay with the company's staff.
+  // `invoiceBankLine` is text somebody typed for the paper ("Made Up Bank, A/C ..., IFSC ..."): it is never filled from the encrypted account.
+  pincode: { type: String, trim: true, maxlength: 6 },
+  phone2: { type: String, trim: true, maxlength: 20 },
+  cin: { type: String, trim: true, uppercase: true, maxlength: 21 },
+  udyam: { type: String, trim: true, uppercase: true, maxlength: 24 },
+  invoiceTerms: { type: String, trim: true, maxlength: 1000 },
+  jurisdiction: { type: String, trim: true, maxlength: 80 },
+  invoiceBankLine: { type: String, trim: true, maxlength: 200 },
   brands: { type: [{ type: String, trim: true, maxlength: 80 }], default: undefined },
   status: { type: String, enum: VENDOR_STATUS }, // none on vendors made before: read from `active` (vendorStatus)
   statusReason: { type: String, trim: true, maxlength: 500 },
@@ -240,7 +256,7 @@ const billingProfileSchema = new Schema({
   creditLimit: { type: Number, default: 0, min: 0 }, // 0 = no limit
   // What the limit measures: 'total' = the most the customer may owe at once; 'monthly' = the most it may buy on credit in a calendar month (monthly-credit.js).
   creditPeriod: { type: String, enum: ['total', 'monthly'], default: 'total' },
-  creditDays: { type: Number, default: 0, min: 0, max: 365 }, // 0 = use the organization default
+  creditDays: { type: Number, default: 0, min: 0, validate: creditDaysSchemaCheck }, // 0 = use the organization default; at most 30 (utils/creditDays.js)
   // Overdue invoices stop new credit for this customer: true / false; null = the organization setting.
   blockOverdue: { type: Boolean, default: null },
 }, { timestamps: true });

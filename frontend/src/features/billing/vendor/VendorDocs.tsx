@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ExternalLink, FileText, Pencil, Plus, Trash2 } from 'lucide-react'
@@ -132,6 +132,10 @@ function DocDialog({ vendorId, doc, onClose, onSaved }: { vendorId: string; doc:
   const [kind, setKind] = useState<DocKind>('gst')
   const [number, setNumber] = useState('')
   const [expiresOn, setExpiresOn] = useState('')
+  // A half-typed or impossible date (30 02 2027) leaves the box's value empty: only the box knows it was not understood.
+  const dateRef = useRef<HTMLInputElement>(null)
+  const [badDate, setBadDate] = useState(false)
+  const checkDate = () => { const bad = Boolean(dateRef.current?.validity.badInput); setBadDate(bad); return bad }
   const [note, setNote] = useState('')
   const [file, setFile] = useState<FileRef | null>(null)
   const [opened, setOpened] = useState<VendorDoc | 'new' | null>(null)
@@ -141,6 +145,7 @@ function DocDialog({ vendorId, doc, onClose, onSaved }: { vendorId: string; doc:
     setKind(d?.kind || 'gst')
     setNumber(d?.number || '')
     setExpiresOn(d?.expiresOn || '')
+    setBadDate(false)
     setNote(d?.note || '')
     setFile(null)
   }
@@ -160,7 +165,7 @@ function DocDialog({ vendorId, doc, onClose, onSaved }: { vendorId: string; doc:
       onOpenChange={(o) => !o && onClose()}
       title={isNew ? 'Add a document' : `Change ${d?.label || 'the document'}`}
       description="The staff who edit vendors are told 30 days before it expires, and again once it has."
-      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={isNew && !file} loading={m.isPending} onClick={() => m.mutate()}>{isNew ? 'Add' : 'Save'}</Button></>}
+      footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button disabled={isNew && !file} loading={m.isPending} onClick={() => !checkDate() && m.mutate()}>{isNew ? 'Add' : 'Save'}</Button></>}
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Kind" hint={locked ? 'A cancelled cheque keeps its kind. To change it, remove it and add the document again.' : kind === 'cheque' ? 'Once a cancelled cheque, always one: its number and file are for staff who edit vendors.' : undefined}>
@@ -169,7 +174,7 @@ function DocDialog({ vendorId, doc, onClose, onSaved }: { vendorId: string; doc:
           </Select>
         </Field>
         <Field label="Number (optional)"><Input value={number} onChange={(e) => setNumber(e.target.value)} maxLength={60} /></Field>
-        <Field label="Expires on (optional)" hint="Blank: it does not expire"><Input type="date" value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} /></Field>
+        <Field label="Expires on (optional)" hint="Blank: it does not expire" error={badDate ? 'Enter a real date' : undefined}><Input ref={dateRef} type="date" value={expiresOn} onChange={(e) => { setExpiresOn(e.target.value); setBadDate(e.target.validity.badInput) }} onBlur={checkDate} /></Field>
         <Field label="Note (optional)"><Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} /></Field>
         {isNew && (
           <Field label="File" hint="A PDF or a photo, up to 10 MB" className="sm:col-span-2">

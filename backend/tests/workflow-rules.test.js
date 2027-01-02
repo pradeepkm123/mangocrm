@@ -50,7 +50,7 @@ describe('workflow rules: the rules screen', () => {
     const r = await rules(org);
     expect(r.status).toBe(200);
     const list = r.body.data.rules;
-    expect(list.map((x) => x.key)).toEqual(['new_enquiry', 'silent_customer', 'low_stock', 'overdue_payment', 'leave_cover', 'late_delivery', 'repeat_failure', 'slow_approval', 'service_sla', 'blocked_task', 'target_risk', 'vendor_bill_due', 'late_purchase_order', 'partner_bill_due', 'partner_low_stock', 'warranty_grace_ending', 'claim_delayed']);
+    expect(list.map((x) => x.key)).toEqual(['new_enquiry', 'silent_customer', 'low_stock', 'invoice_due_soon', 'overdue_payment', 'leave_cover', 'late_delivery', 'repeat_failure', 'slow_approval', 'service_sla', 'blocked_task', 'target_risk', 'vendor_bill_due', 'late_purchase_order', 'partner_bill_due', 'partner_low_stock', 'warranty_grace_ending', 'claim_delayed']);
     expect(list.every((x) => x.on === false)).toBe(true);
     // At the default level 3 a rule that acts files proposals; the others only tell people.
     expect(Object.fromEntries(list.map((x) => [x.key, x.mayDo]))).toMatchObject({ new_enquiry: 'propose', low_stock: 'propose', leave_cover: 'propose', slow_approval: 'tell' });
@@ -320,7 +320,7 @@ describe('the AI Command Centre', () => {
     const cust = (await api.post(`${V}/customers`).set(org.auth).send({ name: 'Centre Buyer', phone: '9840072222' })).body.data;
     expect((await api.get(`${V}/rules/centre`).set(sales.auth)).status).toBe(403);
     const empty = (await api.get(`${V}/rules/centre`).set(org.auth)).body.data;
-    expect(empty).toMatchObject({ mango: { paused: false, maxLevel: 3, ai: { on: false } }, today: { total: 0 }, approvals: { pending: 0 }, rules: { on: 0, total: 17 } });
+    expect(empty).toMatchObject({ mango: { paused: false, maxLevel: 3, ai: { on: false } }, today: { total: 0 }, approvals: { pending: 0 }, rules: { on: 0, total: 18 } });
     expect(empty.watch.find((w) => w.key === 'invoices_overdue')).toMatchObject({ value: 0, amount: 0 });
 
     await newLead(org, { assigneeId: sales.id });

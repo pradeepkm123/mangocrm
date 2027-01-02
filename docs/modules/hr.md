@@ -15,7 +15,7 @@ Backend modules and frontend feature folders:
 
 ### Attendance
 - **Check-in and check-out** from the browser with GPS (`lib/geo`). The location is always required and saved with the punch (400 `LOCATION_REQUIRED` without `lat` and `lng`); the register shows it with a map link. When offices are set up, it is also compared with the nearest office, and GPS accuracy is given up to 100 m benefit of the doubt. The Today banner names the office it checks against, or says "the nearest office" when there are several (the demo has the head office and the Bhubaneswar and Kolkata branch offices). A punch outside the radius follows the `geofence` setting ("Punch outside the office radius" in Settings):
-  - **Allow and flag** (`flag`, the default): saved at once with `outside: true` and no approval. HR and the Super Admin (everyone with `leave.approve`) get an `attendance.outside` notification with who, in or out, the distance, the office and the time. The person who punched isn't notified, and punches inside the radius notify no one.
+  - **Allow and flag** (`flag`, the default): saved at once with `outside: true` and no approval. HR and the Super Admin (everyone with `leave.approve`) get an `attendance.outside` notification with who, in or out, the distance, the office and the time. The person who punched isn't notified, and punches inside the radius notify no one. A company role that works like HR but is held to a branch (or to a team) is told only about the people it covers, the same rule that lets it decide their requests.
   - **Ask for approval** (`request`): 400 `OUTSIDE_OFFICE` with `details.request`. The app opens the check in / out request, and the punch is made when HR or the Super Admin approves it.
   - **Block** (`block`): 400 `OUTSIDE_OFFICE`, with the distance in `details`.
 - **Check in / out request** (Attendance request, "Not at office? Send request" in Ask for approval mode, "Forgot to check in or out? Send request" otherwise, or a day in the calendar): for a day worked away from the office or a forgotten punch, today or up to 30 days back. It sends the location pin, the times, **where they worked** (Office, Home, Customer site or Other place) and an optional reason. Nothing is picked for them. Send stays pressable, and pressing it with something missing names what to fill. Office and Home need nothing more. They are sent as the office's name (the nearest to the pin if there are several, or the one picked) and as "Home (work from home)". Only Customer site asks for the customer (from the CRM with `customers.view`, or typed). Other place asks for the place. The approver sees the place with how far the pin was from the office. Approving it makes the punch.
@@ -42,7 +42,7 @@ Backend modules and frontend feature folders:
 ### Leave and permission
 - **Leave:** a type from settings, a date range or a half day (first or second half), and a reason. Days are counted as working days only, so week-offs and holidays are skipped. Overlapping requests return 409, with `details.clash`.
 - **Permission:** a date with a from and to time, at most 4 hours.
-- **Approvers** are HR and the Super Admin only: `leave.approve` is kept to the Super Admin, the HR role and a company's own roles that work like HR, whatever a role or personal grant says. Admin staff and Sales admin see their branch's requests (`attendance.view_team`) without the approve buttons. Only the Super Admin decides their own request, so HR's own leave goes to the Super Admin. HR and the Super Admin are notified of new requests, and the applicant is notified of the decision.
+- **Approvers** are HR and the Super Admin only: `leave.approve` is kept to the Super Admin, the HR role and a company's own roles that work like HR, whatever a role or personal grant says. Admin staff and Sales admin see their branch's requests (`attendance.view_team`) without the approve buttons. Only the Super Admin decides their own request, so HR's own leave goes to the Super Admin. Who is told of a new request is worked out when it is sent (`backend/src/modules/hr/deciders.js`): every active login that holds `leave.approve` at that moment and covers the applicant (`attendance.manage`, or a role whose scope takes in the applicant), never the applicant and never the person who applied for them. The applicant is notified of the decision.
 - **Cancelling:** a pending request is cancelled at once. An approved request needs a reason, and an approver must accept the cancellation (`/cancel-decide`).
 - **Company leave or permission** (for a festival, a power cut or an event) can go to everyone, which takes a snapshot of active members, or to chosen people. It can be cancelled for everyone or for some people. It is never taken from anyone's own leave.
 
@@ -62,13 +62,14 @@ Backend modules and frontend feature folders:
   - Earnings are pro-rated by paid days, then bonuses and reimbursements are added and statutory deductions, other deductions and advance recoveries are taken off.
   - Recomputing keeps slip ids stable.
   - **Finalise** recomputes once more and then locks the month. While a month is locked, corrections, leave decisions and cancellations, company leave, office-holiday changes and adjustments for it return 409. **Reopen** unlocks it.
-- **Send slips** notifies everyone in the app. Email is sent only when SMTP is configured; otherwise the response says `email: { delivered: false, reason: 'SMTP_NOT_CONFIGURED' }` and the UI shows that.
+- **Send slips** tells each employee of their own slip in the app. Email is sent only when SMTP is configured, only to a login that was told in the app (so never to someone switched off or no longer allowed to read salary), and to the address the login has now; otherwise the response says `email: { delivered: false, reason: 'SMTP_NOT_CONFIGURED' }` and the UI shows that. `notified` counts the logins told, and `email.skipped` the slips whose login was not.
 - **Salary slip** view, with print or save as PDF (a hidden print frame with escaped HTML). An employee sees only their own finalised slips; anyone else gets 404.
 
 ### Advances
 - An advance has an amount, a date given, a recovery per month and a start month. Each time payroll runs for a month, the advance creates or updates an `advance_recovery` PayAdjustment. These can only be changed through the advance.
 - **Pause** or **resume** recovery. **Write off** cancels the advance; recoveries in finalised months stay. **Delete** is refused once anything has been recovered in a finalised month.
 - **Balances** show recovered (finalised months), scheduled (draft months), outstanding and written off, per advance and per person.
+- The employee is told in the app of an advance given (`advance.given`) and of a pause, resume or write-off (`advance.updated`). `POST /advances` answers `notified: true|false`, and the screen says so: a login that may not read salary (`payroll.self`) is not told.
 
 ### Holidays and birthdays
 - **Year list:** government, festival or special day. **Office closed** feeds attendance and payroll; a special day stays a working day.
@@ -191,3 +192,22 @@ The PT default is only a starting point. Set the slabs of your state.
   - PF and ESI are the employee share only; no employer contribution or statutory return files are produced.
   - TDS is a fixed monthly amount entered by hand.
 - **Email:** salary slips are sent by email only when SMTP is configured, and the email does not attach a PDF.
+
+## Who is told what
+
+Every notification of this module goes through the central guard (`backend/src/services/notification.service.js`, types in `notification-rules.js`): a login is told only if it is in the same company, is active, is a staff login (never a vendor, distributor or dealer portal login), holds the permission the subject needs at that moment, and covers the record. What each action tells, and to whom:
+
+| Action | Type | Told |
+|---|---|---|
+| A leave, permission, week-off change or attendance request is sent | `leave.request` | The logins that hold `leave.approve` and cover the applicant (HR, the Super Admin; a role that works like HR only for the people it covers), not the applicant, not who applied for them |
+| Request applied for someone | `leave.applied_for_you` | That person |
+| Decision, cancellation answer, removal | `leave.approved` / `leave.rejected` / `leave.cancel_decided` / `leave.deleted` | The applicant |
+| Special leave or permission given or taken back | `leave.company` / `leave.company_cancelled` | Each person it is given to or taken from; the response counts `notified` |
+| Check-in or check-out outside the office (flag mode) | `attendance.outside` | The deciders, as for a request |
+| Shift rules changed, attendance corrected | `attendance.rules` / `attendance.corrected` | That person |
+| Advance given or changed | `advance.given` / `advance.updated` | The employee |
+| Salary slips sent | `payroll.slip` | Each employee, of their own slip |
+| Holiday greeting and reminder | `holiday.wish` / `holiday.reminder` | Every active staff login, or the people of the holiday's own branch |
+| Birthday | `birthday.wish` / `birthday.today` | The person / every other active staff login |
+
+The live pop-up and the phone or browser push go to the same logins as the notification row: a login the guard refuses gets neither. The HR module's own notices (news, events, feedback and complaints, exits, settlements, assets, documents) are described in `docs/modules/hrms.md`. `backend/tests/notify-hr.test.js` performs each action on the demo company and checks, login by login, who got what.

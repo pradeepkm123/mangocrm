@@ -1,5 +1,4 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { CalendarPlus, Download, Users } from 'lucide-react'
@@ -11,7 +10,7 @@ import { Avatar, Badge, Empty, ErrorState, Panel, Skeleton, SkeletonRows } from 
 import { useConfirm } from '@/components/ui/dialog'
 import type { MapPoint } from '@/components/map'
 import { errMsg } from '../shared'
-import { Stat, targetLink } from './parts'
+import { Stat, TargetName } from './parts'
 import { PlanDialog } from './dialogs'
 import { STATUS_COLOR, STATUS_LABEL, STATUS_TONE, fmtMin, fmtTime, type FieldMeta, type Month, type Plan, type Report, type Team, type TeamRow } from './types'
 
@@ -129,7 +128,7 @@ export function PlansView({ meta, canPlan }: { meta: FieldMeta; canPlan: boolean
             {items.map((p) => (
               <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
                 <div className="min-w-0 flex-1 basis-56">
-                  <Link to={targetLink(p.target)} className="block truncate text-[13.5px] font-bold hover:text-accent">{p.target.label}</Link>
+                  <TargetName t={p.target} className="block truncate text-[13.5px] font-bold">{p.target.label}</TargetName>
                   <span className="block truncate text-xs text-dim">{[p.user.name, p.note, p.cancelReason && `Cancelled: ${p.cancelReason}`].filter(Boolean).join(' · ')}</span>
                 </div>
                 <Badge tone={p.status === 'visited' ? 'ok' : p.status === 'cancelled' ? 'neutral' : 'info'}>{p.status === 'visited' ? 'Visited' : p.status === 'cancelled' ? 'Cancelled' : 'Planned'}</Badge>

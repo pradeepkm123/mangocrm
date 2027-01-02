@@ -201,7 +201,9 @@ export function CallList({ status, userId, people, onUser }: { status: CallStatu
                   {/* What to do. The call and delete icons keep one fixed place, so the buttons line up. */}
                   <div className="col-span-2 flex flex-wrap items-center justify-start gap-1.5 sm:col-span-1 sm:col-start-3 sm:row-span-2 sm:row-start-1 sm:justify-end 2xl:col-start-6 2xl:row-span-1">
                     {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
-                    {c.leadId && lead && <Link to={`/leads/${c.leadId.id}`} className="text-xs font-bold text-accent hover:underline">lead {lead}</Link>}
+                    {c.leadId && lead && (c.leadId.open === false
+                      ? <span title="Your login cannot open this lead" className="text-xs font-bold text-dim">lead {lead}</span>
+                      : <Link to={`/leads/${c.leadId.id}`} className="text-xs font-bold text-accent hover:underline">lead {lead}</Link>)}
                     {c.ignoreReason && (c.status === 'ignored' || c.status === 'ignore_requested') && (
                       <span className="text-xs font-semibold text-bad">{ignoredBy || 'Ignored'}: ‘{c.ignoreReason}’</span>
                     )}

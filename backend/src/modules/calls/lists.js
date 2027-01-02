@@ -8,6 +8,7 @@ import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { escapeRegex } from '../../utils/query.js';
 import { LeadList, ITEM_STATUSES } from './model.js';
+import { openableIds } from '../../services/openable.js';
 
 const LEAD_SCOPE = ['assigneeId', 'ownerId'];
 export const MAX_ITEMS = 1000;
@@ -84,6 +85,8 @@ export async function get(ctx, id) {
   // The list grants its assignee the contact details of its leads, whatever their lead scope.
   const leads = await Lead.find({ tenantId: ctx.tenantId, _id: { $in: l.items.map((i) => i.leadId) } }).select(LEAD_FIELDS);
   const lm = new Map(leads.map((x) => [String(x._id), x]));
+  // The contact details are granted by the list; the lead's own page still follows the login's scope.
+  const open = await openableIds(ctx, 'lead', leads.map((x) => x._id));
   return {
     ...listJson(l),
     canManage: can(ctx, 'lead_lists.manage'),
@@ -91,7 +94,7 @@ export async function get(ctx, id) {
       const lead = lm.get(String(i.leadId));
       return {
         leadId: String(i.leadId), status: i.status, note: i.note || null, updatedAt: i.updatedAt || null, updatedBy: i.updatedBy?.name || null,
-        lead: lead ? { id: String(lead._id), leadNo: lead.leadNo, name: [lead.firstName, lead.lastName].filter(Boolean).join(' '), company: lead.company, phone: lead.phone, stage: lead.stage, priority: lead.priority, followUp: lead.followUp, location: lead.location } : null,
+        lead: lead ? { id: String(lead._id), ...(open.has(String(lead._id)) ? {} : { open: false }), leadNo: lead.leadNo, name: [lead.firstName, lead.lastName].filter(Boolean).join(' '), company: lead.company, phone: lead.phone, stage: lead.stage, priority: lead.priority, followUp: lead.followUp, location: lead.location } : null,
       };
     }),
   };

@@ -136,7 +136,7 @@ export async function recordStep(ctx, id, input) {
   } else if (t.sellerId) {
     await tellPartner(ctx.tenantId, { _id: t.sellerId }, { type: 'portal.courier', title: `${t.number}: ${label}`, body, link: `/portal/selling/${t._id}` });
   } else {
-    await tellStaff(ctx.tenantId, 'billing.view', { type: 'partner.courier', title: `${t.number}: ${label}`, body, link: '/partners' });
+    await tellStaff(ctx.tenantId, 'billing.view', { type: 'partner.courier', title: `${t.number}: ${label}`, body, link: '/partners' }, { about: t.buyerId });
   }
   emitToTenant(ctx.tenantId, 'changed', { entity: 'partners' });
   return t._id;

@@ -36,8 +36,8 @@ export type CaseRow = {
   customerId: { id: string; name: string; phone?: string; company?: string; address?: string; city?: string } | null
   engineerId?: { id: string; name: string } | null
   partnerId?: { id: string; name: string } | null
-  serviceId?: { id: string; ticketNo: number; status?: string } | null
-  convertedServiceId?: { id: string; ticketNo: number; status: string } | null
+  serviceId?: { id: string; ticketNo: number; status?: string; open?: boolean } | null // open false: a ticket this login cannot open
+  convertedServiceId?: { id: string; ticketNo: number; status: string; open?: boolean } | null
   createdBy?: { id: string; name: string } | null
   docketNo?: string
   sentOn?: string
@@ -50,7 +50,7 @@ export type CaseRow = {
   overdue: boolean
   thumb?: FileRef | null
   voiceCount?: number
-  job?: { id: string; ticketNo: number; status: string; state: string } | null
+  job?: { id: string; ticketNo: number; status: string; state: string; open?: boolean } | null
   finalNote?: string | null
   createdAt: string
   updatedAt: string
@@ -272,7 +272,7 @@ function PartnersTab() {
 type PartnerDetail = {
   partner: Partner
   totals: { cases: number; charges: number; holding: number; items: number; paid: number; opening: number; balance: number }
-  cases: { id: string; caseNo: number; item: string; qty?: number; status: string; partnerCharge: number; sentOn?: string; expectedBackOn?: string; customerId?: { name: string } }[]
+  cases: { id: string; caseNo: number; item: string; qty?: number; status: string; partnerCharge: number; sentOn?: string; expectedBackOn?: string; customerId?: { name: string }; open?: boolean }[]
   payments: { id: string; amount: number; mode: string; reference?: string; paidOn: string; note?: string; byName?: string; caseId?: { caseNo: number } | null; accountId?: { name: string; kind: 'cash' | 'bank' } | null }[]
 }
 
@@ -325,7 +325,9 @@ function PartnerSheet({ id, onClose }: { id: string; onClose: () => void }) {
               <ul className="divide-y divide-line text-[13px]">
                 {data.cases.map((c) => (
                   <li key={c.id} className="flex items-center justify-between gap-2 py-2">
-                    <Link to={`/warranty/${c.id}`} className="min-w-0 truncate hover:text-accent"><b>#{c.caseNo}</b> {c.item}{(c.qty || 1) > 1 ? ` × ${c.qty}` : ''} · {c.customerId?.name}</Link>
+                    {c.open === false
+                      ? <span className="min-w-0 truncate" title="Your login cannot open this case"><b>#{c.caseNo}</b> {c.item}{(c.qty || 1) > 1 ? ` × ${c.qty}` : ''} · {c.customerId?.name}</span>
+                      : <Link to={`/warranty/${c.id}`} className="min-w-0 truncate hover:text-accent"><b>#{c.caseNo}</b> {c.item}{(c.qty || 1) > 1 ? ` × ${c.qty}` : ''} · {c.customerId?.name}</Link>}
                     <span className="shrink-0 text-right text-xs"><Badge color={CASE_COLOR[c.status]}>{caseLabel(c.status)}</Badge><span className="block tabular-nums text-dim">{inr(c.partnerCharge)}</span></span>
                   </li>
                 ))}

@@ -29,7 +29,7 @@ type ClaimRow = {
   settledBy: SettledBy; waitingNote: boolean; returnedAt: string | null
 }
 type ClaimPage = { items: ClaimRow[]; total: number; page: number; limit: number; active: number }
-type ClaimLine = { lineId: string; name: string; qty: number; serials: string[]; unitPrice: number; gstRate: number; replaced: number; returned: number }
+type ClaimLine = { lineId: string; name: string; qty: number; serials: string[]; reason?: string; unitPrice: number; gstRate: number; replaced: number; returned: number }
 type Claim = {
   id: string; number: string; kind: ClaimKind; state: State; answer: 'acknowledged' | 'disputed' | null; vendorNote: string; answeredAt: string | null
   orderId: string; orderNumber: string; receiptId: string; receiptNumber: string; receivedAt: string | null; vendorId: string; vendor: string
@@ -37,6 +37,8 @@ type Claim = {
   debitNote: { id: string; number: string; status: 'pending' | 'approved' | 'cancelled'; amount: number } | null
   replacements: { id: string; number: string; receivedAt: string; state: 'inspecting' | 'done'; inspection: boolean }[]
   returnedAt: string | null; returnInfo: { carrier: string; trackingNo: string; note: string } | null
+  /** The other claim(s) raised by the same "Report to vendor now" (or on the same receipt). */
+  together?: { id: string; number: string; kind: ClaimKind }[]
   history: { at: string; by: 'company' | 'vendor'; byName: string; action: string; note: string }[]
   createdAt: string; createdByName: string
 }
@@ -106,7 +108,7 @@ export function ClaimsView({ focus }: { focus: string | null }) {
           Claims are raised from a goods receipt: goods that did not come, or failed inspection.
         </Empty>
       )}
-      <ClaimSheet id={open} onClose={() => setOpen(null)} />
+      <ClaimSheet id={open} onClose={() => setOpen(null)} onOpen={setOpen} />
     </Panel>
   )
 }
@@ -114,7 +116,7 @@ export function ClaimsView({ focus }: { focus: string | null }) {
 type Mode = null | 'replace' | 'note' | 'short' | 'return' | 'cancel'
 
 /** One claim: what is claimed, the vendor's answer, and settling it. */
-function ClaimSheet({ id, onClose }: { id: string | null; onClose: () => void }) {
+function ClaimSheet({ id, onClose, onOpen }: { id: string | null; onClose: () => void; onOpen: (id: string) => void }) {
   const can = useCan()
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['procure', 'claim', id], queryFn: () => get<Claim>(`/procure/claims/${id}`), enabled: Boolean(id) })
@@ -136,7 +138,8 @@ function ClaimSheet({ id, onClose }: { id: string | null; onClose: () => void })
     replace: active && !pending && receiver,
     note: active && c.kind === 'damage' && !c.debitNote && !c.replacements.length && edit,
     short: active && c.kind === 'shortage' && edit,
-    return: c.kind === 'damage' && c.state !== 'cancelled' && !c.returnedAt && (edit || can('inventory.adjust')),
+    // Also when it was sent back at the report, without a courier: the courier can be added once.
+    return: c.kind === 'damage' && c.state !== 'cancelled' && (!c.returnedAt || !c.returnInfo?.carrier) && (edit || can('inventory.adjust')),
     cancel: active && !c.debitNote && !c.replacements.length && !c.returnedAt && edit,
   } : null
   return (
@@ -160,6 +163,14 @@ function ClaimSheet({ id, onClose }: { id: string | null; onClose: () => void })
             <Link className="font-semibold text-accent hover:underline" to={`/billing?tab=buying&po=${c.orderId}`} onClick={onClose}>Order {c.orderNumber}</Link>
             <Link className="font-semibold text-accent hover:underline" to={`/billing?tab=buying&grn=${c.receiptId}`} onClick={onClose}>Receipt {c.receiptNumber}</Link>
           </div>
+          {c.together && c.together.length > 0 && (
+            <p className="text-[12.5px]">
+              <span className="text-dim">Reported together with </span>
+              {c.together.map((x, k) => (
+                <span key={x.id}>{k > 0 ? ', ' : ''}<button type="button" className="font-semibold text-accent hover:underline" onClick={() => onOpen(x.id)}>{x.number}</button> <span className="text-dim">({KIND[x.kind].toLowerCase()})</span></span>
+              ))}
+            </p>
+          )}
           {c.note && <p className="text-[13px]"><span className="text-dim">Our note: </span>{c.note}</p>}
           {c.answer && (
             <p className={`rounded-xl px-3 py-2 text-[12.5px] ${c.answer === 'disputed' ? 'bg-bad/10 text-bad' : 'bg-ok/10 text-ok'}`}>
@@ -177,7 +188,8 @@ function ClaimSheet({ id, onClose }: { id: string | null; onClose: () => void })
                   {l.replaced > 0 && <span className="text-ok">{num(l.replaced)} replaced</span>}
                   {l.returned > 0 && <span className="text-dim">{num(l.returned)} sent back</span>}
                 </span>
-                {l.serials.length > 0 && <span className="font-mono text-[12px] text-dim">{few(l.serials, 30)}</span>}
+                {l.reason && <span className="text-[12.5px] text-bad">{l.reason}</span>}
+                {l.serials.length > 0 && <span className="break-all font-mono text-[12px] text-dim">{few(l.serials, 30)}</span>}
               </li>
             ))}
           </ul>
@@ -197,14 +209,20 @@ function ClaimSheet({ id, onClose }: { id: string | null; onClose: () => void })
               ))}
             </div>
           )}
-          {c.returnInfo && <p className="text-[12.5px]">Sent back {fmtDate(c.returnedAt)} by {c.returnInfo.carrier}{c.returnInfo.trackingNo ? `, tracking ${c.returnInfo.trackingNo}` : ''}{c.returnInfo.note ? ` · ${c.returnInfo.note}` : ''}</p>}
+          {c.returnedAt && (
+            <p className="text-[12.5px]">
+              {c.returnInfo?.carrier
+                ? <>Sent back {fmtDate(c.returnedAt)} by {c.returnInfo.carrier}{c.returnInfo.trackingNo ? `, tracking ${c.returnInfo.trackingNo}` : ''}{c.returnInfo.note ? ` · ${c.returnInfo.note}` : ''}</>
+                : <>Recorded as sent back {fmtDate(c.returnedAt)}. No courier is recorded yet: add it when the parcel goes, so {c.vendor} can follow it.</>}
+            </p>
+          )}
 
           {mode === null && Object.values(actions).some(Boolean) && (
             <div className="flex flex-wrap gap-2">
               {actions.replace && <Button size="sm" onClick={() => setMode('replace')}><PackageCheck className="h-4 w-4" /> Receive the replacement</Button>}
               {actions.note && <Button size="sm" variant="secondary" onClick={() => setMode('note')}><FileMinus className="h-4 w-4" /> Debit note</Button>}
               {actions.short && <Button size="sm" variant="secondary" onClick={() => setMode('short')}><Ban className="h-4 w-4" /> Not coming</Button>}
-              {actions.return && <Button size="sm" variant="secondary" onClick={() => setMode('return')}><Truck className="h-4 w-4" /> Sent back to the vendor</Button>}
+              {actions.return && <Button size="sm" variant="secondary" onClick={() => setMode('return')}><Truck className="h-4 w-4" /> {c.returnedAt ? 'Add the courier' : 'Sent back to the vendor'}</Button>}
               {actions.cancel && <Button size="sm" variant="ghost" onClick={() => setMode('cancel')}>Withdraw</Button>}
             </div>
           )}
@@ -222,7 +240,7 @@ function ClaimSheet({ id, onClose }: { id: string | null; onClose: () => void })
             />
           )}
           {mode === 'cancel' && <ReasonForm label="Why is it withdrawn" action="Withdraw the claim" danger path={`/procure/claims/${c.id}/cancel`} onDone={done('Claim withdrawn')} onClose={() => setMode(null)} />}
-          {mode === 'return' && <ReturnForm c={c} onDone={done('Recorded as sent back')} onClose={() => setMode(null)} />}
+          {mode === 'return' && <ReturnForm c={c} onDone={done(c.returnedAt ? 'Courier recorded' : 'Recorded as sent back')} onClose={() => setMode(null)} />}
 
           {c.history.length > 0 && (
             <div>
@@ -344,14 +362,14 @@ function ReturnForm({ c, onDone, onClose }: { c: Claim; onDone: (x: Claim) => vo
   })
   return (
     <section aria-label="Sent back to the vendor" className="grid gap-3 rounded-[18px] border border-accent/40 p-3">
-      <b className="text-[13.5px]">Sent back to {c.vendor}</b>
+      <b className="text-[13.5px]">{c.returnedAt ? `Courier of the goods sent back to ${c.vendor}` : `Sent back to ${c.vendor}`}</b>
       <div className="grid gap-2 sm:grid-cols-2">
         <Field label="How it was sent"><Input value={carrier} onChange={(e) => setCarrier(e.target.value)} maxLength={80} placeholder="Courier, transport, handed over" /></Field>
         <Field label="Tracking no. (optional)"><Input value={trackingNo} onChange={(e) => setTrackingNo(e.target.value)} maxLength={80} /></Field>
         <Field label="Note (optional)" className="sm:col-span-2"><Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} /></Field>
       </div>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={!carrier.trim()} loading={m.isPending} onClick={() => m.mutate()}><Truck className="h-4 w-4" /> Record as sent back</Button>
+        <Button size="sm" disabled={!carrier.trim()} loading={m.isPending} onClick={() => m.mutate()}><Truck className="h-4 w-4" /> {c.returnedAt ? 'Record the courier' : 'Record as sent back'}</Button>
         <Button size="sm" variant="ghost" onClick={onClose}>Cancel</Button>
       </div>
     </section>

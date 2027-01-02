@@ -1,6 +1,7 @@
 import { useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { get, refreshSession } from '@/lib/api'
+import { syncWebPush } from '@/lib/pwa'
 import { connectSocket } from '@/lib/socket'
 import type { Profile } from '@/lib/types'
 import { SESSION_HINT, useAuth } from '@/store/auth'
@@ -10,6 +11,8 @@ export function useSession() {
   const qc = useQueryClient()
   const start = useCallback(
     async (token: string) => {
+      // Nothing a previous login on this browser loaded (its bell, its counts, its lists) is shown to this one.
+      qc.clear()
       useAuth.getState().setToken(token)
       const profile = await get<Profile>('/auth/me')
       useAuth.getState().setProfile(profile)
@@ -17,6 +20,8 @@ export function useSession() {
       const pref = profile.user.prefs?.theme
       if (pref && !localStorage.getItem('ui:theme')) useUi.getState().setTheme(pref)
       connectSocket(token, qc)
+      // A browser that already allows notifications is handed to the login that signed in now (its alerts, not the last one's).
+      void syncWebPush()
     },
     [qc],
   )

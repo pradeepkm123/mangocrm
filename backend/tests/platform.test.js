@@ -40,7 +40,9 @@ describe('files', () => {
     const a = await newOrg('FilesD');
     const sales = await addMember(a, 'sales_executive');
     const up = await api.post('/api/v1/files').set(a.auth).field('purpose', 'test.photo').attach('file', PNG, { filename: 'dot.png', contentType: 'image/png' });
-    expect((await api.delete(`/api/v1/files/${up.body.data.id}`).set(sales.auth)).status).toBe(403);
+    // A colleague is told it is not found (404, not 403: ids are not confirmed); this changed on purpose with the by-id file
+    // guards (services/file-guards.js, tests/file-guards.test.js): a file of a purpose nobody is named for is its uploader's alone.
+    expect((await api.delete(`/api/v1/files/${up.body.data.id}`).set(sales.auth)).status).toBe(404);
     expect((await api.delete(`/api/v1/files/${up.body.data.id}`).set(a.auth)).status).toBe(204);
     expect((await api.get(up.body.data.url)).status).toBe(404);
   });
@@ -53,8 +55,8 @@ describe('plans and roles', () => {
     expect(me.body.data.features).toEqual(expect.arrayContaining(['leads', 'service', 'billing', 'attendance']));
     const roles = (await api.get('/api/v1/roles').set(a.auth)).body.data.roles;
     const staff = roles.find((r) => r.key === 'staff');
-    // Self-service, plus the Price List and Job Vacancies that every role sees.
-    expect(staff.permissions.sort()).toEqual(['attendance.mark', 'chat.use', 'holidays.view', 'leave.apply', 'payroll.self', 'price_list.view', 'vacancies.view']);
+    // Self-service, plus the Price List, Job Vacancies and the employee pages of Company Updates (hrms.self, since the HRMS phase H1) that every role has (and, since Old Data, sending old data: olddata.upload).
+    expect(staff.permissions.sort()).toEqual(['attendance.mark', 'chat.use', 'holidays.view', 'hrms.self', 'leave.apply', 'olddata.upload', 'payroll.self', 'price_list.view', 'vacancies.view']);
     const admin = roles.find((r) => r.key === 'tenant_admin');
     expect(admin.permissions).toContain('accounts.manage');
   });

@@ -120,7 +120,7 @@ function StepGuide({ s, c, msgId, lead }: { s: Stage; c: AnswerCtx; msgId: numbe
           })}
         </ol>
 
-        {finished && <p className="mt-4 rounded-2xl bg-[var(--ok-d)] px-4 py-2.5 text-[13.5px] font-bold text-[var(--ok)]" role="status">That is every step. Well done.</p>}
+        {finished && <p className="mt-4 rounded-2xl bg-[var(--ok-d)] px-4 py-2.5 text-[13.5px] font-bold text-ok" role="status">That is every step. Well done.</p>}
         {s.note && <p className="mt-4 rounded-2xl bg-tint px-4 py-2.5 text-[13px] font-semibold leading-snug text-accent">{s.note}</p>}
 
         <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -191,7 +191,7 @@ export function AnswerView({ answer, c, msgId }: { answer: Answer; c: AnswerCtx;
           <p className="text-[15px] leading-relaxed text-dim">Hello! Ask me how to do something in your work and I will guide you step by step. For example:</p>
           <div className="flex flex-wrap gap-2">
             {c.starters.slice(0, 3).map((s) => (
-              <Chip key={s.id} onClick={() => c.show(s)}>{question(s.title)}</Chip>
+              <Chip key={s.id} onClick={() => c.show(s)}>{question(s)}</Chip>
             ))}
           </div>
         </div>
@@ -204,7 +204,7 @@ export function AnswerView({ answer, c, msgId }: { answer: Answer; c: AnswerCtx;
           <p className="text-[15px] leading-relaxed text-dim">I did not find that in the guide for your account. I only explain the pages your login can use, so try other words, or pick one:</p>
           <div className="flex flex-wrap gap-2">
             {c.starters.map((s) => (
-              <Chip key={s.id} onClick={() => c.show(s)}>{question(s.title)}</Chip>
+              <Chip key={s.id} onClick={() => c.show(s)}>{question(s)}</Chip>
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] font-bold text-accent">

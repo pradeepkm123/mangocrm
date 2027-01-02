@@ -48,9 +48,17 @@ export type DiscountRequest = {
   decidedAt?: string
 }
 
+/**
+ * The server sends no customer when this login may not see them (another branch’s customer) or the
+ * record was removed. The ticket still opens: a labelled stand-in, with `hidden` keeping out whatever
+ * needs the real customer.
+ */
+export const withCustomer = (s: Job): Job => (s.customerId ? s : { ...s, customerId: { id: '', name: 'Customer not shown', hidden: true } })
+
 /** A ticket with the job workflow fields. */
 export type Job = Service & {
-  customerId: Service['customerId'] & { whatsapp?: string; city?: string }
+  /** `hidden` marks the stand-in that `withCustomer` puts where the server sent none. */
+  customerId: NonNullable<Service['customerId']> & { whatsapp?: string; city?: string; hidden?: boolean }
   visitMode?: VisitMode
   reportNo?: number
   createdBy?: Id
@@ -102,7 +110,7 @@ export const canReallocate = (s: Job, job?: JobDetail) =>
 export type DeskTicket = Job & { stage: Stage; due: number; createdByName: string | null; createdByRole: string | null }
 
 /** Service engineers right now (GET /crew/engineers). */
-export type EngineerJob = { id: Id; ticketNo: number; kind: string; status: ServiceStatus; issueType: string | null; customer: string | null; role: 'tech' | 'helper'; partner: string | null; scheduledAt: string | null }
+export type EngineerJob = { id: Id; ticketNo: number; kind: string; status: ServiceStatus; issueType: string | null; customer: string | null; role: 'tech' | 'helper'; partner: string | null; scheduledAt: string | null; open?: boolean }
 export type Engineer = {
   id: Id; name: string; phone: string | null; role: string | null; photoUrl?: string | null; state: 'free' | 'busy' | 'away'
   jobs: EngineerJob[]; checkIn: string | null; checkOut: string | null
@@ -114,7 +122,7 @@ export type EngineersBoard = { engineers: Engineer[]; counts: { free: number; bu
 
 export type MaterialIssue = {
   id: Id
-  serviceId: { id: Id; ticketNo: number; status: ServiceStatus; issueType?: string } | null
+  serviceId: { id: Id; ticketNo: number; status: ServiceStatus; issueType?: string; open?: boolean } | null // open false: a ticket this login cannot open
   ticketNo: number
   customerId?: { id: Id; name: string; phone?: string } | null
   lineId: Id
@@ -180,7 +188,7 @@ export type JobDetail = {
   engineerSignature: (FileRef & { name: string; at: string }) | null
   parts: { base: number; extras: number; materials: number; total: number }
   issues: MaterialIssue[]
-  cases: { id: Id; caseNo: number; item: string; status: string; partnerId?: { id: Id; name: string } | null }[]
+  cases: { id: Id; caseNo: number; item: string; status: string; partnerId?: { id: Id; name: string } | null; open?: boolean }[]
   collections: { id: Id; paymentId: Id; amount: number; mode: string; status: 'with_collector' | 'confirmed'; userId?: { id: Id; name: string }; confirmedByName?: string; createdAt: string }[]
   previous: number
   createdByName: string | null
@@ -214,9 +222,11 @@ export type PrevVisit = {
   id: Id; ticketNo: number; kind: string; issueType?: string; description?: string; status: ServiceStatus; technician?: string; helper?: string
   createdAt: string; doneAt?: string; resolution?: string; total: number; paid: number; rating?: number; visitMode: VisitMode
   branch: string | null; photos: number; allocations: number; materials: { name: string; used: number; unit: string }[]
+  readable?: boolean; open?: boolean // false: this login cannot open the visit / that ticket's own page
 }
 /** One earlier visit, opened from the customer history. */
 export type PastVisit = {
+  canOpen: boolean
   id: Id; ticketNo: number; kind: string; issueType?: string; product?: string; status: ServiceStatus; visitMode: VisitMode; branch: string | null
   customer: { name: string; phone?: string; area: string }
   times: { created: string; assigned: string | null; started: string | null; finished: string | null; resolved: string | null }
@@ -336,7 +346,7 @@ export function jobReport(s: Job, org?: string, reportUrl?: string) {
   const used = (s.materials || []).filter((m) => m.status === 'issued' && m.used > 0)
   const lines = [
     `${org ? `${org} — ` : ''}${s.kind} report #${s.ticketNo}`,
-    `Customer: ${s.customerId.name}`,
+    s.customerId.hidden ? '' : `Customer: ${s.customerId.name}`,
     s.issueType ? `Work: ${s.issueType}` : '',
     s.resolution ? `Done: ${s.resolution}` : '',
     used.length ? `Material used: ${used.map((m) => `${m.name} × ${qty(m.used)} ${m.unit}`).join(', ')}` : '',

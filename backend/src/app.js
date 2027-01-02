@@ -10,6 +10,7 @@ import swaggerUi from 'swagger-ui-express';
 import env from './config/env.js';
 import routes from './routes/index.js';
 import { sanitize, notFound, errorHandler } from './middleware/common.js';
+import { apiRateKey, apiRateLimit } from './middleware/rateKey.js';
 import { logger } from './utils/logger.js';
 import { openapi } from './config/openapi.js';
 
@@ -43,13 +44,15 @@ export function createApp() {
     credentials: true,
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Branch'],
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
+    // Headers the screens read on a download or an export (a separate API address hides the others from the page).
+    exposedHeaders: ['Content-Disposition', 'X-Row-Count', 'X-Truncated', 'Retry-After'],
   }));
   if (!env.isTest) app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/api/v1/health' } }));
   // Keep the raw bytes as well: provider webhooks (e.g. WhatsApp X-Hub-Signature-256) sign the exact body.
   app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { req.rawBody = buf; } }));
   app.use(cookieParser());
   app.use(sanitize);
-  app.use('/api', rateLimit({ windowMs: 60_000, limit: env.isTest ? 100000 : 600, standardHeaders: 'draft-7', legacyHeaders: false }));
+  app.use('/api', rateLimit({ windowMs: 60_000, limit: apiRateLimit, keyGenerator: apiRateKey, standardHeaders: 'draft-7', legacyHeaders: false }));
 
   app.get('/api/v1/openapi.json', (_req, res) => res.json(openapi));
   app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openapi, { customSiteTitle: 'CRM API' }));

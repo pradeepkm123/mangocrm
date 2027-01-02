@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Search } from 'lucide-react'
 import { get, patch, post, put } from '@/lib/api'
+import { CREDIT_DAYS_HINT, creditDaysText } from '@/lib/credit'
 import type { Customer } from '@/lib/types'
 import { useCan } from '@/store/auth'
 import { Dialog } from '@/components/ui/dialog'
@@ -132,8 +133,8 @@ export function CustomerForm({ open, onOpenChange, customer, onSaved, withTerms 
         {showTerms && (
           <>
             <p className="text-[11px] font-extrabold uppercase tracking-wider text-faint sm:col-span-2">Billing terms</p>
-            <Field label="Credit period (days)" hint="Sets the due date on their invoices">
-              <Input inputMode="numeric" value={terms.creditDays} placeholder="15" onChange={(ev) => setTerms({ ...terms, creditDays: ev.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+            <Field label="Credit period (days)" hint={`${CREDIT_DAYS_HINT}. Sets the due date on their invoices`}>
+              <Input inputMode="numeric" value={terms.creditDays} placeholder="15" onChange={(ev) => setTerms({ ...terms, creditDays: creditDaysText(ev.target.value) })} />
             </Field>
             <Field label="Credit limit (₹)" hint="0 = no limit">
               <Input inputMode="decimal" value={terms.creditLimit} onChange={(ev) => setTerms({ ...terms, creditLimit: decimalOnly(ev.target.value) })} />

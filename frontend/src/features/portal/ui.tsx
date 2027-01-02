@@ -21,8 +21,8 @@ export function Can({ perm, children }: { perm: string; children: ReactNode }) {
 /** The partner portal's small shared pieces. Money from the server is integer paise. */
 export const money = (p?: number | null) => (Number(p) < 0 ? `−${inr(-Number(p), { decimals: true })}` : inr(p, { decimals: true }))
 
-/** What is owed, or below zero the credit held instead ('₹1,180.00 credit'): never a negative debt. */
-export const Owed = ({ p }: { p?: number | null }) => (Number(p) < 0 ? <span className="text-ok">{money(-Number(p))} credit</span> : <>{money(p)}</>)
+/** What is owed, or below zero the credit held instead ('₹1,180.00 credit'; `word` 'paid ahead' for what we paid a vendor): never a negative debt. */
+export const Owed = ({ p, word = 'credit' }: { p?: number | null; word?: string }) => (Number(p) < 0 ? <span className="text-ok">{money(-Number(p))} {word}</span> : <>{money(p)}</>)
 
 export type List<T> = { items: T[]; total: number; page: number; limit: number }
 
@@ -34,15 +34,24 @@ export function Back({ to, children }: { to: string; children: ReactNode }) {
   )
 }
 
+/**
+ * The size of a long amount in a tile, by the tile's own width (the tile is a size container), not the window's: five tiles in a row on a
+ * laptop are as narrow as two on a phone. An amount of crores then stays in one piece.
+ */
+export const tileFigure = (v: unknown) => {
+  const n = typeof v === 'string' ? v.length : 0
+  return n > 15 ? '@max-[220px]:text-[17px] @max-[155px]:text-[15px] @max-[140px]:text-[13px]' : n > 12 ? '@max-[190px]:text-[17px] @max-[145px]:text-[15px] @max-[128px]:text-[13px]' : ''
+}
+
 export function Tile({ label, value, tone, sub, to }: { label: string; value: ReactNode; tone?: 'bad' | 'ok' | 'warn'; sub?: ReactNode; to?: string }) {
   const body = (
     <>
       <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
-      <p className={cn('mt-1 break-words text-[19px] font-extrabold tabular-nums sm:text-[22px]', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
-      {sub && <p className="mt-0.5 text-xs text-dim">{sub}</p>}
+      <p className={cn('mt-1 break-words text-[19px] font-extrabold tabular-nums sm:text-[22px]', tileFigure(value), tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
+      {sub && <p className="mt-0.5 text-xs text-dim [overflow-wrap:anywhere]">{sub}</p>}
     </>
   )
-  const cls = 'block rounded-panel border border-card-line bg-surface px-4 py-3.5 shadow-panel'
+  const cls = '@container block rounded-panel border border-card-line bg-surface px-4 py-3.5 shadow-panel'
   return to ? (
     <Link to={to} className={cn(cls, 'press hover:border-[color-mix(in_srgb,var(--accent)_40%,transparent)]')}>
       {body}
@@ -89,7 +98,8 @@ export function Table({ head, children, min = 560, stack = false }: { head: Reac
     // min-w-0 / max-w-full: as a grid or flex item the table's own minimum width must not stretch its track (the scroll box is inside).
     <div className="min-w-0 max-w-full">
       <div className="relative">
-        <div ref={box} className="overflow-x-auto rounded-xl border border-line">
+        {/* relative: a header only for screen readers (sr-only is absolute) is then clipped by this box, not left to widen the page. */}
+        <div ref={box} className="relative overflow-x-auto rounded-xl border border-line">
           <table className={cn('w-full text-[13px]', stack ? 'sm:min-w-(--table-min)' : 'min-w-(--table-min)', stack && STACK)} style={{ '--table-min': `${min}px` } as CSSProperties}>
             <thead className="bg-s2 text-left text-xs font-bold text-dim">{head}</thead>
             <tbody>{children}</tbody>

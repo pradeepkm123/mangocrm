@@ -61,6 +61,20 @@ export async function overdueInvoices(ctx, customerId, { graceDays = 0 } = {}) {
     .select('number date dueDate totals amountPaid amountCredited').sort({ dueDate: 1 }).limit(50);
 }
 
+/**
+ * What is overdue now on each of these customers, for every one at once: the open invoices whose due date has passed, as a count and
+ * what is left on them (`{ n, amount }` by customer id). All of them, whichever branch is viewed and however many there are: the
+ * figure Credit accounts and the partner lists both show, where `overdueInvoices` above lists the oldest 50 for a screen to read.
+ */
+export async function overdueByCustomer(ctx, customerIds, now = new Date()) {
+  if (!customerIds?.length) return new Map();
+  const rows = await BillingDoc.aggregate([
+    { $match: { tenantId: ctx.tenantId, deletedAt: null, customerId: { $in: customerIds }, type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: now } } },
+    { $group: { _id: '$customerId', n: { $sum: 1 }, amount: { $sum: { $max: [0, { $subtract: [{ $ifNull: ['$totals.grandTotal', 0] }, { $add: [{ $ifNull: ['$amountPaid', 0] }, { $ifNull: ['$amountCredited', 0] }] }] }] } } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), { n: r.n, amount: r.amount }]));
+}
+
 export async function vendorBalances(ctx, vendorIds = null, { before } = {}) {
   const t = { tenantId: ctx.tenantId, deletedAt: null };
   const ids = vendorIds ? { vendorId: { $in: vendorIds } } : {};

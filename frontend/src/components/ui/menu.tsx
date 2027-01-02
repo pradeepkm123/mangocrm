@@ -15,7 +15,8 @@ export function MenuContent({ children, align = 'end', className }: { children: 
   )
 }
 
-export function MenuItem({ children, onSelect, danger, disabled }: { children: ReactNode; onSelect?: () => void; danger?: boolean; disabled?: boolean }) {
+/** `onSelect` may call `e.preventDefault()` to keep the menu open; `className` adjusts one item (a link-like action in a header, say). */
+export function MenuItem({ children, onSelect, danger, disabled, className }: { children: ReactNode; onSelect?: (e: Event) => void; danger?: boolean; disabled?: boolean; className?: string }) {
   return (
     <M.Item
       disabled={disabled}
@@ -23,6 +24,7 @@ export function MenuItem({ children, onSelect, danger, disabled }: { children: R
       className={cn(
         'flex cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-semibold outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-hover',
         danger && 'text-bad',
+        className,
       )}
     >
       {children}

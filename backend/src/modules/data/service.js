@@ -2,7 +2,12 @@ import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
 import { Tenant, User, Role, Session, FileObject, Service } from '../../models/index.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, loginEnded } from '../../services/notification.service.js';
+import { disconnectUserSockets, disconnectTenantSockets } from '../../realtime/socket.js';
+import { keepOneAdmin, AdminGuard } from '../../services/admin-guard.js';
+import { auditStatus } from '../../services/access-audit.js';
+import { eraseFor as eraseLayout } from '../dashlayout/service.js';
+import { eraseFor as eraseOldData } from '../olddata/service.js';
 import { ApiError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 
@@ -75,6 +80,10 @@ async function eraseUser(ctx, user) {
   user.deletedBy = ctx.userId;
   await user.save();
   await Session.updateMany({ tenantId: user.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  await disconnectUserSockets(user._id);
+  loginEnded(user.tenantId, user._id); // the phones and browsers they had are forgotten
+  await eraseLayout(user.tenantId, user._id); // their dashboard arrangement (modules/dashlayout) goes with them
+  await eraseOldData(user.tenantId, user._id); // the uploads they sent stay with Finance; their name goes (modules/olddata)
 }
 
 // ---------- Delete my account ----------
@@ -84,13 +93,19 @@ export async function deleteMyAccount(ctx, { password }) {
   const user = await checkPassword(ctx, password);
   const admins = await adminRoleIds(ctx.tenantId);
   if (admins.some((id) => String(id) === String(user.roleId))) {
-    const others = await User.countDocuments({ tenantId: ctx.tenantId, roleId: { $in: admins }, status: 'active', _id: { $ne: user._id } });
-    if (!others) throw ApiError.badRequest('You are the only Super Admin. Make someone else an admin first, or delete the whole organization in Settings.');
+    // A Super Admin leaves only while another active one remains, also when two Super Admins delete their accounts at the same moment: the person
+    // is switched off first, under the lock of services/admin-guard.js (the erasing below cannot be undone, so it comes after the check).
+    await keepOneAdmin(ctx, user, {
+      apply: () => User.updateOne({ tenantId: ctx.tenantId, _id: user._id, status: 'active' }, { $set: { status: 'disabled' } }),
+      undo: () => User.updateOne({ tenantId: ctx.tenantId, _id: user._id }, { $set: { status: 'active' } }),
+      message: 'You are the only Super Admin. Make someone else an admin first, or delete the whole organization in Settings.',
+    });
   }
   const openJobs = await Service.countDocuments({ tenantId: ctx.tenantId, technicianId: user._id, status: { $in: ['Assigned', 'In Progress', 'Work Pending'] } });
   const name = user.name;
   await eraseUser(ctx, user);
   await audit(ctx, 'user.self_delete', { entity: 'User', entityId: user._id, summary: `${name} deleted their account${openJobs ? ` (${openJobs} open jobs need a new technician)` : ''}` });
+  await auditStatus(ctx, user, 'removed'); // the private record, when the person held the HR lock (access-audit.js)
   const leaders = await User.find({ tenantId: ctx.tenantId, roleId: { $in: admins }, status: 'active' }).select('_id');
   for (const a of leaders) {
     await notify(ctx.tenantId, a._id, { type: 'team', title: `${name} deleted their account`, body: openJobs ? `${openJobs} open job(s) were assigned to them — assign a new technician.` : 'Their work records stay with the organization.', link: openJobs ? '/services' : '/team' });
@@ -126,7 +141,10 @@ export async function wipe(ctx, { what, password }) {
       const admins = await adminRoleIds(ctx.tenantId);
       // Portal logins of vendors and dealers go with the staff accounts.
       const staff = await User.find({ tenantId: ctx.tenantId, roleId: { $nin: admins } }).setOptions({ withPartners: true });
-      for (const u of staff) await eraseUser(ctx, u);
+      for (const u of staff) {
+        await auditStatus(ctx, u, 'removed'); // the private record, when the person held the HR lock (access-audit.js): a bulk erase is a change to who holds it
+        await eraseUser(ctx, u);
+      }
       removed.users = staff.length;
       continue;
     }
@@ -160,6 +178,7 @@ export async function requestCompanyDeletion(ctx, { password, confirm }) {
   tenant.deletionRequestedBy = ctx.userId;
   await tenant.save();
   await Session.updateMany({ tenantId: ctx.tenantId, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  await disconnectTenantSockets(ctx.tenantId);
   await audit(ctx, 'tenant.delete_request', { entity: 'Tenant', entityId: tenant._id, summary: `${ctx.userName} deleted the organization; data is purged after ${PURGE_AFTER_DAYS} days` });
   const owners = await User.find({ platformRole: 'superadmin', status: 'active' }).select('_id tenantId').setOptions(X);
   for (const o of owners) await notify(o.tenantId, o._id, { type: 'platform', title: `${tenant.name} deleted their account`, body: `Data is purged on or after ${new Date(Date.now() + PURGE_AFTER_DAYS * 864e5).toDateString()} unless you restore it.`, link: '/companies' });
@@ -192,6 +211,9 @@ export async function purgeTenant(tenantId) {
   for (const M of Object.values(mongoose.models).filter((m) => m.schema.path('tenantId'))) {
     await M.deleteMany({ tenantId }).setOptions(X);
   }
+  // The last-admin lock rows (the company's, and one for each partner's business administrators) have no tenantId path, so the sweep above does not reach them.
+  await AdminGuard.deleteOne({ _id: `admins:${tenantId}` });
+  await AdminGuard.deleteMany({ _id: { $regex: `^partner-admins:${tenantId}:` } });
   await Tenant.deleteOne({ _id: tenantId });
   logger.info({ tenantId: String(tenantId), name: tenant.name }, 'organization purged');
   return { name: tenant.name, files: files.length };

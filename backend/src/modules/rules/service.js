@@ -76,7 +76,8 @@ export const ruleParam = z.object({ key: z.string().regex(/^[a-z_]{2,40}$/) });
 export const ruleBody = z.object({
   on: z.boolean().optional(),
   act: z.boolean().optional(),
-  settings: z.record(z.string().regex(/^[a-z]{2,20}$/), z.number().int().min(0).max(1000)).optional(),
+  // A number out of the range of its rule (saveRule below) is refused in that rule's own words ("First reminder (days before the due date): 0 to 30"), -1 too.
+  settings: z.record(z.string().regex(/^[a-z]{2,20}$/), z.number().int().min(-1000).max(1000)).optional(),
 }).strict();
 
 export async function saveRule(ctx, key, body) {

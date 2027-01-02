@@ -117,13 +117,13 @@ describe('the brief’s notices to the network', () => {
     expect((await remindDues({ tenantId, now })).told).toBe(0); // once a week
     expect((await remindDues({ tenantId, now: new Date(+now + 7 * DAY) })).told).toBeGreaterThanOrEqual(1);
 
-    // The company's invoice to the dealer, due in two days.
-    await companySale(dealer, R, ['NN-0201'], { dueDate: new Date(+now + 2 * DAY).toISOString().slice(0, 10) });
+    // The company's invoice to the dealer, due in two days (India-time days, as the reminders count them): the 3-day step of the ladder.
+    await companySale(dealer, R, ['NN-0201'], { dueDate: new Date(+now + 2 * DAY).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) });
     await remindDues({ tenantId, now });
     expect(await told(R.id, { type: 'portal.payment_due', title: /^Due soon: ₹/ })).toBe(1);
 
-    // The Super Admin's "Partner bill due" rule, once switched on, does it instead.
-    await WorkflowRule.create({ tenantId, key: 'partner_bill_due', on: true });
+    // The Super Admin's "Partner bill due" rule, once switched on (by the person whose permissions it works with), does it instead.
+    await WorkflowRule.create({ tenantId, key: 'partner_bill_due', on: true, ownerId: org.user.id });
     expect(await remindDues({ tenantId, now: new Date(+now + 14 * DAY) })).toEqual({ told: 0, rule: true });
   });
 });

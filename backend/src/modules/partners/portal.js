@@ -5,9 +5,11 @@ import { escapeRegex } from '../../utils/query.js';
 import { barcodeBranches, barcodeKeys, closestReading } from '../../utils/barcode.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
-import { customerBalances, overdueInvoices } from '../billing-plus/balances.js';
+import { customerBalances, overdueByCustomer } from '../billing-plus/balances.js';
 import { customerLedger } from '../billing-plus/parties.js';
-import { renderPdf } from '../billing-plus/pdf.js';
+import { defaultCreditDays } from '../billing-plus/settings.js';
+import { ymdOf } from '../billing-plus/util.js';
+import { partnerBillPdf } from '../partner-invoices/service.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, RetailSale, StockBalance, SerialUnit, WarrantyClaim } from './model.js';
 import { listTransfers, transferViews, tradeBalances, tradeStatement, linkCredit, paymentView } from './trade.js';
 import { me, page, partnerNames, sameId, DAY } from './common.js';
@@ -26,12 +28,14 @@ const due = (d) => Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0)
 /** The company's position with this partner (as its customer): owed, overdue, credit terms. */
 async function withCompany(ctx, p) {
   if (!p.customerId) return null;
-  const [bal, late] = await Promise.all([customerBalances(ctx, [p.customerId]), overdueInvoices(ctx, p.customerId)]);
+  const [bal, late, dfltDays] = await Promise.all([customerBalances(ctx, [p.customerId]), overdueByCustomer(ctx, [p.customerId]), defaultCreditDays(ctx)]);
   const b = bal.get(String(p.customerId)) || { balance: 0, billed: 0, received: 0, creditLimit: 0, creditDays: 0 };
   return {
     name: ctx.tenantName || 'The company', owed: b.balance, billed: b.billed, paid: b.received,
-    overdue: { count: late.length, amount: late.reduce((a, d) => a + due(d), 0) },
-    creditLimit: b.creditLimit || 0, creditDays: b.creditDays || 0,
+    // Every overdue invoice, as the company's own screens count it (not the first 50).
+    overdue: { count: late.get(String(p.customerId))?.n || 0, amount: late.get(String(p.customerId))?.amount || 0 },
+    // A partner with no days of its own on its billing terms is dated with the company's default: that is what its Credit page says too.
+    creditLimit: b.creditLimit || 0, creditDays: b.creditDays || dfltDays,
     available: b.creditLimit ? b.creditLimit - b.balance : null,
   };
 }
@@ -105,12 +109,12 @@ export async function companyBills(ctx, q) {
   };
 }
 
-/** The company's PDF of its own invoice to this partner, without the company's notes. */
+/** The company's PDF of its own invoice to this partner: the supplier-format invoice (modules/partner-invoices), whatever print template the company chose for its own papers; the company's notes are never printed. */
 export async function companyBillPdf(ctx, id) {
   const p = me(ctx, 'distributor', 'dealer');
   const d = await BillingDoc.findOne({ tenantId: ctx.tenantId, _id: assertId(id), customerId: p.customerId }).select('number').lean();
   if (!d) throw ApiError.notFound('Bill not found');
-  const buf = await asCompany(() => renderPdf(ctx, String(d._id), { kind: 'doc', hideNotes: true }));
+  const buf = await partnerBillPdf(ctx, String(d._id));
   return { name: d.number, buf };
 }
 
@@ -329,7 +333,8 @@ export async function reports(ctx, q) {
   ]);
   const months = [...new Set([...bought, ...s].map((r) => r._id))].sort();
   return {
-    from: from.toISOString().slice(0, 10), to: new Date(to.getTime() - DAY).toISOString().slice(0, 10),
+    // The days asked for (India time), as the screen words them: "From 1 Dec 2026 to 31 Dec 2026".
+    from: ymdOf(from), to: ymdOf(q.to ? new Date(to.getTime() - DAY) : to),
     months: months.map((m) => ({ month: m, bought: bought.find((r) => r._id === m)?.total || 0, sold: s.find((r) => r._id === m)?.total || 0, sales: s.find((r) => r._id === m)?.n || 0 })),
     top: tp.map((r) => ({ productId: String(r._id), name: r.name, qty: r.qty, total: r.total })),
     soldLabel: p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers',

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { applyCommon } from '../../models/plugins.js';
 import { logger } from '../../utils/logger.js';
+import { creditDaysSchemaCheck } from '../../utils/creditDays.js';
 
 const { Schema, model } = mongoose;
 const { ObjectId } = Schema.Types;
@@ -47,7 +48,7 @@ export const TradePartner = model('TradePartner', tradePartnerSchema);
 const tradeLinkSchema = new Schema({
   distributorId: { type: ObjectId, ref: 'TradePartner', required: true },
   dealerId: { type: ObjectId, ref: 'TradePartner', required: true },
-  creditDays: { type: Number, default: 30, min: 0, max: 365 }, // a sale is due this many days after it
+  creditDays: { type: Number, default: 30, min: 0, validate: creditDaysSchemaCheck }, // a sale is due this many days after it; at most 30 (utils/creditDays.js)
   creditLimit: { type: Number, default: 0, min: 0 }, // most the dealer may owe at once; 0: no limit
   blockOverdue: { type: Boolean, default: true }, // an overdue sale stops new sales on credit
   active: { type: Boolean, default: true },
@@ -79,7 +80,7 @@ const dealerInviteSchema = new Schema({
   distributorId: { type: ObjectId, ref: 'TradePartner', required: true },
   dealerId: { type: ObjectId, ref: 'TradePartner', required: true },
   state: { type: String, enum: ['pending', 'accepted', 'declined', 'withdrawn'], default: 'pending' },
-  creditDays: { type: Number, default: 30, min: 0, max: 365 },
+  creditDays: { type: Number, default: 30, min: 0, validate: creditDaysSchemaCheck },
   creditLimit: { type: Number, default: 0, min: 0 },
   blockOverdue: { type: Boolean, default: true },
   note: { type: String, trim: true, maxlength: 300 },
@@ -189,6 +190,7 @@ const tradeTransferSchema = new Schema({
   // sale earns by the rules are not here: they are awards (rewards/engine.js).
   rewards: {
     bonusPoints: { type: Number, min: 0 }, bonusNote: String, bonusAt: Date,
+    bonusWithheldAt: Date, // not given: the buyer's rewards were frozen when it was dispatched
     gift: { giftId: { type: ObjectId, ref: 'RewardGift' }, orderId: { type: ObjectId, ref: 'RewardOrder' }, name: String, qty: Number },
     // A coupon for the buyer's next order, for this buyer only: its code is taken when the sale is made, and the coupon
     // itself (a RewardCoupon) is made when the sale is dispatched. percent, or amount and minValue in paise.
@@ -385,6 +387,8 @@ serialUnitSchema.index({ tenantId: 1, ownerId: 1, status: 1 });
 serialUnitSchema.index({ tenantId: 1, trail: 1 });
 serialUnitSchema.index({ tenantId: 1, status: 1, 'warranty.graceEndsAt': 1 });
 serialUnitSchema.index({ tenantId: 1, receiptId: 1 });
+// A vendor's units and when they were sold: its overview and its Sales-through page count them by vendor (modules/partners/vendor-dashboard.js).
+serialUnitSchema.index({ tenantId: 1, vendorId: 1, soldAt: -1 });
 export const SerialUnit = model('SerialUnit', serialUnitSchema);
 
 /**

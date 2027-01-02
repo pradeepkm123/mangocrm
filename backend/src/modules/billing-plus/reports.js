@@ -157,13 +157,15 @@ const builders = {
       paymentBranchFilter(ctx).then((pf) => Payment.aggregate([{ $match: { tenantId: ctx.tenantId, deletedAt: null, $and: [LEDGER_PAYMENT, pf], receivedAt: { $gte: b.from, $lt: b.to } } }, { $group: { _id: '$customerId', total: { $sum: '$amount' } } }])),
     ]);
     const map = new Map();
-    const row = (id, name) => { const k = String(id); if (!map.has(k)) map.set(k, { id: k, link: `/billing/ledger/customer/${k}`, customer: name || '', invoices: 0, billed: 0, credited: 0, received: 0 }); const r = map.get(k); if (name && !r.customer) r.customer = name; return r; };
+    const row = (id, name) => { const k = String(id); if (!map.has(k)) map.set(k, { id: k, customer: name || '', invoices: 0, billed: 0, credited: 0, received: 0 }); const r = map.get(k); if (name && !r.customer) r.customer = name; return r; };
     for (const d of docs) { const r = row(d._id.c, d.name); if (d._id.t === 'invoice') { r.billed += d.total; r.invoices += d.n; } else r.credited += d.total; }
     for (const p of pays) row(p._id).received += p.total;
     const bal = await customerBalances(ctx, [...map.keys()]);
-    const missing = [...map.values()].filter((r) => !r.customer).map((r) => r.id);
-    if (missing.length) {
-      for (const c of await Customer.find({ tenantId: ctx.tenantId, _id: { $in: missing } }).setOptions({ withDeleted: true }).select('name')) map.get(String(c._id)).customer = c.name;
+    // A statement link only for a customer this login can read (an archived one too, not another branch's).
+    for (const c of await Customer.find({ tenantId: ctx.tenantId, _id: { $in: [...map.keys()] } }).setOptions({ withDeleted: true }).select('name')) {
+      const r = map.get(String(c._id));
+      r.link = `/billing/ledger/customer/${r.id}`;
+      if (!r.customer) r.customer = c.name;
     }
     const rows = [...map.values()].map((r) => ({ ...r, balance: bal.get(r.id)?.balance || 0 })).sort((p, q) => q.billed - p.billed);
     return { columns: [T('customer', 'Customer'), N('invoices', 'Invoices'), M('billed', 'Billed'), M('credited', 'Credit notes'), M('received', 'Received'), M('balance', 'Balance today')], rows, totals: totalsOf(rows, ['invoices', 'billed', 'credited', 'received', 'balance']) };

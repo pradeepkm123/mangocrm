@@ -4,13 +4,17 @@ import { Vendor, Purchase, VendorPayment } from '../billing-plus/model.js';
 import { PurchaseOrder, PurchaseRequest, GoodsReceipt, VendorQuote } from '../procure/models.js';
 import { orderMoney, moneyOf } from '../procure/payments.js';
 import { checkDispatch, dispatchDocs, dispatchedOf, linkInvoiceFiles, newShipmentId, saveDispatch, shipmentDocs } from '../procure/dispatch.js';
+import { courierOf } from '../procure/courier.js';
 import { withTxn } from '../../services/billing.service.js';
 import { rs } from './notices.js';
-import { tellStaff } from './common.js';
+import { staffWith, superAdminIds, tellStaff } from './common.js';
 import { localDate } from '../../services/helpers.js';
-import { emitToTenant } from '../../realtime/socket.js';
+import { emitToTenant, disconnectUserSockets } from '../../realtime/socket.js';
+import { loginEnded, notify } from '../../services/notification.service.js';
 import { vendorLedger } from '../billing-plus/parties.js';
 import { vendorBalances } from '../billing-plus/balances.js';
+import { isLate, lateFilter } from '../billing-plus/bill-due.js';
+import { defaultVendorLimit } from '../billing-plus/settings.js';
 import { renderPdf } from '../billing-plus/pdf.js';
 import { TradePartner } from './model.js';
 import { PARTNER_ROLE } from '../../config/permissions.js';
@@ -18,6 +22,7 @@ import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { createInvite } from '../../services/auth.service.js';
+import { inviteMailView } from '../../services/account-mail.js';
 import { audit } from '../../services/audit.service.js';
 import { fields } from '../../validators/index.js';
 import { escapeRegex } from '../../utils/query.js';
@@ -25,17 +30,22 @@ import { escapeRegex } from '../../utils/query.js';
 const X = { crossTenant: true };
 const { id, ymd, email, optPhone } = fields;
 
+/** A page of a portal list. */
+const listQuery = z.object({
+  status: z.string().max(30).optional(),
+  page: z.coerce.number().int().min(1).max(10000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+
 export const S = {
   vendorParam: z.object({ vendorId: id }),
   loginParam: z.object({ vendorId: id, userId: id }),
   idParam: z.object({ id }),
   login: z.object({ name: z.string().trim().min(2, 'Enter a name').max(100), email, phone: optPhone }),
   status: z.object({ status: z.enum(['active', 'disabled']) }),
-  list: z.object({
-    status: z.string().max(30).optional(),
-    page: z.coerce.number().int().min(1).max(10000).default(1),
-    limit: z.coerce.number().int().min(1).max(100).default(25),
-  }),
+  list: listQuery,
+  /** A vendor's bills; `overdue=1`: only the overdue ones, as the "Overdue" mark counts them. */
+  bills: listQuery.extend({ overdue: z.enum(['0', '1']).optional() }),
   statement: z.object({ from: ymd.optional(), to: ymd.optional() }),
   vendors: z.object({ q: z.string().trim().max(100).optional() }),
   decline: z.object({ reason: z.string().trim().min(3, 'Say why you cannot take this order').max(500) }),
@@ -79,6 +89,7 @@ const loginView = (u) => ({
   id: String(u._id), name: u.name, email: u.email, phone: u.phone || '', status: u.status,
   lastLoginAt: u.lastLoginAt || null, createdAt: u.createdAt,
   twoFactor: Boolean(u.twoFactor?.enabled), // reset by the Super Admin from here (POST /users/:id/two-factor/reset)
+  lastInviteMail: inviteMailView(u), // the last invitation email: { at, delivered, via, reason }, or null (services/account-mail.js)
 });
 
 export async function vendorAccess(ctx, vendorId) {
@@ -111,7 +122,7 @@ export async function giveLogin(ctx, tp, input, about, { delegated = false, part
     // Its role inside the partner, when its own administrator adds it (staff.js); none: an administrator.
     partnerRoleId: inPartner,
   }));
-  const invite = await asCompany(() => createInvite(user, { portalOf: ctx.tenantName }));
+  const invite = await asCompany(() => createInvite(user, { portalOf: ctx.tenantName, partnerName: tp.name, ctx }));
   await audit(ctx, 'partner.login.add', { ...about, summary: `Gave ${user.name} (${user.email}) a partner portal login for ${tp.kind} ${tp.name}` });
   return { login: loginView(user), ...invite };
 }
@@ -125,13 +136,21 @@ async function loginOf(ctx, tp, userId) {
 export async function resendLogin(ctx, tp, userId, about, { delegated = false } = {}) {
   if (!delegated) superAdminOnly(ctx);
   const user = await asCompany(() => loginOf(ctx, tp, userId));
+  if (user.status === 'disabled') throw ApiError.conflict('This login is switched off. Switch it on first.');
   if (user.status !== 'invited') throw ApiError.conflict('This person has already set their password');
-  const invite = await asCompany(() => createInvite(user, { portalOf: ctx.tenantName }));
+  // A partner whose portal access is switched off cannot sign in, so an invitation to it would only lead to a refusal (as for giveLogin).
+  if (tp.status !== 'active') throw ApiError.conflict(`Portal access for this ${tp.kind} is switched off. Switch it on first.`);
+  // One email a minute and five a day per login: a faster resend answers 429 (services/account-mail.js).
+  const invite = await asCompany(() => createInvite(user, { portalOf: ctx.tenantName, partnerName: tp.name, ctx }));
   await audit(ctx, 'partner.login.invite', { ...about, summary: `Sent ${user.name} a new portal invitation` });
   return invite;
 }
 
-const signOut = (tenantId, userIds) => Session.updateMany({ tenantId, userId: { $in: userIds }, revokedAt: null }, { $set: { revokedAt: new Date() } });
+const signOut = async (tenantId, userIds) => {
+  await Session.updateMany({ tenantId, userId: { $in: userIds }, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  // Signed out means no open socket and no device keeps hearing for them.
+  for (const id of userIds) { await disconnectUserSockets(id); loginEnded(tenantId, id); }
+};
 
 /** Switches one login off (signed out at once) or back on. */
 export async function loginStatus(ctx, tp, userId, status, about) {
@@ -201,7 +220,7 @@ export async function setPartnerStatus(ctx, vendorId, { status }) {
 
 /**
  * Every vendor with portal access, for Billing › Partners: its logins, what the company bought from
- * it, what is still owed (and overdue) and its open purchase orders. Read only; logins are given and
+ * it, what is still owed (and overdue), its open purchase orders and the credit it gives (limit, days). Read only; logins are given and
  * switched off on the vendor's own page (vendorAccess above).
  */
 export async function listVendorPartners(ctx, q = {}) {
@@ -210,12 +229,13 @@ export async function listVendorPartners(ctx, q = {}) {
   if (q.q) f.name = new RegExp(escapeRegex(q.q), 'i');
   const list = await TradePartner.find(f).sort({ name: 1 }).limit(500).lean();
   const vids = list.map((x) => x.vendorId).filter(Boolean);
+  // A bill is overdue from the day after its due day, India time (a bill with no pay-by date counts from its own date), the same on every page (billing-plus/bill-due.js).
   const now = new Date();
-  const [vendors, bal, late, orders, logins] = await Promise.all([
-    Vendor.find({ ...t, _id: { $in: vids } }).select('name active').lean(),
+  const [vendors, bal, late, orders, logins, dflt] = await Promise.all([
+    Vendor.find({ ...t, _id: { $in: vids } }).select('name active creditLimit creditDays').lean(),
     vendorBalances(ctx, vids),
     Purchase.aggregate([
-      { $match: { ...t, deletedAt: null, vendorId: { $in: vids }, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: now } } },
+      { $match: { ...t, deletedAt: null, vendorId: { $in: vids }, status: { $in: ['Unpaid', 'Partially Paid'] }, ...lateFilter(now) } },
       { $group: { _id: '$vendorId', count: { $sum: 1 }, amount: { $sum: { $max: [0, { $subtract: ['$totals.grandTotal', { $ifNull: ['$amountPaid', 0] }] }] } } } },
     ]),
     PurchaseOrder.aggregate([{ $match: { ...t, vendorId: { $in: vids }, status: { $in: ['open', 'partly_received'] } } }, { $group: { _id: '$vendorId', n: { $sum: 1 } } }]),
@@ -223,18 +243,22 @@ export async function listVendorPartners(ctx, q = {}) {
       { $match: { ...t, tradePartnerId: { $in: list.map((x) => x._id) } } },
       { $group: { _id: '$tradePartnerId', n: { $sum: 1 }, active: { $sum: { $cond: [{ $eq: ['$status', 'active'] }, 1, 0] } }, lastLoginAt: { $max: '$lastLoginAt' } } },
     ]).option({ withPartners: true }),
+    defaultVendorLimit(ctx),
   ]);
   const by = (rows) => new Map(rows.map((r) => [String(r._id), r]));
   const vn = by(vendors), ln = by(late), on = by(orders), lg = by(logins);
   return {
     items: list.map((x) => {
       const v = String(x.vendorId), b = bal.get(v) || { purchased: 0, paid: 0, balance: 0, bills: 0 }, l = lg.get(String(x._id));
+      const own = vn.get(v); // none: the vendor was archived after its login was made, so the company holds no terms for it
       return {
-        id: String(x._id), vendorId: v, name: vn.get(v)?.name || x.name, status: x.status, vendorActive: vn.get(v)?.active !== false,
+        id: String(x._id), vendorId: v, name: own?.name || x.name, status: x.status, vendorActive: Boolean(own) && own.active !== false,
         logins: l?.n || 0, activeLogins: l?.active || 0, lastLoginAt: l?.lastLoginAt || null,
         purchased: b.purchased, paid: b.paid, outstanding: b.balance, bills: b.bills,
         overdue: { count: ln.get(v)?.count || 0, amount: ln.get(v)?.amount || 0 },
         openOrders: on.get(v)?.n || 0,
+        // The credit this vendor gives the company: its own limit, else the company's starting limit for a vendor (Billing › Settings).
+        creditLimit: own ? (own.creditLimit > 0 ? own.creditLimit : dflt) : null, creditDays: own ? own.creditDays || 0 : null, creditIsDefault: Boolean(own) && !(own.creditLimit > 0) && dflt > 0,
       };
     }),
     canManage: isSuperAdmin(ctx),
@@ -278,13 +302,14 @@ export async function updatePortalMe(ctx, input) {
   return portalMe(ctx);
 }
 
-const billView = (b) => ({
+export const billView = (b) => ({
   id: String(b._id), number: b.number, billNo: b.billNo || '', date: b.date, dueDate: b.dueDate || null,
   status: b.status, total: b.totals?.grandTotal || 0, paid: b.amountPaid || 0,
   balance: b.status === 'Cancelled' ? 0 : Math.max(0, (b.totals?.grandTotal || 0) - (b.amountPaid || 0)),
   orderId: b.orderId ? String(b.orderId) : null,
 });
-const overdue = (b, now) => b.status !== 'Cancelled' && b.status !== 'Paid' && b.dueDate && new Date(b.dueDate) < now;
+/** A bill still open whose due day is over, by the India day (billing-plus/bill-due.js: the rule of every page that says so). */
+const overdue = (b, now) => b.status !== 'Cancelled' && b.status !== 'Paid' && isLate(b, now);
 
 export async function vendorSummary(ctx) {
   const vid = vendorId(ctx);
@@ -310,13 +335,14 @@ export async function vendorSummary(ctx) {
     overdue: { count: late.length, amount: late.reduce((a, x) => a + billView(x).balance, 0) },
     openOrders, waiting, quotesWaiting,
     // The credit this vendor gives the company (set on the vendor's page).
-    credit: { days: terms?.creditDays || 0, limit: terms?.creditLimit || 0, available: c.available, committed: c.committed, requestWaiting: Boolean(c.pendingRequest) },
+    // (Its limit is its own, else the company's starting limit for a vendor: procure/credit.js effectiveLimit.)
+    credit: { days: terms?.creditDays || 0, limit: c.limit, isDefault: c.isDefault, available: c.available, committed: c.committed, requestWaiting: Boolean(c.pendingRequest) },
     recentBills: recentBills.map(billView),
     recentOrders: recentOrders.map((o) => orderRow(o)),
   };
 }
 
-const orderRow = (o, money) => ({
+export const orderRow = (o, money) => ({
   id: String(o._id), number: o.number, date: o.date, expectedAt: o.expectedAt || null, status: o.status,
   total: o.totals?.grandTotal || 0, lines: o.items.length,
   // An order closed short (goods closed as not coming) reads received or billed: nothing more is to come.
@@ -355,23 +381,45 @@ function refused(o, step) {
   const state = o.vendorState || 'sent';
   if (o.status === 'cancelled') return ApiError.conflict(state === 'declined' ? 'You declined this order' : 'This order was cancelled');
   if (!OPEN.includes(o.status)) return ApiError.conflict('Everything on this order has arrived');
-  if (step === 'answer') return ApiError.conflict(state === 'sent' ? 'This order changed a moment ago: open it again' : 'You already accepted this order');
-  if (state === 'sent') return ApiError.conflict('Accept the order before you dispatch it');
+  if (step === 'answer') return ApiError.conflict(state === 'sent' ? 'This order changed a moment ago: open it again' : 'You already approved this order. To change its price or terms, ask the company to make a new order');
+  if (state === 'sent') return ApiError.conflict('Approve the order before you dispatch it');
   return ApiError.conflict('This order changed a moment ago: open it again');
 }
 
-/** Tells the company's buyers, and refreshes their Buying page. */
+/** Tells the company's buyers of the order's branch (and the roles that cover every branch), and refreshes their Buying page. */
 const tellBuyers = (ctx, o, title, body) => {
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
-  return tellStaff(ctx.tenantId, 'purchases.view', { type: 'purchase.order', title, body, link: ORDER_LINK(o) });
+  return tellStaff(ctx.tenantId, 'purchases.view', { type: 'purchase.order', title, body, link: ORDER_LINK(o), ...(o.branchId ? { branchId: o.branchId } : {}) });
 };
 
+/**
+ * Tells the people who decide on the company's purchases that the vendor answered an order: the Super Admin,
+ * whoever made the order and every login that holds purchases.edit (the permission that approves purchase
+ * requests, pays and cancels orders). Each is told only if it may see purchase orders now (purchases.view) and the
+ * order's branch: the guard checks both again as it sends (services/notification-guard.js). Refreshes their Buying page.
+ * Never fails the answer it follows. Returns how many were told.
+ */
+async function tellDeciders(ctx, o, title, body) {
+  emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  try {
+    const ids = new Set([...(await superAdminIds(ctx.tenantId)), ...(await staffWith(ctx.tenantId, 'purchases.edit')), ...(o.createdBy ? [o.createdBy] : [])].map(String));
+    let told = 0;
+    await asCompany(async () => {
+      for (const id of ids) if (await notify(ctx.tenantId, id, { type: 'purchase.order', needs: 'purchases.view', ...(o.branchId ? { branchId: o.branchId } : {}), title, body, link: ORDER_LINK(o) })) told += 1;
+    });
+    return told;
+  } catch {
+    return 0;
+  }
+}
+
+/** The vendor approves the order: it will supply it at the price and terms on it. The Super Admin is told at once. */
 export async function acceptVendorOrder(ctx, orderId) {
   const o = await ownOrder(ctx, orderId);
-  const r = await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: o._id, vendorId: vendorId(ctx), status: 'open', vendorState: { $in: ['sent', null] } }, { $set: { vendorState: 'accepted', acceptedAt: new Date() } });
+  const r = await PurchaseOrder.updateOne({ tenantId: ctx.tenantId, _id: o._id, vendorId: vendorId(ctx), status: 'open', vendorState: { $in: ['sent', null] } }, { $set: { vendorState: 'accepted', acceptedAt: new Date(), acceptedByName: ctx.userName } });
   if (!r.modifiedCount) throw refused(await ownOrder(ctx, orderId), 'answer');
-  await audit(ctx, 'portal.order.accept', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} accepted purchase order ${o.number}` });
-  await tellBuyers(ctx, o, `${ctx.partner.name} accepted ${o.number}`, `${ctx.userName} accepted the order${o.expectedAt ? `, wanted by ${o.expectedAt}` : ''}.`);
+  await audit(ctx, 'portal.order.accept', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} approved purchase order ${o.number}` });
+  await tellDeciders(ctx, o, `${ctx.partner.name} approved ${o.number}`, `${ctx.userName} approved the order worth ${rs(o.totals?.grandTotal)}${o.expectedAt ? `, wanted by ${o.expectedAt}` : ''}. Next it is dispatched.`);
   return vendorOrder(ctx, orderId);
 }
 
@@ -386,7 +434,7 @@ export async function declineVendorOrder(ctx, orderId, { reason }) {
   // The requests are the company's records, out of the partner's reach: freed as the company.
   if (o.requestIds?.length) await asCompany(() => PurchaseRequest.updateMany({ tenantId: ctx.tenantId, orderId: o._id, status: 'ordered' }, { $set: { status: 'approved', orderId: null } }));
   await audit(ctx, 'portal.order.decline', { entity: 'PurchaseOrder', entityId: o._id, summary: `${ctx.partner.name} declined purchase order ${o.number}: ${reason}` });
-  await tellBuyers(ctx, o, `${ctx.partner.name} declined ${o.number}`, `Reason: ${reason}. The order is cancelled${o.requestIds?.length ? '; its requests can be ordered from another vendor' : ''}.`);
+  await tellDeciders(ctx, o, `${ctx.partner.name} declined ${o.number}`, `Reason: ${reason}. The order is cancelled${o.requestIds?.length ? '; its requests can be ordered from another vendor' : ''}.`);
   return vendorOrder(ctx, orderId);
 }
 
@@ -447,10 +495,13 @@ export async function vendorOrder(ctx, orderId) {
   const codes = new Map(pids.length ? (await asCompany(() => Product.find({ tenantId: ctx.tenantId, _id: { $in: pids } }).select('barcode').lean())).map((x) => [String(x._id), x.barcode || '']) : []);
   return {
     ...orderRow(o, money),
-    vendorNote: o.vendorNote || '', acceptedAt: o.acceptedAt || null, declinedAt: o.declinedAt || null,
+    vendorNote: o.vendorNote || '', acceptedAt: o.acceptedAt || null, acceptedByName: o.acceptedByName || '', declinedAt: o.declinedAt || null,
+    // The company's note to the vendor (the "Note to the vendor" box on the order): delivery instructions and the like.
+    note: o.notes || '',
     shipments: (o.shipments || []).map((s) => ({
       id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '',
       lines: docs.get(String(s._id))?.lines || [], invoice: docs.get(String(s._id))?.invoice || null,
+      ...courierOf(s, 'vendor'),
     })),
     items: o.items.map((i) => ({ id: String(i._id), name: i.name, hsn: i.hsn || '', unit: i.unit || '', qty: i.qty, unitPrice: i.unitPrice, gstRate: i.gstRate, received: i.received || 0, dispatched: sent.get(String(i._id)) || 0, barcode: codes.get(String(i.productId)) || '' })),
     totals: { taxable: o.totals?.taxable || 0, tax: o.totals?.tax || 0, grandTotal: o.totals?.grandTotal || 0 },
@@ -460,13 +511,15 @@ export async function vendorOrder(ctx, orderId) {
 }
 
 export async function vendorBills(ctx, q) {
-  const f = { tenantId: ctx.tenantId, vendorId: vendorId(ctx), ...(q.status ? { status: q.status } : {}) };
+  const now = new Date();
+  // `overdue=1`: the bills `overdue` is true of, asked of the database so that the pages are pages of them.
+  const late = q.overdue === '1' ? { $and: [{ status: { $nin: ['Cancelled', 'Paid'] } }, lateFilter(now)] } : {};
+  const f = { tenantId: ctx.tenantId, vendorId: vendorId(ctx), ...(q.status ? { status: q.status } : {}), ...late };
   const { skip, limit } = page(q);
   const [rows, total] = await Promise.all([
     Purchase.find(f).sort({ date: -1 }).skip(skip).limit(limit).select('number billNo date dueDate status totals amountPaid orderId').lean(),
     Purchase.countDocuments(f),
   ]);
-  const now = new Date();
   return { items: rows.map((b) => ({ ...billView(b), overdue: Boolean(overdue(b, now)) })), total, page: q.page, limit };
 }
 

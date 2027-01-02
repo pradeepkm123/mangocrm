@@ -1,7 +1,8 @@
 import { User, Role, Lead, Service, Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex } from '../../utils/query.js';
-import { can, hasFeature, scopeFilter, assertId } from '../../middleware/auth.js';
+import { can, hasFeature, scopeFilter, assertId, contextForUser } from '../../middleware/auth.js';
+import { tenantStore } from '../../utils/tenantContext.js';
 import { findScoped, assertTenantUser } from '../../services/helpers.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
 import { notify } from '../../services/notification.service.js';
@@ -161,6 +162,18 @@ async function access(ctx, id, { join = false } = {}) {
     if (join && !memberOf(chat, ctx.userId)) chat = await joinChat(ctx, chat);
   } else if (!memberOf(chat, ctx.userId)) throw ApiError.notFound('Chat not found');
   return chat;
+}
+
+/** Whether the caller may open this chat (a member, or for a discussion thread whoever may see the record): for the file-by-id guard (services/file-guards.js). */
+export async function mayReadChat(ctx, id) {
+  if (!can(ctx, 'chat.use')) return false;
+  try {
+    await access(ctx, id);
+    return true;
+  } catch (e) {
+    if (e instanceof ApiError) return false;
+    throw e;
+  }
 }
 
 async function joinChat(ctx, chat) {
@@ -462,10 +475,29 @@ async function notifyDm(ctx, chat, msg) {
   await notify(ctx.tenantId, other.userId, { type: 'chat.message', title: `New message from ${ctx.userName}`, body: previewText(msg).slice(0, 140), link: `/chat?c=${chat._id}` });
 }
 
+/**
+ * Whether this member may still open the chat. A discussion thread belongs to its lead, ticket or project: a member whose role or
+ * scope no longer shows that record cannot open the thread (access() above), so they are not handed its words or its link either.
+ * Any other chat is the members' own.
+ */
+async function mayStillOpen(ctx, chat, userId) {
+  if (chat.kind !== 'record') return true;
+  const user = await User.findOne({ tenantId: ctx.tenantId, _id: userId, status: 'active' });
+  if (!user) return false;
+  let c;
+  try { c = await contextForUser(user); } catch { return false; }
+  if (!can(c, 'chat.use') || !chat.ref?.kind || !canKind(c, chat.ref.kind)) return false;
+  const def = RECORDS[chat.ref.kind];
+  // As that person would see the record: held to their branch when their role is (services/helpers.js findScoped, the branch plugin).
+  const store = { tenantId: c.tenantId, branchId: c.branchLocked ? c.homeBranchId : null, createBranchId: c.homeBranchId, branchLocked: Boolean(c.branchLocked) };
+  return Boolean(await tenantStore.run(store, () => def.model.exists({ tenantId: c.tenantId, _id: sid(chat.ref.id), ...scopeFilter(c, def.scope) })));
+}
+
 /** Bell notification for each member tagged with @ (any kind of chat), linking to the conversation. */
 async function notifyMentions(ctx, chat, msg) {
   const where = chat.kind === 'dm' ? '' : ` in ${chat.name}`;
   for (const userId of msg.mentions) {
+    if (!(await mayStillOpen(ctx, chat, userId))) continue;
     await notify(ctx.tenantId, userId, { type: 'chat.mention', title: `${ctx.userName} mentioned you${where}`, body: previewText(msg).slice(0, 140), link: `/chat?c=${chat._id}` });
   }
 }

@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import { User } from '../../models/index.js';
 import { contextForUser } from '../../middleware/auth.js';
 import { notify } from '../../services/notification.service.js';
+import { judge } from '../../services/notification-guard.js';
+import { partnerPageNeeds } from '../../services/notification-rules.js';
 import { audit } from '../../services/audit.service.js';
 import { localDate } from '../../services/helpers.js';
 import { tenantStore } from '../../utils/tenantContext.js';
@@ -92,6 +94,19 @@ async function claim(tenantId, rule, f, eventId) {
 }
 
 const short = (s, n) => String(s || '').slice(0, n);
+
+/**
+ * Of these people, the ones who may read what a finding is about, right now (services/notification-guard.js): active, holding the
+ * permission its subject needs (`reads` of the finding, else of the rule: `need` is what the person who switched the rule on
+ * must see, not what a reader must), and covering whose record it is (`ownerId`). The title and reason name the record, so a
+ * person who could not open it is not told them.
+ */
+async function whoMayRead(tenantId, rule, f, ids) {
+  if (!ids.length) return new Set();
+  const decided = await judge(tenantId, ids, { type: 'mango.rule', link: f.link || rule.link, needs: f.reads ?? rule.reads, ownerId: f.ownerId });
+  return new Set([...decided].filter(([, d]) => d.ok).map(([u]) => u));
+}
+
 const reasonOf = (rule, list) => `Rule “${rule.label}”: ${list.map((f) => f.title).slice(0, 3).join('; ')}${list.length > 3 ? ` and ${list.length - 3} more` : ''}`;
 
 /** Does the rule's action for the claimed findings: on its own at level 5, else one proposal. */
@@ -164,18 +179,23 @@ export async function runRule(rule, wf, { tenantId, event = null, now = new Date
     let to = [...new Set((f.tell || []).filter(Boolean).map(String))];
     if (a.mode === 'done' && acted.has(f.key)) to = f.quietIfDone ? [] : to.filter((u) => u !== String(f.act?.userId));
     const already = new Set((run.notified || []).map(String));
-    for (const u of to) {
-      if (already.has(u) || !(await people.mayHear(u, f.branchId))) continue;
+    const fresh = to.filter((u) => !already.has(u));
+    const readers = await whoMayRead(tenantId, rule, f, fresh);
+    for (const u of fresh) {
+      if (!readers.has(u) || !(await people.mayHear(u, f.branchId))) continue;
       if (!byUser.has(u)) byUser.set(u, []);
       byUser.get(u).push(f);
     }
   }
   const toldBy = new Map(); // finding key → people told
+  const toldStaff = new Set(); // the people who really got a notice (a refused or unsaved one tells nobody, and is not recorded as told)
   for (const [u, list] of byUser) {
     try {
-      await notify(tenantId, u, list.length === 1
+      const sent = await notify(tenantId, u, list.length === 1
         ? { type: 'mango.rule', title: short(list[0].title, 200), body: short(list[0].reason, 600), link: list[0].link || rule.link }
         : { type: 'mango.rule', title: `${rule.label}: ${list.length} to look at`, body: short(list.map((f) => f.title).slice(0, 4).join(' · ') + (list.length > 4 ? ` · and ${list.length - 4} more` : ''), 600), link: rule.link });
+      if (!sent) continue;
+      toldStaff.add(u);
       for (const f of list) toldBy.set(f.key, [...(toldBy.get(f.key) || []), u]);
     } catch (err) {
       logger.error({ err, rule: rule.key }, 'rule notification failed');
@@ -194,19 +214,25 @@ export async function runRule(rule, wf, { tenantId, event = null, now = new Date
       }
     }
   }
+  const toldLogins = new Set();
   for (const [u, list] of byLogin) {
     try {
-      await notify(tenantId, u, list.length === 1
-        ? { type: 'portal.rule', title: short(list[0].m.title, 200), body: short(list[0].m.body, 600), link: list[0].m.link || rule.portalLink || '/portal' }
-        : { type: 'portal.rule', title: `${rule.portalLabel || rule.label}: ${list.length} to look at`, body: short(list.map((x) => x.m.title).slice(0, 4).join(' · ') + (list.length > 4 ? ` · and ${list.length - 4} more` : ''), 600), link: rule.portalLink || '/portal' });
+      const one = list.length === 1;
+      const link = (one && list[0].m.link) || rule.portalLink || '/portal';
+      // The text (amounts, stock, claims) is only for a login whose role in its partner may open the page the link names.
+      const sent = await notify(tenantId, u, one
+        ? { type: 'portal.rule', title: short(list[0].m.title, 200), body: short(list[0].m.body, 600), link, partnerNeeds: partnerPageNeeds(link) || undefined }
+        : { type: 'portal.rule', title: `${rule.portalLabel || rule.label}: ${list.length} to look at`, body: short(list.map((x) => x.m.title).slice(0, 4).join(' · ') + (list.length > 4 ? ` · and ${list.length - 4} more` : ''), 600), link, partnerNeeds: partnerPageNeeds(link) || undefined });
+      if (!sent) continue;
+      toldLogins.add(u);
       for (const { f } of list) toldBy.set(f.key, [...(toldBy.get(f.key) || []), u]);
     } catch (err) {
       logger.error({ err, rule: rule.key }, 'rule portal notification failed');
     }
   }
-  const toldCount = byUser.size + byLogin.size;
+  const toldCount = toldStaff.size + toldLogins.size;
   if (toldBy.size) {
-    await logAction(owner, { actor: 'rule', agent: rule.agent, skill: `rule.${rule.key}`, kind: 'told', title: `${rule.label}: told ${toldCount === 1 ? '1 person' : `${toldCount} people`}${byLogin.size ? ` (${byLogin.size} at partners)` : ''}`, reason: reasonOf(rule, claimed.map((c) => c.f).filter((f) => toldBy.has(f.key))), records: claimed.flatMap((c) => c.f.records || []).slice(0, 20) });
+    await logAction(owner, { actor: 'rule', agent: rule.agent, skill: `rule.${rule.key}`, kind: 'told', title: `${rule.label}: told ${toldCount === 1 ? '1 person' : `${toldCount} people`}${toldLogins.size ? ` (${toldLogins.size} at partners)` : ''}`, reason: reasonOf(rule, claimed.map((c) => c.f).filter((f) => toldBy.has(f.key))), records: claimed.flatMap((c) => c.f.records || []).slice(0, 20) });
   }
 
   for (const { f, run } of claimed) {

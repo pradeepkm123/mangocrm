@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isMapsLink } from '../utils/maps.js';
 import { barcodeProblem, normalBarcode } from '../utils/barcode.js';
 import { POLICIES as TWO_FACTOR } from '../services/twofactor.policy.js';
+import { PIN_RE, PAN_RE, CIN_RE, UDYAM_RE, IDENTITY_MESSAGES, panDisagreement, panDisagreementMessage } from '../utils/identity-patterns.js';
 import { LEAD_STAGES, LEAD_PRIORITIES, SERVICE_STATUSES, DOC_TYPES, ALL_PERMISSIONS } from '../config/permissions.js';
 
 const id = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id');
@@ -140,10 +141,12 @@ export const lead = {
   }),
 };
 
+/** A GSTIN (upper-cased): 15 characters, the first two the state code. */
+const gstinText = z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN');
 const customerBase = {
   branchId: optId,
   name: str(140).min(1, 'Name is required'), company: optStr(140), email: optEmail, phone: optPhone, whatsapp: optPhone,
-  gstin: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]{3}$/, 'Enter a valid 15-character GSTIN').optional().or(z.literal('').transform(() => undefined)),
+  gstin: gstinText.optional().or(z.literal('').transform(() => undefined)),
   address: optStr(500), shippingAddress: optStr(500), city: optStr(80), state: optStr(80), tags, custom, ownerId: optId,
   pincode: z.string().trim().regex(/^[0-9]{6}$/, 'Pincode must be 6 digits').optional().or(z.literal('').transform(() => undefined)),
 };
@@ -205,6 +208,17 @@ export const product = {
   barcode: z.object({ code: z.string().trim().min(1, 'Scan or type a barcode').max(60) }),
 };
 
+/**
+ * "Dispatch and reference details" (the boxes of the tax invoice's details grid; modules/billing-plus/dispatch.js). Every box is optional;
+ * '' is kept (on an update it empties the box), a date is a real day as yyyy-mm-dd. Only invoices, challans and credit notes keep it.
+ */
+const dispatchText = (max = 120) => str(max).optional();
+const dispatchDay = orBlank(ymd, '').optional();
+const dispatch = z.object({
+  deliveryNote: dispatchText(), deliveryNoteDate: dispatchDay, paymentTerms: dispatchText(), referenceDate: dispatchDay, otherReferences: dispatchText(),
+  buyerOrderNo: dispatchText(), buyerOrderDate: dispatchDay, dispatchDocNo: dispatchText(), dispatchedThrough: dispatchText(), destination: dispatchText(),
+  termsOfDelivery: dispatchText(500),
+});
 const line = z.object({
   productId: optId, name: str(200).min(1), description: optStr(2000), hsn: optStr(12), qty: z.coerce.number().positive().max(1e6), unit: optStr(12),
   unitPrice: rupees, discountPct: z.coerce.number().min(0).max(100).optional(), gstRate: z.coerce.number().min(0).max(28),
@@ -223,6 +237,9 @@ export const billing = {
     // against an invoice always follows the invoice.
     taxMode: z.enum(['gst', 'bos']).optional(),
     reference: optStr(120), // PO number, sales person…
+    // Invoices, challans, credit notes: the boxes of the tax invoice's details grid (delivery note, buyer's order, transport, terms of
+    // delivery...). On an update a box that is named is set (or emptied), one that is not named stays; null empties them all.
+    dispatch: dispatch.nullable().optional(),
     // Other charges (delivery, packing…) in rupees; null removes them.
     otherCharges: z.object({ label: optStr(60), amount: rupees }).nullable().optional(),
     roundOff: z.boolean().optional(), // round the total to the rupee (default on)
@@ -270,11 +287,28 @@ task.update = task.create.omit({ parentId: true }).partial().extend({
   proof: z.object({ docId: optId, fileIds: z.array(id).max(5).optional(), note: optStr(1000) }).optional(),
 });
 
+/**
+ * A company detail that can be CLEARED: its text, or '' (spaces only too) to blank it. A field that is left out is not touched. The
+ * Settings screen sends every field it shows, so an empty box means "blank it"; a value that fails says why, not 'Invalid input'.
+ */
+const clearable = (schema) => z.preprocess((v) => (typeof v === 'string' && !v.trim() ? '' : v), orBlank(schema, '')).optional();
+/** The company's own e-mail, kept as typed (a login's or a customer's e-mail is lower-cased; this one is printed on documents). */
+const orgEmail = z.string().trim().email('Enter a valid email').max(160);
+/** An identity number (PAN, CIN, Udyam): kept in capitals, refused with its plain message when the shape is wrong (utils/identity-patterns.js). */
+const idText = (re, message) => z.string().trim().toUpperCase().regex(re, message);
+
 export const settings = {
   org: z.object({
-    name: str(120).min(2).optional(), gstin: customerBase.gstin, legalName: optStr(160), address: optStr(500), state: optStr(80), phone: optPhone, email: optEmail,
-    invoiceTerms: optStr(4000), leadSources: z.array(str(60).min(1)).max(50).optional(), issueTypes: z.array(str(100).min(1)).max(100).optional(),
+    name: str(120).min(2).optional(), gstin: clearable(gstinText), legalName: str(160).optional(), address: str(500).optional(), state: str(80).optional(), phone: clearable(phone), email: clearable(orgEmail),
+    // Printed on a tax invoice and a ledger besides the above; every one can be cleared. The PAN is the one inside the GSTIN (checked below).
+    pincode: clearable(z.string().trim().regex(PIN_RE, IDENTITY_MESSAGES.pincode)), altPhone: clearable(phone),
+    pan: clearable(idText(PAN_RE, IDENTITY_MESSAGES.pan)), cin: clearable(idText(CIN_RE, IDENTITY_MESSAGES.cin)), udyam: clearable(idText(UDYAM_RE, IDENTITY_MESSAGES.udyam)),
+    invoiceTerms: str(4000).optional(), leadSources: z.array(str(60).min(1)).max(50).optional(), issueTypes: z.array(str(100).min(1)).max(100).optional(),
     leadAutoAssign: z.enum(['off', 'round_robin']).optional(),
+  }).superRefine((o, ctx) => {
+    // A PAN and a GSTIN sent together must agree (characters 3 to 12 of the GSTIN are the PAN). One sent alone is checked against the saved one when it is saved (models/core.js).
+    const part = panDisagreement(o.pan, o.gstin);
+    if (part) ctx.addIssue({ code: 'custom', path: ['pan'], message: panDisagreementMessage(part) });
   }),
   security: z.object({ twoFactor: z.enum(TWO_FACTOR) }),
 };

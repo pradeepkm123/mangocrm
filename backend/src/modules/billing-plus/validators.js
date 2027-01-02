@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { fields } from '../../validators/index.js';
+import { creditDaysField } from '../../utils/creditDays.js';
 import { VENDOR_DOC_KINDS, VENDOR_STATUS } from './model.js';
+import { TEMPLATES } from './settings.js';
+import { vendorIdentityShape } from './identity-fields.js';
 
 const { id, optId, str, optStr, optEmail, optPhone, ymd, when, rupees } = fields;
 
@@ -49,9 +52,11 @@ const brands = z.array(z.string().trim().min(1).max(80)).max(30);
 const vendorBase = {
   name: str(140).min(1, 'Name is required'), company: optStr(140), contactPerson: optStr(100), phone: optPhone, email: optEmail, gstin,
   address: optStr(500), city: optStr(80), state: optStr(80), openingBalance: signedRupees.optional(), notes: optStr(2000),
-  creditDays: z.coerce.number().int().min(0).max(365).optional(), creditLimit: rupees.optional(),
+  creditDays: creditDaysField.optional(), creditLimit: rupees.optional(),
   warrantyMonths: z.coerce.number().int().min(0).max(120).nullable().optional(),
   pan: pan.optional(), brands: brands.optional(), bank: vendorBank.optional(),
+  // What the vendor's own tax invoice prints about it (PIN, second phone, CIN, Udyam, terms, jurisdiction, bank line): a cleared one arrives as ''.
+  ...vendorIdentityShape,
 };
 export const vendor = {
   create: z.object(vendorBase),
@@ -136,7 +141,7 @@ export const inventory = {
   bulk: z.object({ reason: str(300).min(2, 'Give a reason'), items: z.array(z.object({ productId: id, stock: z.coerce.number().min(0).max(1e7) })).min(1).max(500) }),
 };
 
-export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditPeriod: z.enum(['total', 'monthly']).optional(), creditDays: z.coerce.number().int().min(0).max(365).optional(), blockOverdue: z.boolean().nullable().optional(), reason: z.string().trim().max(300).optional() });
+export const profile = z.object({ openingBalance: signedRupees.optional(), creditLimit: rupees.optional(), creditPeriod: z.enum(['total', 'monthly']).optional(), creditDays: creditDaysField.optional(), blockOverdue: z.boolean().nullable().optional(), reason: z.string().trim().max(300).optional() });
 /** One payment spread over several open invoices (or bills): the ones chosen in order, else oldest due first; the rest stays on account. */
 export const spread = z.object({ amount: positiveRupees, mode: z.enum(MODES).optional(), reference: optStr(120), date: date.optional(), accountId: optId, note: optStr(500), docIds: z.array(id).max(100).optional(), proofFileIds });
 export const credit = {
@@ -153,11 +158,17 @@ export const settings = z.object({
   upiName: optStr(80).or(z.literal('')),
   terms: z.partialRecord(z.enum(['invoice', 'quotation', 'proforma', 'challan', 'credit_note', 'purchase']), z.string().max(4000)).optional(),
   logoId: optId, signatureId: optId, sealId: optId, signName: optStr(80).or(z.literal('')),
-  template: z.enum(['classic', 'modern', 'thermal', 'gst']).optional(),
+  template: z.enum(TEMPLATES).optional(),
   jurisdiction: optStr(60).or(z.literal('')),
+  // The Declaration on quotations and proformas, as typed ('' clears it: the standard sentence is printed again).
+  declaration: str(1000).optional().describe('The Declaration printed on quotations and proformas, printed as typed. Empty clears it and the standard sentence is printed again.'),
+  // The company's usual "Terms of Delivery" of the tax invoice: a new invoice starts with it (which the person can change on that invoice). '' clears it.
+  termsOfDelivery: str(500).optional(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Use a colour like #1f6f5c').optional(),
   allowNegativeStock: z.boolean().optional(),
-  credit: z.object({ enforceLimit: z.boolean().optional(), blockOverdue: z.boolean().optional(), defaultDays: z.coerce.number().int().min(0).max(365).optional(), graceDays: z.coerce.number().int().min(0).max(90).optional() }).optional(),
+  credit: z.object({ enforceLimit: z.boolean().optional(), blockOverdue: z.boolean().optional(), defaultDays: creditDaysField.optional(), graceDays: z.coerce.number().int().min(0).max(90).optional() }).optional(),
+  // The limit a vendor with none of its own starts with, in rupees (0: no limit).
+  vendorCredit: z.object({ defaultLimit: rupees.optional() }).optional(),
 });
 
 export const csvBody = z.object({
@@ -167,5 +178,5 @@ export const csvBody = z.object({
   update: z.boolean().optional(), // update records that already exist instead of skipping them
 });
 export const reportQuery = z.object({ from: ymd.optional(), to: ymd.optional(), format: z.enum(['json', 'csv']).optional() });
-export const pdfQuery = z.object({ template: z.enum(['classic', 'modern', 'thermal', 'gst']).optional() });
+export const pdfQuery = z.object({ template: z.enum(TEMPLATES).optional() });
 export const insightsQuery = z.object({ from: ymd.optional(), to: ymd.optional() });

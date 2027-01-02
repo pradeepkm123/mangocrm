@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { User } from '../../models/index.js';
+import { User, FileObject } from '../../models/index.js';
 import { requirePerm as P, assertId } from '../../middleware/auth.js';
 import { validate } from '../../middleware/common.js';
 import { assertFiles, linkFiles } from '../../services/files.service.js';
@@ -19,8 +19,12 @@ async function setPhoto(ctx, userId, fileId) {
     if (!f.mime.startsWith('image/')) throw ApiError.badRequest('A profile photo must be an image');
     await linkFiles(ctx, [f._id], { kind: 'User', id: u._id });
   }
+  const replaced = u.photoFileId && String(u.photoFileId) !== String(fileId || '') ? u.photoFileId : null;
   u.photoFileId = fileId || null;
   await u.save();
+  // The photo this one replaces (or that was taken off) is on no record now: it is let go, so the clean-up (services/file-cleanup.js)
+  // removes its bytes once it is a week old (it stays if anything still lists it).
+  if (replaced) await FileObject.updateOne({ tenantId: ctx.tenantId, _id: replaced, 'ref.kind': 'User', 'ref.id': u._id }, { $unset: { ref: 1 } });
   if (String(userId) !== String(ctx.userId)) await audit(ctx, 'user.photo', { entity: 'User', entityId: u._id, summary: `Changed the profile photo of ${u.name}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'people' });
   return { id: String(u._id), photoUrl: u.photoUrl };

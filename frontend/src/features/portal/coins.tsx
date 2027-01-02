@@ -63,7 +63,8 @@ export function CountUp({ to, ms = 1100 }: { to: number; ms?: number }) {
     <span className="relative inline-block">
       <span className={shown === null ? undefined : 'invisible'}>{pts(to)}</span>
       {shown !== null && (
-        <span className="absolute inset-0" aria-hidden="true">
+        // On one line: a figure on the way can be a hair wider than the final one, and must not break over the words below it.
+        <span className="absolute inset-0 whitespace-nowrap" aria-hidden="true">
           {pts(shown)}
         </span>
       )}

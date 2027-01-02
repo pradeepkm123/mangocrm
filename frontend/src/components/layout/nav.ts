@@ -62,17 +62,52 @@ export type NavItem = {
    * still gets the page, standing on its own. Only one level: a parent has no parent.
    */
   parent?: string
+  /**
+   * A small, non-clickable heading inside the group this page is filed under (see `parent`): one of NAV_SECTIONS, e.g.
+   * 'Employee Engagement' in Human Resources. Pages with the same section sit together under it, whatever their `order`.
+   * A page with no section sits above the headings. Ignored for a page that stands on its own.
+   */
+  section?: string
 }
+
+/** The headings inside the Human Resources group, in the order they appear (docs/HRMS_PLAN.md). Phases add pages under them. */
+export const NAV_SECTIONS = ['Employee Engagement', 'Employee Management', 'Exit Management', 'Asset Management', 'Administration'] as const
 
 /** One top-level row of the sidebar: an entry and the pages filed under it (see `parent`). */
 export type NavRow = { item: NavItem; children: NavItem[] }
 
-/** Group the visible entries for the sidebar. Order is kept; a child follows its parent. */
+/** The pages of a group that share one heading (`heading` is missing for pages with no section). */
+export type NavSection = { heading?: string; items: NavItem[] }
+
+/** Position of a heading: pages with no section first, then NAV_SECTIONS in their order, then any other heading as first seen. */
+const sectionRank = (s: string | undefined, seen: string[]) => {
+  if (!s) return -1
+  const known = (NAV_SECTIONS as readonly string[]).indexOf(s)
+  return known >= 0 ? known : NAV_SECTIONS.length + seen.indexOf(s)
+}
+
+/** The pages filed under one entry, gathered under their headings. A group with no headings (Partners) is one section with none. */
+export function navSections(children: NavItem[]): NavSection[] {
+  const seen: string[] = []
+  for (const c of children) if (c.section && !seen.includes(c.section)) seen.push(c.section)
+  const out: NavSection[] = []
+  for (const c of [...children].sort((a, b) => sectionRank(a.section, seen) - sectionRank(b.section, seen))) {
+    const last = out[out.length - 1]
+    if (last && last.heading === c.section) last.items.push(c)
+    else out.push({ heading: c.section, items: [c] })
+  }
+  return out
+}
+
+/**
+ * Group the visible entries for the sidebar. Order is kept; a child follows its parent, gathered under its section heading.
+ * A page whose parent the person cannot see stands on its own (an employee gets "Company Updates" without the Human Resources group).
+ */
 export function navTree(items: NavItem[]): NavRow[] {
   const paths = new Set(items.map((n) => n.to))
   return items
     .filter((n) => !n.parent || !paths.has(n.parent))
-    .map((item) => ({ item, children: items.filter((c) => c.parent === item.to) }))
+    .map((item) => ({ item, children: navSections(items.filter((c) => c.parent === item.to)).flatMap((s) => s.items) }))
 }
 
 /** "99+" style text for a badge count. */

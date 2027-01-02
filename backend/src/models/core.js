@@ -3,6 +3,7 @@ import { applyCommon } from './plugins.js';
 import { PLANS, PERM_VERSION } from '../config/permissions.js';
 import { signedUrl } from '../utils/fileUrl.js';
 import { currentPartner } from '../utils/tenantContext.js';
+import { panDisagreement } from '../utils/identity-patterns.js';
 
 const { Schema, model } = mongoose;
 const ObjectId = Schema.Types.ObjectId;
@@ -20,13 +21,20 @@ const tenantSchema = new Schema({
   settings: {
     currency: { type: String, default: 'INR' },
     timezone: { type: String, default: 'Asia/Kolkata' },
-    gstin: { type: String, trim: true, maxlength: 15 },
+    gstin: { type: String, trim: true, maxlength: 15, validate: { validator(v) { return !panDisagreement(this.settings?.pan, v); }, message: 'The GSTIN does not match the PAN saved with it' } },
     legalName: { type: String, trim: true },
     address: { type: String, trim: true },
     state: { type: String, trim: true }, // place of business, used for intra/inter-state GST
     phone: String,
     email: String,
     invoiceTerms: String,
+    // What a tax invoice and a ledger print about the company besides the above (utils/identity-patterns.js gives the shapes; the
+    // Settings screen's validator checks them). All optional: a paper prints only what is saved. The PAN must be the one inside the GSTIN.
+    pincode: { type: String, trim: true, maxlength: 6 },
+    altPhone: { type: String, trim: true, maxlength: 20 },
+    pan: { type: String, trim: true, uppercase: true, maxlength: 10, validate: { validator(v) { return !panDisagreement(v, this.settings?.gstin); }, message: 'The PAN does not match the GSTIN' } },
+    cin: { type: String, trim: true, uppercase: true, maxlength: 21 },
+    udyam: { type: String, trim: true, uppercase: true, maxlength: 24 },
     leadSources: [String],
     interests: [String], // "Interested in" choices on leads (Settings → Settings lists)
     issueTypes: [String],
@@ -37,6 +45,9 @@ const tenantSchema = new Schema({
     twoFactor: { type: String, enum: ['off', 'admins', 'staff', 'everyone'], default: 'off' },
     // Permission catalogue version this tenant's system roles were last upgraded to (see migrations.service.js).
     permVersion: { type: Number, default: PERM_VERSION },
+    // Print format version this company has been brought to (services/invoice-format.migration.js): 1 = invoices, challans and credit
+    // notes print as a tax invoice unless the company chose another format. A new company starts at 1; an older one has none until start-up.
+    invoiceFormat: { type: Number, default: 1 },
   },
   // Paid or trial period (see services/plan.service.js). `until` is the last included day (IST,
   // YYYY-MM-DD); with no `until` the plan never ends. After it ends only the free plan applies.
@@ -84,8 +95,7 @@ const userSchema = new Schema({
   avatarUrl: String,
   photoFileId: { type: ObjectId, ref: 'FileObject', default: null }, // profile photo (purpose user.photo)
   lastLoginAt: Date,
-  failedLogins: { type: Number, default: 0 }, // wrong passwords and wrong sign-in codes alike
-  lockedUntil: Date,
+  // Wrong passwords and codes are counted, and lock, per email and address (services/sign-in-lock.js), not on the account: a stranger cannot lock the person out.
   // Two-factor sign-in (services/twofactor.service.js). The key is encrypted with ENCRYPTION_KEY, the
   // recovery codes are kept as SHA-256 only, and none of them is ever read unless asked for (select: false).
   twoFactor: {
@@ -116,6 +126,11 @@ const userSchema = new Schema({
   // Its role inside the partner (modules/partners/staff.js). None: the partner's business administrator,
   // as every login made by the company or before partner roles existed is.
   partnerRoleId: { type: ObjectId, ref: 'PartnerRole', default: null },
+  // The last invitation email made for this login (services/account-mail.js): when, whether a mail server took it, by which channel
+  // ('platform' or 'company') and why not (NO_MAIL_CHANNEL, RECIPIENT_REJECTED, SEND_FAILED). No link, no token. Cleared when the person sets a password.
+  lastInviteMail: { at: Date, delivered: Boolean, via: String, reason: String },
+  // The moments of this login's invitation emails in the last 24 hours (at most five), for the resend limit. Never sent to a screen.
+  inviteMailTimes: { type: [Date], select: false, default: undefined },
 }, { timestamps: true });
 applyCommon(userSchema);
 // Portal logins are not staff: Team, people pickers, seat counts, payroll and everyone-with-a-permission
@@ -206,6 +221,8 @@ const auditSchema = new Schema({
 applyCommon(auditSchema, { soft: false });
 auditSchema.index({ tenantId: 1, createdAt: -1 });
 auditSchema.index({ tenantId: 1, entity: 1, entityId: 1, createdAt: -1 });
+// The HR audit history reads one family of actions (`hrms.` and the like) of a company.
+auditSchema.index({ tenantId: 1, action: 1, createdAt: -1 });
 export const AuditLog = model('AuditLog', auditSchema);
 
 // ---------- Notification ----------
@@ -215,6 +232,8 @@ const notificationSchema = new Schema({
   title: { type: String, required: true },
   body: String,
   link: String,
+  // Set for what the sender marked as more than routine (an urgent announcement): the app can stand it out.
+  priority: { type: String, enum: ['important', 'urgent'] },
   readAt: Date,
 }, { timestamps: true });
 applyCommon(notificationSchema, { soft: false });

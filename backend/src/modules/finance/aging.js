@@ -83,18 +83,21 @@ async function receivables(ctx) {
   const [partners, profiles, names] = await Promise.all([
     TradePartner.find({ tenantId: ctx.tenantId, customerId: { $in: ids } }).select('customerId kind').lean(),
     BillingProfile.find({ tenantId: ctx.tenantId, customerId: { $in: ids } }).select('customerId creditLimit').lean(),
-    Customer.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('name').lean(),
+    Customer.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).setOptions({ withDeleted: true }).select('name deletedAt').lean(),
   ]);
   const kindBy = new Map(partners.map((p) => [String(p.customerId), p.kind]));
   const limitBy = new Map(profiles.map((p) => [String(p.customerId), p.creditLimit || 0]));
-  const nameBy = new Map(names.map((c) => [String(c._id), c.name]));
+  const known = new Map(names.map((c) => [String(c._id), c]));
   return groups.map((g) => {
     const k = String(g._id);
     const b = bucketsOf(g);
     return {
-      key: `customer:${k}`, side: 'receivable', name: nameBy.get(k) || g.name || '—', kind: kindBy.get(k) || 'customer',
+      key: `customer:${k}`, side: 'receivable', name: known.get(k)?.name || g.name || '—', kind: kindBy.get(k) || 'customer',
       customerId: k, vendorId: null, provider: null,
       bills: g.bills, total: g.total, overdue: overdueOf(b), oldestDays: Math.max(0, g.oldest || 0), buckets: b, limit: limitBy.get(k) || 0,
+      // Archived while money is still owed: its statement opens, the record itself does not. Another branch's: neither.
+      ...(known.get(k)?.deletedAt ? { archived: true } : {}),
+      ...(known.has(k) ? {} : { open: false }),
     };
   });
 }
@@ -117,6 +120,7 @@ async function payables(ctx) {
       key: `vendor:${k}`, side: 'payable', name: vBy.get(k)?.name || g.name || '—', kind: 'vendor',
       customerId: null, vendorId: k, provider: null,
       bills: g.bills, total: g.total, overdue: overdueOf(b), oldestDays: Math.max(0, g.oldest || 0), buckets: b, limit: vBy.get(k)?.creditLimit || 0,
+      ...(can(ctx, 'vendors.view') ? {} : { open: false }),
     };
   });
 }

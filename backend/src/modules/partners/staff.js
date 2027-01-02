@@ -5,6 +5,10 @@ import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
+import { loginEnded } from '../../services/notification.service.js';
+import { inviteMailView } from '../../services/account-mail.js';
+import { disconnectUserSockets } from '../../realtime/socket.js';
+import { keepOnePartnerAdmin } from '../../services/admin-guard.js';
 import { fields } from '../../validators/index.js';
 import { TradePartner, PartnerRole } from './model.js';
 import { me } from './common.js';
@@ -84,10 +88,13 @@ export const RULES = [
   R('*', p('me'), OPEN),
   R('GET', p('trade/summary'), OPEN), // trimmed to what the role may see (trimTradeSummary)
   R('GET', p('vendor/summary'), OPEN), // trimmed the same way (trimVendorSummary)
+  // The overview's blocks (vendor-dashboard.js): open to every vendor role like the summary, and each block is worked out and sent only with the permission of the page it leads to.
+  R('GET', p('vendor/dashboard'), OPEN),
   // The vendor's own record, read only. Open to every vendor role like the overview and the account page;
   // its credit terms and bank details come back null without "Money: see" (vendor-profile.js).
   R('GET', p('vendor/profile'), OPEN),
   R('*', p('team(/.*)?'), ['users.manage']),
+  R('GET', p('account-mail/status'), ['users.manage', 'selling.manage']), // "can this company email an invitation now?" (modules/account-mail): for the two screens that give a login
 
   // Buying
   R('GET', p('trade/(purchases|suppliers|catalog)'), ['buying.view']),
@@ -96,6 +103,8 @@ export const RULES = [
   R('POST', p(`trade/orders/${ID}/cancel`), ['buying.manage']),
   R('POST', p(`trade/orders/${ID}/decline`), ['selling.manage']),
   R('GET', p(`trade/transfers/${ID}`), ['buying.view', 'selling.view', 'stock.view']),
+  // The company's tax invoice of a sale to this partner, as a sheet and as a PDF (modules/partner-invoices): whoever may read the sale (or the money page).
+  R('GET', p(`trade/transfers/${ID}/(invoice|pdf)`), ['buying.view', 'selling.view', 'stock.view', 'money.view']),
   R('POST', p(`trade/transfers/${ID}/receive`), ['buying.manage', 'stock.manage']),
   // The courier's steps on a shipment, by whichever side holds it (partners/track.js checks which side).
   R('POST', p(`trade/transfers/${ID}/track`), ['buying.manage', 'selling.manage', 'stock.manage']),
@@ -125,7 +134,8 @@ export const RULES = [
   // Money
   R('GET', p(`trade/(bills|payments|statement)(/${ID}/pdf)?`), ['money.view']),
   R('GET', p(`trade/ledger/months(/${ID})?`), ['money.view']),
-  // The account as a ledger sheet and a PDF (modules/ledger-sheets).
+  // A bill of the partner's own as the company's tax invoice (modules/partner-invoices); the account as a ledger sheet and a PDF (modules/ledger-sheets).
+  R('GET', p(`trade/bills/${ID}/invoice`), ['money.view']),
   R('GET', p('trade/ledger/(sheet|pdf)'), ['money.view']),
   R('POST', p('trade/(payments|payment-reports)'), ['money.manage']),
   R('GET', p(`trade/payment-checks(/${ID})?`), ['money.view']),
@@ -159,7 +169,13 @@ export const RULES = [
   // A vendor's portal
   R('GET', p(`vendor/(orders|quotes)(/${ID})?`), ['orders.view']),
   R('POST', p(`vendor/(orders|quotes)/${ID}/[a-z]+`), ['orders.manage']),
-  // The vendor's own ledger as a sheet and a PDF (modules/ledger-sheets); listed before the bills rule below so it keeps its own rule.
+  R('POST', p(`vendor/orders/${ID}/shipments/${ID}/status`), ['orders.manage']),
+  // The vendor's own tax invoice for a dispatch (made, changed, printed: modules/vendor-invoices) and the details printed on it (modules/vendor-identity:
+  // only the business administrator, users.manage, changes them). Listed before the bills rule below so the ledger sheet and PDF keep their own rule.
+  R('PUT', p(`vendor/orders/${ID}/shipments/${ID}/invoice`), ['orders.manage']),
+  R('GET', p(`vendor/orders/${ID}/shipments/${ID}/invoice(/pdf)?`), ['orders.view']),
+  R('GET', p('vendor/invoice-details'), ['orders.view', 'money.view']),
+  R('PATCH', p('vendor/invoice-details'), ['users.manage']),
   R('GET', p('vendor/statement/(sheet|pdf)'), ['money.view']),
   R('GET', p(`vendor/(bills|payments|statement|credit)(/${ID}(/pdf)?)?`), ['money.view']),
   R('GET', p(`vendor/ledger/months(/${ID})?`), ['money.view']),
@@ -223,6 +239,19 @@ export function trimVendorSummary(ctx, s) {
   return out;
 }
 
+/**
+ * A vendor's order as the role may see it. The order itself (its value, lines and terms) is Orders: see.
+ * What was paid and billed on it is Money: see ("Bills, payments, credit and the statement"), the same
+ * as the pages the guard refuses without it: so no payment box and no bills of the order without it.
+ */
+export function trimVendorOrder(ctx, o) {
+  const pp = ctx.partner;
+  if (pp.admin || partnerCan(pp, 'money.view')) return o;
+  const { money: _money, ...rest } = o;
+  return { ...rest, ...(o.bills ? { bills: [] } : {}) };
+}
+export const trimVendorOrders = (ctx, page) => ({ ...page, items: page.items.map((o) => trimVendorOrder(ctx, o)) });
+
 /** What the portal app shows of a login's role (auth/me). */
 export const roleOfLogin = (p) => ({ name: p.roleName, admin: Boolean(p.admin), can: p.admin ? permissionsOf(p.kind) : [...p.perms] });
 
@@ -261,6 +290,7 @@ const memberView = (u, roles, adminRole, ctx) => {
   return {
     id: String(u._id), name: u.name, email: u.email, phone: u.phone || '', status: u.status, lastLoginAt: u.lastLoginAt || null, createdAt: u.createdAt,
     twoFactor: Boolean(u.twoFactor?.enabled), you: String(u._id) === String(ctx.userId),
+    lastInviteMail: inviteMailView(u), // the last invitation email: { at, delivered, via, reason }, or null (services/account-mail.js)
     role: r ? { id: String(r._id), name: r.name, admin: r.key === 'admin' } : { id: null, name: 'No role', admin: false },
   };
 };
@@ -341,6 +371,7 @@ export async function updateMember(ctx, userId, input) {
   }
   const changes = [];
   let losesAdmin = false;
+  const was = { partnerRoleId: u.partnerRoleId ?? null, status: u.status };
   if (input.roleId) {
     const r = await roleOf(ctx, p, input.roleId);
     const next = r.key === 'admin' ? null : r._id;
@@ -357,13 +388,17 @@ export async function updateMember(ctx, userId, input) {
     changes.push(input.status === 'disabled' ? 'switched off' : 'switched on');
   }
   if (!changes.length) return memberView(u.toObject(), [], adminRole, ctx);
-  if (losesAdmin) {
-    const admins = (await people(ctx, p, { status: 'active', _id: { $ne: u._id } })).filter((x) => isAdminLogin(x, adminRole));
-    if (!admins.length) throw ApiError.conflict('Your business needs at least one active business administrator');
-  }
-  await asCompany(() => u.save());
+  // Taking an administrator out (another role, or switched off) leaves at least one active business administrator, also when two such
+  // requests arrive at the same moment: one lock per partner, the count and the write inside it (services/admin-guard.js).
+  const write = () => asCompany(() => u.save());
+  if (losesAdmin) await keepOnePartnerAdmin(ctx, p.id, u, { apply: write, undo: () => asCompany(() => User.updateOne({ tenantId: ctx.tenantId, _id: u._id }, { $set: was })) });
+  else await write();
   // A new role or a login switched off counts from the next request; switched off also signs out.
-  if (u.status === 'disabled') await asCompany(() => Session.updateMany({ tenantId: ctx.tenantId, userId: u._id, revokedAt: null }, { $set: { revokedAt: new Date() } }));
+  if (u.status === 'disabled') {
+    await asCompany(() => Session.updateMany({ tenantId: ctx.tenantId, userId: u._id, revokedAt: null }, { $set: { revokedAt: new Date() } }));
+    await disconnectUserSockets(u._id);
+    loginEnded(ctx.tenantId, u._id);
+  }
   await audit(ctx, 'partner.team.update', { ...about(p), summary: `${ctx.userName} changed ${u.name} at ${p.name}: ${changes.join(', ')}` });
   const roles = await PartnerRole.find({ tenantId: ctx.tenantId, partnerId: p.id }).lean();
   return memberView(u.toObject(), roles, adminRole, ctx);

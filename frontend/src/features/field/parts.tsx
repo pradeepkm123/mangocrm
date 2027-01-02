@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { AlertTriangle, Building2, Loader2, LocateFixed, MapPin, Search, Target as TargetIcon, UserPlus, X } from 'lucide-react'
 import { get, qs } from '@/lib/api'
 import { getPosition, type GeoPoint } from '@/lib/geo'
@@ -73,6 +74,13 @@ export function Stat({ label, value, hint, color, children }: { label: string; v
 }
 
 export const targetLink = (t: { kind: 'customer' | 'lead'; id: string }) => (t.kind === 'lead' ? `/leads/${t.id}` : `/customers/${t.id}`)
+
+/** The customer or lead of a visit: a link to it, or plain text when this login cannot open it (`open: false`). */
+export function TargetName({ t, className, children }: { t: { kind: 'customer' | 'lead'; id: string; open?: boolean }; className: string; children: ReactNode }) {
+  return t.open === false
+    ? <b className={className} title={`Your login cannot open this ${t.kind}`}>{children}</b>
+    : <Link to={targetLink(t)} className={cn(className, 'hover:text-accent')}>{children}</Link>
+}
 
 export type NewRecord = { kind: 'customer' | 'lead'; name: string; company: string; phone: string; address: string }
 export type Picked = { mode: 'existing'; target: TargetHit } | { mode: 'new'; record: NewRecord } | null

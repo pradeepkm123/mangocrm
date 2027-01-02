@@ -25,7 +25,7 @@ export type ActionItem = ActionMeta & {
   amount: number | null
   since: string
   hint: string | null
-  link: string
+  link: string | null
   flagged?: boolean
   late: boolean
   mine: boolean

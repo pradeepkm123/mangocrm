@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { FileDown, MessagesSquare, PackageCheck, PackageX, Truck, Undo2, X } from 'lucide-react'
+import { Download, FileText, MessagesSquare, PackageCheck, PackageX, Printer, Truck, Undo2, X } from 'lucide-react'
 import { ApiError, get, post } from '@/lib/api'
 import { cn, fmtDate, fmtDateTime, ymd } from '@/lib/utils'
 import { openPdf } from '@/features/billing/kit'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Input, Switch, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, ErrorState, KV, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { TransferView } from '@/features/partners/trade'
 import { SerialTextarea, portalBarcode } from '@/features/billing/product/scan'
-import { Back, Can, Row, StateBadge, Table, money, serialsOf, th } from '../ui'
+import { Back, Can, Row, StateBadge, Table, money, serialsOf, th, usePortalCan } from '../ui'
+import { invoicePage, savePdf } from '../invoice/api'
 import { ReturnState } from './Buying'
 import { ShipmentTrack } from './Track'
 import { WithSale } from './WithSale'
@@ -20,6 +21,58 @@ import { MessageAbout, type To } from '@/features/messages/Inbox'
 import { usePortalSource } from '../Messages'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
+
+/**
+ * Print and Download PDF of one invoice, from the server's PDF of it (`pdf` is the path the server sent with the invoice). Print opens the
+ * PDF to print, so the printed pages are the PDF's own; each button says which invoice it is for, so a screen reader reads more than "Print".
+ */
+export function InvoicePdfButtons({ pdf, label }: { pdf: string; label: string }) {
+  const [saving, setSaving] = useState(false)
+  return (
+    <>
+      <Button variant="secondary" onClick={() => void openPdf(pdf)} title="Opens the PDF to print, so the printed pages are the PDF’s pages" aria-label={`Print ${label}`}>
+        <Printer className="h-4 w-4" aria-hidden /> Print
+      </Button>
+      <Button
+        variant="secondary"
+        loading={saving}
+        aria-label={`Download PDF of ${label}`}
+        onClick={async () => {
+          setSaving(true)
+          try {
+            await savePdf(pdf, 'Invoice.pdf')
+          } catch (e) {
+            fail(e)
+          } finally {
+            setSaving(false)
+          }
+        }}
+      >
+        {!saving && <Download className="h-4 w-4" aria-hidden />} Download PDF
+      </Button>
+    </>
+  )
+}
+
+/**
+ * The company's tax invoice of a sale, for the distributor or dealer that bought it: View invoice (the paper), Print and Download PDF. Only for a
+ * sale the company made (a sale between a distributor and its dealer has no tax invoice yet, so it shows nothing) and not for one cancelled.
+ * The PDF is the sale's own (`transfers/:id/pdf`), open to whoever may open this page, not the bill's (which needs the Money permission).
+ */
+function CompanyInvoice({ t }: { t: TransferView }) {
+  const can = usePortalCan()
+  if (!t.mine.buyer || t.seller.id || !t.invoice || t.invoice.status === 'Cancelled' || t.state === 'cancelled') return null
+  if (!['buying.view', 'selling.view', 'stock.view', 'money.view'].some(can)) return null
+  const label = `invoice ${t.invoice.number}`
+  return (
+    <div role="group" aria-label={`The company's ${label}`} className="flex flex-wrap items-center gap-2">
+      <Link to={invoicePage.transfer(t.id)} className={buttonClass({ variant: 'secondary' })} aria-label={`View ${label}`}>
+        <FileText className="h-4 w-4" aria-hidden /> View invoice
+      </Link>
+      <InvoicePdfButtons pdf={`/portal/trade/transfers/${t.id}/pdf`} label={label} />
+    </div>
+  )
+}
 
 /** Courier, docket and challan of a shipment, then it is on its way (stock leaves the seller). */
 export function DispatchDialog({ path, number, open, onOpenChange, onDone }: { path: string; number: string; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
@@ -577,11 +630,7 @@ export function TradeTransferPage({ side }: { side: 'buy' | 'sell' }) {
         <h1 className="mr-2 text-[26px] font-extrabold tracking-tight">{t.number}</h1>
         <StateBadge s={t.state} />
         <span className="flex-1" />
-        {t.mine.buyer && t.invoice && (
-          <Button variant="secondary" onClick={() => openPdf(`/portal/trade/bills/${t.invoice!.id}/pdf`)}>
-            <FileDown className="h-4 w-4" /> Invoice PDF
-          </Button>
-        )}
+        <CompanyInvoice t={t} />
         {t.mine.buyer && t.state === 'dispatched' && (
           <Button onClick={() => setDialog('receive')}>
             <PackageCheck className="h-4 w-4" /> Mark received

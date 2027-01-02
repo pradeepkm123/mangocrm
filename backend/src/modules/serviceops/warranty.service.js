@@ -2,11 +2,13 @@ import { Customer, Service, Payment, nextSeq } from '../../models/index.js';
 import { branchMatch } from '../../models/plugins.js';
 import * as desk from '../../services/service.service.js';
 import * as billing from '../../services/billing.service.js';
+import { openableIds } from '../../services/openable.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { findScoped, assertTenantRef, assertTenantUser, localDate } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
+import { judge } from '../../services/notification-guard.js';
 import { can, scopeFilter, assertId } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
@@ -20,6 +22,8 @@ import { AccountEntry, BillingAccount } from '../billing-plus/model.js';
 import { vendorCoverOf } from '../procure/lifecycle.js';
 
 const SCOPE = ['engineerId', 'createdBy'];
+/** Whose cases a role sees (also read by the file-by-id guard, services/file-guards.js). */
+export const WARRANTY_SCOPE = SCOPE;
 const POP = [
   { path: 'customerId', select: 'name company phone whatsapp address city' },
   { path: 'engineerId', select: 'name phone' },
@@ -185,11 +189,15 @@ export async function get(ctx, id) {
   const partnerPaid = partnerPayments.reduce((a, p) => a + p.amount, 0);
   const edit = can(ctx, 'warranty.edit');
   const done = DONE_CASE_STATUSES.includes(c.status);
+  // A linked ticket can be another engineer's: its number shows, without a link.
+  const job = jobOf(c);
+  const open = await openableIds(ctx, 'service', [json.serviceId?.id, json.convertedServiceId?.id, job?.id]);
+  const mark = (t) => (t && !open.has(String(t.id)) ? { ...t, open: false } : t);
   return {
-    ...json, transport: (json.transport || []).map((t) => ({ ...t, photo: (t.photoId && legPhoto.get(String(t.photoId))) || null })),
+    ...json, serviceId: mark(json.serviceId), convertedServiceId: mark(json.convertedServiceId), transport: (json.transport || []).map((t) => ({ ...t, photo: (t.photoId && legPhoto.get(String(t.photoId))) || null })),
     photos, voices, payments, partnerPayments, money: money(c, received, partnerPaid), vendorWarranty,
     overdue: c.status === 'With partner' && !!c.expectedBackOn && c.expectedBackOn < today(),
-    next: edit ? CASE_FLOW[c.status] : [], job: jobOf(c), finalNote: finalNote(c),
+    next: edit ? CASE_FLOW[c.status] : [], job: mark(job), finalNote: finalNote(c),
     can: {
       edit, engineer: isEngineer(ctx, c), creator: isCreator(ctx, c), delete: can(ctx, 'warranty.delete'), pay: edit && can(ctx, 'payments.create'),
       convert: edit && can(ctx, 'services.create') && !c.convertedServiceId && OPEN_CASE_STATUSES.includes(c.status),
@@ -560,7 +568,9 @@ export async function getPartner(ctx, id) {
     PartnerPayment.find({ tenantId: ctx.tenantId, partnerId: p._id }).sort({ paidOn: -1, createdAt: -1 }).limit(200).populate([{ path: 'caseId', select: 'caseNo' }, { path: 'accountId', select: 'name kind' }]),
     partnerTotals(ctx, [p]),
   ]);
-  return { partner: p, cases, payments, totals: totals.get(String(p._id)) };
+  // Every case with this vendor is listed; another engineer's is marked, so it is not linked.
+  const open = await openableIds(ctx, 'warranty', cases.map((c) => c._id));
+  return { partner: p, cases: cases.map((c) => (open.has(String(c._id)) ? c : { ...c.toJSON(), open: false })), payments, totals: totals.get(String(p._id)) };
 }
 
 /** GSTIN: no two vendors share one; the state follows the GSTIN's state code unless chosen. */
@@ -668,24 +678,28 @@ export function overdueDigest({ tenantId, now = new Date() }) {
 async function digest(tenantId, now) {
   const ctx = { tenantId };
   const day = localDate('Asia/Kolkata', now);
-  const late = await WarrantyCase.find({ tenantId, status: 'With partner', expectedBackOn: { $lt: day } }).populate({ path: 'partnerId', select: 'name' }).select('caseNo item partnerId expectedBackOn branchId').limit(50);
+  const late = await WarrantyCase.find({ tenantId, status: 'With partner', expectedBackOn: { $lt: day } }).populate({ path: 'partnerId', select: 'name' }).select('caseNo item partnerId expectedBackOn branchId engineerId createdBy').limit(50);
   if (!late.length) return 0;
   const sent = await getSetting(ctx, 'warranty.alerts', {});
   if (sent.digestOn === day) return 0;
   await setSetting(ctx, 'warranty.alerts', { digestOn: day });
-  // Each person hears about the cases of the branches they work in (all of them for organization-wide roles).
-  const users = await usersWithPerm(ctx, 'warranty.edit');
-  const audience = new Map();
-  for (const b of new Set(late.filter((c) => c.branchId).map((c) => String(c.branchId)))) {
-    audience.set(b, new Set((await usersWithPerm(ctx, 'warranty.edit', { branchId: b })).map((u) => String(u._id))));
+  // The warranty desk: everyone who may update cases now. Each one hears only about the cases the guard lets that login be told of: those of
+  // the branches they work in (every branch for an organization-wide role) and, for a role that covers only its own or its team's cases,
+  // those whose engineer or creator it covers.
+  const desk = await usersWithPerm(ctx, 'warranty.edit', { limit: 0 });
+  const ids = desk.map((u) => u._id);
+  const mayRead = new Map(); // case → the desk logins that may be told of it
+  for (const c of late) {
+    const verdicts = await judge(tenantId, ids, { type: 'warranty.overdue', branchId: c.branchId, ownerId: [c.engineerId, c.createdBy] });
+    mayRead.set(String(c._id), new Set([...verdicts].filter(([, d]) => d.ok).map(([id]) => id)));
   }
   let told = 0;
-  for (const u of users) {
-    const mine = late.filter((c) => !c.branchId || audience.get(String(c.branchId))?.has(String(u._id)));
+  for (const u of desk) {
+    const mine = late.filter((c) => mayRead.get(String(c._id))?.has(String(u._id)));
     if (!mine.length) continue;
     const body = mine.slice(0, 5).map((c) => `#${c.caseNo} ${c.item} (${c.partnerId?.name || 'vendor'}, due ${c.expectedBackOn})`).join('; ');
-    await notify(tenantId, u._id, { type: 'warranty.overdue', title: `${mine.length} warranty case(s) overdue with W&S vendors`, body, link: '/warranty?tab=overdue' });
-    told += 1;
+    const n = await notify(tenantId, u._id, { type: 'warranty.overdue', title: `${mine.length} warranty case(s) overdue with W&S vendors`, body, link: '/warranty?tab=overdue' });
+    if (n) told += 1;
   }
   return told;
 }

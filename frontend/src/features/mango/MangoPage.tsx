@@ -223,7 +223,7 @@ function ApprovalCard({ r, focused }: { r: ApprovalRow; focused: boolean }) {
         <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[12.5px]">
           <b className="text-fg">About:</b>
           {r.records.map((x) => {
-            const to = RECORD_PATH[x.entity]?.(x.id)
+            const to = x.open === false ? undefined : RECORD_PATH[x.entity]?.(x.id)
             return to ? (
               <Link key={`${x.entity}-${x.id}`} to={to} className="font-semibold text-accent hover:underline">
                 {x.label || x.entity}
@@ -344,7 +344,7 @@ function ActivityTab() {
                     {a.reason && <span className="block text-[12.5px] text-dim">{a.actor === 'person' && !a.approvalId ? `“${a.reason}”` : a.reason}</span>}
                     {a.error && <span className="block text-[12.5px] text-bad">{a.error}</span>}
                     {a.records.map((r) => {
-                      const to = RECORD_PATH[r.entity]?.(r.id)
+                      const to = r.open === false ? undefined : RECORD_PATH[r.entity]?.(r.id)
                       return to ? (
                         <Link key={`${r.entity}-${r.id}`} to={to} className="block text-[12.5px] font-semibold text-accent hover:underline">
                           {r.label || r.entity}

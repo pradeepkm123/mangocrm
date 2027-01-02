@@ -165,7 +165,7 @@ describe('J1 a purchase order’s journey and J2 the replacement register', () =
     expect(j.events.map((e) => e.kind)).toEqual([
       'request', 'request', 'quote', 'quote', 'quote', 'order', 'vendor', 'dispatch', 'receipt', 'claim', 'claim', 'receipt', 'claim', 'bill', 'payment', 'payment',
     ]);
-    expect(j.events.find((e) => e.kind === 'vendor').title).toBe('Journey Vendor accepted the order');
+    expect(j.events.find((e) => e.kind === 'vendor').title).toBe('Journey Vendor approved the order');
     expect(j.events.filter((e) => e.kind === 'claim').at(-1).title).toBe(`${vclaim.number}: settled by replacement`);
     expect(j.events.filter((e) => e.kind === 'payment').map((e) => [e.title, e.detail])).toEqual([
       ['Paid ₹1,000', `Bank transfer · NEFT-J1-1 · on ${bill.number}`], [`Paid ₹${((total - 100000) / 100).toLocaleString('en-IN')}`, `Bank transfer · NEFT-J1-2 · on ${bill.number}`],

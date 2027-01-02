@@ -143,16 +143,17 @@ function EngineerRow({ e, attendance, onAssign, onOpenJob }: { e: Engineer; atte
             <button
               key={`${j.id}-${j.role}`}
               type="button"
+              disabled={j.open === false}
               onClick={() => onOpenJob(j.id)}
               title={j.role === 'helper' ? (j.partner ? `Helping ${j.partner}` : 'Helper') : j.partner ? `With ${j.partner} (helper)` : undefined}
-              aria-label={`Open ticket #${j.ticketNo}`}
-              className="inline-flex max-w-full items-center gap-1 rounded-lg bg-s2 px-2 py-1 text-left text-[11.5px] font-bold text-dim hover:bg-hover hover:text-fg"
+              aria-label={j.open === false ? `Ticket #${j.ticketNo}` : `Open ticket #${j.ticketNo}`}
+              className="inline-flex max-w-full items-center gap-1 rounded-lg bg-s2 px-2 py-1 text-left text-[11.5px] font-bold text-dim enabled:hover:bg-hover enabled:hover:text-fg"
             >
               <span className="text-fg">#{j.ticketNo}</span>
               <span>· {JOB_LABEL[j.status] || j.status}</span>
               {j.role === 'helper' && <span>· helper</span>}
               {j.customer && <span className="truncate">· {j.customer}</span>}
-              <ChevronRight className="h-3 w-3 shrink-0" />
+              {j.open !== false && <ChevronRight className="h-3 w-3 shrink-0" />}
             </button>
           ))}
         </div>

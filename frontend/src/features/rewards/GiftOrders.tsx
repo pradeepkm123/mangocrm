@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Check, Gift as GiftIcon, PackageCheck, Truck, X } from 'lucide-react'
+import { Box, Check, ExternalLink, Gift as GiftIcon, PackageCheck, Truck, X } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
 import { useCan } from '@/store/auth'
@@ -15,7 +15,7 @@ import { PartnerPick } from './kit'
 import { ORDER_LABEL, ORDER_TONE, REASON_LABEL, pts, type Address, type Gift, type GiftCounts, type GiftOrder, type GiftReason, type MemberDetail, type OrderState } from './types'
 
 const LIMIT = 20
-type StateFilter = 'open' | OrderState | ''
+type StateFilter = 'open' | 'to_dispatch' | OrderState | ''
 
 /**
  * Gift orders: partners' redemptions of points and the company's direct gifts. Someone with
@@ -42,13 +42,14 @@ export default function GiftOrders() {
         <div className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Chip label="Gift requests waiting" n={c.requests} alarm={c.requests > 0} on={state === 'requested' && kind === 'redemption'} onClick={() => pick('requested', 'redemption')} />
           <Chip label="Direct gifts to approve" n={c.direct} alarm={c.direct > 0} on={state === 'requested' && kind === 'direct'} onClick={() => pick('requested', 'direct')} />
-          <Chip label="To dispatch" n={c.toDispatch} on={state === 'approved'} onClick={() => pick('approved')} />
+          <Chip label="To dispatch" n={c.toDispatch} on={state === 'to_dispatch'} onClick={() => pick('to_dispatch')} />
           <Chip label="On the way" n={c.onTheWay} on={state === 'dispatched'} onClick={() => pick('dispatched')} />
         </div>
       )}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <Select className="w-52" aria-label="State" value={state} onChange={(e) => pick(e.target.value as StateFilter, kind)}>
           <option value="open">Open (not delivered yet)</option>
+          <option value="to_dispatch">To dispatch (approved or packed)</option>
           {(Object.keys(ORDER_LABEL) as OrderState[]).map((s) => <option key={s} value={s}>{ORDER_LABEL[s]}</option>)}
           <option value="">All</option>
         </Select>
@@ -149,7 +150,16 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
             <p className="mb-1 text-xs font-bold text-faint">Deliver to</p>
             <p>{addressLine(v.address) || '—'}</p>
           </div>
-          {(v.carrier || v.tracking) && <p><span className="text-faint">Sent by </span>{[v.carrier, v.tracking && `tracking ${v.tracking}`].filter(Boolean).join(', ')}</p>}
+          {(v.carrier || v.tracking) && (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span><span className="text-faint">Sent by </span>{[v.carrier, v.tracking && `tracking ${v.tracking}`].filter(Boolean).join(', ')}</span>
+              {v.track && (
+                <a href={v.track.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 font-bold text-accent hover:underline">
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden /> {v.track.label}
+                </a>
+              )}
+            </p>
+          )}
           <div className="flex flex-wrap gap-2">
             {v.state === 'requested' && can('rewards.approve') && (
               <>
@@ -157,8 +167,12 @@ function OrderSheet({ id, onClose }: { id: string | null; onClose: () => void })
                 <Button size="sm" variant="secondary" onClick={() => withReason('reject')} disabled={busy}><X className="h-4 w-4" /> Reject</Button>
               </>
             )}
-            {v.state === 'approved' && can('rewards.manage') && <Button size="sm" onClick={() => setSending(true)} disabled={busy}><Truck className="h-4 w-4" /> Dispatch</Button>}
-            {v.state === 'approved' && can('rewards.approve') && <Button size="sm" variant="ghost" onClick={() => withReason('cancel')} disabled={busy}>Cancel order</Button>}
+            {/* Packing is a step of its own, but optional: an approved gift can be dispatched at once. A gift sent with a sale is packed with the shipment. */}
+            {v.state === 'approved' && v.reason !== 'purchase' && can('rewards.manage') && (
+              <Button size="sm" variant="secondary" onClick={() => act.mutate({ path: 'pack' })} loading={busy && act.variables?.path === 'pack'} disabled={busy}><Box className="h-4 w-4" /> Mark packed</Button>
+            )}
+            {(v.state === 'approved' || v.state === 'packed') && can('rewards.manage') && <Button size="sm" onClick={() => setSending(true)} disabled={busy}><Truck className="h-4 w-4" /> Dispatch</Button>}
+            {(v.state === 'approved' || v.state === 'packed') && can('rewards.approve') && <Button size="sm" variant="ghost" onClick={() => withReason('cancel')} disabled={busy}>Cancel order</Button>}
             {v.state === 'dispatched' && can('rewards.manage') && (
               <Button size="sm" variant="secondary" disabled={busy} onClick={async () => { if ((await confirm({ title: `Mark ${v.number} delivered?`, body: 'Do this when the partner has it but has not confirmed it in its portal.', confirm: 'Delivered' })).ok) act.mutate({ path: 'deliver' }) }}>
                 <PackageCheck className="h-4 w-4" /> Mark delivered
@@ -192,7 +206,7 @@ function DispatchDialog({ onClose, onSend, busy }: { onClose: () => void; onSend
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={busy} onClick={() => onSend({ carrier: carrier.trim() || undefined, tracking: tracking.trim() || undefined, note: note.trim() || undefined })}>Dispatch</Button></>}>
       <div className="grid gap-3">
         <Field label="Carrier (optional)"><Input value={carrier} onChange={(e) => setCarrier(e.target.value)} maxLength={80} placeholder="DTDC, Blue Dart, hand delivery…" /></Field>
-        <Field label="Tracking number (optional)"><Input value={tracking} onChange={(e) => setTracking(e.target.value)} maxLength={80} /></Field>
+        <Field label="Tracking number (optional)" hint="For Blue Dart, Delhivery, DTDC, India Post, Xpressbees, FedEx, DHL and UPS the order gets a link to the courier's own tracking page; for any other carrier the number is shown as text."><Input value={tracking} onChange={(e) => setTracking(e.target.value)} maxLength={80} /></Field>
         <Field label="Note (optional)"><Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} rows={2} /></Field>
       </div>
     </Dialog>

@@ -4,7 +4,8 @@ import { z } from 'zod';
 import env from '../../config/env.js';
 import { applyCommon } from '../../models/plugins.js';
 import { validate } from '../../middleware/common.js';
-import { onNotify } from '../../services/notification.service.js';
+import { onNotify, onLoginEnded } from '../../services/notification.service.js';
+import { loginIsLive } from '../../services/notification-guard.js';
 import { ok } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { runWithTenant } from '../../utils/tenantContext.js';
@@ -44,8 +45,8 @@ export const PushDevice = mongoose.model('PushDevice', deviceSchema);
 export const pushConfigured = () => Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY);
 if (pushConfigured()) webpush.setVapidDetails(env.VAPID_SUBJECT, env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY);
 
-/** Send to every device of the user; prune subscriptions the push service says are gone. */
-export async function pushToUser(tenantId, userId, payload) {
+/** Send to every device of the user; prune subscriptions the push service says are gone. Callers outside notify() use pushToUser below. */
+async function sendWeb(tenantId, userId, payload) {
   if (!pushConfigured()) return { sent: 0, configured: false };
   return runWithTenant(tenantId, async () => {
     const subs = await PushSubscription.find({ tenantId, userId });
@@ -64,15 +65,38 @@ export async function pushToUser(tenantId, userId, payload) {
   });
 }
 
+/**
+ * Web push to one login's browsers. Everything that is not a notification the guard already let through (the test button) comes
+ * here, and is sent only if the login still exists in the company and is active.
+ */
+export async function pushToUser(tenantId, userId, payload) {
+  if (!(await loginIsLive(tenantId, userId))) return { sent: 0, configured: pushConfigured() };
+  return sendWeb(tenantId, userId, payload);
+}
+
+/**
+ * What a phone is given for a notice. A notice of the HR module (type `hrms.` + anything: exit, settlement, assets, documents,
+ * grievance, engage, access) names a person, a case number, an amount or a document in its title and body, and Firebase shows a
+ * notification message on the lock screen in plain text, so the phone gets a generic title and a line that says where to read it. The
+ * tag (the notice's type) and the link (an address inside the app, with ids only) are kept: a tap still opens the right page, and the
+ * bell inside the app, behind the sign-in, holds the whole text. Nothing else changes.
+ */
+export const HR_PHONE_TITLE = 'HR update';
+export const HR_PHONE_BODY = 'Open MangoFlo to read it';
+export const phoneNotice = (payload) => (/^hrms\./.test(String(payload?.tag || ''))
+  ? { title: HR_PHONE_TITLE, body: HR_PHONE_BODY, link: payload.link, tag: payload.tag }
+  : payload);
+
 /** Send to every Android phone of the user; forget tokens Firebase says are gone. */
-export async function nativePushToUser(tenantId, userId, payload) {
+async function sendPhones(tenantId, userId, payload) {
   if (!fcmConfigured()) return { sent: 0, configured: false };
+  const notice = phoneNotice(payload);
   return runWithTenant(tenantId, async () => {
     const devices = await PushDevice.find({ tenantId, userId });
     let sent = 0;
     for (const d of devices) {
       try {
-        const r = await sendFcm(d.token, payload);
+        const r = await sendFcm(d.token, notice);
         if (r.ok) {
           sent++;
           await PushDevice.updateOne({ _id: d._id, tenantId }, { $set: { lastSuccessAt: new Date() } });
@@ -89,8 +113,21 @@ export async function nativePushToUser(tenantId, userId, payload) {
   });
 }
 
-onNotify((n) => pushToUser(n.tenantId, n.userId, { title: n.title, body: n.body || '', link: n.link || '/', tag: n.type }));
-onNotify((n) => nativePushToUser(n.tenantId, n.userId, { title: n.title, body: n.body || '', link: n.link || '/', tag: n.type }));
+/** Phone push to one login's Android phones, with the same check as pushToUser. */
+export async function nativePushToUser(tenantId, userId, payload) {
+  if (!(await loginIsLive(tenantId, userId))) return { sent: 0, configured: fcmConfigured() };
+  return sendPhones(tenantId, userId, payload);
+}
+
+// A stored notification is one the guard has let through (notification.service.js notify): its devices are sent it at once.
+onNotify((n) => sendWeb(n.tenantId, n.userId, { title: n.title, body: n.body || '', link: n.link || '/', tag: n.type }));
+onNotify((n) => sendPhones(n.tenantId, n.userId, { title: n.title, body: n.body || '', link: n.link || '/', tag: n.type }));
+
+// An account that is switched off or removed keeps no device: nothing is sent to it, and it is not handed to whoever signs in next.
+onLoginEnded(async (tenantId, userId) => {
+  await PushSubscription.deleteMany({ tenantId, userId });
+  await PushDevice.deleteMany({ tenantId, userId });
+});
 
 const subscribeBody = z.object({
   endpoint: z.string().url().max(1000).refine((u) => u.startsWith('https://'), 'Push endpoints must use https'),

@@ -19,13 +19,29 @@ export const inr = (paise?: number | null, opts: { decimals?: boolean } = {}) =>
     maximumFractionDigits: opts.decimals ? 2 : 0,
   })
 
-/** Compact INR: ₹1.2L, ₹3.4Cr */
-export const inrShort = (paise?: number | null) => {
+/** Compact INR: ₹1.2L, ₹3.4Cr; below zero a minus sign leads (−₹3.0L), so a chart axis tick fits and reads as a loss. */
+export const inrShort = (paise?: number | null): string => {
   const r = Number(paise || 0) / 100
+  if (r < 0) {
+    const s = inrShort(-Number(paise))
+    return s === '₹0' ? s : `−${s}`
+  }
   if (r >= 1e7) return `₹${(r / 1e7).toFixed(r >= 1e8 ? 0 : 1)}Cr`
   if (r >= 1e5) return `₹${(r / 1e5).toFixed(r >= 1e6 ? 0 : 1)}L`
   if (r >= 1e3) return `₹${(r / 1e3).toFixed(r >= 1e4 ? 0 : 1)}K`
   return `₹${r.toFixed(0)}`
+}
+
+/**
+ * The smaller size of a figure in a narrow tile (a phone's two columns, or a 4- to 6-column grid at 1024 to 1279 px: about 130px of text): a long amount (a crore is 15
+ * characters) gets a smaller size, so it stays in one piece and does not break in the middle. A short
+ * figure, and every other screen keeps the tile's own size.
+ */
+export const figureSize = (v: unknown) => {
+  const n = typeof v === 'string' ? v.length : 0
+  // leading-5: text-lg also sets a 28px line height, which would leave a gap under a smaller figure.
+  // The 5- and 4-column tile grids at 1024 to 1279 px are as narrow as a phone's two columns.
+  return n > 15 ? 'max-sm:text-[13px] max-sm:leading-5 lg:max-xl:text-[13px] lg:max-xl:leading-5' : n > 12 ? 'max-sm:text-[15px] max-sm:leading-5 lg:max-xl:text-[15px] lg:max-xl:leading-5' : ''
 }
 
 export const toRupees = (paise?: number | null) => (paise == null ? '' : String(Number(paise) / 100))
@@ -43,6 +59,12 @@ export const addDays = (s: string, n: number) => {
   const d = new Date(`${s}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() + n)
   return d.toISOString().slice(0, 10)
+}
+/** A real calendar day written YYYY-MM-DD: 2027-02-30 and 2027-13-45 are not (an address bar can hold either). */
+export const isRealDay = (s?: string | null): s is string => {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
+  const d = new Date(`${s}T12:00:00Z`)
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s
 }
 export const fmtYmd = (s?: string | null) =>
   s ? new Date(`${s}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '—'

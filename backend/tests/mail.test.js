@@ -169,6 +169,30 @@ describe('mail', () => {
     expect((await api.get('/api/v1/mail/inbox?folder=sent').set(org.auth)).body.meta.total).toBe(0);
   });
 
+  it('says in plain words when the mail server\u2019s certificate cannot be verified (antivirus that scans mail), not "could not sign in"', async () => {
+    const org = await newOrg('MailCert');
+    await api.put('/api/v1/mail/me').set(org.auth).send(mailbox(org.email));
+    const certError = () => Object.assign(new Error('unable to verify the first certificate; if the root CA is installed locally, try running Node.js with --use-system-ca'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' });
+    factories.imap = async () => ({ connect: async () => { throw certError(); }, logout: async () => {}, close: () => {} });
+    const r = await api.get('/api/v1/mail/inbox').set(org.auth);
+    expect(r.status).toBe(502);
+    expect(r.body.error.code).toBe('IMAP_ERROR');
+    expect(r.body.error.message).toContain('security certificate could not be verified');
+    expect(r.body.error.message).toContain('antivirus');
+    expect(r.body.error.message).not.toContain('Could not sign in');
+    expect(r.body.error.message).not.toContain('--use-system-ca');
+    // the same wording when the connection test of the settings page meets it
+    factories.smtp = async () => ({ verify: async () => { throw certError(); }, sendMail: async () => { throw certError(); } });
+    const test = await api.put('/api/v1/mail/me').set(org.auth).send(mailbox(org.email));
+    expect(test.body.data.test.smtp.ok).toBe(false);
+    expect(test.body.data.test.smtp.error).toContain('security certificate could not be verified');
+    // a real wrong password still says so
+    Object.assign(factories, original);
+    factories.smtp = async () => { const tr = nodemailer.createTransport({ jsonTransport: true }); tr.verify = async () => { throw Object.assign(new Error('Invalid login: 535 5.7.8 Authentication failed'), { response: '535 5.7.8 Authentication failed' }); }; return tr; };
+    const bad = await api.put('/api/v1/mail/me').set(org.auth).send(mailbox(org.email, { password: 'nope' }));
+    expect(bad.body.data.test.smtp.error).toContain('did not accept the username or password');
+  });
+
   it('uses the organisation relay for users without a mailbox; only mail.manage can set it up', async () => {
     const org = await newOrg('MailRelay');
     const sales = await addMember(org, 'sales_executive');

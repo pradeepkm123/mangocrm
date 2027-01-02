@@ -120,7 +120,10 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
   const [delivery, setDelivery] = useState(false)
   const print = useQuery({ queryKey: ['billing', 'print-data', d.id, d.balance], queryFn: () => get<PrintData>(`/billing/docs/${d.id}/print-data`) })
   const [template, setTemplate] = useState<Template | null>(null)
-  const tpl: Template = template || print.data?.template || 'classic'
+  // The company's print format (Billing → Settings), or the one picked here; the tax invoice (GST format) when it is not known.
+  const tpl: Template = template || print.data?.template || 'gst'
+  // Until the company's format is known (or one is picked) the server's own choice is asked for: the company's format.
+  const known = template || print.data?.template
   const customerId = refId(d.customerId)
   const refresh = () => {
     refreshBilling(qc)
@@ -189,7 +192,7 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
                   <Pencil className="h-4 w-4" /> Edit
                 </Button>
               )}
-              <Button variant="secondary" onClick={() => openPdf(`/billing/docs/${d.id}/pdf?template=${tpl}`)}>
+              <Button variant="secondary" onClick={() => openPdf(`/billing/docs/${d.id}/pdf${known ? `?template=${known}` : ''}`)}>
                 <FileDown className="h-4 w-4" /> PDF
               </Button>
               <SendDocEmail docId={d.id} />
@@ -248,25 +251,27 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
               <Segmented
                 value={tpl}
                 onChange={setTemplate}
+                label="Print layout"
                 options={[
+                  { value: 'gst', label: d.type === 'invoice' ? 'Tax invoice' : 'GST format' },
+                  { value: 'supplier', label: 'Supplier format' },
                   { value: 'classic', label: 'Classic' },
                   { value: 'modern', label: 'Modern' },
                   { value: 'thermal', label: 'Thermal' },
-                  { value: 'gst', label: 'GST' },
                 ]}
               />
             )}
           </div>
 
           {view === 'full' ? (
-            <PrintDoc d={d} p={print.data} template={tpl} />
+            print.data || print.isError ? <PrintDoc d={d} p={print.data} template={tpl} /> : <Skeleton className="h-96 rounded-2xl" />
           ) : (
             <>
               <section aria-label="Customer" className="rounded-2xl bg-s2 p-4">
                 <div className="flex items-start gap-3">
                   <Avatar name={d.customerSnapshot.name} />
                   <div className="min-w-0 flex-1">
-                    {seeCustomer && customerId ? (
+                    {seeCustomer && customerId && d.customerOpen !== false ? (
                       <button type="button" onClick={openCustomer} className="block max-w-full truncate text-left text-[16px] font-extrabold leading-snug hover:text-accent hover:underline">
                         {d.customerSnapshot.name}
                       </button>
@@ -281,7 +286,7 @@ function DocPanel({ d, onClose }: { d: BDoc; onClose: () => void }) {
                     )}
                     {d.customerSnapshot.gstin && <p className="text-xs text-dim">GSTIN {d.customerSnapshot.gstin}</p>}
                   </div>
-                  {can('billing.view') && customerId && (
+                  {can('billing.view') && customerId && d.customerLedger !== false && (
                     <Link to={`/billing/ledger/customer/${customerId}`} className={buttonClass({ variant: 'secondary', size: 'sm', className: 'shrink-0' })}>
                       <BookOpen className="h-3.5 w-3.5" /> Ledger
                     </Link>

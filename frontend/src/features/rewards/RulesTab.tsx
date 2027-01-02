@@ -14,7 +14,8 @@ import { ScopeFields, scopeBody, scopeForm, scopeLine, scopeReady, type ScopeFor
 import { pts, type Rule, type Stage } from './types'
 
 const stagesText = (s: Stage[]) => (s.length === 2 ? 'Distributors and dealers' : s[0] === 'distributor' ? 'Distributors' : 'Dealers')
-const earnText = (r: Rule) => (r.basis === 'unit' ? `${pts(r.points)} a unit` : `${pts(r.points)} for every ${inr(r.per || 10000)} before GST`)
+const earnText = (r: Rule) => (r.kind === 'early' ? `${pts(r.points)} bonus for paying early` : r.basis === 'unit' ? `${pts(r.points)} a unit` : `${pts(r.points)} for every ${inr(r.per || 10000)} before GST`)
+const earlyLine = (r: Rule) => `A sale paid in full within ${r.withinDays} day${r.withinDays === 1 ? '' : 's'} of its invoice`
 
 /**
  * The base points a line earns. For each line the most specific rule that fits is used (chosen
@@ -29,7 +30,7 @@ export default function RulesTab() {
   return (
     <Panel title="Point rules" actions={manage && <Button size="sm" onClick={() => setEdit('new')}><Plus className="h-4 w-4" /> New rule</Button>}>
       <p className="mb-3 text-xs text-dim">
-        Each line of a sale earns from the most specific rule that fits it: chosen products first, then brand, then category, then every product. Campaigns and the buyer's tier multiply it. Changing a rule changes later sales only.
+        Each line of a sale earns from the most specific rule that fits it: chosen products first, then brand, then category, then every product. Campaigns and the buyer's tier multiply it. Changing a rule changes later sales only. An early-payment rule adds bonus points to a sale paid in time.
       </p>
       {rules.error ? <ErrorState error={rules.error} onRetry={() => rules.refetch()} /> : !rules.data ? <SkeletonRows /> : !rules.data.length ? (
         <Empty title="No point rules yet" action={manage && <Button size="sm" onClick={() => setEdit('new')}><Plus className="h-4 w-4" /> New rule</Button>}>
@@ -45,7 +46,7 @@ export default function RulesTab() {
                   {!r.active && <Badge>Off</Badge>}
                   <Badge tone="accent">{earnText(r)}</Badge>
                 </div>
-                <p className="mt-0.5 text-xs text-dim">{scopeLine(r)}</p>
+                <p className="mt-0.5 text-xs text-dim">{r.kind === 'early' ? earlyLine(r) : scopeLine(r)}</p>
                 <p className="text-xs text-faint">{stagesText(r.stages)}{r.from || r.to ? ` · ${r.from ? fmtDate(r.from) : 'any time'} to ${r.to ? fmtDate(r.to) : 'no end'}` : ''}</p>
               </div>
               {manage && <Button size="sm" variant="ghost" onClick={() => setEdit(r)}><Pencil className="h-4 w-4" /> Edit</Button>}
@@ -61,6 +62,9 @@ export default function RulesTab() {
 function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void }) {
   const qc = useQueryClient()
   const [f, setF] = useState(() => ({
+    // 'early': bonus points for paying in time; chosen when the rule is made.
+    kind: rule?.kind || ('purchase' as 'purchase' | 'early'),
+    within: String(rule?.withinDays || ''),
     name: rule?.name || '',
     active: rule?.active ?? true,
     stages: rule?.stages || (['distributor', 'dealer'] as Stage[]),
@@ -73,15 +77,17 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
   const [sc, setSc] = useState<ScopeForm>(() => scopeForm(rule || undefined))
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }))
   const toggle = (s: Stage, on: boolean) => set({ stages: on ? [...new Set([...f.stages, s])] : f.stages.filter((x) => x !== s) })
-  const ok = f.name.trim().length >= 2 && f.stages.length > 0 && Number(f.points) >= 1 && (f.basis === 'unit' || Number(f.per) >= 1) && scopeReady(sc) && (!f.from || !f.to || f.from <= f.to)
+  const early = f.kind === 'early'
+  const days = Number(f.within)
+  const badDays = f.within !== '' && (!Number.isInteger(days) || days < 1 || days > 365)
+  const ok = f.name.trim().length >= 2 && f.stages.length > 0 && Number(f.points) >= 1 && (!f.from || !f.to || f.from <= f.to)
+    && (early ? f.within !== '' && !badDays : (f.basis === 'unit' || Number(f.per) >= 1) && scopeReady(sc))
   const m = useMutation({
     mutationFn: () => {
-      const body = {
-        name: f.name.trim(), active: f.active, stages: f.stages, basis: f.basis, points: Math.floor(Number(f.points)),
-        ...(f.basis === 'value' ? { per: Number(f.per) } : {}),
-        from: f.from || null, to: f.to || null, ...scopeBody(sc),
-      }
-      return rule ? patch<Rule>(`/rewards/rules/${rule.id}`, body) : post<Rule>('/rewards/rules', body)
+      const shared = { name: f.name.trim(), active: f.active, stages: f.stages, points: Math.floor(Number(f.points)), from: f.from || null, to: f.to || null }
+      // An early-payment rule is about paying, not about products.
+      const body = early ? { ...shared, withinDays: days } : { ...shared, basis: f.basis, ...(f.basis === 'value' ? { per: Number(f.per) } : {}), ...scopeBody(sc) }
+      return rule ? patch<Rule>(`/rewards/rules/${rule.id}`, body) : post<Rule>('/rewards/rules', { ...body, kind: f.kind })
     },
     onSuccess: () => {
       toast.success(rule ? 'Rule saved' : 'Rule added')
@@ -100,13 +106,27 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
       footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={() => m.mutate()} loading={m.isPending} disabled={!ok}>{rule ? 'Save' : 'Add rule'}</Button></>}
     >
       <div className="grid gap-3">
-        <Field label="Name"><Input value={f.name} onChange={(e) => set({ name: e.target.value })} maxLength={120} placeholder="Cameras: 20 points a unit" /></Field>
+        {!rule && (
+          <Field label="Rule for">
+            <Segmented label="Rule for" value={f.kind} onChange={(kind) => set({ kind })} options={[{ value: 'purchase', label: 'Purchases' }, { value: 'early', label: 'Early payment' }]} />
+          </Field>
+        )}
+        <Field label="Name"><Input value={f.name} onChange={(e) => set({ name: e.target.value })} maxLength={120} placeholder={early ? 'Paid within 7 days' : 'Cameras: 20 points a unit'} /></Field>
         <Field label="Earned by">
           <div className="flex flex-wrap gap-4 pt-1">
             <Checkbox checked={f.stages.includes('distributor')} onChange={(v) => toggle('distributor', v)} label="Distributors (buying from you)" />
             <Checkbox checked={f.stages.includes('dealer')} onChange={(v) => toggle('dealer', v)} label="Dealers (buying from you or a distributor)" />
           </div>
         </Field>
+        {early ? (
+          <div className="grid gap-1">
+            <div className="flex flex-wrap items-start gap-3">
+              <Field label="Bonus points" className="w-32"><Input type="number" min={1} value={f.points} onChange={(e) => set({ points: e.target.value })} /></Field>
+              <Field label="Paid within (days of the invoice)" className="w-56" error={badDays ? 'From 1 to 365 days' : undefined}><Input type="number" min={1} max={365} value={f.within} onChange={(e) => set({ within: e.target.value })} /></Field>
+            </div>
+            <p className="text-xs text-faint">Given once the sale is paid in full, if the last payment came within these days. Of the rules a sale meets, the one giving most counts. A payment that bounces, a cancelled sale or a full return takes the bonus back.</p>
+          </div>
+        ) : (
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Points by">
             <Segmented label="Points by" value={f.basis} onChange={(basis) => set({ basis })} options={[{ value: 'unit', label: 'Unit' }, { value: 'value', label: 'Value' }]} />
@@ -114,7 +134,8 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
           <Field label={f.basis === 'unit' ? 'Points a unit' : 'Points'} className="w-32"><Input type="number" min={1} value={f.points} onChange={(e) => set({ points: e.target.value })} /></Field>
           {f.basis === 'value' && <Field label="For every ₹ (before GST)" className="w-44"><Input type="number" min={1} value={f.per} onChange={(e) => set({ per: e.target.value })} /></Field>}
         </div>
-        <ScopeFields f={sc} set={(p) => setSc((x) => ({ ...x, ...p }))} />
+        )}
+        {!early && <ScopeFields f={sc} set={(p) => setSc((x) => ({ ...x, ...p }))} />}
         <div className="flex flex-wrap items-end gap-3">
           <Field label="From (optional)" className="w-44"><Input type="date" value={f.from} onChange={(e) => set({ from: e.target.value })} /></Field>
           <Field label="To (optional)" className="w-44" error={f.from && f.to && f.from > f.to ? 'Before the start' : undefined}><Input type="date" value={f.to} onChange={(e) => set({ to: e.target.value })} /></Field>

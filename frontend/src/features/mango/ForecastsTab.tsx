@@ -24,6 +24,8 @@ type StockForecast = { days: number; inventory: { connected: boolean; read?: boo
 type RiskRow = {
   customerId: string; name: string; due: number; overdue: number; oldestOverdueDays: number; score: number; level: 'high' | 'medium' | 'low'
   reasons: string[]; history: { openInvoices: number; paidInvoices: number; paidLate: number }
+  /** False when this login cannot open the customer's page (archived, or no permission). */
+  open?: boolean
 }
 type DelayRow = { label: string; count: number; avgDays: number; oldestDays: number; bottleneck: boolean; blocked?: number; link?: string }
 type DelaySection = { key: string; title: string; unit: string; basis: string; link?: string; rows: DelayRow[] }
@@ -121,7 +123,7 @@ function PaymentsPanel() {
           {rows.map((c) => (
             <li key={c.customerId} className="py-2.5 text-[13px]" aria-label={c.name}>
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <Link to={`/customers/${c.customerId}`} className="min-w-0 flex-1 font-bold hover:underline">{c.name}</Link>
+                {c.open === false ? <b className="min-w-0 flex-1">{c.name}</b> : <Link to={`/customers/${c.customerId}`} className="min-w-0 flex-1 font-bold hover:underline">{c.name}</Link>}
                 <span className="tabular-nums text-dim">{inr(c.due)} due{c.overdue ? ` · ${inr(c.overdue)} overdue` : ''}</span>
                 <Badge tone={RISK[c.level].tone}>{RISK[c.level].label} · {c.score}</Badge>
               </div>

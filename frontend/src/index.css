@@ -28,7 +28,7 @@
   --accent: #5f5ce8;
   --accent-2: #ff6b8b;
   --accent-fg: #ffffff;
-  --accent-grad: linear-gradient(180deg, #6a67ee 0%, #5552dd 100%);
+  --accent-grad: linear-gradient(180deg, #6562ea 0%, #5552dd 100%); /* white on its lightest stop: 4.7:1 */
   --ink: #17173c; /* navy: headings and dark buttons */
   --art: #17173c; /* line-drawing illustrations */
   --ink-fg: #ffffff;
@@ -62,18 +62,26 @@
   --blur-frosted: 32px;
   --scrim: rgba(23, 23, 60, 0.3);
   /* text */
+  /* Small text is 4.5:1 or more on the page's lavender light (the lightest the canvas gets under the lilac corner is #d0cffc) and on every glass. */
   --text: #17173c;
-  --dim: #5d607e;
-  --faint: #7f82a0;
-  /* status: reserved meanings, always with an icon or a label */
-  --ok: #12a37a;
+  --dim: #40435f;
+  --faint: #545776;
+  --field-line: #62668f; /* the outline of a text field: 3:1 or more on the page (down to its deepest lavender), a card and a sheet */
+  /* status: reserved meanings, always with an icon or a label. The plain colour is for fills, borders and dots (white on --ok and --bad is 4.6:1 or more);
+     words and icons drawn in a status colour take the -text one, which is deeper (see the utilities at the end of this file). */
+  --ok: #0f8463;
   --ok-d: #dcf5ec;
-  --bad: #e5484d;
+  --text-ok: #086346;
+  --bad: #d03a43;
   --bad-d: #ffe6ea;
+  --text-bad: #a81d28;
   --warn: #c27a06;
   --warn-d: #fff2d9;
+  --text-warn: #824c00;
   --info: #3b6fe0;
   --info-d: #e5edff;
+  --text-info: #1d4fb5;
+  --text-accent: #403dbf; /* links and words in the brand colour (--accent itself is for fills, and white on it is 5:1) */
   /* One-hue ordinal ramp for charts (1 = strongest), validated against this surface; plus a neutral. */
   --ramp-1: #302c96;
   --ramp-2: #5552dd;
@@ -145,15 +153,21 @@
   --scrim: rgba(5, 5, 15, 0.55);
   --text: #f2f2fb;
   --dim: #b4b6d0;
-  --faint: #8789aa;
-  --ok: #3be39a;
+  --faint: #9ea0bf;
+  --field-line: #9092b2;
+  --ok: #0f8463;
   --ok-d: rgba(59, 227, 154, 0.13);
-  --bad: #ff6b82;
+  --text-ok: #3be39a;
+  --bad: #d1364f;
   --bad-d: rgba(255, 107, 130, 0.14);
+  --text-bad: #ff7d92;
   --warn: #ffc15a;
   --warn-d: rgba(255, 193, 90, 0.14);
+  --text-warn: #ffc15a;
   --info: #7fb0ff;
   --info-d: rgba(127, 176, 255, 0.15);
+  --text-info: #a6c8ff;
+  --text-accent: #b9b7ff;
   --ramp-1: #cfcefc;
   --ramp-2: #9d9bf5;
   --ramp-3: #7471ea;
@@ -295,7 +309,7 @@ input:-webkit-autofill:focus {
 .kick {
   font-size: 12.5px;
   font-weight: 700;
-  color: var(--faint);
+  color: var(--dim); /* it sits straight on the page's lavender light, so it is the deeper of the two greys */
 }
 .page-title em {
   font-style: normal;
@@ -1006,5 +1020,50 @@ html.rm *::after {
     border-radius: 0 !important;
     box-shadow: none !important;
     background: #fff !important;
+  }
+}
+
+/*
+ * Words and icons in a status or brand colour use the deeper "-text" tokens: the bright colour (--accent, --ok, --bad, --warn, --info) is for fills, borders and dots,
+ * and is too light to read as small text on the glass. Fills keep the bright colour, so a badge or a bar looks as it did.
+ */
+@layer utilities {
+  .text-accent,
+  .hover\:text-accent:hover,
+  .group:hover .group-hover\:text-accent,
+  .focus-visible\:text-accent:focus-visible,
+  .group:focus-visible .group-focus-visible\:text-accent,
+  .aria-pressed\:text-accent[aria-pressed='true'] {
+    color: var(--text-accent);
+  }
+  .marker\:text-accent::marker,
+  .marker\:text-accent *::marker {
+    color: var(--text-accent);
+  }
+  .text-ok {
+    color: var(--text-ok);
+  }
+  .text-warn {
+    color: var(--text-warn);
+  }
+  .text-bad,
+  .hover\:text-bad:hover,
+  .focus-visible\:text-bad:focus-visible {
+    color: var(--text-bad);
+  }
+  .text-info {
+    color: var(--text-info);
+  }
+  /* --ink is the navy of the dark buttons (bg-ink, with white words): in dark it is a deep indigo, 1.5:1 as words on a dark card. Words in ink are the text colour of the theme
+     (the same navy in light). */
+  .text-ink,
+  .hover\:text-ink:hover {
+    color: var(--text);
+  }
+  /* The rules above come after Tailwind's own, so at the same weight they would beat a variant such as print:text-inherit (a link that prints in the colour around it). */
+  @media print {
+    .print\:text-inherit {
+      color: inherit;
+    }
   }
 }

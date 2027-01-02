@@ -11,6 +11,7 @@ import { raiseClaim } from '../partners/warranty.js';
 import { WarrantyClaim } from '../partners/model.js';
 import { ServiceRequest, OPEN_REQUEST } from './model.js';
 import { requestViews, notice } from './service.js';
+import { openableIds } from '../../services/openable.js';
 
 /**
  * End customers' service requests, as those who have them handle them: the dealer that sold the unit
@@ -83,7 +84,10 @@ export async function closeRequest(ctx, id, { state, note }) {
 
 export async function companyRequests(ctx, q) {
   const f = q.to === 'company' ? { dealerId: null } : q.to === 'dealers' ? { dealerId: { $ne: null } } : {};
-  return listOf(ctx, f, q);
+  const out = await listOf(ctx, f, q);
+  // A request's ticket may be another crew's: its number and state show on the card, without a link.
+  const open = await openableIds(ctx, 'service', out.items.map((r) => r.serviceId));
+  return { ...out, items: out.items.map((r) => (r.serviceId && !open.has(r.serviceId) ? { ...r, ticketOpen: false } : r)) };
 }
 
 async function companyRequest(ctx, id) {

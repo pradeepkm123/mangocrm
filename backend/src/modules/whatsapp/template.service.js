@@ -1,7 +1,7 @@
 import { ApiError } from '../../utils/errors.js';
 import { assertId, can } from '../../middleware/auth.js';
 import { findScoped } from '../../services/helpers.js';
-import { assertFiles, loadFiles, readFileBuffer } from '../../services/files.service.js';
+import { assertFiles, linkFiles, loadFiles, readFileBuffer } from '../../services/files.service.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { setSetting } from '../../services/settings.service.js';
@@ -251,6 +251,7 @@ export async function create(ctx, input) {
   if (isPhoto(input)) await assertTemplatePhoto(ctx, input.headerFileId);
   if (!input.submit) {
     const t = await WaTemplate.create({ tenantId: ctx.tenantId, wabaId: '', status: 'DRAFT', ...localFields(input, built), submittedBy: ctx.userId });
+    if (isPhoto(input)) await linkFiles(ctx, [input.headerFileId], { kind: 'WaTemplate', id: t._id });
     await audit(ctx, 'whatsapp.template_draft', { entity: 'WaTemplate', entityId: t._id, summary: `Saved template draft ${t.name}` });
     changed(ctx);
     return t;
@@ -262,6 +263,7 @@ export async function create(ctx, input) {
     tenantId: ctx.tenantId, wabaId, metaId: String(r.id), status: String(r.status || 'PENDING').toUpperCase(),
     ...localFields(input, built), category: r.category || input.category, submittedBy: ctx.userId, submittedAt: new Date(),
   });
+  if (isPhoto(input)) await linkFiles(ctx, [input.headerFileId], { kind: 'WaTemplate', id: t._id });
   await audit(ctx, 'whatsapp.template_submit', { entity: 'WaTemplate', entityId: t._id, summary: `Submitted template ${t.name} (${t.language}) to Meta: ${t.status}` });
   changed(ctx);
   return t;
@@ -275,6 +277,7 @@ export async function updateDraft(ctx, id, input) {
   if (isPhoto(input)) await assertTemplatePhoto(ctx, input.headerFileId, { ownOnly: String(t.header?.fileId || '') !== String(input.headerFileId) });
   Object.assign(t, localFields(input, built));
   await t.save();
+  if (isPhoto(input)) await linkFiles(ctx, [input.headerFileId], { kind: 'WaTemplate', id: t._id });
   changed(ctx);
   return t;
 }

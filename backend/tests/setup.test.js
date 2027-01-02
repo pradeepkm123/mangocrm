@@ -371,7 +371,11 @@ describe('demo notifications seed', () => {
       expect(mine.length, u.name).toBeGreaterThanOrEqual(3);
       expect(mine.some((n) => !n.readAt), u.name).toBe(true);
     }
-    expect(all.every((n) => n.link && n.title)).toBe(true);
+    // Every notification has a title and, unless it was sent by a workflow to a login that may not open the page it points at (the
+    // notification guard takes that link off and keeps the text: "ready for billing" goes to billers who cannot open Services), a link.
+    expect(all.every((n) => n.title)).toBe(true);
+    expect(all.filter((n) => !n.link).every((n) => n.type === 'service.billing')).toBe(true);
+    expect(all.filter((n) => n.link).length).toBeGreaterThan(all.length * 0.9);
     // Nothing is dated in the future. (Notifications other demo seeds raise move back with their records,
     // so some are older than two weeks; the bell's own mix sits within the last two weeks.)
     expect(all.every((n) => new Date(n.createdAt).getTime() <= now)).toBe(true);

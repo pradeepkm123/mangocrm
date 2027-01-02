@@ -15,7 +15,9 @@ import { Objective } from '../objectives/models.js';
 import { progressOf } from '../objectives/measure.js';
 import { draftPlan, manages } from '../objectives/service.js';
 import { TradePartner, TradeTransfer, StockBalance, SerialUnit, WarrantyClaim } from '../partners/model.js';
-import { loginIds } from '../partners/notices.js';
+import { loginIds, dayIst } from '../partners/notices.js';
+import { DEFAULT_FIRST, MAX_FIRST, dueLead, dueStage, dueWhen, istDayStart, mostPressing, remindBefore } from '../../utils/dueReminders.js';
+import { WorkflowRun } from './models.js';
 
 /**
  * Mango's workflow rules: when something happens (an event) or is found by the regular check (a
@@ -31,9 +33,13 @@ import { loginIds } from '../partners/notices.js';
  *   acts                  the skill it acts with (none: it only tells people)
  *   settings              its numbers, with their limits
  *   need(ctx)             what the person who switched it on must be allowed to see
+ *   reads                 the permission (any one of a list) a PERSON TOLD must hold to read what the rule is about: the engine tells
+ *                         no one who lacks it when the notice goes out (the titles name the records). None: anyone named, like the
+ *                         person an objective is for. A finding may carry its own `reads`.
  *   find(ctx, s, { event, now, today, people })  → findings, read as the person who switched it on
  *
- * A finding: { key, title, reason, link, records, tell: [userIds], branchId?, act?, quietIfDone?, portal? }.
+ * A finding: { key, title, reason, link, records, tell: [userIds], branchId?, ownerId?, reads?, act?, quietIfDone?, portal? }.
+ * `ownerId`: whose record it is (a lead's owner, an invoice's maker): the people told must cover that person's records (their role's scope).
  * `act` is one item for the skill; the items of one run go to the skill together (one approval).
  * `quietIfDone`: the action itself tells the people, so they are not told twice.
  * `portal`: messages for partners' portal logins, [{ tell: [userIds], title, body, link }], worded for
@@ -70,6 +76,21 @@ const customerNames = async (ctx, ids) => {
   return new Map(list.map((c) => [String(c._id), c.name]));
 };
 
+/**
+ * Of these candidates (each with its finding `key`), the ones no earlier run has handled. A rule that reminds a long list of bills asks
+ * for this before it keeps its first 25: else the 26th bill, behind 25 that were told in an earlier run, would never be reached.
+ * A finding still running or failed (to be tried again) stays in, as the engine claims it again.
+ */
+async function unhandled(ctx, candidates) {
+  if (!candidates.length) return candidates;
+  const done = await WorkflowRun.find({ tenantId: ctx.tenantId, key: { $in: candidates.map((c) => c.key) }, status: { $in: ['done', 'proposed', 'told', 'skipped'] } }).select('key').lean();
+  const seen = new Set(done.map((r) => r.key));
+  return candidates.filter((c) => !seen.has(c.key));
+}
+
+/** The number of days before the due date of the first reminder: the ladder of utils/dueReminders.js goes on from it (7, 3, 1, the due date, every week overdue). */
+const FIRST_REMINDER = { label: 'First reminder (days before the due date)', def: DEFAULT_FIRST, min: 0, max: MAX_FIRST };
+
 export const RULES = [
   {
     key: 'new_enquiry',
@@ -81,6 +102,7 @@ export const RULES = [
     acts: 'tasks.followup',
     settings: { hours: { label: 'Hours before an untouched enquiry is flagged', def: 4, min: 1, max: 72 } },
     need: (c) => can(c, 'leads.view'),
+    reads: 'leads.view',
     link: '/leads',
     async find(ctx, s, { event, now, today, people }) {
       if (event) {
@@ -102,7 +124,7 @@ export const RULES = [
       if (!leads.length) return [];
       const managers = await people((c) => can(c, 'leads.assign') && can(c, 'leads.view'));
       return leads.map((l) => ({
-        key: `new_enquiry:late:${l._id}`, title: `Not contacted yet: ${leadLabel(l)}`, link: `/leads/${l._id}`, branchId: id(l.branchId),
+        key: `new_enquiry:late:${l._id}`, title: `Not contacted yet: ${leadLabel(l)}`, link: `/leads/${l._id}`, branchId: id(l.branchId), ownerId: id(l.assigneeId),
         reason: `It came in ${Math.floor((now - l.createdAt) / HOUR)} hours ago and has no note and no change since.`,
         records: [{ entity: 'Lead', id: id(l), label: leadLabel(l) }], tell: [id(l.assigneeId), ...managers],
       }));
@@ -117,6 +139,7 @@ export const RULES = [
     acts: 'tasks.followup',
     settings: { days: { label: 'Days without contact', def: 7, min: 2, max: 60 } },
     need: (c) => can(c, 'leads.view'),
+    reads: 'leads.view',
     link: '/leads',
     async find(ctx, s, { now, today }) {
       const leads = await Lead.find({
@@ -128,7 +151,7 @@ export const RULES = [
       return leads.filter((l) => !planned.has(String(l._id)) && active.has(String(l.assigneeId))).slice(0, 25).map((l) => {
         const days = Math.floor((now - l.updatedAt) / DAY);
         return {
-          key: `silent:${l._id}:${l.updatedAt.getTime()}`, title: `No contact for ${days} days: ${leadLabel(l)}`, link: `/leads/${l._id}`, branchId: id(l.branchId),
+          key: `silent:${l._id}:${l.updatedAt.getTime()}`, title: `No contact for ${days} days: ${leadLabel(l)}`, link: `/leads/${l._id}`, branchId: id(l.branchId), ownerId: id(l.assigneeId),
           reason: `Nothing has changed on this lead since ${shortDate(l.updatedAt)}, and no follow-up date is ahead.`,
           records: [{ entity: 'Lead', id: id(l), label: leadLabel(l) }], tell: [id(l.assigneeId)],
           act: { title: `Follow up with ${leadLabel(l)}`, userId: id(l.assigneeId), date: today, related: { kind: 'lead', id: id(l) }, why: `No contact for ${days} days` },
@@ -146,6 +169,7 @@ export const RULES = [
     acts: 'purchase.request',
     settings: {},
     need: (c) => can(c, 'inventory.view'),
+    reads: 'inventory.view',
     link: '/billing?tab=inventory',
     async find(ctx, _s, { event, now, people }) {
       const f = { tenantId: ctx.tenantId, trackStock: true, active: true, $expr: { $lte: ['$stock', { $ifNull: ['$lowStockAt', 0] }] } };
@@ -171,6 +195,40 @@ export const RULES = [
     },
   },
   {
+    key: 'invoice_due_soon',
+    label: 'Invoice due soon',
+    about: 'An invoice to a customer (a distributor or dealer too) that is still unpaid and falls due soon gets a heads-up for the people who record payments and for the person who made it, at the same steps before the due date, so the money can be asked for before it is late.',
+    agent: 'finance',
+    scan: true,
+    settings: { days: FIRST_REMINDER },
+    need: (c) => can(c, 'billing.view'),
+    reads: 'billing.view',
+    link: '/billing?tab=invoice',
+    // It only tells (no to-do). Once the due date has passed the invoice is "Overdue payment"'s, which asks for the money with a to-do.
+    async find(ctx, s, { now, people }) {
+      const docs = await BillingDoc.find({
+        tenantId: ctx.tenantId, type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $gte: istDayStart(now), $lt: remindBefore(now, s.days) },
+      }).sort({ dueDate: 1 }).limit(500).select('number dueDate customerId customerSnapshot.name totals.grandTotal amountPaid amountCredited createdBy branchId').lean();
+      const open = docs
+        .map((d) => ({ d, balance: (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0), ds: dueStage(d.dueDate, now, s.days) }))
+        .filter((x) => x.balance > 0 && x.ds && x.ds.stage !== 'overdue')
+        .map((x) => ({ ...x, key: `invoice_due:${x.d._id}:${x.ds.key}` }));
+      const fresh = (await unhandled(ctx, open)).slice(0, 25);
+      if (!fresh.length) return [];
+      const active = await activeIds(ctx, fresh.map((x) => x.d.createdBy));
+      const finance = await people((c) => can(c, 'payments.create') && can(c, 'billing.view'));
+      return fresh.map(({ d, balance, ds, key }) => {
+        const who = d.customerSnapshot?.name || 'the customer';
+        const owner = active.has(String(d.createdBy)) ? id(d.createdBy) : ctx.userId;
+        return {
+          key, title: `${dueLead(ds.stage)}: ${inr(balance)} from ${who} (${d.number})`, link: `/billing/${d._id}`, branchId: id(d.branchId), ownerId: id(d.createdBy),
+          reason: `It ${dueWhen(ds, shortDate(d.dueDate))}; the money can be asked for before it is late.`,
+          records: [{ entity: 'BillingDoc', id: id(d), label: d.number }], tell: [...finance, owner],
+        };
+      });
+    },
+  },
+  {
     key: 'overdue_payment',
     label: 'Overdue payment',
     about: 'An invoice unpaid for the days set after its due date gets a collection to-do for the person who made it, and the people who record payments are told (once a week per invoice).',
@@ -179,6 +237,7 @@ export const RULES = [
     acts: 'tasks.followup',
     settings: { days: { label: 'Days past the due date', def: 7, min: 1, max: 90 } },
     need: (c) => can(c, 'billing.view'),
+    reads: 'billing.view',
     link: '/billing?tab=invoice',
     async find(ctx, s, { now, today, people }) {
       const docs = await BillingDoc.find({
@@ -195,7 +254,7 @@ export const RULES = [
         const late = Math.floor((now - d.dueDate) / DAY);
         const owner = active.has(String(d.createdBy)) ? id(d.createdBy) : ctx.userId;
         return {
-          key: `overdue:${d._id}:${week}`, title: `Collect ${inr(balance)}: ${d.number} (${who})`, link: `/billing/${d._id}`, branchId: id(d.branchId),
+          key: `overdue:${d._id}:${week}`, title: `Collect ${inr(balance)}: ${d.number} (${who})`, link: `/billing/${d._id}`, branchId: id(d.branchId), ownerId: id(d.createdBy),
           reason: `${plural(late, 'day')} past its due date of ${shortDate(d.dueDate)}.`,
           records: [{ entity: 'BillingDoc', id: id(d), label: d.number }], tell: [...finance, owner],
           act: { title: `Collect ${inr(balance)} for ${d.number} from ${who}`, userId: owner, date: today, priority: 'High', related: { kind: 'customer', id: id(d.customerId) }, why: `${d.number} is ${plural(late, 'day')} overdue` },
@@ -213,6 +272,7 @@ export const RULES = [
     argsFor: (items) => items[0],
     settings: {},
     need: (c) => can(c, 'tasks.view'),
+    reads: 'tasks.view',
     link: '/todo',
     async find(ctx, _s, { event }) {
       const r = await LeaveRequest.findOne({ tenantId: ctx.tenantId, _id: event.leaveId, status: 'approved', kind: 'leave' }).lean();
@@ -251,6 +311,7 @@ export const RULES = [
         for (const d of docs) {
           out.push({
             key: `late_delivery:doc:${d._id}:${week}`, title: `Not delivered: ${d.number} (${d.customerSnapshot?.name || 'customer'})`, link: `/billing/${d._id}`, branchId: id(d.branchId),
+            reads: 'billing.view', ownerId: id(d.createdBy),
             reason: `The delivery note is from ${shortDate(d.date)} and no delivery is recorded on it.`,
             records: [{ entity: 'BillingDoc', id: id(d), label: d.number }], tell: [id(d.createdBy), ...billing],
           });
@@ -264,6 +325,7 @@ export const RULES = [
         for (const v of list) {
           out.push({
             key: `late_delivery:svc:${v._id}:${week}`, title: `Visit not started: Ticket #${v.ticketNo} (${names.get(String(v.customerId)) || 'customer'})`, link: `/services/${v._id}`, branchId: id(v.branchId),
+            reads: 'services.view',
             reason: `It was planned for ${shortDate(v.scheduledAt)} and has not started.`,
             records: [{ entity: 'Service', id: id(v), label: `Ticket #${v.ticketNo}` }], tell: [id(v.technicianId), ...crew].filter(Boolean),
           });
@@ -283,6 +345,7 @@ export const RULES = [
       days: { label: 'Within days', def: 30, min: 7, max: 180 },
     },
     need: (c) => can(c, 'services.view'),
+    reads: 'services.view',
     link: '/services',
     async find(ctx, s, { now, people }) {
       const groups = await Service.aggregate([
@@ -314,6 +377,7 @@ export const RULES = [
     scan: true,
     settings: { hours: { label: 'Hours waiting', def: 24, min: 2, max: 72 } },
     need: (c) => can(c, 'settings.manage'),
+    reads: 'settings.manage',
     link: '/mango?tab=approvals',
     async find(ctx, s, { now, today }) {
       const list = await ApprovalRequest.find({ tenantId: ctx.tenantId, status: 'pending', createdAt: { $lte: new Date(now - s.hours * HOUR) }, expiresAt: { $gt: now } })
@@ -345,6 +409,7 @@ export const RULES = [
       resolveHours: { label: 'Hours to finish', def: 48, min: 4, max: 720 },
     },
     need: (c) => can(c, 'services.view') && can(c, 'services.assign'),
+    reads: 'services.view',
     link: '/services',
     async find(ctx, s, { now, people }) {
       const FACTOR = { Low: 2, Normal: 1, High: 0.5, Urgent: 0.25 };
@@ -384,6 +449,7 @@ export const RULES = [
     scan: true,
     settings: { days: { label: 'Days blocked', def: 2, min: 1, max: 30 } },
     need: (c) => can(c, 'tasks.view') && can(c, 'tasks.assign'),
+    reads: 'tasks.view',
     link: '/todo',
     async find(ctx, s, { now, people }) {
       const list = await Task.find({ tenantId: ctx.tenantId, done: false, 'blocker.at': { $lte: new Date(now - s.days * DAY) } })
@@ -452,29 +518,30 @@ export const RULES = [
   {
     key: 'vendor_bill_due',
     label: 'Supplier bill due',
-    about: 'A vendor’s bill still unpaid that falls due within the days set, or is already past its due date: the people who pay vendors are told (once a week per bill).',
+    about: 'A vendor’s bill still unpaid: the people who pay vendors are told at the number of days before its due date set below, then 7, 3 and 1 days before, on the due date and every week while it is overdue (each step once per bill).',
     agent: 'finance',
     scan: true,
-    settings: { days: { label: 'Days before the due date', def: 3, min: 0, max: 30 } },
+    settings: { days: FIRST_REMINDER },
     need: (c) => can(c, 'purchases.view'),
+    reads: 'purchases.view',
     link: '/billing?tab=purchases',
     async find(ctx, s, { now, people }) {
-      const bills = await Purchase.find({ tenantId: ctx.tenantId, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $ne: null, $lte: new Date(+now + s.days * DAY) } })
-        .sort({ dueDate: 1 }).limit(40).select('number billNo dueDate vendorSnapshot.name totals.grandTotal amountPaid branchId').lean();
-      const open = bills.map((b) => ({ b, balance: (b.totals?.grandTotal || 0) - (b.amountPaid || 0) })).filter((x) => x.balance > 0);
-      if (!open.length) return [];
+      const bills = await Purchase.find({ tenantId: ctx.tenantId, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $ne: null, $lt: remindBefore(now, s.days) } })
+        .sort({ dueDate: -1 }).limit(500).select('number billNo dueDate vendorSnapshot.name totals.grandTotal amountPaid branchId').lean();
+      const open = bills
+        .map((b) => ({ b, balance: (b.totals?.grandTotal || 0) - (b.amountPaid || 0), ds: dueStage(b.dueDate, now, s.days) }))
+        .filter((x) => x.balance > 0 && x.ds)
+        .map((x) => ({ ...x, key: `vendor_bill:${x.b._id}:${x.ds.key}` }))
+        .sort(mostPressing);
+      const fresh = (await unhandled(ctx, open)).slice(0, 25);
+      if (!fresh.length) return [];
       const payers = await people((c) => can(c, 'purchases.edit') && can(c, 'purchases.view'));
-      const week = isoWeek(now);
-      return open.slice(0, 25).map(({ b, balance }) => {
+      return fresh.map(({ b, balance, ds, key }) => {
         const who = b.vendorSnapshot?.name || 'the vendor';
-        const late = b.dueDate < now;
-        const days = Math.floor(Math.abs(now - b.dueDate) / DAY);
         return {
-          key: `vendor_bill:${b._id}:${week}`, link: `/billing/purchases/${b._id}`, branchId: id(b.branchId),
-          title: late ? `Overdue to ${who}: ${inr(balance)} on ${b.number}` : `Due ${shortDate(b.dueDate)}: ${inr(balance)} to ${who} (${b.number})`,
-          reason: late
-            ? `It was due on ${shortDate(b.dueDate)}${days ? `, ${plural(days, 'day')} ago` : ''}.${b.billNo ? ` Their bill ${b.billNo}.` : ''}`
-            : `It falls due ${days ? `in ${plural(days, 'day')}` : 'today'}.${b.billNo ? ` Their bill ${b.billNo}.` : ''}`,
+          key, link: `/billing/purchases/${b._id}`, branchId: id(b.branchId),
+          title: ds.stage === 'overdue' ? `Overdue to ${who}: ${inr(balance)} on ${b.number}` : `${dueLead(ds.stage)}: ${inr(balance)} to ${who} (${b.number})`,
+          reason: `It ${dueWhen(ds, shortDate(b.dueDate))}.${b.billNo ? ` Their bill ${b.billNo}.` : ''}`,
           records: [{ entity: 'Purchase', id: id(b), label: b.number }], tell: payers,
         };
       });
@@ -488,6 +555,7 @@ export const RULES = [
     scan: true,
     settings: { days: { label: 'Days past the expected date', def: 1, min: 1, max: 30 } },
     need: (c) => can(c, 'purchases.view'),
+    reads: 'purchases.view',
     link: '/billing?tab=buying',
     async find(ctx, s, { now, today, people }) {
       const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - s.days * DAY).toISOString().slice(0, 10);
@@ -502,7 +570,7 @@ export const RULES = [
         const late = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${o.expectedAt}T00:00:00Z`)) / DAY);
         const maker = live.has(id(o.createdBy)) ? [id(o.createdBy)] : [];
         return {
-          key: `late_po:${o._id}:${week}`, link: `/billing?tab=buying&po=${o._id}`, branchId: id(o.branchId),
+          key: `late_po:${o._id}:${week}`, link: `/billing?tab=buying&po=${o._id}`, branchId: id(o.branchId), ownerId: id(o.createdBy),
           title: `Late: ${o.number} from ${o.vendorSnapshot?.name || 'the vendor'}`,
           reason: `It was expected on ${shortDate(o.expectedAt)}, ${plural(late, 'day')} ago; ${plural(left, 'line')} not fully received yet.`,
           records: [{ entity: 'PurchaseOrder', id: id(o), label: o.number }], tell: [...new Set([...maker, ...buyers])],
@@ -516,61 +584,71 @@ export const RULES = [
     key: 'partner_bill_due',
     label: 'Partner bill due',
     portalLabel: 'Bills due',
-    about: 'A bill to a distributor or dealer still unpaid that falls due within the days set, or is past its due date: the partner’s portal logins are told (for a distributor’s bill to its dealer, both sides). Overdue company invoices also reach your own people through “Overdue payment”. Once a week per bill.',
+    about: 'A bill to a distributor or dealer still unpaid: the partner’s portal logins are told at the number of days before its due date set below, then 7, 3 and 1 days before, on the due date and every week while it is overdue (for a distributor’s bill to its dealer, both sides). Each step is told once per bill. Overdue company invoices also reach your own people through “Overdue payment”.',
     agent: 'finance',
     scan: true,
-    settings: { days: { label: 'Days before the due date', def: 3, min: 0, max: 30 } },
+    settings: { days: FIRST_REMINDER },
     need: (c) => can(c, 'billing.view'),
     link: '/billing?tab=partners',
     portalLink: '/portal/money',
     async find(ctx, s, { now }) {
       const partners = await activePartners(ctx);
       if (!partners.byId.size) return [];
-      const until = new Date(+now + s.days * DAY);
+      const until = remindBefore(now, s.days);
       const [invoices, sales] = await Promise.all([
-        partners.byCustomer.size ? BillingDoc.find({ tenantId: ctx.tenantId, type: 'invoice', customerId: { $in: [...partners.byCustomer.keys()] }, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $ne: null, $lte: until } })
-          .sort({ dueDate: 1 }).limit(40).select('number dueDate customerId totals.grandTotal amountPaid amountCredited branchId').lean() : [],
-        TradeTransfer.find({ tenantId: ctx.tenantId, sellerId: { $ne: null }, state: { $ne: 'cancelled' }, dueDate: { $ne: null, $lte: until } })
-          .sort({ dueDate: 1 }).limit(40).select('number dueDate sellerId buyerId totals paid credited').lean(),
+        partners.byCustomer.size ? BillingDoc.find({ tenantId: ctx.tenantId, type: 'invoice', customerId: { $in: [...partners.byCustomer.keys()] }, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $ne: null, $lt: until } })
+          .sort({ dueDate: -1 }).limit(500).select('number dueDate customerId totals.grandTotal amountPaid amountCredited branchId').lean() : [],
+        TradeTransfer.find({ tenantId: ctx.tenantId, sellerId: { $ne: null }, state: { $ne: 'cancelled' }, dueDate: { $ne: null, $lt: until } })
+          .sort({ dueDate: -1 }).limit(500).select('number dueDate sellerId buyerId totals paid credited').lean(),
       ]);
-      const logins = loginsCache(ctx);
-      const week = isoWeek(now);
-      const when = (due) => {
-        const days = Math.floor(Math.abs(now - due) / DAY);
-        return due < now ? `was due on ${shortDate(due)}${days ? `, ${plural(days, 'day')} ago` : ''}` : `falls due ${days ? `in ${plural(days, 'day')}` : 'today'} (${shortDate(due)})`;
-      };
-      const out = [];
+      // A bill with nothing left to pay, or not yet at the first step, is not reminded; the rest, those still to fall due first (the soonest), then the overdue. The latest due dates are read first (the 500-row limit): old overdue bills must not push the ones about to fall due out.
+      const open = [];
       for (const d of invoices) {
         const balance = (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0);
         const p = partners.byCustomer.get(String(d.customerId));
-        if (balance <= 0 || !p) continue;
-        const late = d.dueDate < now;
-        out.push({
-          due: d.dueDate, key: `partner_bill:${d._id}:${week}`, link: `/billing/${d._id}`, branchId: id(d.branchId),
-          title: `${late ? 'Overdue' : 'Due'} from ${p.name}: ${inr(balance)} on ${d.number}`,
-          reason: `The ${p.kind}’s invoice ${when(d.dueDate)}. Its portal logins were reminded.`,
-          records: [{ entity: 'BillingDoc', id: id(d), label: d.number }], tell: [],
-          portal: [{ tell: await logins(p._id), title: `${late ? 'Overdue' : 'Due soon'}: ${inr(balance)} on ${d.number}`, body: `Your bill ${d.number} from ${ctx.tenantName} ${when(d.dueDate)}.`, link: '/portal/money' }],
-        });
+        const ds = dueStage(d.dueDate, now, s.days);
+        if (balance > 0 && p && ds) open.push({ d, p, balance, ds, due: d.dueDate, key: `partner_bill:${d._id}:${ds.key}` });
       }
       for (const t of sales) {
         const balance = (t.totals?.grandTotal || 0) - (t.paid || 0) - (t.credited || 0);
         const seller = partners.byId.get(String(t.sellerId));
         const buyer = partners.byId.get(String(t.buyerId));
-        if (balance <= 0 || !seller || !buyer) continue;
-        const late = t.dueDate < now;
-        out.push({
-          due: t.dueDate, key: `partner_sale:${t._id}:${week}`, link: '/billing?tab=partners',
-          title: `${buyer.name} owes ${seller.name} ${inr(balance)} (${t.number})`,
-          reason: `The bill ${when(t.dueDate)}. Both partners were reminded.`,
-          records: [{ entity: 'TradeTransfer', id: id(t), label: t.number }], tell: [],
-          portal: [
-            { tell: await logins(buyer._id), title: `${late ? 'Overdue' : 'Due soon'} to ${seller.name}: ${inr(balance)} on ${t.number}`, body: `Your bill ${t.number} from ${seller.name} ${when(t.dueDate)}.`, link: '/portal/money' },
-            { tell: await logins(seller._id), title: `${late ? 'Overdue' : 'Due soon'} from ${buyer.name}: ${inr(balance)} on ${t.number}`, body: `Your bill ${t.number} to ${buyer.name} ${when(t.dueDate)}.`, link: '/portal/money' },
-          ],
-        });
+        const ds = dueStage(t.dueDate, now, s.days);
+        if (balance > 0 && seller && buyer && ds) open.push({ t, seller, buyer, balance, ds, due: t.dueDate, key: `partner_sale:${t._id}:${ds.key}` });
       }
-      return out.sort((a, b) => a.due - b.due).slice(0, 25);
+      const fresh = (await unhandled(ctx, open.sort(mostPressing))).slice(0, 25);
+      const logins = loginsCache(ctx);
+      // "Please pay it on or before that day" belongs to a bill still to fall due; an overdue one says only that it was due.
+      const pay = (ds) => (ds.stage === 'overdue' ? '' : ' Please pay it on or before that day.');
+      const out = [];
+      for (const x of fresh) {
+        const { balance, ds, key } = x;
+        const lead = dueLead(ds.stage);
+        const when = dueWhen(ds, dayIst(x.due));
+        if (x.d) {
+          const { d, p } = x;
+          out.push({
+            key, link: `/billing/${d._id}`, branchId: id(d.branchId),
+            title: `${lead} from ${p.name}: ${inr(balance)} on ${d.number}`,
+            reason: `The ${p.kind}’s invoice ${when}. Its portal logins were reminded.`,
+            records: [{ entity: 'BillingDoc', id: id(d), label: d.number }], tell: [],
+            portal: [{ tell: await logins(p._id), title: `${lead}: ${inr(balance)} on ${d.number}`, body: `Your bill ${d.number} from ${ctx.tenantName} ${when}.${pay(ds)}`, link: '/portal/money' }],
+          });
+        } else {
+          const { t, seller, buyer } = x;
+          out.push({
+            key, link: '/billing?tab=partners',
+            title: `${buyer.name} owes ${seller.name} ${inr(balance)} (${t.number})`,
+            reason: `The bill ${when}. Both partners were reminded.`,
+            records: [{ entity: 'TradeTransfer', id: id(t), label: t.number }], tell: [],
+            portal: [
+              { tell: await logins(buyer._id), title: `${lead} to ${seller.name}: ${inr(balance)} on ${t.number}`, body: `Your bill ${t.number} from ${seller.name} ${when}.${pay(ds)}`, link: '/portal/money' },
+              { tell: await logins(seller._id), title: `${lead} from ${buyer.name}: ${inr(balance)} on ${t.number}`, body: `Your bill ${t.number} to ${buyer.name} ${when}.`, link: '/portal/money' },
+            ],
+          });
+        }
+      }
+      return out;
     },
   },
   {
@@ -582,6 +660,7 @@ export const RULES = [
     scan: true,
     settings: {},
     need: (c) => can(c, 'billing.view'),
+    reads: 'billing.view',
     link: '/billing?tab=partners',
     portalLink: '/portal/stock',
     async find(ctx, _s, { now, people }) {
@@ -658,6 +737,7 @@ export const RULES = [
     scan: true,
     settings: { days: { label: 'Days without progress', def: 7, min: 1, max: 60 } },
     need: (c) => can(c, 'warranty.view'),
+    reads: 'warranty.view',
     link: '/billing?tab=partners&view=claims',
     portalLink: '/portal/warranty?tab=claims',
     async find(ctx, s, { now, people }) {

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
-import { Tenant, FileObject, User } from '../../models/index.js';
+import { Tenant, FileObject, User, Role } from '../../models/index.js';
 import { permissionFilter } from '../../services/access.service.js';
 import { audit } from '../../services/audit.service.js';
 import { localDate } from '../../services/helpers.js';
@@ -24,6 +24,42 @@ export function backupModels() {
     .filter((m) => m.schema.path('tenantId') && !SKIP_MODELS.has(m.modelName))
     .sort((a, b) => a.collection.collectionName.localeCompare(b.collection.collectionName));
 }
+
+/**
+ * What feature modules narrow in a backup: their module object's `backupFilters: { Model: async (ctx) => filter }`
+ * (modules/index.js). A backup is a copy of every table, so a table whose rows only some people may read (the
+ * complaint tickets of the HRMS) is cut down to what the person who downloads it may read. The filters of one
+ * model are ANDed to the backup's own. A filter keeps or drops whole rows; a row that may be read except for some fields (a salary cut
+ * written into a material issue's own history) is cut down by the module's `backupRedactions: { Model: async (ctx) => (doc) => doc | null }`:
+ * the function it returns is applied to every row of that model before it is written (null: nothing to hide from this person).
+ * Returns { filter(model), redact(model, doc) }.
+ */
+async function narrowing(ctx) {
+  const { modules } = await import('../index.js'); // lazy: the registry loads this module
+  const by = new Map();
+  const cut = new Map();
+  for (const m of modules) {
+    for (const [model, make] of Object.entries(m.backupFilters || {})) by.set(model, [...(by.get(model) || []), await make(ctx)]);
+    for (const [model, make] of Object.entries(m.backupRedactions || {})) {
+      const fn = await make(ctx);
+      if (fn) cut.set(model, [...(cut.get(model) || []), fn]);
+    }
+  }
+  return {
+    filter: (model) => ({ tenantId: ctx.tenantId, ...(by.has(model) ? { $and: by.get(model) } : {}) }),
+    redact: (model, doc) => (cut.has(model) ? cut.get(model).reduce((d, fn) => fn(d), doc) : doc),
+  };
+}
+
+/**
+ * A backup is the whole company: every branch's rows, everyone's notifications, chats and pay. Someone held to one branch (a role whose
+ * scope is Branch) sees only that branch on every screen, and most tables of a backup (people, notifications, chats, counters, the audit
+ * log, settings) carry no branch to cut them by, so a branch-held person cannot be given a copy that is both useful and safe: they are
+ * refused, and told who can. The Super Admin viewing one branch in the switcher still gets everything (see streamBackup).
+ */
+export const backupRefusal = (ctx) => (ctx.branchLocked
+  ? ApiError.forbidden('A backup holds the records of every branch, so it cannot be given to someone who works in one branch only. Ask your Super Admin to download it.')
+  : null);
 
 /** Deep copy without credential fields. */
 export function clean(v) {
@@ -67,6 +103,14 @@ ${withFiles ? 'files/             Uploaded photos, voice notes and documents, by
 Amounts are stored in paise: divide by 100 for rupees. Dates are UTC.
 Passwords, sign-in sessions and provider secrets are not included: after a restore,
 everyone sets a new password and integrations are connected again.
+Complaint tickets are included only as far as the person who made this backup may read them (HR and the
+Super Admin, by the company's confidentiality rule); the other tickets, their files and traces are left out.
+Salary and pay are included only if the person who made this backup runs payroll or HR, table by table: salary profiles
+and bank details, payroll runs, salary slips and bonuses or deductions need the payroll permission, salary advances the
+advances permission, and the notices and traces about them the same; a salary cut written into a material issue or a
+ticket's history is blanked without the advances permission. The HR tables (employee papers, exits, settlements, assets,
+policies, company news and events) are included only if they are HR. Otherwise those tables are there, empty. A backup is never made for someone who works
+in one branch only: it holds every branch.
 Keep this file private: it holds your customers' personal data.
 `;
 
@@ -77,10 +121,13 @@ const running = new Set();
  * workbook is assembled from the same pass and added after the tables.
  */
 export async function streamBackup(ctx, res, { files = false } = {}) {
+  const refusal = backupRefusal(ctx);
+  if (refusal) throw refusal;
   const key = String(ctx.tenantId);
   if (running.has(key)) throw new ApiError(429, 'BACKUP_RUNNING', 'A backup is already being prepared. Please wait for it to finish.');
   running.add(key);
   try {
+    const { filter: scoped, redact } = await narrowing(ctx);
     const tenant = await Tenant.findById(ctx.tenantId);
     const at = new Date();
     res.setHeader('Content-Type', 'application/zip');
@@ -120,9 +167,10 @@ export async function streamBackup(ctx, res, { files = false } = {}) {
       entry.push(strToU8('['));
       const flat = [];
       let first = true;
-      const cursor = Model.find({ tenantId: ctx.tenantId }).setOptions({ withDeleted: true }).sort({ _id: 1 }).lean().cursor();
+      // allBranches: a Super Admin who is viewing one branch in the switcher still gets the whole company (the branch narrowing of the lists must not cut a backup).
+      const cursor = Model.find(scoped(Model.modelName)).setOptions({ withDeleted: true, allBranches: true }).sort({ _id: 1 }).lean().cursor();
       for await (const raw of cursor) {
-        const doc = clean(raw);
+        const doc = redact(Model.modelName, clean(raw));
         entry.push(strToU8(`${first ? '\n' : ',\n'}${EJSON.stringify(doc, { relaxed: false })}`));
         first = false;
         delete doc.tenantId;
@@ -143,7 +191,7 @@ export async function streamBackup(ctx, res, { files = false } = {}) {
     let fileCount = 0;
     if (files) {
       const bucket = new mongoose.mongo.GridFSBucket(mongoose.connection.db, { bucketName: 'files' });
-      const list = await FileObject.find({ tenantId: ctx.tenantId }).sort({ _id: 1 }).lean();
+      const list = await FileObject.find(scoped('FileObject')).sort({ _id: 1 }).lean();
       for (const f of list) {
         const safe = f.name.replace(/[^\w.\- ]+/g, '_').slice(0, 120);
         const compress = !/^(image|audio|video)\/|application\/(pdf|zip)/.test(f.mime);
@@ -187,7 +235,10 @@ export function backupDue(today, lastAt) {
 export async function status(ctx) {
   const last = await BackupLog.findOne({ tenantId: ctx.tenantId }).sort({ createdAt: -1 }).lean();
   const { due, month } = backupDue(localDate(), last?.createdAt);
+  const refusal = backupRefusal(ctx);
   return {
+    allowed: !refusal,
+    refusal: refusal ? refusal.message : null,
     last: last ? { at: last.createdAt, by: last.byName, rows: last.rows, files: last.files, withFiles: last.withFiles } : null,
     due,
     month,
@@ -212,7 +263,10 @@ export async function remindMonthly(tenantId, now = new Date()) {
   if (!due) return { sent: 0 };
   const done = await getSetting(ctx, REMINDER_KEY, {});
   if (done.month === month) return { sent: 0 };
-  const admins = await User.find({ tenantId, status: 'active', platformRole: { $ne: 'superadmin' }, ...(await permissionFilter(tenantId, 'settings.manage')) }).select('_id').lean();
+  const holders = await User.find({ tenantId, status: 'active', platformRole: { $ne: 'superadmin' }, ...(await permissionFilter(tenantId, 'settings.manage')) }).select('_id roleId branchId').lean();
+  // Someone held to one branch is refused a backup (backupRefusal): they are not asked to make one.
+  const branchRoles = new Set((await Role.find({ tenantId, _id: { $in: [...new Set(holders.map((u) => String(u.roleId)))] }, scope: 'branch' }).select('_id').lean()).map((r) => String(r._id)));
+  const admins = holders.filter((u) => !(u.branchId && branchRoles.has(String(u.roleId))));
   if (!admins.length) return { sent: 0 };
   await setSetting(ctx, REMINDER_KEY, { month, at: now });
   for (const u of admins) {

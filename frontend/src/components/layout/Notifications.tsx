@@ -7,6 +7,7 @@ import { get, post } from '@/lib/api'
 import { enablePush, pushStatus } from '@/lib/pwa'
 import { ago, cn } from '@/lib/utils'
 import type { Notification } from '@/lib/types'
+import { useAuth } from '@/store/auth'
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu'
 
 /** Emoji per notification type: the most specific prefix wins, then the area, then a bell. */
@@ -17,6 +18,12 @@ const ICONS: [string, string][] = [
   ['leave.approved', '✅'], ['leave.rejected', '❌'], ['leave', '🗓️'], ['attendance', '🕘'],
   ['advance', '💵'], ['payroll', '🧾'], ['billing', '🧾'],
   ['holiday.wish', '🎉'], ['holiday', '🏖️'], ['birthday', '🎂'],
+  ['hrms.grievance.new', '📥'], ['hrms.grievance.activity', '💬'], ['hrms.grievance.assigned', '📌'], ['hrms.grievance.reply', '💬'], ['hrms.grievance.status', '🔄'], ['hrms.grievance.resolved', '✅'], ['hrms.grievance.closed', '🔒'], ['hrms.grievance.reopen', '🔁'], ['hrms.grievance', '🛡️'],
+  ['hrms.document.ready', '📄'],
+  ['hrms.asset.return', '📦'], ['hrms.asset.warranty', '🛡️'], ['hrms.asset', '💻'],
+  ['hrms.exit.new', '📝'], ['hrms.exit.review', '🔎'], ['hrms.exit.approved', '✅'], ['hrms.exit.waived', '✂️'], ['hrms.exit.withdrawn', '↩️'], ['hrms.exit.completed', '🏁'], ['hrms.exit.reminder', '⏰'], ['hrms.exit.interview', '🗣️'], ['hrms.exit', '🚪'],
+  ['hrms.settlement.approval', '✍️'], ['hrms.settlement.approved', '✅'], ['hrms.settlement.paid', '💰'], ['hrms.settlement.cancelled', '🚫'], ['hrms.settlement', '🧮'],
+  ['hrms.announcement.reminder', '⏰'], ['hrms.announcement', '📢'], ['hrms.event.reminder', '⏰'], ['hrms.event.cancel', '🚫'], ['hrms.event.update', '🔄'], ['hrms.event.invite', '🎟️'], ['hrms', '🧑‍💼'],
   ['chat.mention', '📣'], ['chat', '💬'], ['whatsapp', '💬'],
   ['backup', '💾'], ['materials', '📦'], ['warranty', '🛡️'], ['project', '🏗️'], ['field', '📍'],
   ['team', '👥'], ['platform', '🏢'], ['plan', '⭐'],
@@ -29,7 +36,9 @@ export const notifIcon = (type: string) => ICONS.find(([k]) => type === k || typ
  */
 function PushBanner({ open }: { open: boolean }) {
   const qc = useQueryClient()
-  const status = useQuery({ queryKey: ['push-status'], queryFn: pushStatus, enabled: open, staleTime: 5 * 60_000, retry: false })
+  // Alerts on a device are the staff's: a partner's portal login is never offered them, and nothing is asked of the server for it (it refuses).
+  const portal = useAuth((s) => Boolean(s.profile?.partner))
+  const status = useQuery({ queryKey: ['push-status'], queryFn: pushStatus, enabled: open && !portal, staleTime: 5 * 60_000, retry: false })
   const on = useMutation({
     mutationFn: enablePush,
     onSuccess: () => toast.success('Push notifications are on for this device'),
@@ -55,14 +64,12 @@ export function NotificationsMenu({ buttonClassName }: { buttonClassName: string
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const { data } = useQuery({ queryKey: ['notifications'], queryFn: () => get<{ items: Notification[]; unread: number }>('/notifications'), refetchInterval: 120_000 })
-  const read = async (n?: Notification) => {
-    try {
-      if (!n || !n.readAt) await post(n ? `/notifications/${n.id}/read` : '/notifications/read')
-    } catch {
-      // Opening the record matters more than the read mark; the list refreshes below either way.
-    }
-    qc.invalidateQueries({ queryKey: ['notifications'] })
+  const read = (n?: Notification) => {
+    const mark = !n || !n.readAt ? post(n ? `/notifications/${n.id}/read` : '/notifications/read') : Promise.resolve()
+    // Opening the record matters more than the read mark: the tap does not wait for the server (a slow or stuck connection must not hold it),
+    // and the list is asked for again when the mark has been answered, whether it worked or not.
     if (n?.link) navigate(n.link)
+    void Promise.resolve(mark).catch(() => undefined).then(() => qc.invalidateQueries({ queryKey: ['notifications'] }))
   }
   return (
     <Menu open={open} onOpenChange={setOpen}>
@@ -76,9 +83,10 @@ export function NotificationsMenu({ buttonClassName }: { buttonClassName: string
         <div className="flex items-center justify-between px-3 py-2">
           <b className="text-sm">Notifications</b>
           {!!data?.unread && (
-            <button className="text-xs font-bold text-accent" onClick={() => read()}>
+            // An item of the menu, so the arrow keys reach it (a plain button is skipped by the menu); it keeps the panel open, and it is 36 px tall for a finger.
+            <MenuItem className="-my-2 -mr-2.5 min-h-9 px-2.5 py-2 text-xs font-bold text-accent" onSelect={(e) => { e.preventDefault(); read() }}>
               Mark all read
-            </button>
+            </MenuItem>
           )}
         </div>
         <PushBanner open={open} />

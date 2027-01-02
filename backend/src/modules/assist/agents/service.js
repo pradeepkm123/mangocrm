@@ -3,6 +3,7 @@ import { Service } from '../../../models/index.js';
 import { can, hasFeature, scopeFilter } from '../../../middleware/auth.js';
 import { ApiError } from '../../../utils/errors.js';
 import { findScoped } from '../../../services/helpers.js';
+import { openableIds } from '../../../services/openable.js';
 import { SCOPE, technicians, assign } from '../../../services/service.service.js';
 import { board } from '../../hr/attendance.service.js';
 import { seesTeamAttendance } from './hr.js';
@@ -97,7 +98,7 @@ export const assignTicket = {
       title: `#${s.ticketNo} assigned`,
       done: true,
       say: t(lang, { en: () => `Done. Ticket ${s.ticketNo} is assigned to ${name}, and they have been told.`, ta: () => `முடிந்தது. டிக்கெட் ${s.ticketNo} ${name}-க்கு ஒதுக்கப்பட்டது.`, hi: () => `हो गया। टिकट ${s.ticketNo} ${name} को दे दिया गया है।` }),
-      more: { label: `Open ticket #${s.ticketNo}`, to: `/services/${s._id}` },
+      more: (await openableIds(ctx, 'service', [s._id])).size ? { label: `Open ticket #${s.ticketNo}`, to: `/services/${s._id}` } : undefined,
       audit: { entity: 'Service', entityId: s._id, summary: `Mango assigned #${s.ticketNo} to ${name}` },
     };
   },

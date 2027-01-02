@@ -1,16 +1,17 @@
 import { z } from 'zod';
 import { fields } from '../../validators/index.js';
-import { Product, User } from '../../models/index.js';
+import { creditDaysField, clampCreditDays } from '../../utils/creditDays.js';
+import { Product } from '../../models/index.js';
 import { Vendor, Purchase, vendorStatus } from '../billing-plus/model.js';
 import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, DispatchSerial, VendorClaim } from './models.js';
 import { nextSeq } from '../../models/core.js';
 import { ApiError } from '../../utils/errors.js';
-import { can, contextForUser, assertId } from '../../middleware/auth.js';
+import { can, assertId } from '../../middleware/auth.js';
 import { withTxn, fyLabel, resolveAccount } from '../../services/billing.service.js';
 import { syncRefStock } from '../billing-plus/stock-sync.js';
 import { createPurchase } from '../billing-plus/purchases.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, notifyPerm } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { withLease } from '../../jobs/lease.js';
 import { branchLocked } from '../../utils/tenantContext.js';
@@ -18,7 +19,8 @@ import { logger } from '../../utils/logger.js';
 import { tellVendorOfOrder } from '../partners/service.js';
 import { tellPartner, tellVendorOfPayments, rs } from '../partners/notices.js';
 import { TERMS, orderMoney, moneyOf, applyAdvance, payAgainstOrder, orderReads, notComingOf, stillToCome, closedShort } from './payments.js';
-import { billNoTaken, linkBillToInvoice, matchOf, shipmentDocs } from './dispatch.js';
+import { billNoTaken, invoiceKey, linkBillToInvoice, matchOf, shipmentDocs } from './dispatch.js';
+import { courierOf, markReceived } from './courier.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { checkSerials, receiveLine, receiveWhole, saveSerials, serialsOf } from './inspect.js';
 
@@ -49,7 +51,7 @@ export const S = {
     // How it is paid: credit (within creditDays of the bill; the vendor's own credit days if not
     // given), advance (in full before dispatch) or on delivery (in full when it arrives).
     terms: z.enum(TERMS).optional(),
-    creditDays: z.coerce.number().int().min(0).max(365).optional(),
+    creditDays: creditDaysField.optional(),
   }),
   pay: z.object({
     amount: z.coerce.number().positive().max(1e9).transform((v) => Math.round(v * 100)),
@@ -107,20 +109,6 @@ export async function vendorOf(ctx, vendorId, { refuse = [] } = {}) {
   return v;
 }
 
-/** People who approve purchase requests (purchases.edit), told when one comes in. */
-async function approvers(ctx, except) {
-  const users = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $ne: except } }).limit(300);
-  const out = [];
-  for (const u of users) {
-    try {
-      if (can(await contextForUser(u), 'purchases.edit')) out.push(u._id);
-    } catch {
-      // cannot sign in
-    }
-  }
-  return out;
-}
-
 // ------------------------------------------------------------------------------------------------
 // Purchase requests
 
@@ -138,9 +126,13 @@ export async function createRequest(ctx, input, { source = 'person' } = {}) {
     source, requestedBy: ctx.userId, requestedByName: ctx.userName,
   });
   await audit(ctx, 'purchase.request', { entity: 'PurchaseRequest', entityId: pr._id, summary: `Asked to buy ${items.map((i) => `${i.qty} × ${i.name}`).join(', ').slice(0, 200)} (${num})` });
-  for (const u of await approvers(ctx, ctx.userId)) {
-    await notify(ctx.tenantId, u, { type: 'purchase.request', title: `Purchase request ${num}`, body: `${ctx.userName}: ${items.map((i) => `${i.qty} × ${i.name}`).join(', ').slice(0, 160)}`, link: `/billing?tab=buying&pr=${pr._id}` });
-  }
+  // Told: everyone who approves purchases (purchases.edit) now and works in the request's branch, never the person asking. The permission
+  // and the branch are checked again as each notice is sent; a notice never fails the request.
+  try {
+    await notifyPerm(ctx, 'purchases.edit', {
+      type: 'purchase.request', title: `Purchase request ${num}`, body: `${ctx.userName}: ${items.map((i) => `${i.qty} × ${i.name}`).join(', ').slice(0, 160)}`, link: `/billing?tab=buying&pr=${pr._id}`,
+    }, { exclude: [ctx.userId], branchId: pr.branchId, limit: 0 });
+  } catch { /* the request stands without it */ }
   changed(ctx.tenantId);
   return pr;
 }
@@ -165,7 +157,9 @@ export async function decideRequest(ctx, prId, { approve, note }) {
   Object.assign(pr, decided.toObject());
   await audit(ctx, approve ? 'purchase.request.approve' : 'purchase.request.reject', { entity: 'PurchaseRequest', entityId: pr._id, summary: `${approve ? 'Approved' : 'Did not approve'} purchase request ${pr.number}` });
   if (pr.requestedBy && !same(pr.requestedBy, ctx.userId)) {
-    await notify(ctx.tenantId, pr.requestedBy, { type: 'purchase.request', title: `${pr.number} ${approve ? 'approved' : 'not approved'}`, body: note || (approve ? 'It can be ordered now.' : ''), link: `/billing?tab=buying&pr=${pr._id}` });
+    // The person who asked hears the answer whichever way they asked (a technician asks for material with materials.use alone): its own
+    // type, held to the permissions that let a login raise a request (services/notification-rules.js), not to the buyers' purchases.view.
+    await notify(ctx.tenantId, pr.requestedBy, { type: 'purchase.decided', title: `${pr.number} ${approve ? 'approved' : 'not approved'}`, body: note || (approve ? 'It can be ordered now.' : ''), link: `/billing?tab=buying&pr=${pr._id}` });
   }
   changed(ctx.tenantId);
   return pr;
@@ -219,9 +213,16 @@ export async function createOrder(ctx, input) {
   });
   if (items.some((i) => !i.name)) throw ApiError.badRequest('Each line needs a product or a name');
   const terms = input.terms || 'credit';
-  const creditDays = terms === 'credit' ? input.creditDays ?? v.creditDays ?? 0 : 0;
+  // At most 30 days, whatever it comes from: what is typed is refused at the request, and a vendor's or a quote's days stored above 30
+  // before the limit are cut here.
+  const creditDays = terms === 'credit' ? clampCreditDays(input.creditDays ?? v.creditDays ?? 0) : 0;
   const { seq, number: num } = await number(ctx.tenantId, 'PO');
+  const credit = await import('./credit.js');
+  let taken = null;
   const po = await withTxn(async (session) => {
+    // On credit: the vendor's credit limit binds. Taken first, in this transaction, so two orders made at the same
+    // moment cannot both squeeze under it (procure/credit.js takeCredit). Paid in advance or on delivery: never refused by it.
+    taken = terms === 'credit' ? await credit.takeCredit(ctx, v._id, lineTotals(items).grandTotal, session) : null;
     const [doc] = await PurchaseOrder.create([{
       tenantId: ctx.tenantId, number: num, seq, vendorId: v._id, vendorSnapshot: { name: v.name, company: v.company, gstin: v.gstin, phone: v.phone },
       requestIds: reqs.map((r) => r._id), items, totals: lineTotals(items), expectedAt: input.expectedAt, notes: input.notes, createdBy: ctx.userId,
@@ -238,8 +239,8 @@ export async function createOrder(ctx, input) {
   await audit(ctx, 'purchase.order', { entity: 'PurchaseOrder', entityId: po._id, summary: `Ordered from ${v.name} (${num}, ₹${(po.totals.grandTotal / 100).toLocaleString('en-IN')}, ${TERM_LABEL[terms]}${terms === 'credit' && creditDays ? ` ${creditDays} days` : ''})` });
   changed(ctx.tenantId);
   await tellVendorOfOrder(ctx, po); // the vendor's partner portal logins, if it has any
-  // On credit and over the vendor's limit: an alert, never a block (procure/credit.js).
-  const creditAlert = terms === 'credit' ? await (await import('./credit.js')).creditAlert(ctx, v._id, po.totals.grandTotal) : null;
+  // On credit and now at 80% of the vendor's limit: both sides are told, once (procure/credit.js).
+  const creditAlert = await credit.tellCrossing(ctx, taken);
   return { ...(await orderView(ctx, po)), ...(creditAlert ? { creditAlert } : {}) };
 }
 
@@ -397,8 +398,8 @@ const TERM_LABEL = { credit: 'credit', advance: 'advance', on_delivery: 'pay on 
 
 /** The vendor's side of an order (orders made before it have none: waiting for the vendor). */
 const vendorSide = (doc) => ({
-  vendorState: doc.vendorState || 'sent', vendorNote: doc.vendorNote || '', acceptedAt: doc.acceptedAt || null, declinedAt: doc.declinedAt || null,
-  shipments: (doc.shipments || []).map((s) => ({ id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '' })),
+  vendorState: doc.vendorState || 'sent', vendorNote: doc.vendorNote || '', acceptedAt: doc.acceptedAt || null, acceptedByName: doc.acceptedByName || '', declinedAt: doc.declinedAt || null,
+  shipments: (doc.shipments || []).map((s) => ({ id: String(s._id), carrier: s.carrier, trackingNo: s.trackingNo || '', dispatchedOn: s.dispatchedOn || null, expectedOn: s.expectedOn || null, note: s.note || '', at: s.at, byName: s.byName || '', ...courierOf(s, 'company') })),
   terms: doc.terms || 'credit', creditDays: doc.creditDays || 0,
 });
 
@@ -572,6 +573,7 @@ export async function receiveGoods(ctx, poId, input, { claim = null, inTxn = nul
       claimId: claim?._id || null, inspection, state: inspection ? 'inspecting' : 'done', shipmentId: plan.shipment?._id || null,
       missing: plan.missing.length ? plan.missing.map((x) => x.serial) : undefined,
       unexpected: plan.unexpected.length ? plan.unexpected : undefined,
+      partial: Boolean(input.partial && plan.shipment),
     }], { session });
     await saveSerials(ctx, { po, grn, items, plan, inspection, session });
     if (inTxn) await inTxn(grn, items, session);
@@ -601,6 +603,11 @@ export async function receiveGoods(ctx, poId, input, { claim = null, inTxn = nul
     entity: 'PurchaseOrder', entityId: out.po._id,
     summary: `Received ${claim ? `the replacement for ${claim.number}` : 'goods'} on ${out.po.number} (${out.grn.number})${scanned ? `, ${scanned} serial number${scanned === 1 ? '' : 's'}` : ''}${inspection ? ', for inspection' : ''}${out.grn.missing?.length ? `, ${out.grn.missing.length} missing` : ''}`,
   });
+  // The goods came with a dispatch of the vendor: its courier line says the company received it (the vendor is told).
+  if (out.grn.shipmentId) {
+    await markReceived(ctx, out.po._id, out.grn.shipmentId, out.grn.number);
+    out.po = (await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: out.po._id })) || out.po;
+  }
   changed(ctx.tenantId);
   return out;
 }
@@ -649,11 +656,17 @@ async function billOrderNow(ctx, poId, input) {
   const taken = await billNoTaken(ctx, po.vendorId, input.billNo);
   if (taken) throw ApiError.conflict(`Bill number ${input.billNo} is already on ${taken.number}`, { fieldErrors: { billNo: 'Already recorded' } });
   // Due by the order's terms: its credit days after the bill (none set: the vendor's own), or at once.
+  // A typed due date is the vendor's own paper and is not refused; only the days the company gives are capped at 30
+  // (an old order with more is cut here, the order itself is never rewritten).
   const date = input.date || new Date();
+  const billDays = clampCreditDays(po.creditDays);
   const dueDate = input.dueDate
-    || (po.terms === 'advance' || po.terms === 'on_delivery' ? date : po.creditDays > 0 ? new Date(new Date(date).getTime() + po.creditDays * 864e5) : undefined);
+    || (po.terms === 'advance' || po.terms === 'on_delivery' ? date : billDays > 0 ? new Date(new Date(date).getTime() + billDays * 864e5) : undefined);
+  // An invoice the vendor made in its portal worked out the type of GST from the two GSTINs' states: the bill takes it, instead of comparing
+  // the free-text states of the two records (modules/vendor-invoices).
+  const made = input.billNo ? await VendorInvoice.findOne({ tenantId: ctx.tenantId, orderId: po._id, key: invoiceKey(input.billNo), 'lines.0': { $exists: true } }).select('interState').lean() : null;
   const bill = await createPurchase(ctx, {
-    vendorId: po.vendorId, billNo: input.billNo, date, dueDate, updateCost: true,
+    vendorId: po.vendorId, billNo: input.billNo, date, dueDate, updateCost: true, ...(typeof made?.interState === 'boolean' ? { interState: made.interState } : {}),
     items: lines.map(({ i, qty: q }) => ({ productId: i.productId, name: i.name, hsn: i.hsn, unit: i.unit, qty: q, unitPrice: i.unitPrice, gstRate: i.gstRate })),
     notes: `Bill for purchase order ${po.number}`,
     orderId: po._id, orderLines: lines.map(({ i, qty: q }) => ({ lineId: i._id, qty: q })), branchId: po.branchId,

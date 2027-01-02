@@ -16,7 +16,7 @@ import { MoneyPanel } from './JobMoney'
 import { BillPanel } from './JobBill'
 import { LinkedCases, SharePanel, SignOffPanel } from './JobExtras'
 import { AllocationsPanel, CrewPanel, CustomerCard, CustomerHistory, JobActions, JobChips, LocationPanel, TimelinePanel, VoicePanel, WhatsAppSection } from './JobSections'
-import type { Job, JobDetail } from './ops'
+import { withCustomer, type Job, type JobDetail } from './ops'
 
 export default function ServiceDetail() {
   const { id = '' } = useParams()
@@ -24,7 +24,7 @@ export default function ServiceDetail() {
   const navigate = useNavigate()
   const can = useCan()
   const [note, setNote] = useState('')
-  const { data: s, isLoading, error, refetch } = useQuery({ queryKey: ['service', id], queryFn: () => get<Job>(`/services/${id}`) })
+  const { data: s, isLoading, error, refetch } = useQuery({ queryKey: ['service', id], queryFn: () => get<Job>(`/services/${id}`), select: withCustomer })
   const { data: job } = useQuery({ queryKey: ['service', id, 'job'], queryFn: () => get<JobDetail>(`/services/${id}/job`), enabled: !!s })
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['service', id] })

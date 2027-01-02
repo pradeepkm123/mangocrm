@@ -7,7 +7,8 @@ import { test, expect, signIn } from './fixtures'
  * level 5), and the Command Centre shows the figures exactly as the server counted them.
  */
 
-const card = (page: Page, name: string) => page.locator('section', { has: page.getByRole('heading', { name: new RegExp(`^${name}`) }) })
+// "Low stock" must not also match the card "Low stock at a partner".
+const card = (page: Page, name: string) => page.locator('section', { has: page.getByRole('heading', { name: new RegExp(`^${name}(?! at )`) }) })
 
 /** Sets a rule's switch (a run that stopped half-way may have left it either way). */
 async function switchOn(page: Page, name: string) {
@@ -47,8 +48,12 @@ test.describe('Mango rules and the Command Centre', () => {
     await page.goto('/mango?tab=rules')
     const low = card(page, 'Low stock')
     await expect(low).toContainText('When it happens, and every 30 minutes')
-    // The 8 rules of the brief's events, plus service SLAs, blocked to-dos and targets at risk.
-    await expect(page.locator('section h3')).toHaveCount(11)
+    // One card for every rule the server lists: the events of the brief, service SLAs, blocked to-dos, targets at risk, the partner network and
+    // the reminders before a due date ("Invoice due soon" among them). A fixed number went stale each time a rule was added.
+    const listed = ((await (await page.request.get('/api/v1/rules', h)).json()).data as { rules: unknown[] }).rules.length
+    expect(listed).toBeGreaterThanOrEqual(18)
+    await expect(page.locator('section h3')).toHaveCount(listed)
+    await expect(card(page, 'Invoice due soon')).toContainText('First reminder (days before the due date)')
     try {
       await switchOn(page, 'Low stock')
       // Low stock also plans a purchase request (for approval) unless that is off: here it only tells.

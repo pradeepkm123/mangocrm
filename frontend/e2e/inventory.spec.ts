@@ -33,7 +33,7 @@ test('the Super Admin sees the inventory software’s stock, products, dispatche
   // Stock details: the whole company, then one warehouse account.
   await expect(page.getByText('Total stock')).toBeVisible()
   await expect(page.getByText('IP (COLOR)', { exact: true })).toBeVisible()
-  await page.getByLabel('Warehouse').selectOption({ index: 1 })
+  await page.getByLabel('Warehouse', { exact: true }).selectOption({ index: 1 })
   await expect(page.getByText('Received', { exact: true })).toBeVisible()
   await expect(page.getByText(/^Account: /)).toBeVisible()
   await expect(page.getByText(/^Sold \d+$/).first()).toBeVisible()

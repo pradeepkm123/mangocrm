@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { toast } from 'sonner'
 import { BellRing, CalendarClock, Check, CheckCircle2, FileText, MapPin, Plus, Target } from 'lucide-react'
 import { post } from '@/lib/api'
+import { announceMail, type MailReply } from '@/lib/inviteOutcome'
 import { APP_NAME } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Field, Input, PasswordInput } from '@/components/ui/form'
@@ -36,12 +37,12 @@ function AuthCard({ kicker, title, subtitle, children, footer }: { kicker?: stri
             <Logo light size={46} />
             <div>
               <Wordmark onDark className="block text-[22px] leading-none" />
-              <small className="mt-1.5 block text-[12px] font-semibold leading-none text-white/75">{BRAND_TAGLINE}</small>
+              <small className="mt-1.5 block text-[12px] font-semibold leading-none text-white">{BRAND_TAGLINE}</small>
             </div>
           </div>
           <div>
             <h2 className="max-w-xl text-[38px] font-extrabold leading-[1.12] tracking-tight xl:text-[46px] 2xl:text-[54px]">Everything your team does, in one place.</h2>
-            <p className="mt-3 max-w-lg text-[15px] leading-relaxed text-white/80 2xl:text-[17px]">Leads, service jobs, GST billing, attendance and team chat — on any phone or computer.</p>
+            <p className="mt-3 max-w-lg text-[15px] leading-relaxed text-white 2xl:text-[17px]">Leads, service jobs, GST billing, attendance and team chat — on any phone or computer.</p>
           </div>
           <WorkspaceStory />
           <div className="grid grid-cols-3 gap-3 [@media(max-height:860px)]:hidden">
@@ -49,7 +50,7 @@ function AuthCard({ kicker, title, subtitle, children, footer }: { kicker?: stri
               <div key={f.title} className="rounded-[22px] bg-white p-4 text-[#17173c] shadow-[0_16px_36px_rgba(20,20,70,0.22)] [--art:#17173c]">
                 <LineArt icon={f.icon} a={f.a} b={f.b} className="mx-auto origin-top scale-[0.72] -mb-6" />
                 <b className="block text-[13.5px] leading-tight">{f.title}</b>
-                <small className="block text-[11.5px] text-[#9b9eb6]">{f.sub}</small>
+                <small className="block text-[11.5px] text-[#5f6280]">{f.sub}</small>
               </div>
             ))}
           </div>
@@ -154,10 +155,11 @@ export function RegisterPage() {
   const { register, handleSubmit, setError, formState: { errors, isSubmitting } } = useForm({ resolver: zodResolver(schema), defaultValues: { organization: '', name: '', email: '', phone: '', password: '' } })
   const submit = handleSubmit(async (v) => {
     try {
-      const r = await post<{ accessToken: string; emailDelivered: boolean; devVerifyLink?: string }>('/auth/register', { ...v, phone: v.phone || undefined })
+      const r = await post<{ accessToken: string } & MailReply>('/auth/register', { ...v, phone: v.phone || undefined })
       await start(r.accessToken)
-      toast.success('Your organization is ready', { description: r.emailDelivered ? 'Check your inbox to verify your email.' : 'Email is not configured on this server, so no verification email was sent.' })
-      if (r.devVerifyLink) console.info('[dev] verify email:', r.devVerifyLink)
+      // Then what happened to the email that checks the address: true either way (no advice: a company that has just registered cannot act on it yet).
+      if (r.emailDelivered) toast.success('Your organization is ready', { description: `Check your inbox at ${r.emailTo || v.email} to verify your email.` })
+      else announceMail(r, { kind: 'verify', lead: 'Your organization is ready', to: v.email, advice: false, devLink: 'console' })
       navigate('/dashboard', { replace: true })
     } catch (e) {
       applyServerErrors(e, setError)

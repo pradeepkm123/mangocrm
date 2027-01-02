@@ -13,7 +13,7 @@ const TRADE = requirePartner('distributor', 'dealer');
 
 /**
  * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4; the brief's 18 and 15.14): the company's
- * twenty-one reports on its whole network, and each distributor's and dealer's own reports in its
+ * twenty-seven reports on its whole network, and each distributor's and dealer's own reports in its
  * portal. Every report can be printed and exported as CSV or Excel. Staff need reports.view and the
  * permission of the page each report's figures come from (reports.js); a file also needs
  * reports.export. A partner sees only its own records.

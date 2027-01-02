@@ -7,9 +7,11 @@ import { Purchase } from '../billing-plus/model.js';
 import { customerBalances, vendorBalances } from '../billing-plus/balances.js';
 import { monthly } from '../billing-plus/overview.js';
 import { monthKeys } from '../billing-plus/util.js';
+import { lateFilter } from '../billing-plus/bill-due.js';
 import { PurchaseOrder } from '../procure/models.js';
 import { PaymentCheck } from '../payproof/model.js';
 import { giftCounts } from '../rewards/gifts.js';
+import { dashboardFigures as rewardFigures } from '../rewards/overview.js';
 import { ReturnNote, RetailSale, SerialUnit, StockBalance, TradeLink, TradeOrder, TradePartner, TradePayment, TradeTransfer, WarrantyClaim } from './model.js';
 
 const OPEN_CLAIM = ['raised', 'forwarded', 'accepted'];
@@ -117,7 +119,7 @@ export async function networkDashboard(ctx, q = {}) {
   if (can(ctx, 'purchases.view')) {
     jobs.push(Promise.all([
       vendorBalances(ctx),
-      Purchase.aggregate([{ $match: { ...t, deletedAt: null, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: now } } }, { $group: { _id: null, v: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 } } }]),
+      Purchase.aggregate([{ $match: { ...t, deletedAt: null, status: { $in: ['Unpaid', 'Partially Paid'] }, ...lateFilter(now) } }, { $group: { _id: null, v: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 } } }]),
       Purchase.aggregate([{ $match: { ...t, deletedAt: null, status: { $ne: 'Cancelled' }, date: inRange } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
       PurchaseOrder.aggregate([{ $match: { ...t, deletedAt: null, status: { $in: ['open', 'partly_received'] } } }, { $group: { _id: { $ifNull: ['$vendorState', 'sent'] }, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]), // older orders have no vendor side: read as sent
     ]).then(([vb, overdue, bills, orders]) => {
@@ -167,6 +169,8 @@ export async function networkDashboard(ctx, q = {}) {
   // Gift orders waiting on the company (Partner Rewards, phase F2): requests and direct gifts to approve, gifts to dispatch.
   if (can(ctx, 'rewards.view')) {
     jobs.push(giftCounts(ctx.tenantId).then((g) => { out.gifts = g; }));
+    // The points partners hold and the coupons running now (package A of phase F): optional tiles on the dashboard.
+    jobs.push(rewardFigures(ctx.tenantId).then((r) => { out.rewards = r; }));
   }
 
   // Sales (invoices less credit notes) against purchases (bills), month by month, the same as Billing › Overview.

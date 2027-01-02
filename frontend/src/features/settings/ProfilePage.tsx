@@ -26,9 +26,11 @@ import { MyEmailPanel, useCanMail, VersionFooter } from './Extras'
 import { ServiceTypesCard } from './ServiceTypes'
 import { MangoVoicePanel } from './MangoPanels'
 import { TwoFactorPanel } from '@/features/auth/TwoFactor'
+import { announceMail, mailFail, type MailReply } from '@/lib/inviteOutcome'
+import { useOpenerFocus } from '@/lib/useOpenerFocus'
 
 type Sess = { id: string; ip?: string; userAgent?: string; createdAt: string }
-type EmailChange = { emailDelivered?: boolean; devVerifyLink?: string }
+type EmailChange = MailReply
 
 /** Profile photo: tap it to upload (shrunk in the browser), or remove it. */
 function PhotoControl({ name, src, onChanged }: { name: string; src?: string | null; onChanged: () => Promise<void> }) {
@@ -77,6 +79,7 @@ function PhotoControl({ name, src, onChanged }: { name: string; src?: string | n
 /** Edit name, phone, email and job title. A new email needs the current password and is verified again. */
 function EditDetailsDialog({ user, onClose }: { user: Profile['user']; onClose: () => void }) {
   const { reloadProfile } = useSession()
+  const back = useOpenerFocus(true)
   const [v, setV] = useState({ name: user.name, phone: user.phone || '', email: user.email, title: user.title || '', currentPassword: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const emailChanged = v.email.trim().toLowerCase() !== user.email.toLowerCase()
@@ -95,10 +98,8 @@ function EditDetailsDialog({ user, onClose }: { user: Profile['user']; onClose: 
       }),
     onSuccess: async (r) => {
       const c = r?.emailChange
-      if (c) {
-        toast.success(c.emailDelivered ? 'Saved. Open the link we sent to your new email to verify it.' : 'Saved. Email is not set up on this server, so no verification link was sent.')
-        if (c.devVerifyLink) console.info('[dev] verify link:', c.devVerifyLink)
-      } else toast.success('Profile saved')
+      if (c) announceMail(c, { kind: 'verify', lead: 'Saved', again: 'resend', to: v.email.trim(), devLink: 'console' })
+      else toast.success('Profile saved')
       await reloadProfile()
       onClose()
     },
@@ -111,6 +112,7 @@ function EditDetailsDialog({ user, onClose }: { user: Profile['user']; onClose: 
     <Dialog
       open
       onOpenChange={(o) => !o && onClose()}
+      onCloseAutoFocus={back}
       title="Edit your details"
       footer={
         <>
@@ -247,7 +249,21 @@ export default function ProfilePage() {
     onSuccess: () => { toast.success('Password changed'); setPw({ current: '', next: '', confirm: '' }); setPwErr({}) },
     onError: (e) => applyServerErrors(e, ((k: string, o: { message?: string }) => setPwErr((x) => ({ ...x, [k]: o.message || '' }))) as never),
   })
-  const resend = useMutation({ mutationFn: () => post<{ emailDelivered?: boolean; devVerifyLink?: string }>('/auth/resend-verification'), onSuccess: (r) => { toast.success(r.emailDelivered ? 'Verification email sent' : 'Email is not configured on this server — nothing was sent'); if (r.devVerifyLink) console.info('[dev] verify link:', r.devVerifyLink) }, onError: errMsg })
+  const resend = useMutation({
+    mutationFn: () => post<MailReply & { alreadyVerified?: boolean }>('/auth/resend-verification'),
+    onSuccess: (r) => {
+      if (r.alreadyVerified) toast.success('Your email is already verified')
+      else announceMail(r, { kind: 'verify', again: 'resend', to: profile.user.email, devLink: 'console' })
+    },
+    onError: mailFail,
+  })
+  // One press sends ONE request: a second press while it is on its way does nothing (the ref answers before the next render).
+  const resending = useRef(false)
+  const pressResend = () => {
+    if (resending.current) return
+    resending.current = true
+    resend.mutate(undefined, { onSettled: () => { resending.current = false } })
+  }
   const logoutAll = useMutation({ mutationFn: async () => { await beforeSignOut(); return post('/auth/logout-all') }, onSuccess: () => { disconnectSocket(); clear(); navigate('/login') }, onError: errMsg })
   const setThemePref = (t: 'light' | 'dark' | 'system') => { setTheme(t); patch('/users/me', { prefs: { theme: t } }).catch(() => undefined) }
   const u = profile.user
@@ -288,7 +304,7 @@ export default function ProfilePage() {
               <dt className="text-[11px] font-bold uppercase tracking-wider text-faint">Username / email</dt>
               <dd className="mt-0.5 flex flex-wrap items-center gap-2 font-semibold">
                 <span className="min-w-0 break-all">{u.email}</span>
-                {u.emailVerified ? <Badge tone="ok">Verified</Badge> : <button type="button" onClick={() => resend.mutate()} disabled={resend.isPending}><Badge tone="warn">Unverified · resend</Badge></button>}
+                {u.emailVerified ? <Badge tone="ok">Verified</Badge> : <button type="button" onClick={pressResend} aria-disabled={resend.isPending || undefined} aria-busy={resend.isPending || undefined} aria-label={resend.isPending ? 'Sending the verification email' : 'Email unverified: send the verification email again'} className="inline-flex min-h-9 items-center"><Badge tone="warn">{resend.isPending ? 'Sending…' : 'Unverified · resend'}</Badge></button>}
               </dd>
             </div>
             <div className="min-w-0">

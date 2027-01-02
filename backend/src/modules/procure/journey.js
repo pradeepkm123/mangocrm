@@ -3,6 +3,7 @@ import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { Purchase, VendorPayment } from '../billing-plus/model.js';
 import { PurchaseRequest, PurchaseOrder, GoodsReceipt, VendorInvoice, VendorQuote, VendorClaim, VendorNote } from './models.js';
+import { stepLabel } from './courier.js';
 import { moneyOf, orderReads, progressOf } from './payments.js';
 import { dayText, rupees } from './words.js';
 import { branchLocked } from '../../utils/tenantContext.js';
@@ -70,14 +71,18 @@ export async function orderJourney(ctx, id) {
     if (quote.quotedAt) add(quote.quotedAt, 'quote', `${po.vendorSnapshot?.name || 'The vendor'} quoted${quote.revision ? ` (revision ${quote.revision})` : ''}`, [quote.totals?.grandTotal != null && `${rupees(quote.totals.grandTotal)} with GST`, quote.deliveryDays != null && `delivery in ${plural(quote.deliveryDays, 'day')}`, quote.validUntil && `valid until ${dayText(quote.validUntil)}`].filter(Boolean).join(' · '), null, quote.quotedByName || '');
     if (quote.decidedAt) add(quote.decidedAt, 'quote', `Quote ${quote.number} accepted`, quote.decisionNote || '', null, quote.decidedByName || '');
   }
-  add(po.createdAt, 'order', `Purchase order ${po.number} sent`, `${lineNames(po.items)} · ${rupees(po.totals?.grandTotal)} with GST · ${po.terms === 'advance' ? 'advance' : po.terms === 'on_delivery' ? 'paid on delivery' : `${po.creditDays || 0} days' credit`}`, null, maker?.name || '');
-  if (po.acceptedAt) add(po.acceptedAt, 'vendor', `${po.vendorSnapshot?.name || 'The vendor'} accepted the order`);
+  add(po.createdAt, 'order', `Purchase order ${po.number} sent`, `${lineNames(po.items)} · ${rupees(po.totals?.grandTotal)} with GST · ${po.terms === 'advance' ? 'full payment in advance' : po.terms === 'on_delivery' ? 'full payment on delivery' : `on credit, ${po.creditDays || 0} days`}`, null, maker?.name || '');
+  if (po.acceptedAt) add(po.acceptedAt, 'vendor', `${po.vendorSnapshot?.name || 'The vendor'} approved the order`, '', null, po.acceptedByName || '');
   if (po.declinedAt) add(po.declinedAt, 'vendor', `${po.vendorSnapshot?.name || 'The vendor'} declined the order`, po.vendorNote || '');
   const invoiceOf = new Map(invoices.map((i) => [String(i._id), i]));
   for (const s of po.shipments || []) {
     const inv = s.invoiceId ? invoiceOf.get(String(s.invoiceId)) : null;
     const qty = (s.lines || []).reduce((a, l) => a + (l.qty || 0), 0);
     add(s.at, 'dispatch', `Dispatched by ${s.carrier}${s.trackingNo ? `, ${s.trackingNo}` : ''}`, [qty && plural(qty, 'item'), s.dispatchedOn && `sent ${dayText(s.dispatchedOn)}`, s.expectedOn && `expected ${dayText(s.expectedOn)}`, inv && `invoice ${inv.number}${inv.amount != null ? ` (${rupees(inv.amount)})` : ''}`, s.note].filter(Boolean).join(' · '), null, s.byName || '');
+    // Each courier step after it, as the vendor or the company recorded it (procure/courier.js): the person's own word, never read from a courier.
+    // The step a goods receipt made on its own is that receipt (below), so it is not said twice.
+    const byReceipt = (t) => t.status === 'received' && receipts.some((g) => String(g.shipmentId || '') === String(s._id));
+    for (const t of (s.trail || []).filter((x) => !byReceipt(x))) add(t.at, 'dispatch', `${stepLabel(t.status)}: ${s.carrier}${s.trackingNo ? `, ${s.trackingNo}` : ''}`, [t.by === 'vendor' ? 'Updated by the vendor' : 'Recorded by us', t.note].filter(Boolean).join(' · '), null, t.byName || '');
   }
   for (const g of receipts) {
     const extra = [g.challanNo && `challan ${g.challanNo}`, g.missing?.length && `${g.missing.length} listed but not in the goods`, g.unexpected?.length && `${g.unexpected.length} not on the vendor's list`, g.inspection && (g.state === 'inspecting' ? 'being inspected' : 'inspected')].filter(Boolean);
@@ -124,7 +129,7 @@ export async function orderJourney(ctx, id) {
     ...(reqs.length ? [step('request', 'Requested', true, firstOf('request'))] : []),
     ...(quote ? [step('quote', 'Quoted', Boolean(quote.quotedAt), quote.quotedAt)] : []),
     step('order', 'Ordered', true, po.createdAt),
-    step('accepted', 'Accepted by the vendor', Boolean(po.acceptedAt) || po.vendorState === 'dispatched' || received > 0, po.acceptedAt, po.vendorState === 'sent', po.declinedAt ? 'Declined' : ''),
+    step('accepted', 'Approved by the vendor', Boolean(po.acceptedAt) || po.vendorState === 'dispatched' || received > 0, po.acceptedAt, po.vendorState === 'sent', po.declinedAt ? 'Declined' : ''),
     step('dispatched', 'Dispatched', (po.shipments || []).length > 0 || received > 0, firstOf('dispatch'), po.vendorState === 'accepted' && !received),
     step('received', 'Received', allIn, lastOf('receipt'), received > 0 && !pr.allIn, receivedNote),
     // Billing is under way once anything received is not billed yet.

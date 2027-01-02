@@ -152,8 +152,8 @@ function ItemRow({ i, first, prefs }: { i: GuideItem; first: boolean; prefs: Gui
   const guided = !!i.guide && canGuide(i.guide)
   const guideFirst = guided && prefs.mode === 'beginner'
   return (
-    <li className={cn('grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 rounded-[18px] px-3 py-3 sm:px-4', first ? 'bg-surface shadow-[0_12px_30px_rgba(76,74,180,0.12)] ring-1 ring-[var(--border)]' : 'hover:bg-s2')}>
-      <span className={cn('mt-0.5 grid h-9 w-9 place-items-center rounded-xl', TONE_BOX[i.priority])}><I className="h-4 w-4" /></span>
+    <li className={cn('grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 rounded-[18px] px-3 py-3 sm:px-4 @max-[17rem]:grid-cols-[minmax(0,1fr)]', first ? 'bg-surface shadow-[0_12px_30px_rgba(76,74,180,0.12)] ring-1 ring-[var(--border)]' : 'hover:bg-s2')}>
+      <span className={cn('mt-0.5 grid h-9 w-9 place-items-center rounded-xl @max-[17rem]:hidden', TONE_BOX[i.priority])}><I className="h-4 w-4" /></span>
       <button type="button" onClick={() => go.open(i)} className="min-w-0 text-left">
         <b className="block text-[14px] leading-snug hover:text-accent [overflow-wrap:anywhere]">{i.title}</b>
         {prefs.mode !== 'expert' && <small className="mt-0.5 line-clamp-2 block text-[12px] text-dim">{i.reason}</small>}
@@ -164,7 +164,7 @@ function ItemRow({ i, first, prefs }: { i: GuideItem; first: boolean; prefs: Gui
           {!i.time && i.due && i.priority === 'upcoming' && <span className="text-[11.5px] font-semibold text-faint">{fmtLongDate(i.due)}</span>}
         </span>
       </button>
-      <span className="flex items-center gap-1 max-sm:col-span-3 max-sm:justify-end">
+      <span className="flex items-center gap-1 max-sm:col-span-full max-sm:justify-end @max-[30rem]:col-span-full @max-[30rem]:flex-wrap @max-[30rem]:justify-end">
         {guideFirst ? (
           <Button size="sm" variant={first ? 'primary' : 'secondary'} onClick={() => go.guide(i)}><Compass className="h-3.5 w-3.5" /> Guide me</Button>
         ) : (
@@ -305,9 +305,9 @@ export function NextBest() {
   const pct = g && g.progress.total ? (g.progress.done / g.progress.total) * 100 : 0
   const guided = !!next?.guide && canGuide(next.guide)
   return (
-    <div className="flex min-w-0 flex-col rounded-[26px] border border-card-line bg-surface p-5 shadow-panel max-lg:order-first md:p-6 lg:sticky lg:top-24 lg:self-start">
+    <div className="flex min-w-0 flex-col rounded-[26px] border border-card-line bg-surface p-5 shadow-panel md:p-6 lg:sticky lg:top-24">
       <div className="flex items-start gap-4">
-        {!expert && <Mascot state={mood} size={76} />}
+        {!expert && <Mascot state={mood} size={76} className="@max-[17rem]:hidden" />}
         <div className="min-w-0 flex-1">
           <small className="block text-[10.5px] font-extrabold uppercase tracking-wider text-accent">Next best action</small>
           {isLoading || !g ? (
@@ -333,9 +333,9 @@ export function NextBest() {
         </div>
       )}
       {g && (
-        <div className="mt-5 flex items-center gap-3 border-t border-line pt-4">
+        <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line pt-4">
           <Ring value={pct} label="Today’s progress" />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-[8.5rem] flex-1">
             <b className="block text-[14px]">{g.progress.total ? `${g.progress.done} of ${g.progress.total} done today` : 'No work planned yet today'}</b>
             <small className="text-[11.5px] text-faint">Counted only when the record shows it is done.</small>
           </div>
@@ -497,15 +497,5 @@ export function GuideSettingsDialog({ prefs, onClose }: { prefs: GuidePrefs; onC
   )
 }
 
-// ---------- The dashboard row ----------
-
-/** Today's plan and the next best action, between the greeting and the rest of the dashboard. */
-export function GuideRow() {
-  return (
-    <section className="mb-6 grid gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]" aria-label="MangoFlo Guide">
-      <TodayPlan />
-      <NextBest />
-    </section>
-  )
-}
+// The dashboard places Today's plan and the next best action itself, as two widgets of its own (features/dashboard/layout).
 

@@ -14,7 +14,7 @@ import { errMsg } from '../shared'
 import { ISSUE_STATUS, REASON_LABEL, qty, type IssueReason, type JobMaterial, type MaterialIssue } from './ops'
 
 type List = { data: MaterialIssue[]; counts: { open: number; closed: number }; canDecide: boolean }
-type Req = { serviceId: string; ticketNo: number; status: string; customer?: string; technician?: string; line: JobMaterial }
+type Req = { serviceId: string; ticketNo: number; status: string; customer?: string; technician?: string; line: JobMaterial; open?: boolean }
 
 export default function IssuesPage() {
   const can = useCan()
@@ -30,7 +30,7 @@ export default function IssuesPage() {
             {requests.data.map((r) => (
               <li key={r.line.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <span className="min-w-0"><b>{r.line.name}</b> × {qty(r.line.requested)} {r.line.unit}{r.line.bought ? ' (bought on site)' : ''} <span className="text-dim">· {r.technician || r.line.requestedByName} · {r.customer}</span></span>
-                <Link to={`/services/${r.serviceId}`} className="text-xs font-bold text-accent">Open #{r.ticketNo} to issue</Link>
+                {r.open === false ? <span className="text-xs text-faint">#{r.ticketNo} is not open to you</span> : <Link to={`/services/${r.serviceId}`} className="text-xs font-bold text-accent">Open #{r.ticketNo} to issue</Link>}
               </li>
             ))}
           </ul>
@@ -72,7 +72,7 @@ function IssueCard({ i, canDecide }: { i: MaterialIssue; canDecide: boolean }) {
         <Badge color={st.color}>{st.label}</Badge>
       </div>
       <p className="mt-1 text-xs text-dim">
-        {i.serviceId ? <Link className="font-bold text-accent" to={`/services/${i.serviceId.id}`}>Ticket #{i.ticketNo}</Link> : `Ticket #${i.ticketNo}`}
+        {i.serviceId && i.serviceId.open !== false ? <Link className="font-bold text-accent" to={`/services/${i.serviceId.id}`}>Ticket #{i.ticketNo}</Link> : `Ticket #${i.ticketNo}`}
         {i.customerId ? ` · ${i.customerId.name}` : ''}
       </p>
       <p className="mt-1 text-xs text-dim">Engineer: <b>{i.technicianId?.name || '—'}</b>{i.helperId ? <> · Helper: <b>{i.helperId.name}</b></> : null}</p>

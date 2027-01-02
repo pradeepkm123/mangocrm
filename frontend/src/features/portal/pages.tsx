@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Check, FileDown, X } from 'lucide-react'
@@ -8,9 +8,9 @@ import { cn, fmtDate } from '@/lib/utils'
 import { useSession } from '@/features/auth/session'
 import { openPdf } from '@/features/billing/kit'
 import { Button } from '@/components/ui/button'
-import { Field, Input, PasswordInput, Textarea } from '@/components/ui/form'
+import { Field, Input, PasswordInput, Segmented, Textarea } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, KV, PageHeader, Pagination, Panel, SkeletonRows, type Tone } from '@/components/ui/misc'
-import { Back, Row, Table, Tile, money, th, usePage, usePortalCan, type List } from './ui'
+import { Back, Row, Table, money, th, usePage, usePortalCan, type List } from './ui'
 import { OrderDispatches as Dispatches, type Shipment } from './dispatch'
 import { PortalMonths } from './trade/Months'
 import { TwoFactorPanel } from '@/features/auth/TwoFactor'
@@ -24,7 +24,7 @@ type Bill = { id: string; number: string; billNo: string; date: string; dueDate:
 type Terms = 'credit' | 'advance' | 'on_delivery'
 type VendorState = 'sent' | 'accepted' | 'declined' | 'dispatched'
 /** Money on an order (backend procure/payments.js): paise; dueOn a YYYY-MM-DD day. */
-type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; toRecover?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
+type OrderMoney = { terms: Terms; creditDays: number; total: number; billed: number; paid: number; advance: number; balance: number; toRecover?: number; notComing?: number; dueOn: string | null; state: 'none' | 'paid' | 'overdue' | 'due' | 'not_due' }
 type OrderRow = {
   id: string; number: string; date: string; expectedAt: string | null; status: string; total: number; lines: number; received: 'all' | 'part' | 'none'
   /** The vendor's answer to the order, and how the company pays for it. */
@@ -33,13 +33,15 @@ type OrderRow = {
 type Payment = { id: string; amount: number; mode: string; reference: string; paidAt: string; bill: { id: string; number: string; billNo: string } | null }
 
 // Said to the vendor: "you" is the vendor, "we" the company.
-const ANSWER: Record<VendorState, [string, Tone]> = { sent: ['Waiting for your answer', 'warn'], accepted: ['You accepted', 'info'], declined: ['You declined', 'bad'], dispatched: ['Dispatched', 'accent'] }
+const ANSWER: Record<VendorState, [string, Tone]> = { sent: ['Waiting for your answer', 'warn'], accepted: ['You approved', 'ok'], declined: ['You declined', 'bad'], dispatched: ['Dispatched', 'accent'] }
 const PAY: Record<OrderMoney['state'], [string, Tone]> = { none: ['', 'neutral'], paid: ['Paid to you', 'ok'], overdue: ['Payment overdue', 'bad'], due: ['Payment due', 'warn'], not_due: ['Not due yet', 'neutral'] }
+/** An order's payment as a badge: paid ahead on an order that will be billed no further is to be returned, not "Paid to you" (as the company's screens say "To recover"). */
+const PayBadge = ({ m }: { m: OrderMoney }) => ((m.toRecover || 0) > 0 ? <Badge tone="warn">To return</Badge> : m.state !== 'none' ? <Badge tone={PAY[m.state][1]}>{PAY[m.state][0]}</Badge> : null)
 const TERMS_SHORT: Record<Terms, string> = { credit: 'Credit', advance: 'Advance', on_delivery: 'On delivery' }
-const termsText = (t: Terms, days: number) => (t === 'advance' ? 'Advance: we pay in full before you dispatch' : t === 'on_delivery' ? 'On delivery: we pay in full when the goods arrive' : `Credit${days ? `: we pay ${days} days after your bill` : ': we pay by your bill’s pay-by date'}`)
+const termsText = (t: Terms, days: number) => (t === 'advance' ? 'Full payment in advance: we pay the whole amount before you dispatch' : t === 'on_delivery' ? 'Full payment on delivery: we pay the whole amount when the goods arrive' : `On credit${days ? `: we pay ${days} days after your bill` : ': we pay by your bill’s pay-by date'}`)
 /** The answer matters while goods are still to come, or when it declined. */
 const showAnswer = (o: Pick<OrderRow, 'status' | 'vendorState'>) => o.vendorState === 'declined' || o.vendorState === 'dispatched' || o.status === 'open' || o.status === 'partly_received'
-const AnswerBadge = ({ o }: { o: Pick<OrderRow, 'status' | 'vendorState'> }) => (showAnswer(o) ? <Badge tone={ANSWER[o.vendorState][1]}>{ANSWER[o.vendorState][0]}</Badge> : null)
+export const AnswerBadge = ({ o }: { o: Pick<OrderRow, 'status' | 'vendorState'> }) => (showAnswer(o) ? <Badge tone={ANSWER[o.vendorState][1]}>{ANSWER[o.vendorState][0]}</Badge> : null)
 const fail = (e: unknown) => toast.error((e as Error).message)
 
 const ORDER_STATUS: Record<string, [string, Tone]> = {
@@ -50,12 +52,13 @@ const ORDER_STATUS: Record<string, [string, Tone]> = {
   cancelled: ['Cancelled', 'neutral'],
 }
 const BILL_TONE: Record<string, Tone> = { Unpaid: 'warn', 'Partially Paid': 'info', Paid: 'ok', Cancelled: 'neutral' }
-const OrderBadge = ({ s }: { s: string }) => <Badge tone={ORDER_STATUS[s]?.[1] || 'neutral'}>{ORDER_STATUS[s]?.[0] || s}</Badge>
-const BillBadge = ({ b }: { b: Pick<Bill, 'status' | 'overdue'> }) => (b.overdue ? <Badge tone="bad">Overdue</Badge> : <Badge tone={BILL_TONE[b.status] || 'neutral'}>{b.status}</Badge>)
+export const OrderBadge = ({ s }: { s: string }) => <Badge tone={ORDER_STATUS[s]?.[1] || 'neutral'}>{ORDER_STATUS[s]?.[0] || s}</Badge>
+export const BillBadge = ({ b }: { b: Pick<Bill, 'status' | 'overdue'> }) => (b.overdue ? <Badge tone="bad">Overdue</Badge> : <Badge tone={BILL_TONE[b.status] || 'neutral'}>{b.status}</Badge>)
 
 function BillRows({ bills }: { bills: Bill[] }) {
   return (
     <Table
+      stack
       head={
         <tr>
           <th className={th}>Bill</th>
@@ -75,13 +78,13 @@ function BillRows({ bills }: { bills: Bill[] }) {
             </Link>
             {b.billNo && <span className="block text-xs text-faint">{b.number}</span>}
           </td>
-          <td className={`${th} text-dim`}>{fmtDate(b.date)}</td>
-          <td className={`${th} text-dim`}>{fmtDate(b.dueDate)}</td>
-          <td className={th}>
+          <td className={`${th} text-dim`} data-label="Date">{fmtDate(b.date)}</td>
+          <td className={`${th} text-dim`} data-label="Pay by">{fmtDate(b.dueDate)}</td>
+          <td className={th} data-label="Status">
             <BillBadge b={b} />
           </td>
-          <td className={`${th} text-right tabular-nums`}>{money(b.total)}</td>
-          <td className={cn(th, 'text-right tabular-nums', b.balance > 0 && 'font-bold text-warn')}>{money(b.balance)}</td>
+          <td className={`${th} text-right tabular-nums`} data-label="Total">{money(b.total)}</td>
+          <td className={cn(th, 'text-right tabular-nums', b.balance > 0 && 'font-bold text-warn')} data-label="Balance">{money(b.balance)}</td>
         </tr>
       ))}
     </Table>
@@ -92,6 +95,7 @@ function OrderRows({ orders }: { orders: OrderRow[] }) {
   return (
     <Table
       min={680}
+      stack
       head={
         <tr>
           <th className={th}>Order</th>
@@ -111,84 +115,25 @@ function OrderRows({ orders }: { orders: OrderRow[] }) {
               {o.number}
             </Link>
           </td>
-          <td className={`${th} text-dim`}>{fmtDate(o.date)}</td>
-          <td className={`${th} text-dim`}>{o.expectedAt ? fmtDate(o.expectedAt) : '—'}</td>
-          <td className={th}>
-            <span className="flex flex-wrap gap-1">
+          <td className={`${th} text-dim`} data-label="Date">{fmtDate(o.date)}</td>
+          <td className={`${th} text-dim`} data-label="Wanted by">{o.expectedAt ? fmtDate(o.expectedAt) : '—'}</td>
+          <td className={th} data-label="Status">
+            <span className="flex flex-wrap gap-1 max-sm:justify-end">
               <OrderBadge s={o.status} />
               <AnswerBadge o={o} />
             </span>
           </td>
-          <td className={th}>
-            <span className="flex flex-wrap items-center gap-1">
+          <td className={th} data-label="Payment">
+            <span className="flex flex-wrap items-center gap-1 max-sm:justify-end">
               <span className="text-dim">{TERMS_SHORT[o.terms]}</span>
-              {o.money && o.money.state !== 'none' && <Badge tone={PAY[o.money.state][1]}>{PAY[o.money.state][0]}</Badge>}
+              {o.money && <PayBadge m={o.money} />}
             </span>
           </td>
-          <td className={`${th} text-right tabular-nums`}>{o.lines}</td>
-          <td className={`${th} text-right tabular-nums`}>{money(o.total)}</td>
+          <td className={`${th} text-right tabular-nums`} data-label="Lines">{o.lines}</td>
+          <td className={`${th} text-right tabular-nums`} data-label="Total">{money(o.total)}</td>
         </tr>
       ))}
     </Table>
-  )
-}
-
-// ---------------------------------------------------------------------------------------------
-
-/** Fields the login's role may not see come back null (staff.js trimVendorSummary). */
-type Summary = {
-  purchased: number | null; paid: number | null; outstanding: number | null; bills: number | null; overdue: { count: number; amount: number } | null; openOrders: number | null; recentBills: Bill[]; recentOrders: OrderRow[]
-  /** Open orders it has not yet accepted or declined. */
-  waiting?: number
-  /** Requests for quotation it has not answered yet. */
-  quotesWaiting?: number
-  /** The credit this vendor gives the company, as the company recorded it on the vendor. */
-  credit?: { days: number; limit: number; available: number | null; committed?: number; requestWaiting?: boolean } | null
-}
-
-export function PortalHome() {
-  const can = usePortalCan()
-  const q = useQuery({ queryKey: ['portal', 'summary'], queryFn: () => get<Summary>('/portal/vendor/summary') })
-  if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
-  if (!q.data) return <SkeletonRows rows={8} />
-  const s = q.data
-  return (
-    <div className="page-in">
-      <PageHeader kicker="Partner portal" title="Overview" subtitle="Your orders, bills and payments with us, as we have them recorded." />
-      <div className={cn('grid grid-cols-2 gap-3', s.credit && (s.credit.days || s.credit.limit) ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
-        {s.outstanding !== null && <Tile label="Due to you" value={money(Math.max(0, s.outstanding))} tone={s.outstanding > 0 ? 'warn' : undefined} sub={s.outstanding < 0 ? `Advance with you ${money(-s.outstanding)}` : undefined} />}
-        {s.overdue && <Tile label="Overdue" value={money(s.overdue.amount)} tone={s.overdue.count ? 'bad' : undefined} sub={s.overdue.count ? `${s.overdue.count} bill${s.overdue.count === 1 ? '' : 's'} past the pay-by date` : 'Nothing overdue'} />}
-        {s.openOrders !== null && <Tile
-          label="Open orders"
-          value={s.openOrders}
-          to={s.quotesWaiting && !s.waiting ? '/portal/requests' : '/portal/orders'}
-          tone={s.waiting || s.quotesWaiting ? 'warn' : undefined}
-          sub={[s.waiting ? `${s.waiting} waiting for your answer` : '', s.quotesWaiting ? `${s.quotesWaiting} request${s.quotesWaiting === 1 ? '' : 's'} to quote` : ''].filter(Boolean).join(' · ') || undefined}
-        />}
-        {s.paid !== null && <Tile label="Paid to you" value={money(s.paid)} sub={`Billed ${money(s.purchased || 0)} on ${s.bills || 0} bill${s.bills === 1 ? '' : 's'}`} />}
-        {s.credit && (s.credit.days || s.credit.limit || s.credit.requestWaiting) ? (
-          <Tile
-            label="Credit you give us"
-            to="/portal/credit"
-            value={s.credit.limit ? money(s.credit.limit) : s.credit.days ? `${s.credit.days} days` : 'Not set'}
-            tone={s.credit.requestWaiting ? 'warn' : s.credit.available !== null && s.credit.available < 0 ? 'bad' : undefined}
-            sub={
-              s.credit.requestWaiting
-                ? 'We ask for more: answer it'
-                : [s.credit.limit && s.credit.days ? `${s.credit.days} days to pay` : '', s.credit.available !== null ? (s.credit.available < 0 ? `${money(-s.credit.available)} over the limit` : `${money(s.credit.available)} still open`) : ''].filter(Boolean).join(' · ') || undefined
-            }
-          />
-        ) : null}
-      </div>
-      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {can('orders.view') && <Panel title="Latest orders" actions={<Link to="/portal/orders" className="text-xs font-bold text-accent">All orders</Link>}>
-          {s.recentOrders.length ? <OrderRows orders={s.recentOrders} /> : <Empty title="No orders yet">Purchase orders we send you show here.</Empty>}
-        </Panel>}
-        {can('money.view') && <Panel title="Latest bills" actions={<Link to="/portal/bills" className="text-xs font-bold text-accent">All bills</Link>}>
-          {s.recentBills.length ? <BillRows bills={s.recentBills} /> : <Empty title="No bills yet">Your bills show here once we record them.</Empty>}
-        </Panel>}
-      </div>
-    </div>
   )
 }
 
@@ -197,7 +142,7 @@ export function PortalOrders() {
   const q = useQuery({ queryKey: ['portal', 'orders', page], queryFn: () => get<List<OrderRow>>(`/portal/vendor/orders${qs({ page, limit: 25 })}`) })
   return (
     <div className="page-in">
-      <PageHeader kicker="Partner portal" title="Purchase orders" subtitle="What we ordered from you: accept new orders, mark them dispatched, and see what has arrived and what is paid." />
+      <PageHeader kicker="Partner portal" title="Purchase orders" subtitle="What we ordered from you: approve new orders, mark them dispatched, and see what has arrived and what is paid." />
       {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : !q.data.items.length ? <Empty title="No orders yet" /> : (
         <>
           <OrderRows orders={q.data.items} />
@@ -213,7 +158,9 @@ type OrderView = OrderRow & {
   totals: { taxable: number; tax: number; grandTotal: number }
   receipts: { id: string; number: string; receivedAt: string; challanNo: string; items: { name: string; qty: number }[] }[]
   bills: Bill[]
-  vendorNote: string; acceptedAt: string | null; declinedAt: string | null
+  vendorNote: string; acceptedAt: string | null; acceptedByName?: string; declinedAt: string | null
+  /** The company's note to the vendor on this order (delivery instructions and the like). */
+  note?: string
   shipments: Shipment[]
 }
 
@@ -233,7 +180,7 @@ function OrderAnswer({ o, onFail }: { o: OrderView; onFail: (e: unknown) => void
   const step = useOrderStep(o.id)
   const [declining, setDeclining] = useState(false)
   const [reason, setReason] = useState('')
-  const accept = useMutation({ mutationFn: () => post<OrderView>(`/portal/vendor/orders/${o.id}/accept`), onSuccess: step(`You accepted ${o.number}`), onError: onFail })
+  const accept = useMutation({ mutationFn: () => post<OrderView>(`/portal/vendor/orders/${o.id}/accept`), onSuccess: step(`You approved ${o.number}`), onError: onFail })
   const decline = useMutation({ mutationFn: () => post<OrderView>(`/portal/vendor/orders/${o.id}/decline`, { reason: reason.trim() }), onSuccess: step(`You declined ${o.number}`), onError: onFail })
   if (o.vendorState === 'declined')
     return (
@@ -245,7 +192,7 @@ function OrderAnswer({ o, onFail }: { o: OrderView; onFail: (e: unknown) => void
   return (
     <Panel title="Your answer" className="mb-4">
       <p className="text-[13.5px] text-dim">
-        We sent you this order on {fmtDate(o.date)}{o.expectedAt ? `, wanted by ${fmtDate(o.expectedAt)}` : ''}. {termsText(o.terms, o.creditDays)}. Accept it if you can supply it, or decline it and tell us why.
+        We sent you this order on {fmtDate(o.date)}{o.expectedAt ? `, wanted by ${fmtDate(o.expectedAt)}` : ''}. {termsText(o.terms, o.creditDays)}. Approve it if you can supply it at this price and on these terms, or decline it and tell us why. Once approved, its price and terms do not change; to change them we make a new order.
       </p>
       {declining ? (
         <form className="mt-3 grid gap-2" onSubmit={(e) => { e.preventDefault(); decline.mutate() }}>
@@ -259,7 +206,7 @@ function OrderAnswer({ o, onFail }: { o: OrderView; onFail: (e: unknown) => void
         </form>
       ) : (
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button onClick={() => accept.mutate()} loading={accept.isPending}><Check className="h-4 w-4" /> Accept order</Button>
+          <Button onClick={() => accept.mutate()} loading={accept.isPending}><Check className="h-4 w-4" /> Approve order</Button>
           <Button variant="secondary" onClick={() => setDeclining(true)} disabled={accept.isPending}><X className="h-4 w-4" /> Decline</Button>
         </div>
       )}
@@ -278,17 +225,20 @@ function OrderPayment({ o }: { o: OrderView }) {
   const m = o.money
   if (!m) return null
   return (
-    <Panel title="Payment" actions={m.state !== 'none' ? <Badge tone={PAY[m.state][1]}>{PAY[m.state][0]}</Badge> : undefined}>
+    <Panel title="Payment" actions={<PayBadge m={m} />}>
       <p className="text-[13px] text-dim">{termsText(o.terms, o.creditDays)}{m.dueOn && m.state !== 'paid' ? ` · due ${fmtDate(m.dueOn)}` : ''}</p>
       <dl className="mt-3 space-y-1.5 text-[13.5px]">
-        <Row k="Order value" v={m.billed > m.total ? m.billed : m.total} />
+        {/* A cancelled order is worth what was billed on it (nothing, as a rule), not its full value. */}
+        <Row k="Order value" v={o.status === 'cancelled' ? m.billed : m.billed > m.total ? m.billed : m.total} />
         <Row k="Billed so far" v={m.billed} />
         <Row k="Paid to you" v={m.paid} />
         <div className="flex justify-between border-t border-line pt-2 font-bold">
-          <dt>{m.balance < 0 ? 'Paid ahead' : 'Still to pay you'}</dt>
-          <dd className={cn('tabular-nums', m.state === 'overdue' ? 'text-bad' : m.balance > 0 && 'text-warn')}>{money(Math.abs(m.balance))}</dd>
+          {/* What was paid beyond what the order owes, with nothing more to come on it, is to be returned: not "paid ahead". */}
+          <dt>{m.toRecover ? 'To return to us' : m.balance < 0 ? 'Paid ahead' : 'Still to pay you'}</dt>
+          <dd className={cn('tabular-nums', m.state === 'overdue' ? 'text-bad' : (m.balance > 0 || !!m.toRecover) && 'text-warn')}>{money(Math.abs(m.balance))}</dd>
         </div>
       </dl>
+      {!!m.notComing && o.status !== 'cancelled' && <p className="mt-2 text-xs text-dim">{money(m.notComing)} of this order did not come and is closed as not coming, so we do not owe it.</p>}
       {m.advance > 0 && (m.toRecover ? (
         // Nothing more will be billed on this order (cancelled, or everything came): what was paid ahead beyond its value is to come back.
         <p className="mt-2 text-xs text-dim">We paid {money(m.advance)} ahead. {money(m.toRecover)} of it is more than this order now comes to, so we will ask you to return it or set it against a later bill.</p>
@@ -301,6 +251,7 @@ function OrderPayment({ o }: { o: OrderView }) {
 
 export function PortalOrder() {
   const { id = '' } = useParams()
+  const can = usePortalCan()
   const q = useQuery({ queryKey: ['portal', 'order', id], queryFn: () => get<OrderView>(`/portal/vendor/orders/${id}`) })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
   if (!q.data) return <SkeletonRows rows={8} />
@@ -322,7 +273,9 @@ export function PortalOrder() {
             <KV k="Order date" v={fmtDate(o.date)} />
             <KV k="Wanted by" v={o.expectedAt ? fmtDate(o.expectedAt) : ''} />
             <KV k="Lines" v={o.lines} />
+            {o.vendorState !== 'sent' && o.vendorState !== 'declined' && o.acceptedAt && <KV k="You approved it" v={`${fmtDate(o.acceptedAt)}${o.acceptedByName ? ` · ${o.acceptedByName}` : ''}`} />}
           </dl>
+          {o.note ? <p className="mt-4 text-[13.5px]"><b>Note from us:</b> {o.note}</p> : null}
         </Panel>
         <Panel title="Amounts">
           <dl className="space-y-1.5 text-[13.5px]">
@@ -383,7 +336,8 @@ export function PortalOrder() {
             <p className="text-[13px] text-dim">Nothing received on this order yet.</p>
           )}
         </Panel>
-        <Panel title="Bills for this order">{o.bills.length ? <BillRows bills={o.bills} /> : <p className="text-[13px] text-dim">No bill recorded for this order yet.</p>}</Panel>
+        {/* What was paid and billed on the order is Money: see (the API sends no payment and no bills without it). */}
+        {can('money.view') && <Panel title="Bills for this order">{o.bills.length ? <BillRows bills={o.bills} /> : <p className="text-[13px] text-dim">No bill recorded for this order yet.</p>}</Panel>}
       </div>
     </div>
   )
@@ -391,11 +345,21 @@ export function PortalOrder() {
 
 export function PortalBills() {
   const { page, setPage } = usePage()
-  const q = useQuery({ queryKey: ['portal', 'bills', page], queryFn: () => get<List<Bill>>(`/portal/vendor/bills${qs({ page, limit: 25 })}`) })
+  // ?overdue=1: the overdue ones alone, as the overview counts them (its "overdue bills" links open this).
+  const [sp, setSp] = useSearchParams()
+  const overdue = sp.get('overdue') === '1'
+  const q = useQuery({ queryKey: ['portal', 'bills', page, overdue], queryFn: () => get<List<Bill>>(`/portal/vendor/bills${qs({ page, limit: 25, overdue: overdue ? 1 : undefined })}`) })
   return (
     <div className="page-in">
       <PageHeader kicker="Partner portal" title="Bills" subtitle="Your bills as we recorded them, with what is paid and what is still due." />
-      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : !q.data.items.length ? <Empty title="No bills yet" /> : (
+      <Segmented
+        className="mb-3"
+        label="Show"
+        value={overdue ? 'overdue' : 'all'}
+        onChange={(v) => setSp(new URLSearchParams(v === 'overdue' ? { overdue: '1' } : {}), { replace: true })}
+        options={[{ value: 'all', label: 'All bills' }, { value: 'overdue', label: 'Overdue' }]}
+      />
+      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : !q.data.items.length ? <Empty title={overdue ? 'No bill of yours is overdue' : 'No bills yet'} /> : (
         <>
           <BillRows bills={q.data.items} />
           <Pagination page={page} pages={Math.ceil(q.data.total / q.data.limit)} total={q.data.total} onPage={setPage} />
@@ -412,6 +376,7 @@ type BillView = Bill & {
 }
 
 export function PortalBill() {
+  const can = usePortalCan()
   const { id = '' } = useParams()
   const q = useQuery({ queryKey: ['portal', 'bill', id], queryFn: () => get<BillView>(`/portal/vendor/bills/${id}`) })
   if (q.error) return <ErrorState error={q.error} onRetry={q.refetch} />
@@ -435,7 +400,7 @@ export function PortalBill() {
             <KV k="Our reference" v={b.number} />
             <KV k="Bill date" v={fmtDate(b.date)} />
             <KV k="Pay by" v={fmtDate(b.dueDate)} />
-            {b.orderId && <KV k="Purchase order" v={<Link className="hover:text-accent" to={`/portal/orders/${b.orderId}`}>Open the order</Link>} />}
+            {b.orderId && <KV k="Purchase order" v={can('orders.view') ? <Link className="hover:text-accent" to={`/portal/orders/${b.orderId}`}>Open the order</Link> : 'Raised on an order'} />}
           </dl>
         </Panel>
         <Panel title="Amounts">
@@ -512,6 +477,7 @@ export function PortalPayments() {
       {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : !q.data.items.length ? <Empty title="No payments yet" /> : (
         <>
           <Table
+            stack
             head={
               <tr>
                 <th className={th}>Date</th>
@@ -525,10 +491,10 @@ export function PortalPayments() {
             {q.data.items.map((p) => (
               <tr key={p.id} className="border-t border-line">
                 <td className={`${th} text-dim`}>{fmtDate(p.paidAt)}</td>
-                <td className={th}>{p.mode}</td>
-                <td className={th}>{p.reference || '—'}</td>
-                <td className={th}>{p.bill ? <Link className="font-semibold hover:text-accent" to={`/portal/bills/${p.bill.id}`}>{p.bill.billNo ? `Bill ${p.bill.billNo}` : p.bill.number}</Link> : <span className="text-dim">On account</span>}</td>
-                <td className={`${th} text-right font-bold tabular-nums`}>{money(p.amount)}</td>
+                <td className={th} data-label="Mode">{p.mode}</td>
+                <td className={th} data-label="Reference">{p.reference || '—'}</td>
+                <td className={th} data-label="Against">{p.bill ? <Link className="font-semibold hover:text-accent" to={`/portal/bills/${p.bill.id}`}>{p.bill.billNo ? `Bill ${p.bill.billNo}` : p.bill.number}</Link> : <span className="text-dim">On account</span>}</td>
+                <td className={`${th} text-right font-bold tabular-nums`} data-label="Amount">{money(p.amount)}</td>
               </tr>
             ))}
           </Table>

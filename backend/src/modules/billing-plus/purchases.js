@@ -1,6 +1,7 @@
 import { Product, Tenant, nextSeq } from '../../models/index.js';
 import { branchMatch } from '../../models/plugins.js';
 import { ApiError } from '../../utils/errors.js';
+import { clampCreditDays } from '../../utils/creditDays.js';
 import { computeTotals } from '../../utils/money.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { assertId } from '../../middleware/auth.js';
@@ -14,6 +15,7 @@ import { VendorInvoice } from '../procure/models.js';
 import { linesEffect, syncRefStock, assertStockAvailable, loggedEffect } from './stock-sync.js';
 import { getBillingSettings } from './settings.js';
 import { ymdBounds } from './util.js';
+import { lateDaysExpr, lateFilter } from './bill-due.js';
 import { tellVendorOfPayments } from '../partners/notices.js';
 import { prepareCheck, saveCheck, paymentsRemoved } from '../payproof/checks.js';
 
@@ -28,6 +30,9 @@ async function sync(ctx, p, settings, session, note) {
   await syncRefStock(ctx, { ref: ref(p), kind: 'purchase', want: wantOf(p), unitCosts: unitCosts(p.items), note, allowNegative: settings.allowNegativeStock, reversalCanGoNegative: false, session });
 }
 
+/** A state compared by its letters only, so "Tamil Nadu", "TamilNadu" and "tamil nadu" are one state (a vendor's state is also filled from its GSTIN, spelt as the GST list spells it). */
+const stateKey = (s) => String(s || '').toLowerCase().replace(/[^a-z]/g, '');
+
 async function build(ctx, input, existing) {
   const vendor = await assertTenantRef(Vendor, ctx, input.vendorId ?? existing?.vendorId, 'Vendor');
   const tenant = await Tenant.findById(ctx.tenantId);
@@ -39,7 +44,7 @@ async function build(ctx, input, existing) {
   }
   // Input GST: IGST when the vendor is in another state, else CGST + SGST.
   const interState = input.interState ?? (vendor.state && tenant.settings?.state
-    ? vendor.state.trim().toLowerCase() !== tenant.settings.state.trim().toLowerCase()
+    ? stateKey(vendor.state) !== stateKey(tenant.settings.state)
     : existing?.interState ?? false);
   const { lines, totals } = computeTotals(items, { interState, extraDiscount: input.extraDiscount ?? existing?.extraDiscount ?? 0 });
   return { vendor, interState, items: lines, totals, vendorSnapshot: { name: vendor.name, company: vendor.company, gstin: vendor.gstin, address: vendor.address, state: vendor.state, phone: vendor.phone } };
@@ -73,7 +78,7 @@ export function purchaseFilter(ctx, q, { withTab = true } = {}) {
   if (min !== undefined || max !== undefined) and.push({ 'totals.grandTotal': { ...(min !== undefined ? { $gte: min } : {}), ...(max !== undefined ? { $lte: max } : {}) } });
   if (withTab && q.tab && q.tab !== 'all') {
     if (!PURCHASE_TABS[q.tab]) throw ApiError.badRequest('Unknown status tab for this list');
-    and.push({ status: { $in: PURCHASE_TABS[q.tab] }, ...(q.tab === 'overdue' ? { dueDate: { $lt: new Date() } } : {}) });
+    and.push({ status: { $in: PURCHASE_TABS[q.tab] }, ...(q.tab === 'overdue' ? lateFilter() : {}) });
   }
   if (and.length) f.$and = and;
   return f;
@@ -86,7 +91,7 @@ async function purchaseSummary(ctx, q) {
   const [rows, sums] = await Promise.all([
     Purchase.aggregate([
       { $match: { ...purchaseFilter(ctx, q, { withTab: false }), deletedAt: null } },
-      { $group: { _id: { s: '$status', o: { $and: [{ $in: ['$status', PAYABLE] }, { $eq: [{ $type: '$dueDate' }, 'date'] }, { $lt: ['$dueDate', now] }] } }, n: { $sum: 1 } } },
+      { $group: { _id: { s: '$status', o: { $and: [{ $in: ['$status', PAYABLE] }, { $gte: [lateDaysExpr(now), 1] }] } }, n: { $sum: 1 } } },
     ]),
     Purchase.aggregate([
       { $match: { ...purchaseFilter(ctx, q), deletedAt: null } },
@@ -130,18 +135,29 @@ export async function getPurchase(ctx, id) {
   return { ...p.toJSON(), payments, attachments };
 }
 
-export async function createPurchase(ctx, input) {
+/**
+ * A bill recorded from the vendor. `creditCheck` (the default): a bill typed in is owed to the vendor, so the vendor's
+ * credit limit binds (procure/credit.js takeCredit, inside the same transaction). A bill made from an order
+ * (`orderId`) is not checked again: its goods were counted when the order was made (on credit) or are paid for
+ * some other way (advance, on delivery). Only data seeding turns the check off.
+ */
+export async function createPurchase(ctx, input, { creditCheck = true } = {}) {
   const settings = await getBillingSettings(ctx);
   const built = await build(ctx, input);
   if (input.attachmentIds?.length) await assertFiles(ctx, input.attachmentIds, { purpose: 'purchase.bill' });
   const date = input.date || new Date();
-  // No due date typed: the bill date plus the credit days the vendor gives us (when set).
-  const dueDate = input.dueDate || (built.vendor.creditDays > 0 ? new Date(new Date(date).getTime() + built.vendor.creditDays * 864e5) : input.dueDate);
+  // No due date typed: the bill date plus the credit days the vendor gives us (when set; at most 30, a vendor stored with more is cut).
+  // A typed due date is the vendor's own paper and is never refused: the 30-day limit is on what this company gives, not on what it is given.
+  const vendorDays = clampCreditDays(built.vendor.creditDays);
+  const dueDate = input.dueDate || (vendorDays > 0 ? new Date(new Date(date).getTime() + vendorDays * 864e5) : input.dueDate);
   const fy = fyLabel(date);
   const seq = await nextSeq(ctx.tenantId, `purchase:${fy}`);
   const number = `PUR/${fy}/${String(seq).padStart(4, '0')}`;
   const { updateCost, ...rest } = input;
+  const credit = creditCheck && !input.orderId ? await import('../procure/credit.js') : null;
+  let taken = null;
   const p = await withTxn(async (session) => {
+    taken = credit ? await credit.takeCredit(ctx, built.vendor._id, built.totals.grandTotal, session) : null;
     const [doc] = await Purchase.create([{ ...rest, ...built, vendorId: built.vendor._id, date, dueDate, number, seq, tenantId: ctx.tenantId, createdBy: ctx.userId, status: 'Unpaid' }], { session });
     await sync(ctx, doc, settings, session, `Purchase ${number}`);
     if (updateCost !== false) await updateCosts(ctx, doc.items, session);
@@ -150,6 +166,8 @@ export async function createPurchase(ctx, input) {
   if (input.attachmentIds?.length) await linkFiles(ctx, input.attachmentIds, { kind: 'Purchase', id: p._id });
   await audit(ctx, 'purchase.create', { entity: 'Purchase', entityId: p._id, summary: `Recorded purchase ${number} from ${built.vendor.name} (₹${(p.totals.grandTotal / 100).toLocaleString('en-IN')})` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  // At 80% of the vendor's limit now: both sides are told, once. The screen shows it with the bill (the controller reads it).
+  if (credit) p.$locals.creditAlert = await credit.tellCrossing(ctx, taken);
   return p;
 }
 
@@ -163,9 +181,18 @@ export async function updatePurchase(ctx, id, input) {
   if (fresh.length) await assertFiles(ctx, fresh, { purpose: 'purchase.bill' });
   const { updateCost, ...rest } = input;
   await assertStockAvailable(ctx, linesEffect(built.items, 1), { allowNegative: settings.allowNegativeStock, previous: await loggedEffect(ctx, ref(p)) });
+  // Owing the vendor more than before takes credit from it, so the limit binds here too. A bill made from an order stays with
+  // the order's vendor, and what its order already counted (goods received and not billed yet) is not taken twice: only what the
+  // bill grows past that is new credit (credit.beyondOrder). Without this an order's bill was a way round the limit.
+  if (p.orderId && String(p.vendorId) !== String(built.vendor._id)) throw ApiError.conflict('A bill made from a purchase order stays with the vendor of that order');
+  const grown = String(p.vendorId) === String(built.vendor._id) ? built.totals.grandTotal - (p.totals?.grandTotal || 0) : built.totals.grandTotal;
+  const credit = grown > 0 ? await import('../procure/credit.js') : null;
+  const more = credit && p.orderId ? await credit.beyondOrder(ctx, p, grown) : grown;
+  let taken = null;
   Object.assign(p, rest, { ...built, vendorId: built.vendor._id });
   p.status = status(p);
   await withTxn(async (session) => {
+    taken = credit && more > 0 ? await credit.takeCredit(ctx, built.vendor._id, more, session) : null;
     await p.save({ session });
     await sync(ctx, p, settings, session, `Purchase ${p.number} edited`);
     if (updateCost !== false) await updateCosts(ctx, p.items, session);
@@ -173,6 +200,7 @@ export async function updatePurchase(ctx, id, input) {
   if (fresh.length) await linkFiles(ctx, fresh, { kind: 'Purchase', id: p._id });
   await audit(ctx, 'purchase.update', { entity: 'Purchase', entityId: p._id, summary: `Edited purchase ${p.number}` });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
+  if (credit) p.$locals.creditAlert = await credit.tellCrossing(ctx, taken);
   return p;
 }
 

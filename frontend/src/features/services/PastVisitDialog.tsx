@@ -33,7 +33,7 @@ export function PastVisitDialog({ serviceId, visitId, onClose }: { serviceId: st
       className="max-w-2xl"
       footer={
         <>
-          <Link to={`/services/${visitId}`} className={buttonClass({ variant: 'ghost' })}>Open ticket</Link>
+          {v?.canOpen && <Link to={`/services/${visitId}`} className={buttonClass({ variant: 'ghost' })}>Open ticket</Link>}
           {v?.report && (
             <Link to={v.report.path} target="_blank" className={buttonClass({ className: 'flex-1 sm:flex-none' })}>
               <FileText className="h-4 w-4" /> Open the full service report

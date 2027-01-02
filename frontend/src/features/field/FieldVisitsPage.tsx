@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Settings2 } from 'lucide-react'
 import { get } from '@/lib/api'
-import { ymd } from '@/lib/utils'
+import { isRealDay, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented } from '@/components/ui/form'
@@ -26,7 +26,8 @@ export default function FieldVisitsPage() {
   const team = can('field.view_team')
   const meta = useQuery({ queryKey: ['field', 'meta'], queryFn: () => get<FieldMeta>('/field/meta'), staleTime: 60_000 })
   const tab = (sp.get('tab') as Tab) || 'dashboard'
-  const date = sp.get('date') || ymd()
+  // A day typed into the address bar that is not a real day (2027-02-30) falls back to today.
+  const date = isRealDay(sp.get('date')) ? sp.get('date')! : ymd()
   const user = sp.get('user') || ''
   const set = (p: Record<string, string | undefined>) => {
     const n = new URLSearchParams(sp)

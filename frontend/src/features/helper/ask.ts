@@ -175,5 +175,21 @@ export function startersFor(journey: Journey, canOpen: (s: Stage) => boolean, n 
   return (open.length ? open : journey.stages).slice(0, n)
 }
 
-/** "Follow up an enquiry…" → "How do I follow up an enquiry…?" (the question a stage answers). */
-export const question = (title: string) => `How do I ${title.charAt(0).toLowerCase()}${title.slice(1)}?`
+/** A title speaks to the reader ("Add your own dealers"); the question is the reader's own ("… my own dealers"). */
+const asker = (t: string) =>
+  t
+    .replace(/\b(from|to|for|with|of|on|at|by|about|than)\s+you\b/gi, (_, p: string) => `${p} me`)
+    .replace(/\byourself\b/gi, 'myself')
+    .replace(/\byours\b/gi, 'mine')
+    .replace(/\byour\b/gi, 'my')
+    .replace(/\byou\b/gi, 'I')
+
+/**
+ * "Follow up your enquiry…" → "How do I follow up my enquiry…?" (the question a stage answers). A stage whose title is not an action
+ * writes its own `question`.
+ */
+export const question = (s: { title: string; question?: string }) => {
+  if (s.question) return s.question
+  const t = asker(s.title)
+  return `How do I ${t.charAt(0).toLowerCase()}${t.slice(1)}?`
+}

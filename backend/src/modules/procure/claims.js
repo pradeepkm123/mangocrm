@@ -85,7 +85,7 @@ const valueOf = (lines) => lines.reduce((a, l) => {
 // Raising
 
 /** What of a receipt is claimed already (claims not cancelled): serials, and quantities per line. */
-async function claimedOn(ctx, receiptId, session) {
+export async function claimedOn(ctx, receiptId, session) {
   const rows = await VendorClaim.find({ tenantId: ctx.tenantId, receiptId, state: { $ne: 'cancelled' } }).select('kind lines').session(session).lean();
   const serials = { shortage: new Set(), damage: new Set() };
   const qtyOf = { shortage: new Map(), damage: new Map() };
@@ -223,19 +223,22 @@ const photosOf = (ctx, c) => asCompany(async () => {
 });
 
 async function claimView(ctx, c, { portal = false } = {}) {
-  const [order, grn, vendor, note, replacements, files] = await Promise.all([
+  const [order, grn, vendor, note, replacements, files, together] = await Promise.all([
     PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: c.orderId }).select('number').lean(),
     GoodsReceipt.findOne({ tenantId: ctx.tenantId, _id: c.receiptId }).select('number receivedAt').lean(),
     portal ? null : Vendor.findOne({ tenantId: ctx.tenantId, _id: c.vendorId }).select('name').lean(),
     c.noteId ? VendorNote.findOne({ tenantId: ctx.tenantId, _id: c.noteId }).select('number status amount').lean() : null,
     c.receiptIds?.length ? GoodsReceipt.find({ tenantId: ctx.tenantId, _id: { $in: c.receiptIds } }).select('number receivedAt state inspection').sort({ receivedAt: 1 }).lean() : [],
     photosOf(ctx, c),
+    // The other claims raised by the same 'Report to vendor now' press (procure/receiving.js).
+    c.reportId ? VendorClaim.find({ tenantId: ctx.tenantId, receiptId: c.receiptId, reportId: c.reportId, _id: { $ne: c._id } }).select('number kind').sort({ seq: 1 }).lean() : [],
   ]);
   return {
     id: String(c._id), number: c.number, kind: c.kind, state: c.state, answer: c.answer || null, vendorNote: c.vendorNote || '', answeredAt: c.answeredAt || null,
     orderId: String(c.orderId), orderNumber: order?.number || '', receiptId: String(c.receiptId), receiptNumber: grn?.number || '', receivedAt: grn?.receivedAt || null,
     ...(portal ? {} : { vendorId: String(c.vendorId), vendor: vendor?.name || '' }),
-    lines: c.lines.map((l) => ({ lineId: String(l.lineId), name: l.name, qty: l.qty, serials: l.serials || [], unitPrice: l.unitPrice || 0, gstRate: l.gstRate ?? 18, replaced: l.replaced || 0, returned: l.returned || 0 })),
+    lines: c.lines.map((l) => ({ lineId: String(l.lineId), name: l.name, qty: l.qty, serials: l.serials || [], unitPrice: l.unitPrice || 0, gstRate: l.gstRate ?? 18, replaced: l.replaced || 0, returned: l.returned || 0, reason: l.reason || '' })),
+    together: together.map((x) => ({ id: String(x._id), number: x.number, kind: x.kind })),
     amount: c.amount || 0, note: c.note || '', files,
     settledBy: c.settledBy || null, settledAt: c.settledAt || null,
     debitNote: note ? { id: String(note._id), number: note.number, status: note.status, amount: note.amount } : null,
@@ -394,7 +397,19 @@ export async function returnToVendor(ctx, claimId, input) {
   const c = await claimOf(ctx, claimId);
   if (c.kind !== 'damage') throw ApiError.badRequest('Only damaged goods are sent back');
   if (c.state === 'cancelled') throw ApiError.conflict(`${c.number} is cancelled`);
-  if (c.returnedAt) throw ApiError.conflict(`The goods of ${c.number} were sent back already`);
+  if (c.returnedAt && c.returnInfo?.carrier) throw ApiError.conflict(`The goods of ${c.number} were sent back already`);
+  // Recorded as sent back when it was reported (receiving.js) without saying how: the courier is added now.
+  if (c.returnedAt) {
+    const r = await VendorClaim.updateOne(
+      { tenantId: ctx.tenantId, _id: c._id, returnedAt: { $ne: null }, 'returnInfo.carrier': { $in: [null, ''] } },
+      { $set: { returnInfo: { carrier: input.carrier, trackingNo: input.trackingNo, note: input.note } }, $push: { history: { by: 'company', byName: ctx.userName, action: 'courier added', note: [input.carrier, input.trackingNo && `tracking ${input.trackingNo}`, input.note].filter(Boolean).join(' · ') } } },
+    );
+    if (!r.modifiedCount) throw ApiError.conflict(`${c.number} changed a moment ago: open it again`);
+    await audit(ctx, 'purchase.claim.return', { entity: 'VendorClaim', entityId: c._id, summary: `Named the courier for the damaged goods of ${c.number}: ${input.carrier}${input.trackingNo ? ` (${input.trackingNo})` : ''}` });
+    await tellVendor(ctx, c, `Courier for the goods sent back on ${c.number}`, `By ${input.carrier}${input.trackingNo ? `, tracking ${input.trackingNo}` : ''}${input.note ? `. ${input.note}` : ''}.`);
+    changed(ctx.tenantId);
+    return getClaim(ctx, c._id);
+  }
   const now = new Date();
   await withTxn(async (session) => {
     const fresh = await VendorClaim.findOne({ tenantId: ctx.tenantId, _id: c._id, returnedAt: null, state: { $ne: 'cancelled' } }).session(session);
@@ -475,6 +490,7 @@ export async function answerClaim(ctx, claimId, input) {
     type: 'vendor.claim', title: `${ctx.partner.name} ${word} claim ${c.number}`,
     body: input.note || (word === 'acknowledged' ? 'Settle it by its replacement or a debit note.' : 'Open it to see why.'),
     link: `/billing?tab=buying&claim=${c._id}`,
+    ...(c.branchId ? { branchId: c.branchId } : {}), // the claim's branch: the buyers of another branch are not told
   });
   changed(ctx.tenantId);
   return portalClaim(ctx, c._id);

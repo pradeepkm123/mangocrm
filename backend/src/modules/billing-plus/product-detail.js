@@ -1,7 +1,8 @@
 import { BillingDoc, Customer, Product, Service, StockMove, User } from '../../models/index.js';
 import { branchMatch } from '../../models/plugins.js';
-import { assertId, can, scopeIds } from '../../middleware/auth.js';
+import { assertId, can, hasFeature, scopeIds } from '../../middleware/auth.js';
 import { findScoped } from '../../services/helpers.js';
+import { openableIds } from '../../services/openable.js';
 import { grossOf, productsOut } from '../../services/billing.service.js';
 import { escapeRegex, pageMeta, parsePaging } from '../../utils/query.js';
 
@@ -43,6 +44,16 @@ function moveOut(m) {
     at: m.at,
     ...(p ? { product: { id: String(p._id), name: p.name, sku: p.sku || '', unit: p.unit || '', category: p.category || '', archived: !!p.deletedAt } } : {}),
   };
+}
+
+/** A movement of another branch's bill or ticket keeps its label; there is nothing for this login to open. */
+async function openMoves(ctx, rows) {
+  for (const [kind, page] of [['doc', 'doc'], ['purchase', 'purchase'], ['ticket', 'service']]) {
+    const linked = rows.filter((r) => r.link?.kind === kind);
+    const open = await openableIds(ctx, page, linked.map((r) => r.link.id));
+    for (const r of linked) if (!open.has(r.link.id)) r.link = null;
+  }
+  return rows;
 }
 
 /** Selling or purchase price with and without GST (paise). */
@@ -100,7 +111,8 @@ async function serviceUse(ctx, pid) {
   const q3 = (n) => Math.round(n * 1000) / 1000;
   const withNow = (r) => Math.max(0, q3(r.given - r.used - r.returned));
   const totals = rows.reduce((t, r) => ({ given: q3(t.given + r.given), used: q3(t.used + r.used), returned: q3(t.returned + r.returned), withEngineers: q3(t.withEngineers + withNow(r)) }), { given: 0, used: 0, returned: 0, withEngineers: 0 });
-  const seeTickets = can(ctx, 'services.view');
+  // The ticket rows open the ticket, so a plan without the service desk lists none (the totals stay).
+  const seeTickets = can(ctx, 'services.view') && hasFeature(ctx, 'service');
   const visible = seeTickets ? rows.filter((r) => inScope(ctx, r)).slice(0, 50) : [];
   const [customers, users] = await Promise.all([
     Customer.find({ tenantId: ctx.tenantId, _id: { $in: visible.map((r) => r.customerId).filter(Boolean) } }).setOptions({ withDeleted: true, allBranches: true }).select('name'),
@@ -143,7 +155,7 @@ export async function productDetail(ctx, id, q = {}) {
     margin,
     sold,
     service: use,
-    moves: moves.map(moveOut),
+    moves: await openMoves(ctx, moves.map(moveOut)),
     movesTotal,
     canSeeStock: stockView,
   };
@@ -202,7 +214,7 @@ export async function stockTimeline(ctx, q = {}) {
     StockMove.aggregate([{ $match: base }, { $group: { _id: '$kind', n: { $sum: 1 } } }]),
   ]);
   return {
-    data: rows.map(moveOut),
+    data: await openMoves(ctx, rows.map(moveOut)),
     meta: pageMeta(total, paging),
     kinds: Object.fromEntries(kinds.map((k) => [k._id, k.n])),
   };

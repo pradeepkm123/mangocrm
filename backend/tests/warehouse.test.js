@@ -444,4 +444,26 @@ describe('Inventory (the inventory software, read only)', () => {
     expect(await state()).toEqual({ connected: false });
     expect(await snapshot(inv)).toBe(before);
   });
+
+  it("the demo sample gives way to the database in the server settings, and shows only while there is none", async () => {
+    const demo = await newOrg('Sample Co');
+    await setOrgPlan(demo, 'enterprise');
+    const { seedInventory } = await import('../src/modules/warehouse/seed.js');
+    await seedInventory({ ctx: { tenantId: demo.user.tenantId, userName: 'Seed' } });
+    const state = async () => (await get('/warehouse/connection', demo)).body.data;
+    const stock = async () => (await get('/warehouse/stock', demo)).body.data.view.stock;
+    expect(await state()).toMatchObject({ connected: true, demo: true, server: false });
+    const sample = await stock();
+    try {
+      process.env.INVENTORY_MONGO_URI = uri;
+      expect(await state()).toMatchObject({ connected: true, demo: false, server: true, database: INV });
+      expect(await stock()).toBe(127); // the server's database, not the sample
+    } finally {
+      process.env.INVENTORY_MONGO_URI = '';
+    }
+    expect(await state()).toMatchObject({ connected: true, demo: true, server: false });
+    expect(await stock()).toBe(sample);
+    expect(sample).not.toBe(127);
+    expect(await snapshot(inv)).toBe(before);
+  });
 });

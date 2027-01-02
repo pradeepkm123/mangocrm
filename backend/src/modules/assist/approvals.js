@@ -4,11 +4,11 @@ import { User } from '../../models/index.js';
 import { can, contextForUser } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, notifyMany, recipientsWithPerm } from '../../services/notification.service.js';
 import { emitToAdmins } from '../../realtime/socket.js';
 import { ApprovalRequest } from './models.js';
 import { levelFor, mangoSettings, stepUpValid } from './mango.js';
-import { logAction, recordsOf } from './governance.js';
+import { logAction, markRecords, recordsOf } from './governance.js';
 import { skillById } from './skills.js';
 
 /**
@@ -33,12 +33,17 @@ function sortKeys(v) {
   return v;
 }
 
-/** People who could approve `skill` (settings managers who may do it themselves), but not `except`. */
+/**
+ * People who could approve `skill` (settings managers who may do it themselves), but not `except`. Every such person, however many
+ * people the company has: the holders of settings.manage are found first (services/notification-guard.js), then each one's own
+ * permissions for the action are read.
+ */
 export async function approversFor(tenantId, skill, except) {
-  const users = await User.find({ tenantId, status: 'active' }).limit(300);
+  const managers = await recipientsWithPerm(tenantId, 'settings.manage', { exclude: except ? [except] : [], limit: 0 });
+  if (!managers.length) return [];
+  const users = await User.find({ tenantId, status: 'active', _id: { $in: managers.map((m) => m._id) } });
   const out = [];
   for (const u of users) {
-    if (except && String(u._id) === String(except)) continue;
     try {
       const c = await contextForUser(u);
       if (can(c, 'settings.manage') && skill.allowed(c)) out.push(u);
@@ -47,6 +52,20 @@ export async function approversFor(tenantId, skill, except) {
     }
   }
   return out;
+}
+
+/**
+ * The answer to the person who asked, only while they may still do this action themselves: their role can change between asking and
+ * the decision, and the answer names the action and what came of it.
+ */
+async function tellRequester(ctx, r, skill, notice) {
+  if (!r.requestedBy) return;
+  const person = await User.findOne({ tenantId: ctx.tenantId, _id: r.requestedBy, status: 'active' });
+  if (!person) return;
+  let theirs;
+  try { theirs = await contextForUser(person); } catch { return; }
+  if (!skill.allowed(theirs)) return;
+  await notify(ctx.tenantId, r.requestedBy, { type: 'mango.approval', link: '/mango?tab=approvals', ...notice });
 }
 
 const view = (r, ctx) => {
@@ -105,9 +124,7 @@ export async function fileRequest(ctx, { skill, args, proposal, reason, source =
   });
   const approvers = await approversFor(ctx.tenantId, skill, person ? ctx.userId : null);
   const who = person ? ctx.userName : 'Mango';
-  for (const u of approvers) {
-    await notify(ctx.tenantId, u._id, { type: 'mango.approval_request', title: `Approval needed: ${r.title}`, body: `${who} asks: ${r.say || r.title}`.slice(0, 600), link: `/mango?tab=approvals&id=${r._id}` });
-  }
+  await notifyMany(ctx.tenantId, approvers.map((u) => u._id), { type: 'mango.approval_request', title: `Approval needed: ${r.title}`, body: `${who} asks: ${r.say || r.title}`.slice(0, 600), link: `/mango?tab=approvals&id=${r._id}`, needs: 'settings.manage' });
   emitToAdmins(ctx.tenantId, 'mango.approvals', { id: String(r._id), status: r.status });
   return { request: r, created: true };
 }
@@ -139,7 +156,7 @@ export async function askApproval(ctx, { skill: id, args, lang, said }) {
   }
   const stored = skill.args.parse(out.proposal.args);
   const { request, created } = await fileRequest(ctx, { skill, args: stored, proposal: out, reason: said, source: 'person' });
-  return { filed: true, created, request: view(request, ctx) };
+  return { filed: true, created, request: (await markRecords(ctx, [view(request, ctx)]))[0] };
 }
 
 export const approvalsQuery = z.object({
@@ -158,7 +175,7 @@ export async function listApprovals(ctx, q) {
     ApprovalRequest.find(f).sort({ createdAt: -1 }).limit(q.limit).lean(),
     ApprovalRequest.countDocuments({ tenantId: ctx.tenantId, status: 'pending', ...(all ? {} : { requestedBy: ctx.userId }) }),
   ]);
-  const items = rows.map((r) => view(r, ctx));
+  const items = await markRecords(ctx, rows.map((r) => view(r, ctx)));
   return { items, pending, waitingForMe: items.filter((i) => i.canDecide).length, all };
 }
 
@@ -212,7 +229,7 @@ export async function approve(ctx, id, { note, stepUp, lang }) {
     const msg = String(err?.message || 'failed').slice(0, 300);
     await ApprovalRequest.updateOne({ _id: r._id, tenantId: ctx.tenantId }, { $set: { status: 'failed', error: msg } });
     await logAction(ctx, { agent: skill.agent, skill: skill.id, level: skill.level, kind: 'failed', title: r.title, reason: `Approved request: ${r.reason || r.title}`, approvalId: r._id, onBehalfOf: r.requestedBy, error: msg, ms: Date.now() - started });
-    if (r.requestedBy) await notify(ctx.tenantId, r.requestedBy, { type: 'mango.approval', title: `Could not be done: ${r.title}`, body: msg, link: '/mango?tab=approvals' });
+    await tellRequester(ctx, r, skill, { title: `Could not be done: ${r.title}`, body: msg });
     emitToAdmins(ctx.tenantId, 'mango.approvals', { id: String(r._id), status: 'failed' });
     throw err instanceof ApiError ? err : new ApiError(422, 'ACTION_FAILED', msg);
   }
@@ -224,10 +241,10 @@ export async function approve(ctx, id, { note, stepUp, lang }) {
     reason: `Approved ${r.requestedByName ? `${r.requestedByName}’s request` : 'Mango’s proposal'}: ${r.reason || r.title}`,
     approvalId: r._id, onBehalfOf: r.requestedBy, records: recordsOf(out), ms: Date.now() - started,
   });
-  if (r.requestedBy) await notify(ctx.tenantId, r.requestedBy, { type: 'mango.approval', title: `Approved: ${r.title}`, body: `${ctx.userName} approved it. ${result}`.slice(0, 600), link: '/mango?tab=approvals' });
+  await tellRequester(ctx, r, skill, { title: `Approved: ${r.title}`, body: `${ctx.userName} approved it. ${result}`.slice(0, 600) });
   emitToAdmins(ctx.tenantId, 'mango.approvals', { id: String(r._id), status: 'done' });
   const { audit: _a, ...answer } = out;
-  return { request: view({ ...claimed.toObject(), status: 'done', result }, ctx), answer: { skill: skill.id, agent: skill.agent, level: skill.level, ...answer } };
+  return { request: (await markRecords(ctx, [view({ ...claimed.toObject(), status: 'done', result }, ctx)]))[0], answer: { skill: skill.id, agent: skill.agent, level: skill.level, ...answer } };
 }
 
 /** An approver says no, or the person who asked takes it back. */
@@ -238,7 +255,7 @@ export async function reject(ctx, id, { note }) {
   if (!mine && !approver) throw ApiError.forbidden('You cannot decide this request.');
   const done = await claim(ctx, r, 'rejected', note || (mine ? 'Withdrawn' : undefined));
   await logAction(ctx, { agent: skill.agent, skill: skill.id, level: skill.level, kind: 'rejected', title: r.title, reason: done.note || (mine ? 'Withdrawn' : 'Not approved'), approvalId: r._id, onBehalfOf: mine ? null : r.requestedBy });
-  if (r.requestedBy && !mine) await notify(ctx.tenantId, r.requestedBy, { type: 'mango.approval', title: `Not approved: ${r.title}`, body: `${ctx.userName} did not approve it.${done.note ? ` “${done.note}”` : ''}`, link: '/mango?tab=approvals' });
+  if (!mine) await tellRequester(ctx, r, skill, { title: `Not approved: ${r.title}`, body: `${ctx.userName} did not approve it.${done.note ? ` “${done.note}”` : ''}` });
   emitToAdmins(ctx.tenantId, 'mango.approvals', { id: String(r._id), status: 'rejected' });
-  return { request: view(done.toObject(), ctx) };
+  return { request: (await markRecords(ctx, [view(done.toObject(), ctx)]))[0] };
 }

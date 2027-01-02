@@ -106,7 +106,7 @@ Every restriction in the brief gets a test, for example:
 
 ### 3.7 Credit terms for every relationship
 
-- **One record per relationship.** `CreditTerms` holds the period (default 30 days), the limit and an "overdue blocks new credit" switch. It covers:
+- **One record per relationship.** `CreditTerms` holds the period (default 30 days, and never more than 30: CHANNEL_NETWORK_PLAN phase G1), the limit and an "overdue blocks new credit" switch. It covers:
   - the Super Admin and a vendor;
   - the Super Admin and a distributor or dealer;
   - a distributor and a dealer.
@@ -145,7 +145,7 @@ Partner logins use the existing `User` (with `tradePartnerId`) and the existing 
 |---|---|
 | Dashboard | Purchases, payments to the vendor, outstanding and overdue amounts |
 | Purchase orders | Purchase orders for this vendor |
-| Invoices, payment history, ledger | Purchases, payments to vendors, the vendor statement |
+| Invoices, payment history, ledger | Purchases, payments to vendors, the vendor ledger (first called the statement) |
 | Outstanding, credit | The vendor balance, `CreditTerms` |
 | Product tracking | Its own serials, only up to "received by the Super Admin", plus their warranty status, unless the Super Admin allows more |
 | Purchase returns, documents | `ReturnNote`; purchase PDF and payment receipt |
@@ -156,7 +156,7 @@ Partner logins use the existing `User` (with `tradePartnerId`) and the existing 
 - **What it sees of a dealer:** only the dealer's dealings with this distributor.
 
 **Dealer portal:**
-- **Buying:** purchases from each supplier, with the distributor and the Super Admin as separate statements; purchase orders; inventory and serial scanning; outstanding payments; the product catalogue; shipments.
+- **Buying:** purchases from each supplier, with the distributor and the Super Admin as separate ledgers; purchase orders; inventory and serial scanning; outstanding payments; the product catalogue; shipments.
 - **Selling:** retail billing, end customers, warranty activation and claims, sales returns, notifications and reports.
 
 ## 6. The 12 notifications
@@ -233,7 +233,7 @@ Partner logins use the existing `User` (with `tradePartnerId`) and the existing 
 - **Orders:** each purchase order with its lines, what has arrived (goods receipts with their challan numbers) and the bills made from it.
 - **Bills:** each bill with its lines, totals, payments, balance and a PDF. The PDF is the company's copy, with the company's own notes left out.
 - **Payments:** each payment made to them, with its mode, reference and the bill it was against.
-- **Statement:** bills and payments with a running balance, for any period.
+- **Ledger** (named Statement in the first build): the account as a paper, for a financial year, a month, From and To, or all time, with its opening and closing balance and a running balance. It can be printed or saved as a PDF, and read month by month.
 - **Account:** their name, phone and password.
 - **Notifications:** the bell in the portal.
 
@@ -241,6 +241,7 @@ What the vendor never sees:
 - the company's notes, attachments, bank accounts, purchase requests, or who did what;
 - any other vendor, customer, product or price list.
 - API: `GET /portal/me`, `PATCH /portal/me`, and under `/portal/vendor/`: `summary`, `orders`, `orders/:id`, `bills`, `bills/:id`, `bills/:id/pdf`, `payments`, `statement`.
+- Added later: `statement/sheet` and `statement/pdf` (the ledger paper), `orders/:id/shipments/:shipmentId/invoice` and its `pdf` (the vendor's own tax invoice), and `invoice-details`. See [VENDOR_SCM_PLAN.md](VENDOR_SCM_PLAN.md).
 
 **How it is kept apart.**
 1. **Routes** (`routes/index.js`): a portal login reaches only `/portal/*`, its own account (`/auth/me`, `change-password`, `sessions`, `logout-all`) and `/notifications`. Every other route answers 403. A staff login gets 403 on `/portal`.
@@ -251,7 +252,7 @@ What the vendor never sees:
 
 **Notices.**
 - **New purchase order:** when a purchase order is saved, the vendor's active portal logins are told in the portal ("New purchase order PO/…").
-- **Supplier bill due** (rule `vendor_bill_due`): a bill unpaid that falls due within the days set (3 by default), or is already overdue. The people who pay vendors are told, once a week per bill.
+- **Supplier bill due** (rule `vendor_bill_due`): a bill unpaid that falls due within the days set (7 by default, at most 30) or is already overdue. The people who pay vendors are told at that first step, then 7, 3 and 1 day before the due date (the steps below the one set), on the due date, and every week while it is overdue, each step once per bill (calendar days in India time).
 - **Late purchase order** (rule `late_purchase_order`): an open order whose goods have not all arrived the days set (1 by default) after its expected date. Its maker and the buyers are told, once a week per order.
 - Both rules start switched off, like every rule. A Super Admin switches them on under Mango → Rules.
 
@@ -276,7 +277,7 @@ What the vendor never sees:
 Everything here is new; the supplier flow, invoices, payments, the Warranty & Service desk and the inventory software work as before.
 
 **Phase 2: credit terms.** In Billing:
-- **Vendors:** a vendor has credit days and a credit limit. A new bill's due date is filled in from the vendor's credit days until it is typed over.
+- **Vendors:** a vendor has credit days and a credit limit (none of its own: the company's default, a Billing setting). An order on credit or a bill past the limit is refused (VENDOR_SCM_PLAN decision 4). A new bill's due date is filled in from the vendor's credit days until it is typed over.
 - **One payment over several documents:** Customers → **Receive** and Vendors → **Pay** take one amount and spread it over the open invoices or bills, oldest due first or the ones ticked, and show the split first. What is left stays on account as an advance. Each spread is one audited entry. API: `POST /billing/customers/:id/receive`, `POST /billing/vendors/:id/pay`.
 - **Overdue invoices:** a customer's credit terms can block new invoices while one is overdue, follow the organization's setting, or never block. Going past the limit still needs an approver, as before, and is audited.
 
@@ -295,13 +296,18 @@ Everything here is new; the supplier flow, invoices, payments, the Warranty & Se
 
 **Phase 4: the distributor and dealer portals (`/portal`).** A partner login sees six pages, each its own business only:
 - **Overview:** what it owes and is owed, overdue amounts, the credit the company gives it, stock, shipments on the way, orders, returns and claims waiting, latest buys and sales, and a report by month with best sellers.
-- **Buying:** purchases (receive a shipment, scanning its serials to check them; a wrong scan is shown and nothing is received), orders to a supplier, returns, and the company's bills with PDFs. A dealer orders from the company or its distributor.
+- **Buying:** purchases (receive a shipment, scanning its serials to check them; a wrong scan is shown and nothing is received), orders to a supplier, returns, and the company's bills with PDFs. Each sale the company made to it opens as the company's invoice, with the company as the seller: **View invoice** on the purchase, **Invoice** on a bill. A dealer orders from the company or its distributor.
 - **Stock:** what it holds, free and on the way, with a low-stock level it sets per product; its units by serial; the catalogue it can order from.
 - **Selling:** a distributor bills its own dealers, only from its own stock. A bill past the credit it gave that dealer is refused with the reason; it goes through only if the distributor ticks the override and gives a reason, which is kept on the bill. The distributor dispatches, sees its dealers' orders and returns, and sets each dealer's credit days and limit. A dealer bills end customers (retail bills, with serials) and keeps its customer list.
-- **Money:** balances each way, a statement with each supplier or dealer, and payments. A distributor records what its dealers pay, against the bills it chooses.
+- **Money:** balances each way, a ledger with each supplier or dealer (a paper to print or save as a PDF, for a financial year, a month, From and To or all time, and month by month), and payments. A distributor records what its dealers pay, against the bills it chooses.
 - **Warranty:** look up a serial it has held, raise a claim, follow its claims; a distributor also decides its dealers' claims.
 - A distributor never sees its dealers' purchases from the company or their retail customers, and a dealer never sees the distributor's other dealers.
 - API: under `/portal/trade/`: `summary`, `reports`, `purchases`, `transfers/:id` (`receive`), `bills` (`:id/pdf`), `suppliers`, `catalog`, `orders` (create, `cancel`, `decline`), `returns` (create, `decide`), `stock` (`:productId` low level), `units`, `dealers`, `sales` (create, `dispatch`, `cancel`), `retail`, `customers`, `payments`, `statement`, `serials/:serial`, `claims` (create, `forward`, `reject`).
+
+**Invoice copy and ledger paper (added to phase 4).**
+- **The company's invoice copy:** when the company sells to a distributor or a dealer, the partner opens, prints and saves the same supplier-format invoice the company made, inside its portal (Buying → Purchases → **View invoice**, or Buying → Company bills → **Invoice**). The company is the seller and the partner is under **Billed to**. It is always in the supplier format, whatever template the company chose for its own invoices. Another partner's sale, a cancelled sale and a sale between two partners are not found. The company's staff see the same copy as **Partner's copy** on a sale in Partners → Stock sent. A distributor's own sales to its dealers do not have this invoice copy yet.
+- **Ledgers:** a distributor's or a dealer's account with the company, or with one partner it trades with (a distributor with a dealer, a dealer with its distributor), is a ledger paper in the portal's Money → Ledger, in the tally layout, with Print and Download PDF. Partners → Monthly ledger has a **Ledger** and a **Financial year** button on each line, for distributors, dealers and vendors.
+- Routes: `/portal/trade/transfers/:id/invoice` and `/pdf`, `/portal/trade/bills/:id/invoice`, `/portal/trade/ledger/sheet` and `/pdf`, `/partners/transfers/:id/invoice` and `/pdf`. Each is in [API_DOCUMENTATION.md](API_DOCUMENTATION.md).
 
 **Phase 5: serial numbers.** MangoFlo keeps its own register of each unit sent to a partner: its owner, its state (in stock, on the way, sold, with service, replaced, returned) and every event (sent, received, sold, returned, claimed, replaced).
 - Staff search a serial (Partners → Serials) and see its whole life: the sales it moved on, the retail bill, the claims, and the inventory software's record of it (read only, decision 3).
@@ -315,7 +321,7 @@ Everything here is new; the supplier flow, invoices, payments, the Warranty & Se
 **Phase 7: warranty claims.** A dealer raises a claim on a unit it sold or holds. Its distributor passes it on or rejects it. A dealer with no distributor sends it straight to the company. The company's warranty desk accepts it into a normal Warranty & Service case, then resolves it by repair or replacement; a replacement unit takes over the old one's warranty by the rule. Each step is in the claim's history and both sides see it.
 
 **Notices.** Four rules, off until a Super Admin switches them on under Mango → Rules:
-- **Partner bill due:** a partner's bill falls due soon or is overdue. Its logins are told, and for a distributor's bill to its dealer, both sides.
+- **Partner bill due:** a partner's bill falls due soon or is overdue. Its logins are told at the first reminder set on the rule (7 days before the due date by default, at most 30), then 7, 3 and 1 day before, on the due date, and every week while it is overdue, each step once per bill; for a distributor's bill to its dealer, both sides are told. A bill with nothing left to pay is never reminded.
 - **Low stock at a partner:** a partner's free stock is at or below the level it set. Its logins are told, and so are the staff who send stock.
 - **Unsold stock: warranty about to start:** a dealer's units whose grace period ends soon.
 - **Warranty claim waiting:** a claim not moved on for the days set. Whoever has to decide it is told.
@@ -357,10 +363,10 @@ The Super Admin orders from a vendor directly, the vendor answers in its portal 
 **Staff (Billing → Buying → Orders).**
 - **New purchase order** (needs `purchases.create`, and only the Super Admin sees the button):
   - pick the vendor and add products from the catalogue (the price is filled in from the product's purchase price);
-  - choose how it is paid: **Credit** (days to pay, filled in from the vendor's credit days), **Advance** (paid in full before dispatch) or **On delivery**;
+  - choose how it is paid: **On credit** (pay later: the days to pay, filled in from the vendor's credit days) or **Full payment**, in **Advance** (in full before dispatch) or **On delivery**. Two contacts can share a name, so the picker shows the company too; a vendor's own window has a **Purchase order** button that opens this form with it chosen;
   - add a wanted-by date and a note, then **Send to vendor**.
   - Orders made from purchase requests work as before and take the same payment choice.
-- Each order shows the vendor's answer (**Waiting for vendor**, **Vendor accepted**, **Vendor declined** with its reason, **Dispatched**) and each dispatch with its transport, tracking number and dates.
+- Each order shows the vendor's answer (**Waiting for vendor to approve**, **Approved by vendor** with the date and who approved, **Vendor declined** with its reason, **Dispatched**) and each dispatch with its transport, tracking number and dates.
 - **Payment** on each order shows the terms, the due date, what is paid and what is still owed, and whether it is not due yet, due or overdue.
   - **Pay** (needs `purchases.edit`) records a payment against the order. It pays the order's bills, oldest first; any rest is held on the order as an advance.
   - When the bill is recorded, the advance pays it; a payment larger than the bill is split, so the totals stay the same.
@@ -370,10 +376,10 @@ The Super Admin orders from a vendor directly, the vendor answers in its portal 
 **Vendor (portal → Orders).**
 - The overview's **Open orders** tile counts the orders waiting for its answer.
 - The list shows each order's answer and how it is paid.
-- A new order offers **Accept order** or **Decline** (a reason is required). Declining cancels the order and frees its purchase requests, so they can be ordered from another vendor. Nothing can be declined once goods have arrived.
-- After accepting, **Mark dispatched** records the transport or courier, tracking or LR number, dispatch date (not in the future), expected delivery and a note. An order can come in several dispatches (up to 50).
+- A new order offers **Approve order** or **Decline** (a reason is required). The answer is given once: an approved order's price and terms cannot be changed by the vendor (the company makes a new order), and an order the company has cancelled cannot be approved. The company's note to the vendor shows on the order. Declining cancels the order and frees its purchase requests, so they can be ordered from another vendor. Nothing can be declined once goods have arrived.
+- After approving, **Mark dispatched** records the transport or courier, tracking or LR number, dispatch date (not in the future), expected delivery and a note. An order can come in several dispatches (up to 50).
 - **Payment** shows the terms, the due date, what is billed, paid and still to pay, and any advance held on the order.
-- Each step tells the company's buyers (`purchases.view`) in the bell and refreshes their Buying page. Cancelling an order tells the vendor.
+- A dispatch tells the company's buyers (`purchases.view`) in the bell and refreshes their Buying page; the vendor's approval or refusal tells the Super Admin, the logins with `purchases.edit` and whoever made the order, each only if they may see the order (VENDOR_SCM_PLAN.md, phase 1b). Cancelling an order tells the vendor.
 - API: `POST /portal/vendor/orders/:id/accept`, `/decline` (`reason`), `/dispatch` (`carrier`, `trackingNo`, `dispatchedOn`, `expectedOn`, `note`).
 
 **Safety.** Each answer is one conditional update on an order of the vendor's own. Two clicks, or two logins at once, cannot both accept, or accept and decline. The partner guard holds a vendor's updates to its own orders, and refuses any change of whose order it is.

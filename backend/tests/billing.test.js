@@ -205,6 +205,12 @@ describe('purchases, vendors, expenses, accounts, ledgers and reports', () => {
     const local = (await A.post('/billing/purchases', { vendorId: tnVendor.id, items: [{ name: 'Packing material', qty: 1, unitPrice: 100, gstRate: 18 }] })).body.data;
     expect(local.totals).toMatchObject({ cgst: 900, sgst: 900, igst: 0 });
     await A.post(`/billing/purchases/${local.id}/cancel`);
+    // The same state spelt with other spaces or capitals ("TamilNadu"), or filled from the GSTIN, is still the company's state.
+    await A.patch(`/billing/vendors/${tnVendor.id}`, { state: 'TAMILNADU' });
+    const same = (await A.post('/billing/purchases', { vendorId: tnVendor.id, items: [{ name: 'Tape', qty: 1, unitPrice: 100, gstRate: 18 }] })).body.data;
+    expect(same.totals).toMatchObject({ cgst: 900, sgst: 900, igst: 0 });
+    await A.post(`/billing/purchases/${same.id}/cancel`);
+    await A.patch(`/billing/vendors/${tnVendor.id}`, { state: 'Tamil Nadu' });
   });
 
   it('tracks vendor payments, refuses overpayment and protects paid bills', async () => {
@@ -319,7 +325,7 @@ describe('purchases, vendors, expenses, accounts, ledgers and reports', () => {
     expect(ins.topProducts[0]).toMatchObject({ name: 'Cable Y', amount: 200000 });
     expect(ins.collectionEfficiency).toBeCloseTo((118000 / 446000) * 100, 0);
     const counts = (await A.get('/billing/tab-counts')).body.data;
-    expect(counts).toMatchObject({ invoice: 3, purchases: 3, vendors: 2 }); // list counts include the cancelled router invoice
+    expect(counts).toMatchObject({ invoice: 3, purchases: 4, vendors: 2 }); // list counts include the cancelled router invoice
   });
 
   it('isolates every billing record from other organizations', async () => {

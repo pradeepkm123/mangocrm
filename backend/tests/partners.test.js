@@ -229,3 +229,105 @@ describe('partner portal: vendor logins', () => {
     expect(await PurchaseOrder.countDocuments({ tenantId })).toBe(3);
   });
 });
+
+// ------------------------------------------------------------------------------------------------
+// The lists of partners carry the credit terms (Partners page, Credit column)
+// ------------------------------------------------------------------------------------------------
+describe('partner lists carry the credit terms, and the Credit accounts page agrees', () => {
+  let org;
+  beforeAll(async () => {
+    org = await newOrg('Credit columns');
+    await setOrgPlan(org, 'enterprise');
+  });
+  const data = (r) => {
+    if (r.status >= 300) throw new Error(`${r.req?.method} ${r.req?.path} → ${r.status} ${JSON.stringify(r.body)}`);
+    return r.body.data;
+  };
+
+  it('a distributor and a dealer list the limit, its period and the days the company gives them', async () => {
+    const customer = async (name, phone) => data(await api.post(`${V}/customers`).set(org.auth).send({ name, phone, company: name }));
+    const [cd, cr] = [await customer('Credit Distributor', '9840091001'), await customer('Credit Dealer', '9840091002')];
+    data(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: cd.id, kind: 'distributor' }));
+    data(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: cr.id, kind: 'dealer' }));
+    data(await api.put(`${V}/billing/customers/${cd.id}/profile`).set(org.auth).send({ creditLimit: 200000, creditDays: 30, creditPeriod: 'monthly' }));
+    const list = data(await api.get(`${V}/partners/network`).set(org.auth));
+    const by = Object.fromEntries(list.items.map((x) => [x.name, x]));
+    expect(by['Credit Distributor']).toMatchObject({ kind: 'distributor', creditLimit: 20000000, creditDays: 30, creditPeriod: 'monthly' });
+    // A dealer the company has given no credit: no limit, paid in full (the Credit column says so).
+    expect(by['Credit Dealer']).toMatchObject({ kind: 'dealer', creditLimit: 0, creditDays: 0, creditPeriod: 'total' });
+    // The Credit accounts page shows the same terms for the same two.
+    const rows = data(await api.get(`${V}/finance/credit-accounts?kind=company`).set(org.auth)).items;
+    const row = Object.fromEntries(rows.map((r) => [r.party.name, r]));
+    expect(row['Credit Distributor']).toMatchObject({ limit: 20000000, days: 30, period: 'monthly', customerId: cd.id });
+    expect(row['Credit Dealer']).toMatchObject({ limit: 0, days: 0 });
+  });
+
+  it('a vendor with a login lists the credit it gives: its own limit, else the company’s starting limit, and its days', async () => {
+    const dflt = Number(data(await api.get(`${V}/billing/settings`).set(org.auth)).vendorCredit?.defaultLimit) || 0;
+    const vendor = async (body) => data(await api.post(`${V}/billing/vendors`).set(org.auth).send(body));
+    const own = await vendor({ name: 'Own Limit Vendor', phone: '9840092001', creditLimit: 2500, creditDays: 15 });
+    const plain = await vendor({ name: 'Plain Vendor', phone: '9840092002' });
+    await portalLogin(org, own.id, 'Person at Own Limit Vendor');
+    await portalLogin(org, plain.id, 'Person at Plain Vendor');
+    const listed = async () => Object.fromEntries(data(await api.get(`${V}/partners/vendors`).set(org.auth)).items.map((x) => [x.name, x]));
+    let by = await listed();
+    expect(by['Own Limit Vendor']).toMatchObject({ creditLimit: 250000, creditDays: 15, creditIsDefault: false });
+    expect(by['Plain Vendor']).toMatchObject({ creditLimit: dflt, creditDays: 0, creditIsDefault: dflt > 0 });
+    // A vendor with a login decides its own limit: the company changes its days (Credit accounts › pencil), not its limit.
+    expect((await api.patch(`${V}/billing/vendors/${plain.id}`).set(org.auth).send({ creditDays: 30 })).status).toBe(200);
+    const refused = await api.patch(`${V}/billing/vendors/${own.id}`).set(org.auth).send({ creditLimit: 9000 });
+    expect(refused.status).toBe(409);
+    const why = refused.body.error?.message || refused.body.message || JSON.stringify(refused.body);
+    expect(why).toMatch(/approves it|approve/);
+    // It names the button the screen really has (Credit terms and the vendor's page both say Ask for more credit).
+    expect(why).toContain('Ask for more credit');
+    by = await listed();
+    expect(by['Plain Vendor']).toMatchObject({ creditDays: 30 });
+    expect(by['Own Limit Vendor']).toMatchObject({ creditLimit: 250000 });
+    // A vendor with no login: the company sets its limit itself, and the Credit accounts page shows it as its own.
+    const free = await vendor({ name: 'No Login Vendor', phone: '9840092003', creditDays: 10 });
+    expect((await api.patch(`${V}/billing/vendors/${free.id}`).set(org.auth).send({ creditLimit: 1000, creditDays: 20 })).status).toBe(200);
+    const rows = data(await api.get(`${V}/finance/credit-accounts?kind=vendor`).set(org.auth)).items;
+    const row = Object.fromEntries(rows.map((r) => [r.provider.name, r]));
+    expect(row['No Login Vendor']).toMatchObject({ limit: 100000, days: 20, portal: false, vendorId: free.id });
+    expect(row['Own Limit Vendor']).toMatchObject({ limit: 250000, days: 15, portal: true });
+    expect(row['Plain Vendor']).toMatchObject({ days: 30, portal: true });
+  });
+
+  it('a partner with no days on its billing terms gets the company’s default days, and every screen says so', async () => {
+    // Billing settings › credit › default days is what an invoice to a customer with none of its own is dated with
+    // (billing-plus/credit.js creditDaysFor), so the lists, the partner's sheet and the account must show that, not a bare 0.
+    data(await api.put(`${V}/billing/settings`).set(org.auth).send({ credit: { defaultDays: 15 } }));
+    const customer = async (name, phone) => data(await api.post(`${V}/customers`).set(org.auth).send({ name, phone, company: name }));
+    const [plain, own] = [await customer('Default Days Distributor', '9840093001'), await customer('Own Days Distributor', '9840093002')];
+    for (const c of [plain, own]) data(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: c.id, kind: 'distributor' }));
+    data(await api.put(`${V}/billing/customers/${own.id}/profile`).set(org.auth).send({ creditLimit: 100000, creditDays: 7 }));
+    const list = Object.fromEntries(data(await api.get(`${V}/partners/network`).set(org.auth)).items.map((x) => [x.name, x]));
+    expect(list['Default Days Distributor']).toMatchObject({ creditDays: 15, creditDaysIsDefault: true });
+    expect(list['Own Days Distributor']).toMatchObject({ creditDays: 7, creditDaysIsDefault: false });
+    const rows = Object.fromEntries(data(await api.get(`${V}/finance/credit-accounts?kind=company`).set(org.auth)).items.map((r) => [r.party.name, r]));
+    expect(rows['Default Days Distributor']).toMatchObject({ days: 15, daysIsDefault: true });
+    expect(rows['Own Days Distributor']).toMatchObject({ days: 7, daysIsDefault: false });
+    const sheet = data(await api.get(`${V}/partners/network/${list['Default Days Distributor'].id}`).set(org.auth));
+    expect(sheet.companyCredit).toMatchObject({ creditDays: 15, creditDaysIsDefault: true });
+    expect(sheet.figures).toMatchObject({ creditDays: 15, creditDaysIsDefault: true });
+    // The partner's own pages say the same: its Credit page and the suppliers on its Money page carry the days its invoices really get.
+    const email = `default.days.${Date.now()}@example.com`;
+    const invite = data(await api.post(`${V}/partners/network/${list['Default Days Distributor'].id}/logins`).set(org.auth).send({ name: 'Person at Default Days', email }));
+    const token = new URL(invite.devInviteLink).searchParams.get('token');
+    const partner = bearer(data(await api.post(`${V}/auth/accept-invite`).send({ token, password: 'Passw0rd!' })).accessToken);
+    expect(data(await api.get(`${V}/portal/finance/credit`).set(partner)).accounts[0]).toMatchObject({ provider: { kind: 'company' }, days: 15, daysIsDefault: true });
+    expect(data(await api.get(`${V}/portal/trade/suppliers`).set(partner)).items[0]).toMatchObject({ id: 'company', creditDays: 15 });
+    // It is the truth: an invoice to the one with no days of its own really falls due 15 days out, and 7 for the other.
+    const due = async (c) => {
+      const d = data(await api.post(`${V}/billing/docs`).set(org.auth).send({ type: 'invoice', customerId: c.id, items: [{ name: 'Service visit', qty: 1, unitPrice: 100, gstRate: 18 }] }));
+      return (new Date(d.dueDate) - new Date(d.date)) / DAY;
+    };
+    expect(await due(plain)).toBe(15);
+    expect(await due(own)).toBe(7);
+    // With no default either, 0 stays 0: nothing is marked as a default.
+    data(await api.put(`${V}/billing/settings`).set(org.auth).send({ credit: { defaultDays: 0 } }));
+    const none = Object.fromEntries(data(await api.get(`${V}/finance/credit-accounts?kind=company`).set(org.auth)).items.map((r) => [r.party.name, r]));
+    expect(none['Default Days Distributor']).toMatchObject({ days: 0, daysIsDefault: false });
+  });
+});

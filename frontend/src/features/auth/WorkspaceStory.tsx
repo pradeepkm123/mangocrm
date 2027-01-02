@@ -131,7 +131,7 @@ export function StoryFooter() {
   const { paused, shown, toggle } = useStory()
   return (
     <div className="flex w-full items-center justify-between gap-4">
-      <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/75">One workspace. Every possibility.</span>
+      <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white">One workspace. Every possibility.</span>
       <div className={`mf-motion flex items-center gap-3 ${shown ? '' : 'invisible'}`}>
         <span className="mf-progress relative h-[3px] w-40 overflow-hidden rounded-full bg-white/25" data-paused={paused || undefined}>
           {/* Restarts with the stage, so the line and the story stay in step. */}

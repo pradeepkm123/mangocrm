@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { BillingDoc } from '../src/models/index.js';
 import { bucketsOf, resolvePeriod } from '../src/modules/billing-plus/insights.js';
 
 useTestApp();
@@ -65,7 +66,13 @@ describe('billing insights from the books', () => {
     install = await product({ name: 'Install', category: 'Services', price: 300, kind: 'service' });
     nvr = await product({ name: 'Old NVR', category: 'Recorders', price: 4000, purchasePrice: 3000, trackStock: true, openingStock: 0 });
     const line = (p, qty) => ({ productId: p.id, name: p.name, qty, unitPrice: p.price / 100, gstRate: p.gstRate });
-    const invoice = (customer, ymd, items, dueDate) => ok(A.post('/billing/docs', { type: 'invoice', customerId: customer.id, date: on(ymd), dueDate, items }));
+    // The ages count up to today, so each due date is set against today after the invoice is made: a due date typed on an invoice is at
+    // most 30 days after its date (the 30-day limit on credit), which a June invoice read in another month is not.
+    const invoice = async (customer, ymd, items, dueDate) => {
+      const made = await ok(A.post('/billing/docs', { type: 'invoice', customerId: customer.id, date: on(ymd), items }));
+      if (dueDate) await BillingDoc.updateOne({ tenantId: org.user.tenantId, _id: made.id }, { $set: { dueDate: new Date(dueDate) } });
+      return made;
+    };
 
     // This period (1–10 June 2026)
     const a = await invoice(c1, '2026-06-02', [line(cam, 2), line(install, 1)], fromNow(-3)); // 2714

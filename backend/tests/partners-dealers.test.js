@@ -78,6 +78,9 @@ describe('channel network phase A: one distributor per dealer, distributors add 
     expect(out.dealer.code).toMatch(/^DLR-\d{3}$/);
     expect(out.link).toMatchObject({ creditDays: 20, creditLimit: 1500000, blockOverdue: true });
     expect(out.devInviteLink).toBeTruthy();
+    // No mail channel is set up in tests: the reply says so (nothing is claimed as sent), with the address masked.
+    expect(out).toMatchObject({ emailDelivered: false, emailVia: null, emailReason: 'NO_MAIL_CHANNEL' });
+    expect(out.emailTo).toMatch(/^n\*\*\*@example\.com$/);
     N = out.dealer;
     RN = { auth: await accept(out.devInviteLink) };
     const cust = await Customer.findOne({ tenantId, phone: '9840070099' }).lean();
@@ -94,7 +97,18 @@ describe('channel network phase A: one distributor per dealer, distributors add 
     expect(sup.items.map((s) => s.id)).toEqual(['company', A.id]);
     expect(sup.items[1]).toMatchObject({ assigned: true, phone: '9840070001', email: 'alpha@dist.example.com' });
     // Alpha manages the logins of the dealer it registered.
-    expect(ok(await api.get(`${V}/portal/trade/dealers/${N.id}/logins`).set(DA.auth)).items).toHaveLength(1);
+    const dealerLogins = ok(await api.get(`${V}/portal/trade/dealers/${N.id}/logins`).set(DA.auth)).items;
+    expect(dealerLogins).toHaveLength(1);
+    // The first login has set its password: nothing is kept, and there is nothing to send again (a plain 409).
+    expect(dealerLogins[0].lastInviteMail).toBeNull();
+    expect((await api.post(`${V}/portal/trade/dealers/${N.id}/logins/${dealerLogins[0].id}/invite`).set(DA.auth)).status).toBe(409);
+    // A second login still waiting: the list keeps the last invitation email. Nothing went out (no mail channel), so "Send again" is not counted against the one-a-minute allowance and is answered plainly, not with "wait".
+    const second = ok(await api.post(`${V}/portal/trade/dealers/${N.id}/logins`).set(DA.auth).send({ name: 'Second at New Dealer', email: `second.dealer.${Date.now()}@example.com` }), 201);
+    expect(second).toMatchObject({ emailDelivered: false, emailVia: null, emailReason: 'NO_MAIL_CHANNEL' });
+    const waiting = ok(await api.get(`${V}/portal/trade/dealers/${N.id}/logins`).set(DA.auth)).items.find((l) => l.id === second.login.id);
+    expect(waiting.lastInviteMail).toMatchObject({ delivered: false, via: null, reason: 'NO_MAIL_CHANNEL' });
+    const retry = ok(await api.post(`${V}/portal/trade/dealers/${N.id}/logins/${second.login.id}/invite`).set(DA.auth));
+    expect(retry).toMatchObject({ emailDelivered: false, emailReason: 'NO_MAIL_CHANNEL' });
     expect((await api.get(`${V}/portal/trade/dealers/${N.id}/logins`).set(DB.auth)).status).toBe(404);
     // Registering the same details again is refused.
     const again = await api.post(`${V}/portal/trade/dealers`).set(DA.auth).send({ name: 'New Dealer Co', phone: '+91 98400 70099' });
@@ -247,7 +261,7 @@ describe('channel network phase A: one distributor per dealer, distributors add 
     expect(mine.credit.outstanding).toBeGreaterThan(0); // what N still owes Alpha
     expect(mine.endedAt).toBeTruthy();
     expect((await api.post(`${V}/portal/trade/sales`).set(DA.auth).send({ buyerId: N.id, lines: [{ productId: cable.id, qty: 1, rate: 400 }] })).status).toBeGreaterThanOrEqual(400);
-    expect((await api.patch(`${V}/portal/trade/dealers/${mine.id}`).set(DA.auth).send({ creditDays: 60 })).status).toBe(409);
+    expect((await api.patch(`${V}/portal/trade/dealers/${mine.id}`).set(DA.auth).send({ creditDays: 20 })).status).toBe(409);
     expect((await api.get(`${V}/portal/trade/dealers/${N.id}/logins`).set(DA.auth)).status).toBe(404);
     ok(await api.post(`${V}/portal/trade/payments`).set(DA.auth).send({ buyerId: N.id, amount: 100, mode: 'Cash' }), 201);
 

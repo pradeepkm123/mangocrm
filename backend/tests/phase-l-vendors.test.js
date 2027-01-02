@@ -79,7 +79,7 @@ describe('L1 the vendor’s own profile in the portal', () => {
     A = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({
       name: 'Alpha Supplies', company: 'Alpha Supplies Pvt Ltd', contactPerson: 'Asha Rao', phone: '9840088001', email: 'accounts@alpha.example',
       gstin: '29ABCDE1234F1Z5', pan: 'ABCDE1234F', address: '12 Mount Road', city: 'Chennai', state: 'Tamil Nadu', brands: ['Hikvision', 'Dahua'],
-      openingBalance: 1234.56, creditDays: 45, creditLimit: 250000, warrantyMonths: 18, notes: 'INTERNAL: slow payer, ask for 5% off',
+      openingBalance: 1234.56, creditDays: 30, creditLimit: 250000, warrantyMonths: 18, notes: 'INTERNAL: slow payer, ask for 5% off',
       bank: { holder: 'Alpha Supplies Pvt Ltd', accountNo: ACCOUNT, ifsc: 'HDFC0001234', bankName: 'HDFC Bank', branch: 'Mount Road', upiId: 'alpha@hdfc' },
     }), 201);
     B = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({
@@ -108,7 +108,7 @@ describe('L1 the vendor’s own profile in the portal', () => {
     expect(p).toMatchObject({
       id: A.id, name: 'Alpha Supplies', company: 'Alpha Supplies Pvt Ltd', contactPerson: 'Asha Rao', phone: '9840088001', email: 'accounts@alpha.example',
       address: '12 Mount Road', city: 'Chennai', state: 'Tamil Nadu', gstin: '29ABCDE1234F1Z5', pan: 'ABCDE1234F', brands: ['Hikvision', 'Dahua'],
-      status: 'on_hold', credit: { days: 45, limit: 250000 * 100 },
+      status: 'on_hold', credit: { days: 30, limit: 250000 * 100 },
     });
     expect(p.bank).toEqual({ holder: 'Alpha Supplies Pvt Ltd', accountMasked: 'XXXX9012', ifsc: 'HDFC0001234', bankName: 'HDFC Bank', branch: 'Mount Road', upiId: 'alpha@hdfc' });
     // The company's own fields, who changed the status, the whole account number, files: nowhere in the reply.
@@ -135,7 +135,7 @@ describe('L1 the vendor’s own profile in the portal', () => {
     const mine = ok(await api.get(`${V}/portal/vendor/profile`).query({ vendorId: B.id, id: B.id }).set(a.auth));
     expect(mine.id).toBe(A.id);
     const theirs = await api.get(`${V}/portal/vendor/profile`).set(b.auth);
-    expect(ok(theirs)).toMatchObject({ id: B.id, name: 'Beta Traders', gstin: '27PQRSX6789K1Z2', credit: { days: 15, limit: 0 }, status: 'active' });
+    expect(ok(theirs)).toMatchObject({ id: B.id, name: 'Beta Traders', gstin: '27PQRSX6789K1Z2', credit: { days: 15, limit: 50_000_000, isDefault: true }, status: 'active' }); // no limit of its own: the company's default (Rs 5,00,000) is what it is given
     expect(ok(theirs).bank).toMatchObject({ accountMasked: 'XXXX5544', holder: 'Beta Traders' });
     expect(ok(theirs).documents.map((d) => d.kind)).toEqual(['gst']);
     expect(JSON.stringify(theirs.body)).not.toMatch(/Alpha|ABCDE1234F|HDFC|XXXX9012|INTERNAL/);
@@ -183,7 +183,7 @@ describe('L1 the vendor’s own profile in the portal', () => {
       expect(JSON.stringify(p)).not.toMatch(/XXXX9012|HDFC|25000000/);
     }
     expect(ok(await api.get(`${V}/portal/vendor/profile`).set(bare.auth))).toMatchObject({ id: A.id, credit: null, bank: null });
-    expect(ok(await api.get(`${V}/portal/vendor/profile`).set(accountant.auth))).toMatchObject({ credit: { days: 45, limit: 250000 * 100 }, bank: { accountMasked: 'XXXX9012' } });
+    expect(ok(await api.get(`${V}/portal/vendor/profile`).set(accountant.auth))).toMatchObject({ credit: { days: 30, limit: 250000 * 100 }, bank: { accountMasked: 'XXXX9012' } });
     // They read it and nothing else of what they have no role for.
     expect((await api.get(`${V}/portal/vendor/bills`).set(warehouse.auth)).status).toBe(403);
     expect((await api.get(`${V}/portal/vendor/credit`).set(technician.auth)).status).toBe(403);

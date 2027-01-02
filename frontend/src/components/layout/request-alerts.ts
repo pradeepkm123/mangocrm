@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Notification } from '@/lib/types'
+import { useAuth } from '@/store/auth'
 
 /**
  * Notifications that ask the reader to decide something, with the label of the button that opens
@@ -30,3 +31,9 @@ export const useRequestAlerts = create<RequestAlerts>((set) => ({
   push: (n) => set((s) => (s.queue.some((x) => x.id === n.id) ? s : { queue: [...s.queue, n].slice(-20) })),
   next: () => set((s) => ({ queue: s.queue.slice(1) })),
 }))
+
+// A pop-up is for the login it reached: when that login ends (the session was closed by the server, say), or another login signs in on
+// this browser, none of its requests is left to be shown to the next person.
+useAuth.subscribe((s, prev) => {
+  if (s.profile?.user.id !== prev.profile?.user.id) useRequestAlerts.setState({ queue: [] })
+})

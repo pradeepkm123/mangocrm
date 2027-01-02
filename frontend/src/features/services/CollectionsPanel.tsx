@@ -12,10 +12,10 @@ import { errMsg } from '../shared'
 
 type Overview = {
   collectors: { userId: string; name: string; phone?: string; amount: number; cash: number; count: number; oldest: string }[]
-  items: { id: string; userId: string; collector?: string; amount: number; mode: string; reference?: string; ticketNo: number; serviceId: string; customer?: string; receivedAt: string }[]
+  items: { id: string; userId: string; collector?: string; amount: number; mode: string; reference?: string; ticketNo: number; serviceId: string; open?: boolean; customer?: string; receivedAt: string }[]
   today: { total: number; count: number }
   month: { total: number; count: number }
-  awaiting: { serviceId: string; ticketNo: number; customer?: string; phone?: string; technician?: string; due: number; since: string; billed: boolean }[]
+  awaiting: { serviceId: string; ticketNo: number; customer?: string; phone?: string; technician?: string; due: number; since: string; billed: boolean; open?: boolean }[]
   awaitingTotal: number
 }
 
@@ -42,6 +42,8 @@ export function CollectionsPanel() {
   if (error) return <ErrorState error={error} onRetry={refetch} />
   if (!data) return <div className="grid gap-3 sm:grid-cols-4">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-24" />)}</div>
   const withTech = data.collectors.reduce((a, c) => a + c.amount, 0)
+  // Accounts roles see the money without the service desk: the job number is then a plain number.
+  const job = (id: string, no: number, open?: boolean) => (can('services.view') && open !== false ? <Link className="font-bold text-accent" to={`/services/${id}`}>#{no}</Link> : <b>#{no}</b>)
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -73,7 +75,7 @@ export function CollectionsPanel() {
                     {items.map((i) => (
                       <li key={i.id} className="flex flex-wrap items-center gap-2 px-4 py-2 text-[13px]">
                         <Badge>{i.mode}</Badge>
-                        <span className="min-w-0 flex-1 truncate"><Link className="font-bold text-accent" to={`/services/${i.serviceId}`}>#{i.ticketNo}</Link> {i.customer}<span className="text-xs text-faint"> · {fmtDateTime(i.receivedAt)}{i.reference ? ` · ${i.reference}` : ''}</span></span>
+                        <span className="min-w-0 flex-1 truncate">{job(i.serviceId, i.ticketNo, i.open)} {i.customer}<span className="text-xs text-faint"> · {fmtDateTime(i.receivedAt)}{i.reference ? ` · ${i.reference}` : ''}</span></span>
                         <b className="tabular-nums">{inr(i.amount)}</b>
                         {can('payments.create') && <Button size="sm" variant="ghost" loading={confirm.isPending && confirm.variables?.length === 1 && confirm.variables[0] === i.id} onClick={() => confirm.mutate([i.id])}>Confirm</Button>}
                       </li>
@@ -91,7 +93,7 @@ export function CollectionsPanel() {
           <ul className="divide-y divide-line text-[13px]">
             {data.awaiting.map((a) => (
               <li key={a.serviceId} className="flex flex-wrap items-center gap-2 py-2">
-                <span className="min-w-0 flex-1 truncate"><Link className="font-bold text-accent" to={`/services/${a.serviceId}`}>#{a.ticketNo}</Link> {a.customer}<span className="text-xs text-dim"> · {a.technician || 'no technician'} · done {ago(a.since)}</span>{a.billed && <Badge className="ml-1.5" tone="info">Invoiced</Badge>}</span>
+                <span className="min-w-0 flex-1 truncate">{job(a.serviceId, a.ticketNo, a.open)} {a.customer}<span className="text-xs text-dim"> · {a.technician || 'no technician'} · done {ago(a.since)}</span>{a.billed && <Badge className="ml-1.5" tone="info">Invoiced</Badge>}</span>
                 <b className="tabular-nums text-bad">{inr(a.due)}</b>
               </li>
             ))}

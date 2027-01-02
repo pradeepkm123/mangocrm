@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
+import { FileObject } from '../src/models/index.js';
 
 useTestApp();
 
@@ -495,6 +496,21 @@ describe('whatsapp: bulk campaigns', () => {
     expect(csv.status).toBe(200);
     expect(csv.text).toContain('Opted out (replied STOP)');
     expect(csv.text.split('\r\n')).toHaveLength(4);
+  });
+
+  it('puts the audience file of a campaign on the campaign, so it stops counting as an unused upload', async () => {
+    const org = await connectedOrg('WaAudienceFile');
+    const tpl = await approvedTemplate(org);
+    const up = await api.post('/api/v1/files').set(org.auth).field('purpose', 'whatsapp.audience').attach('file', Buffer.from('name,phone\nAsha,98100 00011\nBala,98100 00012\n'), { filename: 'people.csv', contentType: 'text/csv' });
+    expect(up.status).toBe(201);
+    const fileId = up.body.data.id;
+    expect((await FileObject.findById(fileId).setOptions({ crossTenant: true }).lean()).ref?.id ?? null).toBeNull();
+    const camp = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({
+      numberId: org.numberId, templateId: tpl.id, mapping: [{ kind: 'field', field: 'firstName', fallback: 'there' }, { kind: 'text', text: 'A12' }],
+      audience: { source: 'csv', csvFileId: fileId }, name: 'From a list',
+    });
+    expect(camp.status).toBe(201);
+    expect((await FileObject.findById(fileId).setOptions({ crossTenant: true }).lean()).ref).toMatchObject({ kind: 'WaCampaign', id: expect.anything() });
   });
 
   it('refuses to start without a connection, and keeps campaigns per tenant', async () => {
@@ -1054,6 +1070,9 @@ describe('whatsapp: photo at the top of a template', () => {
     expect(msg.template.components[0]).toEqual({ type: 'header', parameters: [{ type: 'image', image: { id: 'MEDIA-1' } }] });
     expect(msg.template.components[1]).toEqual({ type: 'body', parameters: [{ type: 'text', text: 'Ravi' }] });
     vi.restoreAllMocks();
+    // The picture stays the template's after it is sent from a chat (the file guard reads where a file is attached: a chat's
+    // people must not take it from the template's readers).
+    expect((await FileObject.findById(photoId).setOptions({ crossTenant: true }).lean()).ref).toMatchObject({ kind: 'WaTemplate' });
 
     // Bulk: the photo is uploaded once and reused for everyone.
     const camp = await api.post('/api/v1/whatsapp/campaigns').set(org.auth).send({ numberId: org.numberId, templateId: tpl.id, mapping: [{ kind: 'field', field: 'firstName', fallback: 'there' }], audience: { source: 'paste', pasted: 'Asha, 98006 00002\nBala, 98006 00003' } });

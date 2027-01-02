@@ -18,7 +18,7 @@ import { Compose, useMailStatus, type Check, type Draft, type LogRow, type MailS
 type Addr = { name: string; address: string }
 type Item = { uid: number; subject: string; date: string | null; from: Addr; to: Addr[]; seen: boolean; size: number; hasAttachments: boolean }
 type Inbox = { data: Item[]; meta: { total: number; page: number; limit: number; pages: number; folder: string } }
-type Message = { uid: number; folder: string; subject: string; date: string | null; from: Addr; to: Addr[]; cc: Addr[]; replyTo: Addr | null; messageId?: string; text: string; html: string | null; attachments: { index: number; filename: string; contentType: string; size: number }[]; lead?: { id: string; leadNo?: number; name: string } | null; customer?: { id: string; name: string } | null }
+type Message = { uid: number; folder: string; subject: string; date: string | null; from: Addr; to: Addr[]; cc: Addr[]; replyTo: Addr | null; messageId?: string; text: string; html: string | null; attachments: { index: number; filename: string; contentType: string; size: number }[]; lead?: { id: string; leadNo?: number; name: string; open?: boolean } | null; customer?: { id: string; name: string } | null }
 type Relay = { relay: { enabled: boolean; host: string; port: number; security: Security; username?: string; fromEmail: string; fromName?: string; lastTest: TestResult | null } | null; hasPassword: boolean }
 
 const who = (a?: Addr | null) => (a ? a.name || a.address : '')
@@ -204,11 +204,13 @@ function MessageView({ uid, folder, onClose, onReply }: { uid: number; folder: '
           </div>
           {(m.lead || m.customer) && (
             <div className="flex flex-wrap gap-1.5">
-              {m.lead && (
+              {m.lead && (m.lead.open === false ? (
+                <span title="Your login cannot open this lead" className="rounded-lg bg-s2 px-2 py-0.5 text-[11.5px] font-extrabold text-dim">Lead #{m.lead.leadNo} {m.lead.name}</span>
+              ) : (
                 <Link to={`/leads/${m.lead.id}`} className="rounded-lg bg-tint px-2 py-0.5 text-[11.5px] font-extrabold text-accent hover:underline">
                   Lead #{m.lead.leadNo} {m.lead.name}
                 </Link>
-              )}
+              ))}
               {m.customer && (
                 <Link to={`/customers/${m.customer.id}`} className="rounded-lg bg-info-d px-2 py-0.5 text-[11.5px] font-extrabold text-info hover:underline">
                   Customer: {m.customer.name}

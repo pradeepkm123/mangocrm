@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Service, Product, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import { moveStock } from '../../services/stock.service.js';
+import { openableIds } from '../../services/openable.js';
 import { getSetting } from '../../services/settings.service.js';
 import { assertTenantRef, findScoped, localDate } from '../../services/helpers.js';
 import { branchValue } from '../../models/plugins.js';
@@ -14,7 +15,7 @@ import { escapeRegex } from '../../utils/query.js';
 import { logger } from '../../utils/logger.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { MaterialIssue } from './model.js';
-import { OPEN_WORK, q3, due, outstanding, loadTicket, assertCrewOr, history, notifyPerm, rupeesText } from './common.js';
+import { OPEN_WORK, q3, due, outstanding, loadTicket, assertCrewOr, history, notifyPerm, rupeesText, ticketOwners } from './common.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
 const ref = (s) => ({ kind: 'Service', id: s._id, label: `Ticket #${s.ticketNo}` });
@@ -73,7 +74,8 @@ export async function request(ctx, id, { items }) {
   }
   history(ctx, s, `Material requested: ${items.map((i) => `${i.name || 'item'} × ${i.qty}`).join(', ')}`.slice(0, 500));
   await s.save();
-  await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: ${s.materials.slice(-items.length).map((m) => `${m.name} × ${m.requested}`).join(', ')}`, link: `/services/${s._id}` }, { exclude: [ctx.userId], branchId: s.branchId });
+  // The store keepers of the ticket's branch whose role covers the ticket's people (its crew or its creator).
+  await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: ${s.materials.slice(-items.length).map((m) => `${m.name} × ${m.requested}`).join(', ')}`, link: `/services/${s._id}`, ownerId: ticketOwners(s) }, { exclude: [ctx.userId], branchId: s.branchId, limit: 0 });
   changed(ctx);
   return s;
 }
@@ -114,7 +116,7 @@ export async function issueDirect(ctx, id, { items }) {
     await s.save({ session });
   });
   await audit(ctx, 'materials.issue', { entity: 'Service', entityId: scoped._id, summary: `Issued ${items.length} material item(s) for #${scoped.ticketNo}` });
-  if (scoped.technicianId) await notify(ctx.tenantId, scoped.technicianId, { type: 'materials.issued', title: `Material issued for #${scoped.ticketNo}`, link: `/services/${scoped._id}` });
+  if (scoped.technicianId && String(scoped.technicianId) !== String(ctx.userId)) await notify(ctx.tenantId, scoped.technicianId, { type: 'materials.issued', title: `Material issued for #${scoped.ticketNo}`, link: `/services/${scoped._id}` });
   changed(ctx);
   return loadTicket(ctx, id);
 }
@@ -147,7 +149,8 @@ export async function approve(ctx, id, mid, body) {
     await s.save({ session });
   });
   await audit(ctx, 'materials.approve', { entity: 'Service', entityId: scoped._id, summary: `Approved material for #${scoped.ticketNo}` });
-  if (requester) await notify(ctx.tenantId, requester, { type: 'materials.approved', title: `Material approved for #${scoped.ticketNo}`, link: `/services/${scoped._id}` });
+  // Told to the person who asked, unless the job has since gone to someone else (ownerId: they no longer read it).
+  if (requester && String(requester) !== String(ctx.userId)) await notify(ctx.tenantId, requester, { type: 'materials.approved', title: `Material approved for #${scoped.ticketNo}`, link: `/services/${scoped._id}`, ownerId: ticketOwners(scoped) });
   changed(ctx);
   return loadTicket(ctx, id);
 }
@@ -160,7 +163,7 @@ export async function reject(ctx, id, mid, { note }) {
   line.decisionNote = note;
   history(ctx, s, `Material request declined: ${line.name}${note ? ` (${note})` : ''}`);
   await s.save();
-  if (line.requestedBy) await notify(ctx.tenantId, line.requestedBy, { type: 'materials.rejected', title: `Material request declined for #${s.ticketNo}`, body: note || line.name, link: `/services/${s._id}` });
+  if (line.requestedBy && String(line.requestedBy) !== String(ctx.userId)) await notify(ctx.tenantId, line.requestedBy, { type: 'materials.rejected', title: `Material request declined for #${s.ticketNo}`, body: note || line.name, link: `/services/${s._id}`, ownerId: ticketOwners(s) });
   changed(ctx);
   return s;
 }
@@ -260,7 +263,7 @@ export async function raiseIssues(ctx, s) {
   if (created.length) {
     const body = created.map((i) => `${i.name} × ${i.qty}`).join(', ');
     for (const u of [s.technicianId, s.helperId].filter(Boolean)) await notify(ctx.tenantId, u, { type: 'materials.issue', title: `Return or explain material from #${s.ticketNo}`, body, link: '/issues' });
-    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Material outstanding on #${s.ticketNo}`, body, link: '/issues' }, { exclude: [ctx.userId], branchId: s.branchId });
+    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Material outstanding on #${s.ticketNo}`, body, link: '/issues' }, { exclude: [ctx.userId], branchId: s.branchId, limit: 0 });
     emitToTenant(ctx.tenantId, 'changed', { entity: 'materials' });
   }
   return created;
@@ -301,6 +304,9 @@ export async function listIssues(ctx, { status = 'open', q }) {
     MaterialIssue.countDocuments({ ...base, status: { $ne: 'closed' } }),
     MaterialIssue.countDocuments({ ...base, status: 'closed' }),
   ]);
+  // Marked on the ticket itself, so the rows stay documents for the other callers.
+  const openable = await openableIds(ctx, 'service', data.map((i) => i.serviceId?._id));
+  for (const i of data) if (i.serviceId && !openable.has(String(i.serviceId._id))) i.serviceId.set('open', false, { strict: false });
   return { data, counts: { open, closed }, canDecide: can(ctx, 'materials.approve') };
 }
 
@@ -317,7 +323,7 @@ export async function giveReason(ctx, id, { kind, note }) {
   await issue.save();
   if (issue.status === 'awaiting_decision') {
     const ticket = await Service.findOne({ tenantId: ctx.tenantId, _id: issue.serviceId }).setOptions({ allBranches: true }).select('branchId').lean();
-    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Decision needed: ${issue.name} from #${issue.ticketNo}`, body: note, link: '/issues' }, { exclude: [ctx.userId], branchId: ticket?.branchId });
+    await notifyPerm(ctx, 'materials.approve', { type: 'materials.issue', title: `Decision needed: ${issue.name} from #${issue.ticketNo}`, body: note, link: '/issues' }, { exclude: [ctx.userId], branchId: ticket?.branchId, limit: 0 });
   }
   emitToTenant(ctx.tenantId, 'changed', { entity: 'materials' });
   return issue.populate(ISSUE_POP);
@@ -399,6 +405,7 @@ export async function decide(ctx, id, { action, deductions = [], note }) {
   for (const u of crew) {
     const d = action === 'deduct' ? deductions.find((x) => String(x.userId) === u) : null;
     if (d) continue; // hr/advances already told this person about the cut, with their salary left
+    if (u === String(ctx.userId)) continue; // the one who decided it knows
     await notify(ctx.tenantId, u, {
       type: 'materials.decided',
       title: `Material issue on #${issue.ticketNo} closed`,
@@ -435,8 +442,11 @@ export async function statusGuard(ctx, s, to) {
 export async function pendingRequests(ctx) {
   const rows = await Service.find({ tenantId: ctx.tenantId, 'materials.status': 'requested' }).sort({ updatedAt: -1 }).limit(100)
     .populate([{ path: 'customerId', select: 'name' }, { path: 'technicianId', select: 'name' }]).select('ticketNo status customerId technicianId materials');
+  // A ticket of the branch may still not be this login's to open (nobody from the branch is on it): named, not linked.
+  const open = await openableIds(ctx, 'service', rows.map((s) => s._id));
   return rows.flatMap((s) => s.materials.filter((m) => m.status === 'requested').map((m) => ({
     serviceId: String(s._id), ticketNo: s.ticketNo, status: s.status, customer: s.customerId?.name, technician: s.technicianId?.name, line: m.toJSON(),
+    ...(open.has(String(s._id)) ? {} : { open: false }),
   })));
 }
 

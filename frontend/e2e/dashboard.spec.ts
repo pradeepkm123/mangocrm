@@ -150,3 +150,34 @@ test.describe('dashboard service desk', () => {
     expect(crew.status()).toBe(403)
   })
 })
+
+test.describe('Payments received today keeps a proper height', () => {
+  test('beside the chart it is as tall as the chart and the collection bar together, and a long list scrolls inside it', async ({ page, problems }) => {
+    void problems
+    await signIn(page, 'admin@demo.local')
+    const { desk } = await openDesk(page)
+    const rows = desk.paymentsToday?.length ?? 0
+    const list = page.getByRole('region', { name: /Payments received today, latest first/ })
+    await list.scrollIntoViewIfNeeded()
+    const card = list.locator('xpath=ancestor::section[1]')
+    const bottomOf = async (name: RegExp | string) => {
+      const box = await page.getByRole('heading', { name }).locator('xpath=ancestor::section[1]').boundingBox()
+      return box!.y + box!.height
+    }
+    const cardBox = (await card.boundingBox())!
+    // The card ends where the left column ends (the chart and the collection bar), not rows-long below it.
+    expect(Math.abs(cardBox.y + cardBox.height - (await bottomOf('Payment collection')))).toBeLessThanOrEqual(2)
+    const { scrollH, clientH } = await list.evaluate((el) => ({ scrollH: el.scrollHeight, clientH: el.clientHeight }))
+    if (rows > 8) {
+      // The demo has a long day of payments: the list is taller than the card and scrolls inside it, reachable from the keyboard.
+      expect(scrollH).toBeGreaterThan(clientH)
+      await list.focus()
+      await page.keyboard.press('End')
+      await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    }
+    // On a phone the cards stack: the list is capped at about nine rows instead of running the whole day down the page.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(async () => (await list.boundingBox())?.height ?? 0).toBeLessThanOrEqual(420)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+  })
+})

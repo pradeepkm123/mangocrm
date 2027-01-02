@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Service, Payment, BillingDoc, Customer, Product, User, nextSeq } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import * as billing from '../../services/billing.service.js';
+import { openableIds } from '../../services/openable.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
 import { resolveRange } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
@@ -15,7 +16,7 @@ import { MaterialIssue, FieldCollection, WarrantyCase } from './model.js';
 import { raiseIssues } from './materials.service.js';
 import { ensureReport, waFor } from './report.service.js';
 import { voiceList, lastAssignedAt } from './visits.service.js';
-import { OPEN_WORK, due, outstanding, loadTicket, isCrew, assertCrewOr, assertOpen, history, notifyPerm, rupeesText } from './common.js';
+import { OPEN_WORK, due, outstanding, loadTicket, isCrew, assertCrewOr, assertOpen, history, notifyPerm, rupeesText, ticketOwners } from './common.js';
 
 const ORDER = { 'In Progress': 0, Assigned: 1, 'Work Pending': 2 };
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
@@ -162,7 +163,11 @@ export async function jobDetail(ctx, id) {
     engineerSignature: signFile(s.engineerSignature) ? { ...signFile(s.engineerSignature), name: s.engineerSignature.name, at: s.engineerSignature.at } : null,
     parts: desk.chargeParts(s),
     issues,
-    cases,
+    // A case on this ticket can belong to another engineer: listed, but marked so it is not linked.
+    cases: await (async () => {
+      const open = await openableIds(ctx, 'warranty', cases.map((c) => c._id));
+      return cases.map((c) => (open.has(String(c._id)) ? c : { ...c.toJSON(), open: false }));
+    })(),
     collections,
     previous,
     createdByName: creator?.name || null,
@@ -320,7 +325,8 @@ export async function requestDiscount(ctx, id, { amount, reason }) {
   s.discountRequest = { amount, reason, status: 'pending', requestedBy: ctx.userId, requestedByName: ctx.userName, requestedAt: new Date() };
   history(ctx, s, `Discount of ${rupeesText(amount)} requested: ${reason}`);
   await s.save();
-  await notifyPerm(ctx, 'services.assign', { type: 'service.discount', title: `Discount request on #${s.ticketNo}: ${rupeesText(amount)}`, body: `${ctx.userName}: ${reason}`, link: `/services/${s._id}` }, { exclude: [ctx.userId], branchId: s.branchId });
+  // The people who decide discounts in the ticket's branch, and whose role covers the ticket's people (its crew or its creator).
+  await notifyPerm(ctx, 'services.assign', { type: 'service.discount', title: `Discount request on #${s.ticketNo}: ${rupeesText(amount)}`, body: `${ctx.userName}: ${reason}`, link: `/services/${s._id}`, ownerId: ticketOwners(s) }, { exclude: [ctx.userId], branchId: s.branchId, limit: 0 });
   changed(ctx);
   return desk.get(ctx, id);
 }
@@ -353,11 +359,14 @@ export async function decideDiscount(ctx, id, { approve, amount, note }) {
   history(ctx, s, approve ? `Discount approved: ${rupeesText(dr.approvedAmount)}${note ? ` — ${note}` : ''}` : `Discount declined${note ? `: ${note}` : ''}`);
   await s.save();
   await audit(ctx, 'service.discount', { entity: 'Service', entityId: s._id, summary: `${approve ? 'Approved' : 'Declined'} discount on #${s.ticketNo}` });
-  await notify(ctx.tenantId, dr.requestedBy, {
-    // Its own type: "service.discount" is the request the deciders are asked about.
-    type: 'service.discount_decided', title: approve ? `Discount of ${rupeesText(dr.approvedAmount)} approved on #${s.ticketNo}` : `Discount declined on #${s.ticketNo}`,
-    body: note || (approve ? 'Collect the reduced amount.' : 'Collect the full amount.'), link: `/services/${s._id}`,
-  });
+  // Told to the person who asked (not when they decided it themselves), unless the job has since gone to someone else (ownerId: they no longer read its amounts).
+  if (String(dr.requestedBy) !== String(ctx.userId)) {
+    await notify(ctx.tenantId, dr.requestedBy, {
+      // Its own type: "service.discount" is the request the deciders are asked about.
+      type: 'service.discount_decided', title: approve ? `Discount of ${rupeesText(dr.approvedAmount)} approved on #${s.ticketNo}` : `Discount declined on #${s.ticketNo}`,
+      body: note || (approve ? 'Collect the reduced amount.' : 'Collect the full amount.'), link: `/services/${s._id}`, ownerId: ticketOwners(s),
+    });
+  }
   changed(ctx);
   return desk.get(ctx, id);
 }
@@ -365,7 +374,9 @@ export async function decideDiscount(ctx, id, { approve, amount, note }) {
 export async function pendingDiscounts(ctx) {
   const rows = await Service.find({ tenantId: ctx.tenantId, 'discountRequest.status': 'pending' }).sort({ 'discountRequest.requestedAt': 1 }).limit(100)
     .populate([{ path: 'customerId', select: 'name' }]).select('ticketNo status customerId charges discount paid discountRequest');
-  return rows.map((s) => ({ serviceId: String(s._id), ticketNo: s.ticketNo, status: s.status, customer: s.customerId?.name, due: due(s), request: s.toJSON().discountRequest }));
+  // A ticket of the branch may still not be this login's to open (nobody from the branch is on it): named, not linked.
+  const open = await openableIds(ctx, 'service', rows.map((s) => s._id));
+  return rows.map((s) => ({ serviceId: String(s._id), ticketNo: s.ticketNo, status: s.status, customer: s.customerId?.name, due: due(s), request: s.toJSON().discountRequest, ...(open.has(String(s._id)) ? {} : { open: false }) }));
 }
 
 // ---------------- Signature, work done, pending, review ----------------
@@ -407,7 +418,7 @@ export async function done(ctx, id, { resolution, billing: billingMode }) {
   const to = due(s) <= 0 && !open && !office ? 'Resolved' : 'Awaiting Payment';
   const note = [raised.length ? `Work done — ${raised.length} material item(s) not returned` : 'Work done', office ? 'sent to the office for billing' : null].filter(Boolean).join('; ');
   await desk.changeStatus(ctx, id, { status: to, note, resolution });
-  if (office) await notifyPerm(ctx, 'billing.create', { type: 'service.billing', title: `Ticket #${s.ticketNo} is ready for billing`, body: s.issueType || s.kind, link: `/services?tab=billing` }, { exclude: [ctx.userId], branchId: s.branchId });
+  if (office) await notifyPerm(ctx, 'billing.create', { type: 'service.billing', title: `Ticket #${s.ticketNo} is ready for billing`, body: s.issueType || s.kind, link: `/services?tab=billing`, ownerId: ticketOwners(s) }, { exclude: [ctx.userId], branchId: s.branchId, limit: 0 });
   return { service: await desk.get(ctx, id), issues: raised.length, status: to };
 }
 
@@ -472,7 +483,7 @@ export async function settle(ctx, id, { amount, mode, reference, note, accountId
       resolved = true;
     }
   }
-  if (!office) await notifyPerm(ctx, 'payments.create', { type: 'service.collection', title: `${ctx.userName} collected ${rupeesText(amount)} (${mode})`, body: `Ticket #${s.ticketNo}`, link: '/payments?tab=collections' }, { exclude: [ctx.userId], branchId: s.branchId });
+  if (!office) await notifyPerm(ctx, 'payments.create', { type: 'service.collection', title: `${ctx.userName} collected ${rupeesText(amount)} (${mode})`, body: `Ticket #${s.ticketNo}`, link: '/payments?tab=collections' }, { exclude: [ctx.userId], branchId: s.branchId, limit: 0 });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'collections' });
   changed(ctx);
   return { payment, resolved, message, service: await desk.get(ctx, id) };

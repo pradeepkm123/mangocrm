@@ -277,7 +277,8 @@ function ItemRow({ listId, item, canManage }: { listId: string; item: LeadListIt
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1 basis-48">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            {l ? <Link to={`/leads/${l.id}`} className="font-bold hover:text-accent">{name}</Link> : <span className="font-bold text-faint">{name}</span>}
+            {l && l.open !== false ? <Link to={`/leads/${l.id}`} className="font-bold hover:text-accent">{name}</Link>
+              : <span className={l ? 'font-bold' : 'font-bold text-faint'} title={l ? 'Your login cannot open this lead' : undefined}>{name}</span>}
             {l && <Badge color={STAGE_COLOR[l.stage as LeadStage]}>{l.stage}</Badge>}
             {l?.priority === 'Hot' && <Badge tone="bad">Hot</Badge>}
           </div>

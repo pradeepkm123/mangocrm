@@ -10,9 +10,9 @@ import { TradePartner, TradeTransfer } from '../partners/model.js';
 import { buildLines } from '../partners/common.js';
 import { tellPartner } from '../partners/notices.js';
 import { RewardAccount, RewardAward, RewardCoupon, RewardEntry, RewardGift, RewardGiftMove, RewardOrder } from './model.js';
-import { dayOf, ensureAccount, planAwards, settingsOf, tell } from './engine.js';
+import { assertNotFrozen, dayOf, ensureAccount, planAwards, settingsOf, tell, NOT_FROZEN } from './engine.js';
 import { couponFor, couponsForCompanySale, discountLines, offerText } from './coupons.js';
-import { giftsToGive, memberAddress } from './gifts.js';
+import { checkLowStock, giftsToGive, memberAddress } from './gifts.js';
 
 /**
  * What the company gives a distributor or dealer with a sale of its own (docs/CHANNEL_NETWORK_PLAN.md, Partner Rewards):
@@ -112,6 +112,10 @@ export async function prepareRewards(ctx, buyer, given) {
   const pts = Math.round(given.bonusPoints || 0);
   if (pts > 0) {
     if (!can(ctx, 'rewards.approve')) throw ApiError.forbidden('Giving bonus points needs the permission to add points in Partner Rewards');
+    // A bonus is points by hand (accounts.js): a frozen account takes none, and one above the limit needs a second person.
+    await assertNotFrozen(ctx.tenantId, buyer._id, { message: 'This buyer’s rewards are frozen: bonus points cannot be given. Unfreeze the account first, or leave the bonus out' });
+    const limit = (await settingsOf(ctx.tenantId)).approvalLimit;
+    if (limit && pts > limit) throw ApiError.badRequest(`Bonus points above ${fmt(limit)} need a second person: give them under Partner Rewards › Reward points instead, or lower the bonus`);
     out.bonusPoints = pts;
     if (given.bonusNote) out.bonusNote = given.bonusNote;
   }
@@ -175,6 +179,7 @@ export async function giveGift(ctx, buyer, t, g, session) {
 /** After the sale is made: the audit trail, and the buyer is told of the gift that comes with it. */
 export async function toldOfSale(ctx, buyer, t, order) {
   if (!order) return;
+  if (order.giftId) await checkLowStock(ctx, order.giftId);
   await audit(ctx, 'rewards.direct_gift', { entity: 'RewardOrder', entityId: order._id, summary: `Gift ${order.number} to ${buyer.name} with ${t.number}: ${times(order.name, order.qty)}` });
   await tellPartner(ctx.tenantId, { _id: buyer._id }, {
     type: 'portal.rewards', title: 'A gift comes with your order', link: '/portal/rewards?tab=orders',
@@ -200,7 +205,13 @@ export async function dispatchRewards(ctx, t, session) {
   const at = new Date();
   if (r.bonusPoints > 0 && !r.bonusAt) {
     const pts = r.bonusPoints;
-    const acc = await asCompany(() => RewardAccount.findOneAndUpdate({ tenantId: ctx.tenantId, partnerId: t.buyerId }, { $inc: { available: pts, earned: pts } }, { new: true, session }));
+    // A frozen account takes no bonus (also one frozen after the sale was made): the goods still go, and the sale says why.
+    const acc = await asCompany(() => RewardAccount.findOneAndUpdate({ tenantId: ctx.tenantId, partnerId: t.buyerId, ...NOT_FROZEN }, { $inc: { available: pts, earned: pts } }, { new: true, session }));
+    if (!acc && (await asCompany(() => RewardAccount.exists({ tenantId: ctx.tenantId, partnerId: t.buyerId, frozen: true }).session(session)))) {
+      await TradeTransfer.updateOne({ tenantId: ctx.tenantId, _id: t._id }, { $set: { 'rewards.bonusWithheldAt': at } }, { session });
+      t.set('rewards.bonusWithheldAt', at);
+      out.withheld = pts;
+    }
     if (acc) {
       await asCompany(() => RewardEntry.create([{
         tenantId: ctx.tenantId, partnerId: t.buyerId, at, kind: 'adjusted', points: pts, balance: acc.available, qualifying: 0,
@@ -245,7 +256,7 @@ export async function dispatchRewards(ctx, t, session) {
     t.set('rewards.coupon.to', to);
     out.coupon = { code: c.code, offer, to };
   }
-  return out.bonus || out.gift || out.coupon ? out : null;
+  return out.bonus || out.withheld || out.gift || out.coupon ? out : null;
 }
 
 /** After the dispatch: the buyer is told of the bonus points, of the gift on its way and of the coupon. */
@@ -254,6 +265,9 @@ export async function toldOfDispatch(ctx, t, done) {
   if (done.bonus) {
     await tell(ctx, t.buyerId, 'bonus', done.bonus, t.number, done.note);
     await audit(ctx, 'rewards.bonus', { entity: 'TradeTransfer', entityId: t._id, summary: `Gave ${fmt(done.bonus)} bonus reward points with ${t.number}${done.note ? ` (${done.note})` : ''}` });
+  }
+  if (done.withheld) {
+    await audit(ctx, 'rewards.bonus_withheld', { entity: 'TradeTransfer', entityId: t._id, summary: `${fmt(done.withheld)} bonus reward points not given with ${t.number}: the partner's rewards are frozen` });
   }
   if (done.gift) {
     await tellPartner(ctx.tenantId, { _id: t.buyerId }, {
@@ -308,7 +322,8 @@ export async function rewardsOf(ctx, list) {
   const [orders, awards] = await asCompany(() => Promise.all([
     orderIds.length ? RewardOrder.find({ tenantId: ctx.tenantId, _id: { $in: orderIds } }).select('number state name qty').lean() : [],
     RewardAward.aggregate([
-      { $match: { tenantId: oid(ctx.tenantId), transferId: { $in: ids }, live: true } },
+      // (an early-payment bonus still waiting is not yet points of this sale: it depends on when the sale is paid)
+      { $match: { tenantId: oid(ctx.tenantId), transferId: { $in: ids }, live: true, $or: [{ state: 'counted' }, { key: { $not: /^e:/ } }] } },
       { $group: { _id: { t: '$transferId', s: '$state' }, points: { $sum: { $subtract: ['$points', '$back'] } } } },
     ]),
   ]));
@@ -319,7 +334,7 @@ export async function rewardsOf(ctx, list) {
     const o = t.rewards?.gift?.orderId ? byOrder.get(String(t.rewards.gift.orderId)) : null;
     const waiting = awards.find((a) => String(a._id.t) === key && a._id.s === 'waiting')?.points || 0;
     const counted = awards.find((a) => String(a._id.t) === key && a._id.s === 'counted')?.points || 0;
-    const bonus = t.rewards?.bonusPoints ? { points: t.rewards.bonusPoints, note: t.rewards.bonusNote || '', given: Boolean(t.rewards.bonusAt) } : null;
+    const bonus = t.rewards?.bonusPoints ? { points: t.rewards.bonusPoints, note: t.rewards.bonusNote || '', given: Boolean(t.rewards.bonusAt), withheld: Boolean(t.rewards.bonusWithheldAt) } : null;
     const gift = t.rewards?.gift?.name ? { name: t.rewards.gift.name, qty: t.rewards.gift.qty || 1, number: o?.number || '', state: o?.state || 'approved' } : null;
     const c = t.rewards?.coupon;
     // The code shows once the coupon exists (when the sale is dispatched), not before.

@@ -4,6 +4,7 @@ import { ApiError } from '../../utils/errors.js';
 import { attendance as A, leave as L, payroll as R, advances as V } from './controller.js';
 import * as S from './validators.js';
 import { seed } from './seed.js';
+import { payBackupFilters } from './backup.js';
 
 /** Any one of the permissions (the plain requirePerm needs all of them). */
 const anyOf = (...perms) => {
@@ -26,6 +27,8 @@ export default {
     { key: 'attendance', label: 'Attendance, leave & permission', models: ['Attendance', 'LeaveRequest', 'CompanyLeave'] },
     { key: 'payroll', label: 'Payroll — salary runs, slips, advances and bonus/deductions', models: ['PayrollRun', 'Payslip', 'Advance', 'PayAdjustment'] },
   ],
+  // A backup holds the pay tables only for people who hold payroll.manage or hrms.manage (backup.js).
+  backupFilters: payBackupFilters,
   feature: 'attendance',
   paths: ['/attendance', '/leave', '/company-leave', '/payroll', '/advances'],
   routes(r) {

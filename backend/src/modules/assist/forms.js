@@ -4,6 +4,7 @@ import { can, hasFeature } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
 import { Customer } from '../../models/index.js';
 import { findDuplicates } from '../../services/lead.service.js';
+import { openableIds } from '../../services/openable.js';
 import { findCustomers, sameName, customerLine } from './agents/common.js';
 
 /**
@@ -132,7 +133,9 @@ export async function checkField(ctx, key, { field, value }) {
     const [dup] = await findDuplicates(ctx, { [field]: v });
     if (dup) {
       const name = [dup.firstName, dup.lastName].filter(Boolean).join(' ');
-      return { ok: true, duplicate: can(ctx, 'leads.view') ? { id: String(dup._id), name, to: `/leads/${dup._id}` } : { name: null } };
+      // Another person's lead is only said to exist: this login could not open it.
+      const mine = (await openableIds(ctx, 'lead', [dup._id])).has(String(dup._id));
+      return { ok: true, duplicate: mine ? { id: String(dup._id), name, to: `/leads/${dup._id}` } : { name: null } };
     }
   }
   return { ok: true };

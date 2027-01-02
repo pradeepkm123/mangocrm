@@ -1,7 +1,7 @@
 import { Task, BillingDoc, Payment, Lead, Service } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
-import { assertFiles } from '../../services/files.service.js';
+import { assertFiles, linkFiles } from '../../services/files.service.js';
 
 /**
  * Proof a to-do's giver can ask for. Record proofs are checked against MangoFlo's own records, so no
@@ -107,6 +107,8 @@ export async function checkProof(ctx, t, given = {}) {
     const files = await assertFiles(ctx, given.fileIds, { purpose: 'task.proof' });
     if (need === 'photo' && files.some((f) => !f.mime.startsWith('image/'))) throw ApiError.badRequest('The proof asked for is a photo');
     proof.fileIds = files.map((f) => f._id);
+    // On the to-do from now on: whoever may see it may open them (services/file-guards.js), nobody else.
+    await linkFiles(ctx, files, { kind: 'task', id: t._id });
   }
   const bySelf = same(t.createdBy, ctx.userId) && same(t.assigneeId, ctx.userId);
 

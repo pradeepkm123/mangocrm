@@ -50,8 +50,8 @@ export const heldNote = (v?: VendorProfile | null) => {
   const st = statusOf(v)
   return `${v.name} is ${st === 'on_hold' ? 'on hold' : 'blocked'}${v.statusReason ? `: ${v.statusReason}` : ''}. No new requests for quotation or purchase orders go to it until it is active again.`
 }
-/** A picker's label: its state, and its standing when not active. */
-export const pickLabel = (v: VendorProfile) => `${v.name}${v.state ? ` · ${v.state}` : ''}${isHeld(v) ? ` (${STATUS_LABEL[statusOf(v)].toLowerCase()})` : ''}`
+/** A picker's label: the contact and its company (two vendors can share a contact's name), its state, and its standing when not active. */
+export const pickLabel = (v: VendorProfile) => `${v.name}${v.company && v.company !== v.name ? ` · ${v.company}` : ''}${v.state ? ` · ${v.state}` : ''}${isHeld(v) ? ` (${STATUS_LABEL[statusOf(v)].toLowerCase()})` : ''}`
 
 /**
  * The vendors a picker offers: in use (active or on hold; blocked ones left out), and `include`, the

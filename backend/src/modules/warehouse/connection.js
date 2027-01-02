@@ -133,7 +133,7 @@ export const notConnected = () =>
 let badServerAddress = false;
 /**
  * The inventory database in the server's settings (INVENTORY_MONGO_URI), parsed, or null. A company
- * that has not saved an address of its own reads this one, so the company running the CRM sees its
+ * that has not saved an address of its own (the demo's sample does not count) reads this one, so the company running the CRM sees its
  * inventory without pasting anything. INVENTORY_COMPANY (company names or ids, comma-separated) keeps
  * it to those companies: set it before other companies use this CRM. Read on each call; never shown.
  */
@@ -154,12 +154,16 @@ export function serverAddress(ctx) {
   }
 }
 
-/** The address a company reads: its own saved one, else the server's (see serverAddress). */
+/**
+ * The address a company reads: its own saved one, else the server's (see serverAddress). The demo's
+ * sample (made-up data) is not a database of the company's own, so the server's address takes its
+ * place; the sample shows only while there is no server address.
+ */
 async function addressOf(ctx) {
   const saved = await getSecret(ctx, KEY);
-  if (saved) return saved;
+  if (saved && !saved.demo) return saved;
   const server = serverAddress(ctx);
-  return server ? { uri: server.uri, server: true } : null;
+  return server ? { uri: server.uri, server: true } : saved || null;
 }
 
 /** Opens a client for an address and checks it answers; the caller closes it. */

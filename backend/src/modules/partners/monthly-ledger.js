@@ -1,3 +1,4 @@
+import { Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
@@ -129,9 +130,13 @@ export async function listMonthly(ctx, q = {}) {
     wantDealers ? partners('dealer') : [],
     wantV ? Vendor.find({ tenantId: ctx.tenantId, ...(rx ? { name: rx } : {}) }).select('name').lean() : [],
   ]);
+  // Only accounts this login can read: someone held to a branch does not read another branch's customer (one such row
+  // used to fail the whole list).
+  const readable = new Set((await Customer.find({ tenantId: ctx.tenantId, _id: { $in: [...dists, ...dealers].map((p) => p.customerId) } }).select('_id').lean()).map((c) => String(c._id)));
+  const theirs = (rows) => rows.filter((p) => readable.has(idOf(p.customerId)));
   const all = [
-    ...dists.map((d) => ({ kind: 'distributor', id: String(d._id), ledgerId: idOf(d.customerId), name: d.name, code: d.code || '', status: d.status })),
-    ...dealers.map((d) => ({ kind: 'dealer', id: String(d._id), ledgerId: idOf(d.customerId), name: d.name, code: d.code || '', status: d.status })),
+    ...theirs(dists).map((d) => ({ kind: 'distributor', id: String(d._id), ledgerId: idOf(d.customerId), name: d.name, code: d.code || '', status: d.status })),
+    ...theirs(dealers).map((d) => ({ kind: 'dealer', id: String(d._id), ledgerId: idOf(d.customerId), name: d.name, code: d.code || '', status: d.status })),
     ...vendors.map((v) => ({ kind: 'vendor', id: String(v._id), ledgerId: String(v._id), name: v.name, code: '', status: 'active' })),
   ].sort((a, b) => a.name.localeCompare(b.name));
   const limit = Math.min(100, q.limit || 25);

@@ -1,10 +1,9 @@
-import { Product, User, Role, nextSeq } from '../../models/index.js';
+import { Product, User, Role, Customer, nextSeq } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { fyLabel } from '../../services/billing.service.js';
-import { permissionFilter } from '../../services/access.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, notifyMany, recipientsWithPerm } from '../../services/notification.service.js';
 import { TradePartner, StockBalance, SerialUnit, SerialEvent, TradeTransfer, WarrantyPolicy } from './model.js';
 
 /** Shared pieces of the partner network: lines and totals, numbers, stock, serials, warranty. */
@@ -203,7 +202,9 @@ export function notSendable(units) {
 /** Adds events to units' histories (never edited afterwards). */
 export async function addEvents(events, session) {
   if (!events.length) return;
-  await SerialEvent.create(events, { session, ordered: true });
+  // One bulk insert, not a save per event: a receipt of thousands of serials stays fast (insertMany still validates each one).
+  // Built by the server from records the caller already owns; the partner guard refuses bulk writes in a partner request, so it runs as the company.
+  await asCompany(() => SerialEvent.insertMany(events, { session, ordered: true }));
 }
 
 // ---------------------------------------------------------------- warranty policy
@@ -304,9 +305,14 @@ export function warrantyState(w, now = new Date()) {
 
 // ---------------------------------------------------------------- staff to tell
 
-/** Active staff with a permission (never portal logins). */
-export async function staffWith(tenantId, perm) {
-  return asCompany(async () => (await User.find({ tenantId, status: 'active', ...(await permissionFilter(tenantId, perm)) }).select('_id').lean()).map((u) => u._id));
+/**
+ * Active staff with a permission (never portal logins). With `about` (the partner the notice is about) they are held to that partner's
+ * account the way tellStaff holds them: the holders of its branch and of the roles that cover every branch, and its account manager.
+ */
+export async function staffWith(tenantId, perm, { about } = {}) {
+  const account = about ? await accountOf(tenantId, about) : { branchId: null, ownerId: null };
+  const ids = (await recipientsWithPerm(tenantId, perm, { branchId: account.branchId, limit: 0 })).map((u) => u._id);
+  return account.ownerId && !ids.some((id) => sameId(id, account.ownerId)) ? [...ids, account.ownerId] : ids;
 }
 /** The Super Admins (tenant_admin), by their role: the events the brief sends to the Super Admin. */
 export async function superAdminIds(tenantId) {
@@ -322,13 +328,36 @@ export async function tellSuperAdmins(tenantId, notice) {
   } catch { /* a notice never fails what it is called from */ }
 }
 
-export async function tellStaff(tenantId, perm, notice, { except } = {}) {
+/**
+ * Where a partner's account sits in the company: the branch and the owner (its account manager) of the customer record behind a
+ * distributor or dealer. A vendor, and a dealer that a distributor registered, have neither.
+ */
+export async function accountOf(tenantId, partnerId) {
+  const none = { branchId: null, ownerId: null };
+  const tp = partnerId ? await partnerBrief(tenantId, partnerId).catch(() => null) : null;
+  if (!tp?.customerId) return none;
+  const c = await asCompany(() => Customer.findOne({ tenantId, _id: tp.customerId }).select('branchId ownerId').lean());
+  return { branchId: c?.branchId || null, ownerId: c?.ownerId || null };
+}
+
+/**
+ * Tells the company's staff who hold `perm` right now. With `about` (the partner the notice is about) it is held to that partner's
+ * account: staff held to another branch than the one of its customer record are not told (the roles that cover every branch are),
+ * and its account manager, the customer's owner, is told as well when the type lets their role hear of it at all. A notice
+ * that names its own `branchId` keeps it. Each is checked again as it is sent: the permission, the branch and the page the link
+ * opens (services/notification-guard.js). Returns how many were told.
+ */
+export async function tellStaff(tenantId, perm, notice, { except, about } = {}) {
   try {
-    const ids = await staffWith(tenantId, perm);
-    await asCompany(async () => {
-      for (const id of ids) if (!sameId(id, except)) await notify(tenantId, id, notice);
-    });
-    return ids.length;
+    const account = about ? await accountOf(tenantId, about) : { branchId: null, ownerId: null };
+    const branchId = notice.branchId ?? account.branchId;
+    const holders = (await recipientsWithPerm(tenantId, perm, { branchId, limit: 0 })).map((u) => u._id).filter((id) => !sameId(id, except));
+    const told = await asCompany(() => notifyMany(tenantId, holders, { needs: perm, ...(branchId ? { branchId } : {}), ...notice }));
+    const manager = account.ownerId;
+    if (manager && !sameId(manager, except) && !holders.some((id) => sameId(id, manager))) {
+      told.push(...await asCompany(() => notifyMany(tenantId, [manager], { ...notice, branchId: undefined })));
+    }
+    return told.length;
   } catch {
     return 0;
   }

@@ -116,7 +116,10 @@ test.describe('Mango fills in forms', () => {
     await page.getByRole('table').getByRole('row').nth(1).click()
     await page.getByRole('link', { name: 'Full page' }).click()
     await expect(page).toHaveURL(/\/customers\/[0-9a-f]{24}$/)
+    // The address changes before the customer's page has drawn (the list's "Customers" heading is still on screen until it has), so wait for the page itself.
+    await expect(page.getByText('Customer 360°', { exact: true })).toBeVisible()
     const name = (await page.getByRole('heading', { level: 1 }).textContent())!.trim()
+    expect(name).not.toBe('Customers')
 
     const panel = await openMango(page)
     await type(panel, 'Create a service ticket for this customer')

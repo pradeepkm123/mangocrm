@@ -1,4 +1,3 @@
-import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { CalendarCheck, MapPin } from 'lucide-react'
 import { get, qs } from '@/lib/api'
@@ -7,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { ColumnChart } from '@/components/charts'
-import { Stat, targetLink } from './parts'
+import { Stat, TargetName } from './parts'
 import { PeopleList } from './views'
 import { fmtTime, targetTitle, type Dashboard } from './types'
 
@@ -86,7 +85,7 @@ export function DashboardView({ date, onDate, onOpen }: { date: string; onDate: 
                     {b.plans.items.slice(0, SHOWN).map((p) => (
                       <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
                         <div className="min-w-0 flex-1 basis-48">
-                          <Link to={targetLink(p.target)} className="block truncate text-[13.5px] font-bold hover:text-accent">{targetTitle(p.target)}</Link>
+                          <TargetName t={p.target} className="block truncate text-[13.5px] font-bold">{targetTitle(p.target)}</TargetName>
                           <span className="block truncate text-xs text-dim">{[!b.self && p.user.name, p.note].filter(Boolean).join(' · ') || p.target.address || p.target.phone || '—'}</span>
                         </div>
                         {p.overdue ? <Badge tone="warn">Overdue · {fmtYmd(p.date)}</Badge> : p.status === 'visited' ? <Badge tone="ok">Visited</Badge> : <Badge tone="info">Planned</Badge>}
@@ -105,7 +104,7 @@ export function DashboardView({ date, onDate, onOpen }: { date: string; onDate: 
                   {b.latest.map((v) => (
                     <li key={v.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
                       <div className="min-w-0 flex-1 basis-48">
-                        {v.target.id ? <Link to={targetLink({ kind: v.target.kind, id: v.target.id })} className="block truncate text-[13.5px] font-bold hover:text-accent">{v.target.label}</Link> : <b className="block truncate text-[13.5px]">{v.target.label}</b>}
+                        {v.target.id ? <TargetName t={{ ...v.target, id: v.target.id }} className="block truncate text-[13.5px] font-bold">{v.target.label}</TargetName> : <b className="block truncate text-[13.5px]">{v.target.label}</b>}
                         <span className="block truncate text-xs text-dim">{[!b.self && v.user.name, `in ${fmtTime(v.at)}`, v.outAt && `out ${fmtTime(v.outAt)}`, v.createdHere && 'new record'].filter(Boolean).join(' · ')}</span>
                       </div>
                       {!v.outAt ? <Badge tone="ok">On site</Badge> : v.outcome ? <Badge tone="accent">{v.outcome}</Badge> : <Badge>Done</Badge>}

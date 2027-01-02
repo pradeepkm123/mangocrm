@@ -12,7 +12,7 @@ export function Kpi({ icon, label, value, sub, tone = 'accent', to }: { icon: Re
     <button
       type="button"
       onClick={() => to && navigate(to)}
-      className={cn('rounded-[22px] border border-card-line bg-surface p-4 text-left shadow-panel transition md:p-5', to ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-pop' : 'cursor-default')}
+      className={cn('w-full rounded-[22px] border border-card-line bg-surface p-4 text-left shadow-panel transition md:p-5', to ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-pop' : 'cursor-default')}
     >
       <div className="flex items-center gap-2.5">
         <span className={cn('grid h-10 w-10 place-items-center rounded-2xl', toneCls)}>{icon}</span>

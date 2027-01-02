@@ -99,10 +99,14 @@ test('Payments: balances per account, a timeline of money in and out, filters, s
     })
 
     await test.step('a linked invoice, a customer and a ticket open in place, over the timeline', async () => {
+      // In January "This year" is the range "This month" already shows (1 Jan to today), so the click changes nothing and clearing the search is
+      // answered from the page's cache (20 s) without any request: a wait for a response would hang. Read the same page of the list from the API.
       await page.getByRole('button', { name: 'This year' }).click()
-      const all = page.waitForResponse((r) => isTimeline(r) && r.url().includes(`from=${istToday().slice(0, 4)}-01-01`) && !r.url().includes('q='))
       await page.getByRole('searchbox', { name: /Search payment/ }).fill('')
-      const rows = ((await (await all).json()) as Timeline).data
+      const today = istToday()
+      const listed = await page.request.get(`/api/v1/billing/timeline?from=${today.slice(0, 4)}-01-01&to=${today}&page=1&limit=25`, { headers: { authorization } })
+      expect(listed.ok()).toBe(true)
+      const rows = ((await listed.json()) as Timeline).data
       const open = async (name: string, title: string | RegExp) => {
         await page.getByRole('main').getByRole('button', { name, exact: true }).first().click()
         const sheet = page.getByRole('dialog', { name: title })
@@ -125,8 +129,8 @@ test('Payments: balances per account, a timeline of money in and out, filters, s
       await page.getByRole('button', { name: /^No account chosen/ }).click()
       await unfiled
       await expect(page.getByText('Showing only No account chosen')).toBeVisible()
-      // The seeded one may be older than this month: widen to this year.
-      await page.getByRole('button', { name: 'This year' }).click()
+      // The seeded one may be older than this month, and in January (or early in the year) older than this year too: start the list a year back.
+      await page.getByLabel('From', { exact: true }).fill(`${Number(istToday().slice(0, 4)) - 1}-01-01`)
       const set = page.getByRole('button', { name: 'Set account' }).first()
       await set.click()
       const dialog = page.getByRole('dialog', { name: 'Set account' })

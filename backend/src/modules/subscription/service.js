@@ -8,6 +8,7 @@ import { quote, pricingSet, fromTotal, financialYear } from './pricing.js';
 import { rzp, razorpayOn, razorpayKeyId, checkoutSignatureValid } from './razorpay.js';
 import { entitlement, platformConfig, clearPlatformConfigCache, addDays, addMonths, todayIst } from '../../services/plan.service.js';
 import { notify } from '../../services/notification.service.js';
+import { judge } from '../../services/notification-guard.js';
 import { audit } from '../../services/audit.service.js';
 import { sendMail } from '../../utils/mailer.js';
 import { assertId } from '../../middleware/auth.js';
@@ -164,8 +165,12 @@ async function afterPaid(p) {
   for (const a of await tenantAdmins(p.tenantId)) {
     await notify(p.tenantId, a._id, { type: 'plan', title: 'Plan renewed', body: text, link: '/plan' });
   }
+  // The receipt by mail goes to the person who asked for the renewal, only while they may still be told of the plan: the bell's own check
+  // (a live login of this company that manages its settings), so an account switched off or removed since, or no longer trusted with the plan, gets nothing.
   const payer = p.requestedBy && (await User.findById(p.requestedBy).setOptions(X));
-  if (payer?.email) await sendMail({ to: payer.email, subject: `Payment received — invoice ${p.invoiceNo}`, text: `Thank you. ${text}` });
+  if (payer?.email && (await judge(p.tenantId, [payer._id], { type: 'plan', link: '/plan' })).get(String(payer._id))?.ok) {
+    await sendMail({ to: payer.email, subject: `Payment received — invoice ${p.invoiceNo}`, text: `Thank you. ${text}` });
+  }
   for (const o of await platformOwners()) {
     await notify(o.tenantId, o._id, { type: 'plan', title: `${tenant.name} paid ${inr(p.quote.total)}`, body: text, link: '/companies' });
   }

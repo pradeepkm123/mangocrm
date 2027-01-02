@@ -2,9 +2,13 @@ import { Suspense, lazy, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { ArrowRightLeft, KeyRound, Link2, Mail, Plus, Power, Search, ShieldCheck, Trash2, Truck, UserPlus, X } from 'lucide-react'
-import { del, get, patch, post, put, qs } from '@/lib/api'
-import { cn, fmtDate, fmtDateTime, toRupees, ymd } from '@/lib/utils'
+import { ArrowRightLeft, FileText, KeyRound, Link2, Mail, Plus, Power, Search, ShieldCheck, Trash2, Truck, UserPlus, X } from 'lucide-react'
+import { ApiError, del, get, patch, post, put, qs } from '@/lib/api'
+import { cn, fmtDate, fmtDateTime, ymd } from '@/lib/utils'
+import { CREDIT_DAYS_HINT, MAX_CREDIT_DAYS, REMINDED_PARTNER, creditDaysText, latestDueDate } from '@/lib/credit'
+
+/** "1 return", "2 returns". */
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
@@ -17,13 +21,19 @@ import type { Vendor } from '@/features/billing/types'
 import { WarrantyResult } from '@/features/warehouse/WarrantyResult'
 import type { WarrantyCheck } from '@/features/warehouse/types'
 import { ClaimBadge, Owed, StateBadge, Table, WarrantyBadge, WarrantyFacts, money, th, type List, type Warranty } from '@/features/portal/ui'
-import { DispatchDialog, TransferBody } from '@/features/portal/trade/Detail'
+import { DispatchDialog, InvoicePdfButtons, TransferBody } from '@/features/portal/trade/Detail'
+import type { InvoiceSheet } from '@/features/billing/supplier/types'
 import { OrderRows, ReturnRows, ShortageDecide } from '@/features/portal/trade/Buying'
 import { ClaimCard, Timeline } from '@/features/portal/trade/Warranty'
 import { ResetTwoFactor } from '@/features/auth/TwoFactor'
+import { InviteLine, NoMailNotice, ResendInvite } from '@/components/ui/invite-mail'
+import { announceMail, mailFail, type LastMail, type MailReply } from '@/lib/inviteOutcome'
+import { useOpenerFocus } from '@/lib/useOpenerFocus'
 import { TransferRows } from '@/features/portal/trade/Overview'
 import { Worries } from '@/features/portal/stock-bits'
 import { PartnerStock } from './PartnerStock'
+import { LinkTermsDialog } from './LinkTerms'
+import { daysToPay } from '@/features/finance/words'
 import { SaleRewards } from './SaleRewards'
 import { givenText, useSaleRewards } from './useSaleRewards'
 import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, linesProblem, staffProducts, useCouponCheck, type Balance, type ClaimV, type Credit, type VendorWarranty, type Draft, type OrderV, type ReturnV, type Transfer, type TransferView } from './trade'
@@ -37,6 +47,8 @@ import { CouponBox, KIND_LABEL, LinesEditor, draftOf, draftTotal, linesOut, line
 const fail = (e: unknown) => toast.error((e as Error).message)
 const Downstream = lazy(() => import('./Downstream'))
 const MonthlyLedger = lazy(() => import('./MonthlyLedger'))
+// The paper of the partner's copy is a big file: loaded when the copy is opened.
+const SupplierInvoice = lazy(() => import('@/features/billing/supplier/SupplierInvoice').then((m) => ({ default: m.SupplierInvoice })))
 type View = 'network' | 'sales' | 'downstream' | 'ledger' | 'orders' | 'returns' | 'claims' | 'serials' | 'warranty'
 
 type Ref = { id: string; name: string }
@@ -47,16 +59,22 @@ type Partner = {
   /** A dealer's one assigned distributor (null: it buys from the company only). */
   distributor?: Ref | null
   purchased: number; owes: number; overdue: number; creditLimit: number; creditDays: number
+  /** The days are the company's default (its billing terms have none of their own). */
+  creditDaysIsDefault?: boolean
+  /** 'monthly': the limit is the most bought on credit in a calendar month, not the most owed at once. */
+  creditPeriod?: 'total' | 'monthly'
   /** What it holds (onHand: its balance), what it can sell now (available), and how many of its products are low or out (partners/stock-levels.js). */
   stock: { onHand: number; available: number; incoming: number; low: number; out: number; products: number }; sales: { total: number; n: number }; retail: { total: number; n: number }
-  openClaims: number; openOrders: number; openReturns: number
+  openClaims: number; openOrders: number; openReturns: number; openShortages: number
 }
 /** A vendor with portal access (GET /partners/vendors). */
 type VendorPartner = {
   id: string; vendorId: string; name: string; status: 'active' | 'disabled'; vendorActive: boolean; logins: number; activeLogins: number; lastLoginAt: string | null
   purchased: number; paid: number; outstanding: number; bills: number; overdue: { count: number; amount: number }; openOrders: number
+  /** The credit the vendor gives the company: its limit (the company's default when it has none of its own) and days to pay; null once the vendor is archived (the company holds no terms for it). */
+  creditLimit?: number | null; creditDays?: number | null; creditIsDefault?: boolean
 }
-type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor?: boolean }
+type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; twoFactor?: boolean; lastInviteMail?: LastMail }
 type PartnerView = {
   id: string; kind: 'distributor' | 'dealer'; name: string; code: string; status: 'active' | 'disabled'; customerId: string | null; createdAt: string
   registeredBy: Ref | null
@@ -67,8 +85,10 @@ type PartnerView = {
     partner: { id: string; name: string; code: string; status: string | null }; credit: Credit | null
   }[]
   balances: Balance[]
-  companyCredit: { creditLimit: number; creditPeriod?: 'total' | 'monthly'; creditDays: number; blockOverdue: boolean | null; boughtThisMonth?: number | null }
+  companyCredit: { creditLimit: number; creditPeriod?: 'total' | 'monthly'; creditDays: number; creditDaysIsDefault?: boolean; blockOverdue: boolean | null; boughtThisMonth?: number | null }
   canManage: boolean
+  /** The reader may change the company's credit terms with it: the server applies the rules of the save behind the button. */
+  canEditTerms: boolean
 }
 /** How a policy starts the warranty: Option A, at the sale only, or the brief's rule (12.2). */
 const START_LABEL: Record<Policy['startRule'], string> = { sale_or_grace: 'Sale or grace end', sale_only: 'At the sale only', dealer_purchase: 'After the dealer’s purchase' }
@@ -226,12 +246,13 @@ function Network() {
         </div>
         {!showTrade ? vendorRows : r.error ? <ErrorState error={r.error} onRetry={r.refetch} /> : !r.data ? <SkeletonRows /> : !items.length ? <Empty title="No partners yet">{r.data.canManage ? 'Make one of your customers a distributor or a dealer.' : 'The Super Admin adds distributors and dealers.'}</Empty> : (
           <Table
-            min={900}
+            min={1000}
             head={
               <tr>
                 <th className={th}>Partner</th>
                 <th className={`${th} text-right`} title="Invoices to them, before returns and credited shortages">Billed to them</th>
                 <th className={`${th} text-right`}>Owes us</th>
+                <th className={`${th} text-right`} title="The credit we give them: the limit, the days to pay, and how much of it is used">Our credit</th>
                 <th className={`${th} text-right`} title="What they hold, and what of it they can sell now">Stock</th>
                 <th className={`${th} text-right`}>Their sales</th>
                 <th className={`${th} text-right`}>Waiting</th>
@@ -253,6 +274,7 @@ function Network() {
                   <b className={x.overdue ? 'text-bad' : ''}><Owed p={x.owes} /></b>
                   {x.overdue > 0 && <span className="block text-xs text-bad">{money(x.overdue)} overdue</span>}
                 </td>
+                <td className={`${th} text-right tabular-nums`}><CreditCell x={x} /></td>
                 <td className={`${th} text-right tabular-nums`}>
                   {x.stock.onHand}
                   {(x.stock.onHand > 0 || x.stock.incoming > 0) && <span className="block text-xs text-dim">{[x.stock.onHand > 0 ? `${x.stock.available} available` : '', x.stock.incoming ? `${x.stock.incoming} coming` : ''].filter(Boolean).join(' · ')}</span>}
@@ -260,9 +282,9 @@ function Network() {
                 </td>
                 <td className={`${th} text-right tabular-nums`}>
                   {money(x.kind === 'dealer' ? x.retail.total : x.sales.total)}
-                  <span className="block text-xs text-faint">{x.kind === 'dealer' ? `${x.retail.n} retail bills` : `${x.sales.n} to dealers`}</span>
+                  <span className="block text-xs text-faint">{x.kind === 'dealer' ? count(x.retail.n, 'retail bill') : `${x.sales.n} to dealers`}</span>
                 </td>
-                <td className={`${th} text-right text-[12.5px]`}>{[x.openOrders && `${x.openOrders} order${x.openOrders === 1 ? '' : 's'}`, x.openReturns && `${x.openReturns} return${x.openReturns === 1 ? '' : 's'}`, x.openClaims && `${x.openClaims} claim${x.openClaims === 1 ? '' : 's'}`].filter(Boolean).join(' · ') || <span className="text-faint">—</span>}</td>
+                <td className={`${th} text-right text-[12.5px]`}>{[x.openOrders && `${x.openOrders} order${x.openOrders === 1 ? '' : 's'}`, x.openReturns && `${x.openReturns} return${x.openReturns === 1 ? '' : 's'}`, x.openShortages && `${x.openShortages} shortage${x.openShortages === 1 ? '' : 's'}`, x.openClaims && `${x.openClaims} claim${x.openClaims === 1 ? '' : 's'}`].filter(Boolean).join(' · ') || <span className="text-faint">—</span>}</td>
               </tr>
             ))}
           </Table>
@@ -283,6 +305,53 @@ function Network() {
   )
 }
 
+/**
+ * The credit the company gives a distributor or a dealer, at a glance: the limit, the days to pay and how much of it is
+ * used (the same figures as Finance › Credit accounts). A dealer with no limit has no credit and pays in full.
+ */
+function CreditCell({ x }: { x: Partner }) {
+  const days = daysToPay(x.creditDays, x.creditDaysIsDefault)
+  if (!x.creditLimit) {
+    return x.kind === 'dealer' ? (
+      <>
+        <b className="text-warn">No credit</b>
+        <span className="block text-xs text-faint">Pays in full</span>
+      </>
+    ) : (
+      <>
+        <span className="text-faint">No limit</span>
+        <span className="block text-xs text-faint">{days}</span>
+      </>
+    )
+  }
+  const monthly = x.creditPeriod === 'monthly'
+  const used = Math.max(0, x.owes)
+  const over = !monthly && used > x.creditLimit
+  const near = !monthly && !over && used >= x.creditLimit * 0.8
+  return (
+    <>
+      {money(x.creditLimit)}
+      {monthly && <span className="block text-xs text-faint">a month, bought on credit</span>}
+      <span className="block text-xs text-faint">{days}</span>
+      {over ? (
+        <span className="block text-xs font-bold text-bad">Over by {money(used - x.creditLimit)}</span>
+      ) : near ? (
+        <span className="block text-xs font-bold text-warn">{Math.round((used / x.creditLimit) * 100)}% used</span>
+      ) : (
+        !monthly && <span className="block text-xs text-dim">{money(x.creditLimit - used)} left</span>
+      )}
+    </>
+  )
+}
+
+/** The credit the company gives this partner, in the words of the Credit column: a dealer with no limit has no credit and pays in full. */
+function ourCredit(p: PartnerView) {
+  const c = p.companyCredit
+  const days = daysToPay(c.creditDays, c.creditDaysIsDefault)
+  if (!c.creditLimit) return p.kind === 'dealer' ? 'No credit · Pays in full' : `No limit · ${days}`
+  return `${money(c.creditLimit)}${c.creditPeriod === 'monthly' ? ` a month, bought on credit (${money(c.boughtThisMonth || 0)} this month)` : ''} · ${days}`
+}
+
 /** The vendors with portal access: their logins, what we bought from them and still owe, open orders. */
 function VendorPartners({ r, items, onOpen }: { r: { error: unknown; data?: { canManage: boolean }; refetch: () => unknown }; items: VendorPartner[]; onOpen: (x: VendorPartner) => void }) {
   if (r.error) return <ErrorState error={r.error} onRetry={r.refetch} />
@@ -295,12 +364,13 @@ function VendorPartners({ r, items, onOpen }: { r: { error: unknown; data?: { ca
     )
   return (
     <Table
-      min={820}
+      min={900}
       head={
         <tr>
           <th className={th}>Vendor</th>
           <th className={`${th} text-right`}>Bought from them</th>
           <th className={`${th} text-right`}>We owe them</th>
+          <th className={`${th} text-right`} title="The credit they give us: the limit and the days to pay">Their credit</th>
           <th className={`${th} text-right`}>Paid</th>
           <th className={`${th} text-right`}>Open orders</th>
         </tr>
@@ -324,6 +394,17 @@ function VendorPartners({ r, items, onOpen }: { r: { error: unknown; data?: { ca
             <b className={x.overdue.amount ? 'text-bad' : ''}>{money(Math.max(0, x.outstanding))}</b>
             {x.overdue.amount > 0 && <span className="block text-xs text-bad">{money(x.overdue.amount)} overdue</span>}
             {x.outstanding < 0 && <span className="block text-xs text-dim">{money(-x.outstanding)} paid ahead</span>}
+          </td>
+          <td className={`${th} text-right tabular-nums`}>
+            {x.creditLimit == null ? (
+              <span className="text-faint" title="This vendor was archived: the company holds no credit terms for it">—</span>
+            ) : (
+              <>
+                {x.creditLimit ? money(x.creditLimit) : <span className="text-faint">No limit</span>}
+                {x.creditLimit > 0 && x.creditIsDefault && <span className="block text-xs text-faint">The company default</span>}
+                <span className="block text-xs text-faint">{daysToPay(x.creditDays || 0)}</span>
+              </>
+            )}
           </td>
           <td className={`${th} text-right tabular-nums`}>{money(x.paid)}</td>
           <td className={`${th} text-right tabular-nums`}>{x.openOrders || <span className="text-faint">—</span>}</td>
@@ -433,7 +514,18 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
   const done = () => refresh(qc)
   const setAll = useMutation({ mutationFn: (status: 'active' | 'disabled') => patch(`/partners/network/${id}`, { status }), onSuccess: done, onError: fail })
   const setOne = useMutation({ mutationFn: ({ l, status }: { l: Login; status: 'active' | 'disabled' }) => patch(`/partners/network/${id}/logins/${l.id}`, { status }), onSuccess: done, onError: fail })
-  const resend = useMutation({ mutationFn: (l: Login) => post<{ emailDelivered: boolean; devInviteLink?: string }>(`/partners/network/${id}/logins/${l.id}/invite`), onSuccess: (r, l) => invited(r, l.email), onError: fail })
+  // Send again: the list is read again before the press is over, so the button already waits (lastInviteMail) when it is free again.
+  const resend = useMutation({
+    mutationFn: (l: Login) => post<MailReply>(`/partners/network/${id}/logins/${l.id}/invite`),
+    onSuccess: async (r, l) => {
+      announceMail(r, { to: l.email })
+      await qc.invalidateQueries({ queryKey: ['partners', 'one', id] })
+    },
+    onError: (e) => {
+      mailFail(e)
+      qc.invalidateQueries({ queryKey: ['partners', 'one', id] })
+    },
+  })
   const p = q.data
   const f = p?.figures
   return (
@@ -452,13 +544,13 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
             <KV k="Billed to them (before credits)" v={money(f.purchased)} />
             <KV k="Owes us" v={<span className={f.overdue ? 'text-bad' : ''}><Owed p={f.owes} />{f.overdue ? ` (${money(f.overdue)} overdue)` : ''}</span>} />
-            <KV k="Our credit" v={p.companyCredit.creditLimit ? `${money(p.companyCredit.creditLimit)}${p.companyCredit.creditPeriod === 'monthly' ? ` a month (${money(p.companyCredit.boughtThisMonth || 0)} bought this month)` : ''} · ${p.companyCredit.creditDays} days` : p.companyCredit.creditDays ? `${p.companyCredit.creditDays} days` : 'Not set'} />
+            <KV k="Our credit" v={ourCredit(p)} />
             <KV k="Stock with them" v={<>{f.stock.onHand} in hand · {f.stock.available} available{f.stock.incoming ? ` (+${f.stock.incoming} coming)` : ''} <Worries low={f.stock.low} out={f.stock.out} /></>} />
-            <KV k={p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers'} v={p.kind === 'dealer' ? `${money(f.retail.total)} · ${f.retail.n} bills` : `${money(f.sales.total)} · ${f.sales.n}`} />
-            <KV k="Open" v={`${f.openOrders} orders · ${f.openReturns} returns · ${f.openClaims} claims`} />
+            <KV k={p.kind === 'dealer' ? 'Retail sales' : 'Sales to dealers'} v={p.kind === 'dealer' ? `${money(f.retail.total)} · ${count(f.retail.n, 'bill')}` : `${money(f.sales.total)} · ${f.sales.n}`} />
+            <KV k="Open" v={`${count(f.openOrders, 'order')} · ${count(f.openReturns, 'return')} · ${count(f.openShortages, 'shortage')} · ${count(f.openClaims, 'claim')}`} />
           </dl>
           <div className="flex flex-wrap gap-2">
-            {can('customers.edit') && can('billing.approve') && p.customerId && (
+            {p.canEditTerms && (
               <Button size="sm" variant="secondary" onClick={() => setCompany(true)}>
                 <ShieldCheck className="h-4 w-4" /> Our credit terms
               </Button>
@@ -493,17 +585,14 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
                 {p.logins.map((l) => (
                   <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-[13px]">
                     <KeyRound className="h-4 w-4 shrink-0 text-faint" aria-hidden />
-                    <span className="min-w-0 flex-1">
-                      <b>{l.name}</b> <span className="text-dim">{l.email}</span>
+                    <span className="min-w-[10rem] flex-1">
+                      <b>{l.name}</b> <span className="block break-all text-dim sm:inline">{l.email}</span>
                       <span className="block text-xs text-faint">{l.lastLoginAt ? `Last signed in ${fmtDateTime(l.lastLoginAt)}` : `Added ${fmtDate(l.createdAt)}, not signed in yet`}</span>
+                      {l.status === 'invited' && <InviteLine last={l.lastInviteMail} />}
                     </span>
                     <Badge tone={LOGIN[l.status][1]}>{LOGIN[l.status][0]}</Badge>
                     <ResetTwoFactor login={l} onDone={() => qc.invalidateQueries({ queryKey: ['partners'] })} />
-                    {p.canManage && l.status === 'invited' && (
-                      <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === l.id} onClick={() => resend.mutate(l)}>
-                        Send again
-                      </Button>
-                    )}
+                    {p.canManage && p.status === 'active' && l.status === 'invited' && <ResendInvite last={l.lastInviteMail} name={l.name} send={() => resend.mutateAsync(l)} />}
                     {p.canManage && (
                       <Button size="sm" variant="ghost" onClick={() => setOne.mutate({ l, status: l.status === 'disabled' ? 'active' : 'disabled' })}>
                         {l.status === 'disabled' ? 'Switch on' : 'Switch off'}
@@ -539,7 +628,7 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
                     <span className="min-w-0 flex-1">
                       <b>{l.partner.name}</b> {l.partner.code && <span className="text-xs text-faint">{l.partner.code}</span>} {!l.active && <Badge>Ended</Badge>}
                       <span className="block text-xs text-dim">
-                        {l.creditDays} days · {l.creditLimit ? `limit ${money(l.creditLimit)}` : 'no limit'}
+                        {daysToPay(l.creditDays)} · {l.creditLimit ? `limit ${money(l.creditLimit)}` : 'no limit'}
                         {l.blockOverdue ? ' · overdue stops credit' : ''}
                         {l.credit ? ` · ${l.credit.outstanding < 0 ? `credit ${money(-l.credit.outstanding)}` : `owes ${money(l.credit.outstanding)}`}${l.credit.overdue.n ? `, ${money(l.credit.overdue.amount)} overdue` : ''}` : ''}
                       </span>
@@ -583,8 +672,8 @@ function PartnerSheet({ id, onClose }: { id: string | null; onClose: () => void 
       {p && <GiveLoginDialog id={p.id} name={p.name} open={login} onOpenChange={setLogin} onDone={done} />}
       {p && <LinkDialog p={p} open={linking} onOpenChange={setLinking} onDone={done} />}
       {p && p.kind === 'dealer' && <MoveDealerDialog id={p.id} open={moving} onOpenChange={setMoving} onDone={done} />}
-      <LinkTermsDialog link={terms} onOpenChange={(o) => !o && setTerms(null)} onDone={done} />
-      {p?.customerId && <TermsDialog customer={company ? { id: p.customerId, name: p.name } : null} onOpenChange={(o) => { if (!o) { setCompany(false); done() } }} />}
+      <LinkTermsDialog link={terms} title={`Terms with ${terms?.partner.name || ''}`} onOpenChange={(o) => !o && setTerms(null)} onDone={done} />
+      {p?.customerId && <TermsDialog partner customer={company ? { id: p.customerId, name: p.name } : null} onOpenChange={(o) => { if (!o) { setCompany(false); done() } }} />}
     </Sheet>
   )
 }
@@ -610,21 +699,16 @@ function PartnerSales({ id }: { id: string }) {
   )
 }
 
-function invited(r: { emailDelivered: boolean; devInviteLink?: string }, who: string) {
-  if (r.emailDelivered) toast.success(`Invitation emailed to ${who}`)
-  else if (r.devInviteLink) toast.success('Login made', { description: `Email is not set up, so share this link with them: ${r.devInviteLink}`, duration: 20000 })
-  else toast.warning('Login made, but the invitation email could not be sent. Send it again later.')
-}
-
 function GiveLoginDialog({ id, name, open, onOpenChange, onDone }: { id: string; name: string; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
   const [v, setV] = useState({ name: '', email: '', phone: '' })
+  const back = useOpenerFocus(open)
   useEffect(() => {
     if (open) setV({ name: '', email: '', phone: '' })
   }, [open])
   const m = useMutation({
-    mutationFn: () => post<{ login: Login; emailDelivered: boolean; devInviteLink?: string }>(`/partners/network/${id}/logins`, { name: v.name.trim(), email: v.email.trim(), phone: v.phone.trim() || undefined }),
+    mutationFn: () => post<{ login: Login } & MailReply>(`/partners/network/${id}/logins`, { name: v.name.trim(), email: v.email.trim(), phone: v.phone.trim() || undefined }),
     onSuccess: (r) => {
-      invited(r, r.login.email)
+      announceMail(r, { lead: 'The login was made', to: r.login.email, devLink: 'toast' })
       onOpenChange(false)
       onDone()
     },
@@ -634,6 +718,7 @@ function GiveLoginDialog({ id, name, open, onOpenChange, onDone }: { id: string;
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      onCloseAutoFocus={back}
       title={`Give ${name} a portal login`}
       description="They get an email to set their password, then see only their own purchases, stock, sales, money and claims."
       footer={
@@ -647,6 +732,7 @@ function GiveLoginDialog({ id, name, open, onOpenChange, onDone }: { id: string;
         </>
       }
     >
+      <NoMailNotice open={open} className="mb-4" />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Name">
           <Input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} maxLength={100} autoFocus />
@@ -759,12 +845,13 @@ function MoveDealerDialog({ id, open, onOpenChange, onDone }: { id: string; open
             </Field>
             {!toNone && (
               <>
-                <Field label="Days to pay">
-                  <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+                <Field label="Days to pay" hint={CREDIT_DAYS_HINT}>
+                  <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: creditDaysText(e.target.value) })} />
                 </Field>
                 <Field label="Credit limit (₹)" hint="0 = no limit">
                   <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
                 </Field>
+                <p className="text-xs text-dim sm:col-span-2">{REMINDED_PARTNER}</p>
                 <Field className="sm:col-span-2">
                   <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
                 </Field>
@@ -835,62 +922,15 @@ function LinkDialog({ p, open, onOpenChange, onDone }: { p: PartnerView; open: b
             ))}
           </Select>
         </Field>
-        <Field label="Days to pay">
-          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+        <Field label="Days to pay" hint={CREDIT_DAYS_HINT}>
+          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: creditDaysText(e.target.value) })} />
         </Field>
         <Field label="Credit limit (₹)" hint="0 = no limit">
           <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
         </Field>
+        <p className="text-xs text-dim sm:col-span-2">{REMINDED_PARTNER}</p>
         <Field className="sm:col-span-2">
           <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
-        </Field>
-      </div>
-    </Dialog>
-  )
-}
-
-function LinkTermsDialog({ link, onOpenChange, onDone }: { link: PartnerView['links'][number] | null; onOpenChange: (o: boolean) => void; onDone: () => void }) {
-  const [v, setV] = useState({ creditDays: '', creditLimit: '', blockOverdue: false, active: true })
-  useEffect(() => {
-    if (link) setV({ creditDays: String(link.creditDays || 0), creditLimit: link.creditLimit ? toRupees(link.creditLimit) : '', blockOverdue: link.blockOverdue, active: link.active })
-  }, [link])
-  const m = useMutation({
-    mutationFn: () => patch(`/partners/links/${link!.id}`, { creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0), blockOverdue: v.blockOverdue, active: v.active }),
-    onSuccess: () => {
-      toast.success('Saved')
-      onOpenChange(false)
-      onDone()
-    },
-    onError: fail,
-  })
-  return (
-    <Dialog
-      open={!!link}
-      onOpenChange={onOpenChange}
-      title={`Terms with ${link?.partner.name || ''}`}
-      footer={
-        <>
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>
-            Cancel
-          </Button>
-          <Button loading={m.isPending} onClick={() => m.mutate()}>
-            Save
-          </Button>
-        </>
-      }
-    >
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Days to pay">
-          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
-        </Field>
-        <Field label="Credit limit (₹)" hint="0 = no limit">
-          <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
-        </Field>
-        <Field className="sm:col-span-2">
-          <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
-        </Field>
-        <Field className="sm:col-span-2">
-          <Checkbox checked={v.active} onChange={(active) => setV({ ...v, active })} label="Linked (untick to end it: no new sales between them)" />
         </Field>
       </div>
     </Dialog>
@@ -915,11 +955,16 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
   const [buyer, setBuyer] = useState('')
   const [rows, setRows] = useState<Draft[]>([])
   const [due, setDue] = useState('')
+  // What the server said about a date typed beyond 30 days from today (an invoice made now is dated today).
+  const [dueError, setDueError] = useState('')
   // On credit (paid by the credit days or the date, and counted against their credit limit) or paid in full at once.
   const [payment, setPayment] = useState<'credit' | 'full'>('credit')
   const [note, setNote] = useState('')
-  // A coupon (Partner Rewards): the one the buyer picked on its order comes filled in.
-  const coupon = useCouponCheck('/rewards/coupons/check', buyer, linesOut(rows), rows.length > 0 && !linesProblem(rows))
+  // A dealer the company has approved no credit for pays in full; it can ask for credit in its portal (Finance › Requests).
+  const fullOnly = !!(choices.data || []).find((c) => c.id === buyer)?.payInFull
+  const pay = fullOnly ? 'full' : payment
+  // A coupon (Partner Rewards): the one the buyer picked on its order comes filled in. It is checked with how the sale is paid.
+  const coupon = useCouponCheck('/rewards/coupons/check', buyer, linesOut(rows), rows.length > 0 && !linesProblem(rows), pay === 'full' ? { payment: 'full' } : /^\d{4}-/.test(due) ? { dueDate: isoOf(due) } : undefined)
   const { reset: resetCoupon } = coupon
   // Rewards with the sale (Partner Rewards): the points it earns, bonus points, a gift, and the coupons the buyer may use.
   const rewards = useSaleRewards(open, buyer, rows, coupon.code)
@@ -929,6 +974,7 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
     setBuyer(order?.buyer.id || '')
     setRows([])
     setDue('')
+    setDueError('')
     setPayment('credit')
     setNote('')
     resetCoupon(order?.couponCode || '')
@@ -936,9 +982,6 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
     if (order) void draftsOfOrder(order).then(setRows)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, order])
-  // A dealer the company has approved no credit for pays in full; it can ask for credit in its portal (Finance › Requests).
-  const fullOnly = !!(choices.data || []).find((c) => c.id === buyer)?.payInFull
-  const pay = fullOnly ? 'full' : payment
   const problem = !buyer ? 'Choose who it goes to' : linesProblem(rows) || coupon.problem || rewards.problem
   const m = useMutation({
     mutationFn: () => post<Transfer>('/partners/transfers', { buyerId: buyer, lines: linesOut(rows), ...(order ? { orderId: order.id } : {}), ...(pay === 'full' ? { payment: 'full' } : due ? { dueDate: isoOf(due) } : {}), note: note || undefined, couponCode: coupon.code, ...(rewards.given ? { rewards: rewards.given } : {}) }),
@@ -949,7 +992,10 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
       if (rewards.given) qc.invalidateQueries({ queryKey: ['rewards'] }) // the gift stock and the gift orders changed
       onOpenChange(false)
     },
-    onError: fail,
+    onError: (e) => {
+      setDueError(e instanceof ApiError ? e.fieldErrors().dueDate || '' : '')
+      fail(e)
+    },
   })
   return (
     <Dialog
@@ -985,8 +1031,8 @@ function SendStockDialog({ open, order, onOpenChange }: { open: boolean; order?:
             <Segmented label="Payment" value={pay} onChange={setPayment} options={fullOnly ? [{ value: 'full', label: 'Full payment' }] : [{ value: 'credit', label: 'On credit' }, { value: 'full', label: 'Full payment' }]} />
           </Field>
           {pay === 'credit' && (
-            <Field label="Pay by" hint="Empty = from their credit days">
-              <Input type="date" value={due} min={ymd()} onChange={(e) => setDue(e.target.value)} />
+            <Field label="Pay by" error={dueError || undefined} hint={`Empty = from their credit days. At most ${MAX_CREDIT_DAYS} days from today`}>
+              <Input type="date" value={due} min={ymd()} max={latestDueDate(ymd())} onChange={(e) => { setDue(e.target.value); setDueError('') }} />
             </Field>
           )}
         </div>
@@ -1023,7 +1069,7 @@ function StockSent() {
             e.preventDefault()
             setOpen(a.getAttribute('href')!.split('/').pop()!)
           }}>
-            <TransferRows list={r.data.items} side="sell" base="#" />
+            <TransferRows list={r.data.items} side={scope === 'all' ? 'both' : 'sell'} base="#" />
           </div>
           <Pagination page={page} pages={Math.ceil(r.data.total / r.data.limit)} total={r.data.total} onPage={setPage} />
         </>
@@ -1033,12 +1079,53 @@ function StockSent() {
   )
 }
 
+/**
+ * What a distributor or dealer sees of the company's invoice for a sale: the same paper and the same PDF that its portal gets (backend modules/partner-invoices),
+ * so staff can read to the partner exactly what it is looking at. Print and Download PDF are that PDF.
+ */
+function PartnerCopy({ t, open, onOpenChange }: { t: TransferView; open: boolean; onOpenChange: (o: boolean) => void }) {
+  const q = useQuery({ queryKey: ['partners', 'transfer-invoice', t.id], queryFn: () => get<{ sheet: InvoiceSheet; pdf: string }>(`/partners/transfers/${t.id}/invoice`), enabled: open })
+  const label = `invoice ${t.invoice?.number ?? t.number}`
+  // The keyboard carries on from the "Partner's copy" button when the copy is closed.
+  const back = useOpenerFocus(open)
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onCloseAutoFocus={back}
+      className="max-w-5xl"
+      title={`Partner's copy of ${t.invoice?.number ?? t.number}`}
+      description={`The invoice exactly as ${t.buyer.name} sees it in its portal: the same paper, the same numbers, the same PDF.`}
+      footer={
+        <>
+          {q.data && <InvoicePdfButtons pdf={q.data.pdf} label={label} />}
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+        </>
+      }
+    >
+      {q.error ? (
+        <ErrorState error={q.error} onRetry={q.refetch} />
+      ) : !q.data ? (
+        <SkeletonRows rows={6} />
+      ) : (
+        <Suspense fallback={<SkeletonRows rows={6} />}>
+          <SupplierInvoice sheet={q.data.sheet} />
+        </Suspense>
+      )}
+    </Dialog>
+  )
+}
+
 function TransferSheet({ id, onClose }: { id: string | null; onClose: () => void }) {
   const qc = useQueryClient()
   const can = useCan()
   const confirm = useConfirm()
   const q = useQuery({ queryKey: ['partners', 'transfer', id], queryFn: () => get<TransferView>(`/partners/transfers/${id}`), enabled: !!id })
   const [dispatching, setDispatching] = useState(false)
+  // The sale whose partner's copy is open (a copy is shown only for the sale that is open: another sale starts closed).
+  const [copyOf, setCopyOf] = useState<string | null>(null)
   const cancel = useMutation({ mutationFn: () => post(`/partners/transfers/${id}/cancel`), onSuccess: () => { toast.success('Cancelled; the invoice is cancelled too'); refresh(qc) }, onError: fail })
   const t = q.data
   const ours = t && !t.seller.id
@@ -1062,8 +1149,17 @@ function TransferSheet({ id, onClose }: { id: string | null; onClose: () => void
         ) : undefined
       }
     >
+      {t && ours && t.invoice && t.invoice.status !== 'Cancelled' && t.state !== 'cancelled' && can('billing.view') && (
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <Button variant="secondary" onClick={() => setCopyOf(t.id)} aria-haspopup="dialog">
+            <FileText className="h-4 w-4" aria-hidden /> Partner's copy
+          </Button>
+          <span className="min-w-0 flex-1 text-xs text-dim">The invoice exactly as {t.buyer.name} sees it.</span>
+        </div>
+      )}
       {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !t ? <SkeletonRows rows={8} /> : <TransferBody t={t} trackUrl={ours ? `/partners/transfers/${t.id}/track` : undefined} onTracked={() => refresh(qc)} />}
       {t && <DispatchDialog path={`/partners/transfers/${t.id}/dispatch`} number={t.number} open={dispatching} onOpenChange={setDispatching} onDone={() => refresh(qc)} />}
+      {t && ours && t.invoice && <PartnerCopy t={t} open={copyOf === t.id} onOpenChange={(o) => !o && setCopyOf(null)} />}
     </Sheet>
   )
 }

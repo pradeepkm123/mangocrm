@@ -160,7 +160,9 @@ export function skillIntent(said: string, mine: Set<string>, pathname = '/'): As
     return { skill: 'objectives.progress', args: {} }
   }
   // ---- Company documents: "what is our refund policy?", "company policy on leave"
-  if (has('knowledge.answer') && /\b(polic(y|ies)|procedure|our (rules?|process|terms)|company (rules?|documents?|policy)|according to (our|the company s?) (documents?|policy))\b|கொள்கை|नीति/.test(s)) {
+  // (A question about doing something to a policy in the product, such as writing one, adding a version or making it current, is a how-to for the help articles.)
+  const policyWork = /\b(write|writing|add|create|creating|upload|retire|draft)\b.{0,30}\bpolic(y|ies)\b|\bpolic(y|ies) versions?\b|\bmake (a |the |this )?polic(y|ies) current\b/.test(s)
+  if (has('knowledge.answer') && !policyWork && /\b(polic(y|ies)|procedure|our (rules?|process|terms)|company (rules?|documents?|policy)|according to (our|the company s?) (documents?|policy))\b|கொள்கை|नीति/.test(s)) {
     return { skill: 'knowledge.answer', args: { question: tidy(said).slice(0, 300) } }
   }
 

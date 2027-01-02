@@ -58,6 +58,15 @@ export const MODULES = {
   // Job Vacancies: the company's open jobs. Everyone sees them; only HR and the Super Admin post, edit
   // and delete them (vacancies.manage, kept to HR by ROLE_ONLY).
   vacancies: ['view', 'manage'],
+  // Advanced HRMS (docs/HRMS_PLAN.md). hrms.manage runs every HR administrative process (announcements,
+  // events and, in later phases, grievances, documents, exit and assets): HR and the Super Admin only
+  // (ROLE_ONLY). hrms.self is the four things every employee does: read company news, answer event
+  // invitations, send feedback and send confidential complaints. Never held by a partner login.
+  hrms: ['manage', 'self'],
+  // Old Data (docs/modules/olddata.md): olddata.upload lets any staff login send in old papers (payment receipts, invoices,
+  // customer and vendor details, ledgers) and see what they themselves sent; olddata.manage receives, files and imports
+  // them: Finance and the Super Admin only (ROLE_ONLY). Never held by a partner or customer login.
+  olddata: ['upload', 'manage'],
 };
 
 export const ALL_PERMISSIONS = Object.entries(MODULES).flatMap(([m, acts]) => acts.map((a) => `${m}.${a}`));
@@ -71,7 +80,7 @@ const without = (list, ...remove) => list.filter((p) => !remove.includes(p));
  * (see services/migrations.service.js). Super Admin always gets every permission, so it is not listed.
  */
 const SELF_SERVICE = ['attendance.mark', 'leave.apply', 'holidays.view', 'payroll.self', 'chat.use'];
-export const PERM_VERSION = 17;
+export const PERM_VERSION = 19;
 /**
  * The hidden role every partner portal login has (modules/partners): no permission, never listed in
  * Roles & features, never given to staff. A portal login's access comes from the partner guard, not
@@ -147,6 +156,17 @@ export const ROLE_ADDITIONS = {
   // Warehouses (phase H3): approving transfers, write-offs and audit adjustments, and setting up
   // warehouses, stay with the Super Admin until given in Roles & features.
   17: {},
+  // Advanced HRMS (docs/HRMS_PLAN.md): HR runs it (the Super Admin gets every permission); every role gets
+  // hrms.self (EVERY_ROLE_ADDITIONS). No other role can hold hrms.manage (ROLE_ONLY). Not payroll.manage:
+  // Finance holds that.
+  18: {
+    hr: ['hrms.manage'],
+  },
+  // Old Data (docs/modules/olddata.md): Finance handles it (the Super Admin gets every permission); every role
+  // gets olddata.upload (EVERY_ROLE_ADDITIONS). No other role can hold olddata.manage (ROLE_ONLY).
+  19: {
+    finance: ['olddata.manage'],
+  },
 };
 
 /**
@@ -156,6 +176,8 @@ export const ROLE_ADDITIONS = {
 export const EVERY_ROLE_ADDITIONS = {
   10: ['price_list.view'],
   12: ['vacancies.view'],
+  18: ['hrms.self'],
+  19: ['olddata.upload'],
 };
 
 /**
@@ -234,7 +256,7 @@ const BASE_ROLES = [
     permissions: [
       'dashboard.view', 'team.view', 'team.edit',
       ...SELF_SERVICE, 'attendance.view_team', 'attendance.manage', 'leave.approve',
-      'holidays.manage', 'payroll.manage', 'advances.manage', 'birthdays.manage', 'vacancies.manage',
+      'holidays.manage', 'payroll.manage', 'advances.manage', 'birthdays.manage', 'vacancies.manage', 'hrms.manage',
       'tasks.view', 'tasks.create', 'tasks.edit', 'tasks.assign', 'mail.use',
     ],
   },
@@ -270,11 +292,12 @@ export const SUPER_ADMIN_ONLY = ['team.create', 'price_list.manage', 'warehouse.
  * Powers kept to certain roles: whatever a role's checklist or a personal grant says, only the Super
  * Admin, these roles and the company's own roles that work like them hold them (access.service drops
  * them for anyone else, and Roles & features shows them locked). Leave, permission, week-off and
- * attendance requests are decided by HR and the Super Admin only, and job vacancies are posted,
- * edited and deleted by them only.
+ * attendance requests are decided by HR and the Super Admin only, job vacancies are posted,
+ * edited and deleted by them only, and so is every administrative HR process (hrms.manage). Receiving, filing and importing
+ * old data (olddata.manage) is Finance's and the Super Admin's alone.
  */
-export const ROLE_ONLY = { 'leave.approve': ['hr'], 'vacancies.manage': ['hr'] };
-export const ROLE_ONLY_LABEL = { 'leave.approve': 'HR and Super Admin only', 'vacancies.manage': 'HR and Super Admin only' };
+export const ROLE_ONLY = { 'leave.approve': ['hr'], 'vacancies.manage': ['hr'], 'hrms.manage': ['hr'], 'olddata.manage': ['finance'] };
+export const ROLE_ONLY_LABEL = { 'leave.approve': 'HR and Super Admin only', 'vacancies.manage': 'HR and Super Admin only', 'hrms.manage': 'HR and Super Admin only', 'olddata.manage': 'Finance and Super Admin only' };
 export const roleMayHold = (role, perm) => !ROLE_ONLY[perm] || role?.key === 'tenant_admin' || ROLE_ONLY[perm].includes(role?.key) || ROLE_ONLY[perm].includes(role?.worksLike);
 
 /** Company-wide office roles that, like the branch admins, only the Super Admin assigns or manages. */
@@ -405,6 +428,8 @@ export const PERMISSION_META = {
   'ai_calls.manage': { group: 'Features', label: 'AI calls — upload a customer list and let the AI assistant phone them (uses the company’s calling credit)', feature: 'leads' },
   'mail.use': { group: 'Features', label: 'My email — send quotations and messages from my own mailbox', feature: 'whatsapp' },
   'champions.view': { group: 'Features', label: 'Champions — the leaderboard of who did the most (on the To-do list)' },
+  'hrms.self': { group: 'Features', label: 'Company updates & events — read news and announcements, answer event invitations, send feedback and complaints to HR', feature: 'attendance' },
+  'olddata.upload': { group: 'Features', label: 'Old Data — send in old papers (payment receipts, invoices, customer and vendor details, ledgers) and see your own uploads; Finance and the Super Admin handle them', feature: 'billing' },
   // ---- Administration ----
   'team.create': { group: 'Administration', label: 'Add team members' },
   'team.edit': { group: 'Administration', label: 'Edit team members and reset passwords' },
@@ -416,6 +441,8 @@ export const PERMISSION_META = {
   'field.manage': { group: 'Administration', label: 'Field visit settings', feature: 'field' },
   'whatsapp.manage': { group: 'Administration', label: 'WhatsApp numbers, limits & settings', feature: 'whatsapp' },
   'mail.manage': { group: 'Administration', label: 'Company email settings', feature: 'whatsapp' },
+  'hrms.manage': { group: 'Administration', label: 'Human Resources — post announcements and events, see who read them, and run every other HR process', feature: 'attendance' },
+  'olddata.manage': { group: 'Administration', label: 'Old Data — receive everyone’s uploads, open the files, file papers in the archive, import spreadsheets and the old records register', feature: 'billing' },
 };
 
 /** The checklist: every enforced key, grouped and ordered. Keys without metadata go under "Other". */

@@ -53,6 +53,11 @@ export function errorHandler(err, req, res, _next) {
   if (err?.code === 11000) {
     return res.status(409).json({ error: { code: 'DUPLICATE', message: 'A record with these details already exists', details: err.keyValue } });
   }
+  // A file over the upload limit, or more files than the route takes (multer): said plainly, not "something went wrong".
+  if (err?.name === 'MulterError') {
+    const big = err.code === 'LIMIT_FILE_SIZE';
+    return res.status(big ? 413 : 400).json({ error: { code: big ? 'FILE_TOO_LARGE' : 'BAD_UPLOAD', message: big ? 'This file is larger than the upload limit. Send a smaller file, or split it.' : 'The upload could not be read. Send one file at a time.' } });
+  }
   if (err?.type === 'entity.parse.failed') {
     return res.status(400).json({ error: { code: 'BAD_JSON', message: 'Malformed JSON body' } });
   }

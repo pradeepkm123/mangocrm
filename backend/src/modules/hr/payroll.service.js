@@ -7,17 +7,20 @@ import { getSetting, setSetting } from '../../services/settings.service.js';
 import { addPayAdjustment } from '../../services/stock.service.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
-import { emitToTenant } from '../../realtime/socket.js';
 import { encrypt, decrypt } from '../../utils/crypto.js';
 import { sendMail, mailConfigured } from '../../utils/mailer.js';
 import { pushConfigured } from '../push/index.js';
+import { writeWithFreeCode } from '../hrms/employee-code.js';
 import { HrProfile, PayrollRun, Payslip, Advance } from './models.js';
+import { payrollChanged } from './live.js';
 import { attSettings, currentMonth, monthBounds, monthLabel, loadPeriod, buildDays, summarise, todayYmd, assertOpen, toMin } from './calendar.js';
 import { PAY_DEFAULTS, RULE_DEFAULTS, computeSlip, computeMonthly, overtimeFromDays, tdsModeOf } from './pay-calc.js';
 
 export { PAY_DEFAULTS, RULE_DEFAULTS, computeSlip, computeMonthly, ptFor } from './pay-calc.js';
 
-const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'payroll' });
+// Live refresh: the people who run pay, and the employees a change is about (hr/live.js); never the whole company.
+const changed = (ctx, people) => payrollChanged(ctx, people);
+const slipOwners = async (ctx, month) => Payslip.distinct('userId', { tenantId: ctx.tenantId, month });
 const rs = (paise) => `₹${(Math.round(paise) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 const r1 = (n) => Math.round(n * 10) / 10;
 const dayLabel = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' });
@@ -117,7 +120,7 @@ const defined = (o = {}) => Object.fromEntries(Object.entries(o).filter(([, v]) 
 export async function upsertEmployee(ctx, userId, input) {
   const user = await assertTenantUser(ctx, userId, 'Employee');
   const p = (await HrProfile.findOne({ tenantId: ctx.tenantId, userId: user._id }).select('+bank.accountEnc')) || new HrProfile({ tenantId: ctx.tenantId, userId: user._id });
-  const before = { gross: p.salary?.gross || 0, mode: salaryMode(p.salary || {}), account: p.bank?.last4 || null };
+  const before = { gross: p.salary?.gross || 0, mode: salaryMode(p.salary || {}), account: p.bank?.last4 || null, code: p.employeeCode || null };
   if (input.employeeCode !== undefined) p.employeeCode = input.employeeCode;
   if (input.dob !== undefined) {
     if (input.dob && input.dob > todayYmd()) throw ApiError.badRequest('Date of birth cannot be in the future');
@@ -155,14 +158,16 @@ export async function upsertEmployee(ctx, userId, input) {
     p.bank = bank;
   }
   p.updatedBy = ctx.userId;
-  await p.save();
-  const after = { gross: p.salary?.gross || 0, mode: salaryMode(p.salary || {}), account: p.bank?.last4 || null };
+  // A code is one person's (hrms/employee-code.js, the same rule and lock as the HR directory): a code someone else has is a 409, and the check and the save are one step.
+  if (p.employeeCode && p.employeeCode !== before.code) await writeWithFreeCode(ctx, user._id, p.employeeCode, () => p.save()); else await p.save();
+  const after = { gross: p.salary?.gross || 0, mode: salaryMode(p.salary || {}), account: p.bank?.last4 || null, code: p.employeeCode || null };
   await audit(ctx, 'payroll.employee_update', {
     entity: 'HrProfile', entityId: p._id, summary: `Updated HR profile of ${user.name}`,
     changes: {
       ...(before.gross !== after.gross ? { gross: { from: before.gross, to: after.gross } } : {}),
       ...(before.mode !== after.mode ? { salaryMode: { from: before.mode, to: after.mode } } : {}),
       ...(before.account !== after.account ? { bankAccount: { from: before.account ? `XXXX${before.account}` : null, to: after.account ? `XXXX${after.account}` : null } } : {}),
+      ...(before.code !== after.code ? { employeeCode: { from: before.code, to: after.code } } : {}),
       ...(input.rules ? { rules: rulesOf(p) } : {}),
     },
   });
@@ -399,7 +404,7 @@ export async function finalise(ctx, month) {
   await fresh.save();
   await Payslip.updateMany({ tenantId: ctx.tenantId, month }, { $set: { status: 'finalised' } });
   await audit(ctx, 'payroll.finalise', { entity: 'PayrollRun', entityId: fresh._id, summary: `Finalised payroll for ${monthLabel(month)} (net ${rs(fresh.totals.net)})` });
-  changed(ctx);
+  changed(ctx, await slipOwners(ctx, month));
   return getRun(ctx, month);
 }
 
@@ -410,36 +415,43 @@ export async function reopen(ctx, month) {
   await run.save();
   await Payslip.updateMany({ tenantId: ctx.tenantId, month }, { $set: { status: 'draft' } });
   await audit(ctx, 'payroll.reopen', { entity: 'PayrollRun', entityId: run._id, summary: `Reopened payroll for ${monthLabel(month)}` });
-  changed(ctx);
+  changed(ctx, await slipOwners(ctx, month));
   return getRun(ctx, month);
 }
 
-/** In-app notification to everyone with a slip; email too when SMTP is configured. */
+/**
+ * In-app notification to everyone with a slip; email too when SMTP is configured. A slip is told to its own login alone: a login that
+ * may not be told (switched off since the month was run, or no longer allowed to read salary) gets no notification and no email
+ * either, and the email goes to the address the login has now, not the one the slip was made with.
+ */
 export async function notifySlips(ctx, month) {
   const run = await findRun(ctx, month);
   if (run.status !== 'finalised') throw ApiError.conflict('Finalise the month before sending salary slips');
   const slips = await Payslip.find({ tenantId: ctx.tenantId, month });
   const label = monthLabel(month);
-  let notified = 0;
+  const told = [];
   for (const s of slips) {
-    if (await notify(ctx.tenantId, s.userId, { type: 'payroll.slip', title: `Your salary slip for ${label} is ready`, body: `Salary to pay ${rs(s.net)}`, link: `/payroll?slip=${s._id}` })) notified++;
+    if (await notify(ctx.tenantId, s.userId, { type: 'payroll.slip', title: `Your salary slip for ${label} is ready`, body: `Salary to pay ${rs(s.net)}`, link: `/payroll?slip=${s._id}` })) told.push(s);
   }
+  const notified = told.length;
   let email;
   if (!mailConfigured()) email = { delivered: false, reason: 'SMTP_NOT_CONFIGURED', sent: 0, failed: 0 };
   else {
+    const logins = new Map((await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $in: told.map((s) => s.userId) } }).select('name email')).map((u) => [String(u._id), u]));
     let sent = 0, failed = 0;
-    for (const s of slips) {
-      if (!s.employee?.email) { failed++; continue; }
+    for (const s of told) {
+      const login = logins.get(String(s.userId));
+      if (!login?.email) { failed++; continue; }
       try {
         const r = await sendMail({
-          to: s.employee.email,
+          to: login.email,
           subject: `Salary slip for ${label}`,
-          text: `Hello ${s.employee.name},\n\nYour salary slip for ${label} is ready in the CRM (Payroll → My salary).\nEarned: ${rs(s.earned + s.additions)}\nDeductions: ${rs(s.totalDeductions)}\nNet pay: ${rs(s.net)}\n\nThis is an automated message.`,
+          text: `Hello ${login.name},\n\nYour salary slip for ${label} is ready in the CRM (Payroll → My salary).\nEarned: ${rs(s.earned + s.additions)}\nDeductions: ${rs(s.totalDeductions)}\nNet pay: ${rs(s.net)}\n\nThis is an automated message.`,
         });
         if (r.delivered) sent++; else failed++;
       } catch { failed++; }
     }
-    email = { delivered: sent > 0, sent, failed };
+    email = { delivered: sent > 0, sent, failed, skipped: slips.length - notified };
   }
   run.notifiedAt = new Date();
   await run.save();

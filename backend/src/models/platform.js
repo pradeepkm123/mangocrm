@@ -20,9 +20,19 @@ const fileSchema = new Schema({
   ref: { kind: String, id: ObjectId },
   /** SHA-256 of the bytes: the same file uploaded twice has the same one (proof of payment reuse). */
   sha256: { type: String, maxlength: 64 },
+  /** Who uploaded it when that is not a company user: a partner of the portal or an end customer of the customer pages (services/portal-uploads.js quota). */
+  origin: { kind: { type: String, enum: ['partner', 'customer'] }, id: ObjectId },
+  /** When the clean-up removed its bytes (services/file-cleanup.js); the row stays as the record of it. */
+  purgedAt: { type: Date, default: null },
 }, { timestamps: true });
 applyCommon(fileSchema);
 fileSchema.index({ tenantId: 1, 'ref.kind': 1, 'ref.id': 1 });
+// The upload quota (services/files.service.js assertUploadQuota) counts one person's recent files.
+fileSchema.index({ tenantId: 1, ownerId: 1, createdAt: -1 });
+// The portal quota counts one partner's or one customer's files of the last day.
+fileSchema.index({ tenantId: 1, 'origin.kind': 1, 'origin.id': 1, createdAt: -1 }, { partialFilterExpression: { 'origin.id': { $exists: true } } });
+// The clean-up looks for old unattached files and for dropped ones whose bytes are still stored.
+fileSchema.index({ tenantId: 1, purgedAt: 1, createdAt: 1 });
 export const FileObject = model('FileObject', fileSchema);
 
 /**

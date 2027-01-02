@@ -2,10 +2,10 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { BookOpen, Eye, EyeOff, IndianRupee, Pencil, ShieldAlert, ShoppingCart } from 'lucide-react'
+import { BookOpen, ClipboardList, Eye, EyeOff, IndianRupee, Pencil, ShieldAlert, ShoppingCart } from 'lucide-react'
 import { api, get, post, qs } from '@/lib/api'
 import type { Page } from '@/lib/types'
-import { cn, fmtDate, ymd } from '@/lib/utils'
+import { cn, figureSize, fmtDate, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -31,7 +31,7 @@ import { STATUS_LABEL, STATUS_TONE, statusOf, type VendorProfile, type VendorSta
  */
 export type VendorTab = 'overview' | 'orders' | 'bills' | 'payments' | 'claims' | 'quotes' | 'documents' | 'statement'
 
-type OrderRow = { id: string; number: string; date: string; status: 'open' | 'partly_received' | 'received' | 'billed' | 'cancelled'; totals: { grandTotal: number }; items: unknown[]; money?: { balance: number; state: string } }
+type OrderRow = { id: string; number: string; date: string; status: 'open' | 'partly_received' | 'received' | 'billed' | 'cancelled'; vendorState?: 'sent' | 'accepted' | 'declined' | 'dispatched'; totals: { grandTotal: number }; items: unknown[]; money?: { balance: number; state: string } }
 type ClaimRow = { id: string; number: string; kind: 'shortage' | 'damage'; state: string; amount: number; createdAt: string; orderNumber: string; receiptNumber: string; units: number }
 const PO_LABEL: Record<OrderRow['status'], [string, Tone]> = { open: ['Ordered', 'info'], partly_received: ['Part received', 'warn'], received: ['Received', 'accent'], billed: ['Billed', 'ok'], cancelled: ['Cancelled', 'neutral'] }
 const BILL_TONE: Record<Purchase['status'], Tone> = { Unpaid: 'warn', 'Partially Paid': 'info', Paid: 'ok', Cancelled: 'neutral' }
@@ -42,7 +42,7 @@ function Tile({ label, value, tone, sub }: { label: string; value: ReactNode; to
   return (
     <div className="min-w-0 rounded-2xl border border-line bg-s2 px-3 py-2.5">
       <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
-      <p className={cn('mt-0.5 break-words text-lg font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
+      <p className={cn('mt-0.5 break-words text-lg font-extrabold tabular-nums', figureSize(value), tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
       {/* A sub line can carry money (Includes opening ₹…): it wraps, it is never cut. */}
       {sub && <p className="break-words text-xs text-dim">{sub}</p>}
     </div>
@@ -124,7 +124,8 @@ function Overview({ v, onEdit, onPay, onStanding, go }: { v: VendorProfile; onEd
   const st = statusOf(v)
   const due = v.balance || 0
   return (
-    <div className="grid gap-4">
+    // grid-cols-1: one column that may be narrower than the widest table (each table scrolls in its own box), so nothing is cut off on a phone.
+    <div className="grid grid-cols-1 gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={STATUS_TONE[st]}>{STATUS_LABEL[st]}</Badge>
         {st !== 'active' && (
@@ -139,10 +140,12 @@ function Overview({ v, onEdit, onPay, onStanding, go }: { v: VendorProfile; onEd
         <Tile label={due < 0 ? 'Advance paid' : 'To pay'} value={money(Math.abs(due))} tone={due > 0 ? 'warn' : due < 0 ? 'ok' : undefined} sub={v.openingBalance ? `Includes opening ${money(v.openingBalance)}` : undefined} />
         <Tile label="Purchased" value={money(v.purchased)} sub={`${v.bills ?? 0} bill${v.bills === 1 ? '' : 's'}`} />
         <Tile label="Paid" value={money(v.paid)} />
-        <Tile label="Credit" value={v.creditLimit ? money(v.creditLimit) : 'No limit'} sub={v.creditDays ? `${v.creditDays} days to pay` : 'No credit days set'} />
+        <Tile label="Credit" value={(v.creditLimitEffective ?? v.creditLimit) ? money(v.creditLimitEffective ?? v.creditLimit) : 'No limit'} sub={[v.creditLimitIsDefault && 'The company default', v.creditDays ? `${v.creditDays} days to pay` : 'No credit days set'].filter(Boolean).join(' · ')} />
       </div>
       <div className="flex flex-wrap gap-2">
-        {can('purchases.create') && <Button size="sm" onClick={() => go(`/billing/purchases/new?vendor=${v.id}`)}><ShoppingCart className="h-4 w-4" /> Purchase</Button>}
+        {/* An order to this vendor (it sees it in its portal and approves it): the Super Admin's, as on Buying › Purchase orders. */}
+        {st === 'active' && can('purchases.create') && can('settings.manage') && <Button size="sm" onClick={() => go(`/billing?tab=buying&view=orders&new=${v.id}`)}><ClipboardList className="h-4 w-4" /> Purchase order</Button>}
+        {can('purchases.create') && <Button size="sm" variant={st === 'active' && can('settings.manage') ? 'secondary' : undefined} onClick={() => go(`/billing/purchases/new?vendor=${v.id}`)}><ShoppingCart className="h-4 w-4" /> Purchase</Button>}
         {can('purchases.edit') && due > 0 && <Button size="sm" variant="secondary" onClick={onPay}><IndianRupee className="h-4 w-4" /> Pay</Button>}
         <Button size="sm" variant="secondary" onClick={() => go(`/billing/ledger/vendor/${v.id}`)}><BookOpen className="h-4 w-4" /> Ledger</Button>
         {can('vendors.edit') && <Button size="sm" variant="secondary" onClick={onEdit}><Pencil className="h-4 w-4" /> Edit</Button>}
@@ -272,7 +275,12 @@ function OrdersTab({ vendorId, go }: { vendorId: string; go: (to: string) => voi
         <tr key={o.id} onClick={() => go(`/billing?tab=buying&po=${o.id}`)} className="cursor-pointer border-t border-line hover:bg-hover">
           <td className={td}><b>{o.number}</b><span className="block text-xs text-faint">{o.items.length} line{o.items.length === 1 ? '' : 's'}</span></td>
           <td className={`${td} text-dim`}>{fmtDate(o.date)}</td>
-          <td className={td}><Badge tone={PO_LABEL[o.status][1]}>{PO_LABEL[o.status][0]}</Badge></td>
+          <td className={td}>
+            <span className="flex flex-wrap gap-1">
+              <Badge tone={PO_LABEL[o.status][1]}>{PO_LABEL[o.status][0]}</Badge>
+              {(o.status === 'open' || o.status === 'partly_received') && o.vendorState && <Badge tone={o.vendorState === 'sent' ? 'warn' : o.vendorState === 'declined' ? 'bad' : 'ok'}>{o.vendorState === 'sent' ? 'Waiting for vendor' : o.vendorState === 'declined' ? 'Vendor declined' : 'Approved by vendor'}</Badge>}
+            </span>
+          </td>
           <td className={`${td} text-right tabular-nums`}>{money(o.totals.grandTotal)}</td>
           <td className={`${td} text-right tabular-nums`}>{o.money ? money(Math.max(0, o.money.balance)) : '—'}</td>
         </tr>

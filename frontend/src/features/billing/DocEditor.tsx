@@ -7,6 +7,7 @@ import { ApiError, api, get, patch, post, qs } from '@/lib/api'
 import { DOC_LABEL, DOC_TYPES, type Customer, type DocType, type Lead, type Page } from '@/lib/types'
 import { previewTotals } from '@/lib/money'
 import { addDays, cn, inr } from '@/lib/utils'
+import { DUE_DATE_HINT, latestDueDate } from '@/lib/credit'
 import { useAuth, useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Switch, Textarea } from '@/components/ui/form'
@@ -16,6 +17,8 @@ import { refreshBilling, rupeeInput, useBillingSettings } from './kit'
 import { ProductForm } from './tabs/ProductsTab'
 import type { BDoc, BProduct, CreditCheck, DocBank, TaxMode } from './types'
 import { blankForm, docBody, docName, docTypeOf, filledRows, formFromDoc, missing, newRow, rowFromProduct, rowsFromDoc, snapshot, STOCK_TYPES, type EditorForm, type Row } from './editor/form'
+import { DISPATCH_TYPES } from './editor/dispatch'
+import { DispatchPanel } from './editor/DispatchPanel'
 import { useLeaveGuard } from './editor/useLeaveGuard'
 import { UnsavedDialog } from './editor/UnsavedDialog'
 import { ProductAdder } from './editor/ProductAdder'
@@ -94,10 +97,11 @@ function DocEditor() {
   useEffect(() => {
     const d = copyOf.data
     // Today's date, its own number and the default bank; no due date, reference, lead or credit-note link from the original.
+    // The dispatch details are carried over (the date of the reference goes with the reference).
     if (d && d.type !== 'credit_note') {
       once('copy', () => {
         const { bankId: _b, ...copy } = formFromDoc(d)
-        load({ ...copy, date: blankForm(d.type).date, due: '', reference: '', leadId: '', againstId: '' })
+        load({ ...copy, date: blankForm(d.type).date, due: '', reference: '', leadId: '', againstId: '', dispatch: { ...copy.dispatch, referenceDate: '' } })
       })
     }
   }, [copyOf.data]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -112,6 +116,9 @@ function DocEditor() {
 
   const [known, setKnown] = useState<Map<string, BProduct>>(() => new Map())
   const [showErrors, setShowErrors] = useState(false)
+  // The server's words when it refused the due date typed beyond 30 days after the invoice date, with the two dates it was about:
+  // they show under the box until either date changes (a date the person typed is never changed for them).
+  const [refusedDue, setRefusedDue] = useState<{ date: string; due: string; text: string } | null>(null)
   /** Which button is saving: 'print' = Save and print. */
   const [saving, setSaving] = useState<'final' | 'draft' | 'print' | null>(null)
   const [done, setDone] = useState(false)
@@ -154,6 +161,18 @@ function DocEditor() {
     enabled: type === 'invoice' && (!editing || status === 'Draft') && !!form.customer?.id && can('billing.create'),
   })
 
+  // A new invoice starts with the company's default "Terms of Delivery" (Billing → Settings); a saved, copied or credit document keeps
+  // its own, and what is typed is never replaced. Both copies get it, so it is not an unsaved change.
+  const defaultDelivery = settings.data?.termsOfDelivery?.trim() || ''
+  useEffect(() => {
+    if (editing || copyParam || againstParam || type !== 'invoice' || !defaultDelivery) return
+    once('terms-of-delivery', () => {
+      const fill = (f: EditorForm): EditorForm => (f.dispatch.termsOfDelivery ? f : { ...f, dispatch: { ...f.dispatch, termsOfDelivery: defaultDelivery } })
+      setForm(fill)
+      setBase(fill)
+    })
+  }, [editing, copyParam, againstParam, type, defaultDelivery]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const { leave } = useLeaveGuard(dirty, (proceed) => setAsk(() => proceed))
   const backTo = editing ? `/billing/${id}` : againstParam ? `/billing/${againstParam}` : copyParam ? `/billing/${copyParam}` : `/billing?tab=${type}`
   const goBack = () => leave(() => ((window.history.state?.idx ?? 0) > 0 ? navigate(-1) : navigate(backTo)))
@@ -178,6 +197,8 @@ function DocEditor() {
       else leave(() => navigate(`/billing/${d.id}${then === 'print' ? '?print=1' : ''}`, { replace: true }), { force: true })
     } catch (e) {
       if (e instanceof ApiError && e.code === 'CREDIT_LIMIT') credit.refetch()
+      const refused = e instanceof ApiError ? e.fieldErrors().dueDate : undefined
+      setRefusedDue(refused ? { date: form.date, due: form.due, text: refused } : null)
       errMsg(e)
     } finally {
       setSaving(null)
@@ -306,7 +327,8 @@ function DocEditor() {
 
       {c?.blocked && form.customer && <CreditBanner c={c} customerId={form.customer.id} amount={total} onChanged={() => credit.refetch()} />}
 
-      <div className="grid gap-4 md:grid-cols-2">
+      {/* grid-cols-1: one column that may be narrower than its widest box; without it a long customer name (which is cut short with an ellipsis) widened the page past a phone's edge. */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <CustomerCard
           customer={form.customer}
           onChange={(cu) => set({ customer: cu, interOverride: null, againstId: '' })}
@@ -324,8 +346,13 @@ function DocEditor() {
             <Field label={`${DOC_LABEL[type]} date`}>
               <Input type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} />
             </Field>
-            <Field label={type === 'quotation' ? 'Valid until' : 'Due date'} hint={type === 'invoice' && !form.due && !editing ? 'Empty = customer’s credit days' : undefined}>
-              <Input type="date" value={form.due} min={form.date} onChange={(e) => set({ due: e.target.value })} />
+            {/* An invoice's or a pro forma's due date is at most 30 days after its date (the server refuses more): the calendar stops there, and a longer date typed by hand is refused on Save (never changed here). */}
+            <Field
+              label={type === 'quotation' ? 'Valid until' : 'Due date'}
+              error={refusedDue && refusedDue.date === form.date && refusedDue.due === form.due ? refusedDue.text : undefined}
+              hint={type === 'invoice' || type === 'proforma' ? `${type === 'invoice' && !form.due && !editing ? 'Empty = customer’s credit days. ' : ''}${DUE_DATE_HINT}` : undefined}
+            >
+              <Input type="date" value={form.due} min={form.date} max={type === 'invoice' || type === 'proforma' ? latestDueDate(form.date) : undefined} onChange={(e) => set({ due: e.target.value })} />
             </Field>
             <div className="flex flex-wrap items-center gap-1.5 sm:col-span-2" role="group" aria-label={type === 'quotation' ? 'Valid for' : 'Due in'}>
               {QUICK_DAYS.map(([label, n]) => {
@@ -337,14 +364,14 @@ function DocEditor() {
                     aria-pressed={!!v && form.due === v}
                     disabled={!form.date}
                     onClick={() => set({ due: v })}
-                    className="rounded-lg border border-line px-2.5 py-1 text-xs font-bold text-dim transition hover:border-accent hover:text-accent aria-pressed:border-accent aria-pressed:bg-tint aria-pressed:text-accent"
+                    className="min-h-9 rounded-lg border border-line px-2.5 py-1 text-xs font-bold text-dim transition sm:min-h-0 hover:border-accent hover:text-accent aria-pressed:border-accent aria-pressed:bg-tint aria-pressed:text-accent"
                   >
                     {label}
                   </button>
                 )
               })}
               {form.due && (
-                <button type="button" onClick={() => set({ due: '' })} className="px-1.5 py-1 text-xs font-bold text-faint hover:text-fg">
+                <button type="button" onClick={() => set({ due: '' })} className="min-h-9 px-2.5 py-1 text-xs font-bold text-dim hover:text-fg sm:min-h-0 sm:px-1.5">
                   Clear
                 </button>
               )}
@@ -400,6 +427,7 @@ function DocEditor() {
 
       <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="grid min-w-0 gap-4">
+          {DISPATCH_TYPES.includes(type) && <DispatchPanel value={form.dispatch} onChange={(p) => setForm((f) => ({ ...f, dispatch: { ...f.dispatch, ...p } }))} type={type} hasDefault={!!defaultDelivery} />}
           <Panel title="Charges & options">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Other charges" hint={bos ? 'No GST on a bill of supply' : 'Taxed at the highest GST rate among the items'} className="sm:col-span-2">

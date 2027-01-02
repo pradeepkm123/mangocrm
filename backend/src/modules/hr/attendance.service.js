@@ -7,10 +7,10 @@ import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { toCsv, assertTenantUser } from '../../services/helpers.js';
-import { permissionFilter } from '../../services/access.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { Branch } from '../branches/index.js';
 import { Attendance, LeaveRequest, HrProfile } from './models.js';
+import { tellDeciders } from './deciders.js';
 import {
   ATT_KEY, attSettings, todayYmd, currentMonth, monthBounds, monthOf, istHM, atIST, lateInfo, toMin,
   loadPeriod, buildDays, summarise, scopedUsers, resolveSubject, isLocked, assertOpen, addDays, monthLabel,
@@ -99,15 +99,14 @@ const ampm = (hm) => { const [h, m] = hm.split(':').map(Number); return `${h % 1
 /**
  * A check-in or check-out outside the office radius ("Allow and flag") needs no approval: it is saved
  * at once, and HR and the Super Admin (the people who decide attendance, `leave.approve`) are told
- * who punched, how far from which office and when. Punches at the office tell no one.
+ * who punched, how far from which office and when. Punches at the office tell no one. A decider whose
+ * role covers only a branch or a team is told only about the people it covers (hr/deciders.js).
  */
 async function tellOutside(ctx, kind, punch) {
   if (!punch.outside) return;
-  const filter = await permissionFilter(ctx.tenantId, 'leave.approve');
-  const people = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $ne: ctx.userId }, ...filter }).select('_id').limit(25);
   const title = `${ctx.userName} checked ${kind} outside the office`;
   const body = `${fmtDistance(punch.distanceM)} from ${punch.officeName} at ${ampm(istHM(punch.at))}`;
-  for (const u of people) await notify(ctx.tenantId, u._id, { type: 'attendance.outside', title, body, link: '/attendance?tab=overview' });
+  await tellDeciders(ctx, ctx.userId, { type: 'attendance.outside', title, body, link: '/attendance?tab=overview' });
 }
 
 export async function checkIn(ctx, input) {

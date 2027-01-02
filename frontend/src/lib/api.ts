@@ -4,12 +4,27 @@ import { API_URL } from '@/lib/utils'
 
 const BASE = API_URL + '/api/v1'
 
+/** What to say when the server gave no words of its own (a plain-text answer from the rate limiter or a proxy). */
+export const failText = (status: number) => (status === 429 ? 'Too many requests. Wait a minute and try again.' : status === 503 ? 'The service is busy or starting up. Try again in a moment.' : `Request failed (${status})`)
+
+/**
+ * A refused number of credit days, or a due date beyond the 30-day limit, is told in the server's own words ("Credit days can be 30 at most."): a dialog
+ * with no marked field would otherwise say only "Please check the highlighted fields". The boxes stop at 30, so this is only met by a page loaded before the limit.
+ */
+function refusedWords(code: string, details?: ApiError['details']): string | undefined {
+  if (code !== 'VALIDATION_ERROR') return undefined
+  const fe = details?.fieldErrors
+  const said = fe?.creditDays ?? fe?.dueDate
+  const text = Array.isArray(said) ? said[0] : said
+  return typeof text === 'string' && text ? text : undefined
+}
+
 export class ApiError extends Error {
   status: number
   code: string
   details?: { fieldErrors?: Record<string, string[] | string>; duplicates?: unknown[] } & Record<string, unknown>
   constructor(status: number, code: string, message: string, details?: ApiError['details']) {
-    super(message)
+    super(refusedWords(code, details) ?? message)
     this.status = status
     this.code = code
     this.details = details
@@ -23,12 +38,26 @@ export class ApiError extends Error {
 
 let refreshing: Promise<string | null> | null = null
 
+/**
+ * Lets go of this tab's login without ending the browser's session (its cookie is someone else's now): what the tab loaded is dropped,
+ * and the page loads again and signs in as whoever the browser holds. Never settles: nothing more is asked of the server as the wrong person.
+ */
+function startOver(): Promise<never> {
+  useAuth.setState({ token: null, profile: null })
+  window.location.reload()
+  return new Promise<never>(() => undefined)
+}
+
 /** Single-flight refresh: concurrent 401s share one refresh request. */
 export function refreshSession(): Promise<string | null> {
   refreshing ??= fetch(`${BASE}/auth/refresh`, { method: 'POST', credentials: 'include', headers: { 'X-Requested-With': 'crm' } })
     .then(async (r) => {
       if (!r.ok) return null
       const body = await r.json()
+      // The refresh cookie is the browser's, not this tab's. When another tab has signed in as someone else since, it answers with THAT
+      // person's token: this tab, still showing the first login's pages, bell and counts, must not carry on as them.
+      const shown = useAuth.getState().profile?.user.id
+      if (shown && body.data.user?.id && body.data.user.id !== shown) return startOver()
       useAuth.getState().setToken(body.data.accessToken)
       return body.data.accessToken as string
     })
@@ -65,7 +94,12 @@ export async function api<T = unknown>(path: string, opts: Opts = {}, retry = tr
     useAuth.getState().clear()
   }
   if (opts.raw) {
-    if (!res.ok) throw new ApiError(res.status, 'ERROR', 'Download failed')
+    if (!res.ok) {
+      // A refused download carries the server's own words (a report too big, an export that could not be recorded, a filter it did not accept).
+      const body = await res.json().catch(() => ({}))
+      const e = body?.error || {}
+      throw new ApiError(res.status, e.code || 'ERROR', e.message || (res.status === 429 || res.status === 503 ? failText(res.status) : 'Download failed'), e.details)
+    }
     return res as unknown as T
   }
   const method = opts.method || (opts.body !== undefined || opts.form ? 'POST' : 'GET')
@@ -73,10 +107,14 @@ export async function api<T = unknown>(path: string, opts: Opts = {}, retry = tr
     if (method !== 'GET') emitSaved({ method, path, body: opts.body, data: undefined })
     return undefined as T
   }
-  const body = await res.json().catch(() => ({}))
+  const read = await res.json().catch(() => null)
+  // A good answer to a read whose body would not come whole was cut off on the way (a dropped connection): that is not "no data".
+  // Said as a broken connection, the screen's query asks again (twice) and a person is told to check the connection, not shown a code word.
+  if (read === null && res.ok && method === 'GET') throw new ApiError(0, 'NETWORK', 'The answer did not arrive whole. Check your connection and try again.')
+  const body = read ?? {}
   if (!res.ok) {
     const e = body.error || {}
-    throw new ApiError(res.status, e.code || 'ERROR', e.message || `Request failed (${res.status})`, e.details)
+    throw new ApiError(res.status, e.code || 'ERROR', e.message || failText(res.status), e.details)
   }
   if (method !== 'GET') emitSaved({ method, path, body: opts.body, data: body?.data })
   return body as T
@@ -120,7 +158,7 @@ export async function stream(path: string, body: unknown, signal?: AbortSignal, 
   if (!res.ok) {
     const b = await res.json().catch(() => ({}))
     const e = b.error || {}
-    throw new ApiError(res.status, e.code || 'ERROR', e.message || `Request failed (${res.status})`, e.details)
+    throw new ApiError(res.status, e.code || 'ERROR', e.message || failText(res.status), e.details)
   }
   return res
 }

@@ -1,12 +1,14 @@
-import { BillingDoc } from '../../models/index.js';
+import { Customer } from '../../models/index.js';
 import { BillingProfile, Purchase, Vendor } from '../billing-plus/model.js';
-import { customerBalances, vendorBalances, overdueInvoices } from '../billing-plus/balances.js';
+import { customerBalances, vendorBalances, overdueByCustomer } from '../billing-plus/balances.js';
 import { creditBought } from '../billing-plus/monthly-credit.js';
 import { TradePartner, TradeLink, TradeTransfer, TradePayment } from '../partners/model.js';
 import { linkCredit } from '../partners/trade.js';
 import { me, partnerNames, tellStaff } from '../partners/common.js';
 import { tellPartner, rs } from '../partners/notices.js';
 import { PurchaseOrder, CreditLimitRequest } from '../procure/models.js';
+import { defaultVendorLimit, defaultCreditDays } from '../billing-plus/settings.js';
+import { lateFilter } from '../billing-plus/bill-due.js';
 import { orderMoney } from '../procure/payments.js';
 import { PartnerCreditRequest, CreditChange } from './model.js';
 import { recordCreditChange, changeView } from './history.js';
@@ -17,8 +19,8 @@ import { nextSeq } from '../../models/core.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { asCompany } from '../../utils/tenantContext.js';
-import { localDate } from '../../services/helpers.js';
-import { saveFile, assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
+import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
+import { savePortalFile, partnerOrigin } from '../../services/portal-uploads.js';
 
 /**
  * Credit accounts and requests for more credit (docs/CHANNEL_NETWORK_PLAN.md G1; the brief's 10.1 to
@@ -36,7 +38,6 @@ export const PROOF_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'applicatio
 const STATE_WORD = { pending: 'waiting', approved: 'approved', partly_approved: 'partly approved', rejected: 'rejected', withdrawn: 'withdrawn' };
 const PORTAL_LINK = '/portal/credit';
 const STAFF_LINK = '/finance?tab=requests';
-const startOfTodayIst = () => new Date(`${localDate('Asia/Kolkata')}T00:00:00+05:30`);
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
 
 /** Limit, used, available, utilisation and whether it is over or near the limit. A limit of 0 is no limit. */
@@ -60,16 +61,12 @@ export async function companyAccounts(ctx) {
   const partners = await TradePartner.find({ ...t, kind: { $in: ['distributor', 'dealer'] }, customerId: { $ne: null } }).select('kind name code status customerId').lean();
   if (!partners.length) return [];
   const ids = partners.map((p) => p.customerId);
-  const now = new Date();
-  const [bal, late, pending] = await Promise.all([
+  const [bal, lateBy, pending, dfltDays] = await Promise.all([
     customerBalances(ctx, ids),
-    BillingDoc.aggregate([
-      { $match: { ...t, customerId: { $in: ids }, type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: now } } },
-      { $group: { _id: '$customerId', n: { $sum: 1 }, amount: { $sum: { $max: [0, { $subtract: [{ $ifNull: ['$totals.grandTotal', 0] }, { $add: [{ $ifNull: ['$amountPaid', 0] }, { $ifNull: ['$amountCredited', 0] }] }] }] } } } },
-    ]),
+    overdueByCustomer(ctx, ids), // every overdue invoice, as the partner lists count it (billing-plus/balances.js)
     PartnerCreditRequest.find({ ...t, providerId: null, state: 'pending' }).select('number buyerId additional requestedLimit createdAt').lean(),
+    defaultCreditDays(ctx),
   ]);
-  const lateBy = new Map(late.map((x) => [String(x._id), x]));
   const pendBy = new Map(pending.map((r) => [String(r.buyerId), r]));
   // A monthly limit counts what was bought on credit this month, not what is owed (billing-plus/monthly-credit.js).
   const boughtBy = new Map(await Promise.all(partners.filter((p) => bal.get(String(p.customerId))?.creditPeriod === 'monthly').map(async (p) => [String(p.customerId), (await creditBought(ctx, p.customerId)).used])));
@@ -82,7 +79,8 @@ export async function companyAccounts(ctx) {
       provider: { id: null, name: ctx.tenantName || 'The company', kind: 'company' },
       party: { id: String(p._id), name: p.name, code: p.code || '', kind: p.kind, status: p.status },
       customerId: String(p.customerId), linkId: null, vendorId: null, active: p.status === 'active',
-      limit: b.creditLimit || 0, period: b.creditPeriod || 'total', days: b.creditDays || 0, blockOverdue: b.blockOverdue ?? null,
+      // The days an invoice to it is dated with: its own, else the company's default (0 on its billing terms = the default).
+      limit: b.creditLimit || 0, period: b.creditPeriod || 'total', days: b.creditDays || dfltDays, daysIsDefault: !b.creditDays && dfltDays > 0, blockOverdue: b.blockOverdue ?? null,
       outstanding: b.balance, committed: 0, used, ...figures(b.creditLimit || 0, used),
       overdue: { n: l?.n || 0, amount: l?.amount || 0 },
       pendingRequest: pendingBrief(pendBy.get(String(p._id))),
@@ -143,29 +141,33 @@ export async function networkAccounts(ctx) {
 
 /**
  * Each vendor's credit to the company, with what is ordered on credit and not billed yet counted as
- * used (the same figures as procure/credit.js creditOf, for every vendor at once). Vendors with no
- * limit, no days, nothing owed and no request are not credit accounts and are left out.
+ * used (the same figures as procure/credit.js creditOf, for every vendor at once). The limit is the vendor's own,
+ * else the company's default for a new vendor (Billing settings), so with a default every vendor is an account;
+ * with none, vendors with no limit, no days, nothing owed and no request are left out.
  */
 export async function vendorAccounts(ctx) {
   const t = { tenantId: ctx.tenantId };
-  const [vendors, bal, pending, portal] = await Promise.all([
+  const [vendors, bal, pending, portal, dflt] = await Promise.all([
     Vendor.find({ ...t, deletedAt: null }).select('name creditLimit creditDays').lean(),
     vendorBalances(ctx),
     CreditLimitRequest.find({ ...t, status: 'pending' }).select('number vendorId additional requestedLimit createdAt').lean(),
     TradePartner.find({ ...t, vendorId: { $ne: null }, status: 'active' }).select('vendorId').lean(),
+    defaultVendorLimit(ctx),
   ]);
   const pendBy = new Map(pending.map((r) => [String(r.vendorId), r]));
-  const shown = vendors.filter((v) => v.creditLimit > 0 || v.creditDays > 0 || (bal.get(String(v._id))?.balance || 0) !== 0 || pendBy.has(String(v._id)));
+  const limitOf = (v) => (v.creditLimit > 0 ? v.creditLimit : dflt);
+  const shown = vendors.filter((v) => limitOf(v) > 0 || v.creditDays > 0 || (bal.get(String(v._id))?.balance || 0) !== 0 || pendBy.has(String(v._id)));
   if (!shown.length) return [];
   const ids = shown.map((v) => v._id);
   const [late, orders] = await Promise.all([
     Purchase.aggregate([
-      { $match: { ...t, vendorId: { $in: ids }, status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: startOfTodayIst() } } },
+      { $match: { ...t, deletedAt: null, vendorId: { $in: ids }, status: { $in: ['Unpaid', 'Partially Paid'] }, ...lateFilter() } },
       { $group: { _id: '$vendorId', n: { $sum: 1 }, amount: { $sum: { $max: [0, { $subtract: [{ $ifNull: ['$totals.grandTotal', 0] }, { $ifNull: ['$amountPaid', 0] }] }] } } } },
     ]),
-    PurchaseOrder.find({ ...t, vendorId: { $in: ids }, status: { $in: ['open', 'partly_received', 'received'] }, terms: { $in: ['credit', null] } }).select('vendorId totals status terms creditDays date').lean(),
+    // What the company owes a vendor is the whole company's, whichever branch is being viewed or held to (procure/credit.js creditOf reads it so).
+    PurchaseOrder.find({ ...t, vendorId: { $in: ids }, status: { $in: ['open', 'partly_received', 'received'] }, terms: { $in: ['credit', null] } }).setOptions({ allBranches: true }).select('vendorId totals status terms creditDays date').lean(),
   ]);
-  const money = await orderMoney(ctx.tenantId, orders);
+  const money = await orderMoney(ctx.tenantId, orders, { all: true });
   const committedBy = new Map();
   for (const o of orders) {
     const k = String(o.vendorId);
@@ -185,8 +187,8 @@ export async function vendorAccounts(ctx) {
       provider: { id: k, name: v.name, kind: 'vendor' },
       party: { id: null, name: ctx.tenantName || 'The company', code: '', kind: 'company', status: '' },
       customerId: null, linkId: null, vendorId: k, active: true, portal: withPortal.has(k),
-      limit: v.creditLimit || 0, days: v.creditDays || 0, blockOverdue: null,
-      outstanding, committed, used, ...figures(v.creditLimit || 0, used),
+      limit: limitOf(v), days: v.creditDays || 0, blockOverdue: null, isDefault: !(v.creditLimit > 0) && dflt > 0,
+      outstanding, committed, used, ...figures(limitOf(v), used),
       overdue: { n: l?.n || 0, amount: l?.amount || 0 },
       pendingRequest: pendingBrief(pendBy.get(k)),
     };
@@ -218,6 +220,29 @@ const STATE_FILTER = {
 };
 
 /**
+ * Whether the reader may change each of these rows: the pencil. The rules of the saves behind it, so that a pencil is never shown that the
+ * server would refuse; worked out for the rows on the page only (one read of the customers on it, none for the rest):
+ * - company: the customer's billing terms (customers.edit and billing.approve; PUT /billing/customers/:id/profile), of a customer the
+ *   reader can open: someone held to a branch cannot open another branch's, and the server says not found;
+ * - network: a distributor's link to a dealer, the Super Admin's (PATCH /partners/links/:id), while it is linked: the terms of a link that
+ *   has ended stay as they were until it is opened again;
+ * - vendor: vendors.edit (PATCH /billing/vendors/:id).
+ */
+async function withEditRights(ctx, rows) {
+  const ids = rows.filter((r) => r.kind === 'company').map((r) => r.customerId);
+  // The statement opens for an archived customer too; its terms are not changed.
+  const found = ids.length ? await Customer.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).setOptions({ withDeleted: true }).select('deletedAt').lean() : [];
+  const readable = new Set(found.map((c) => String(c._id)));
+  const editable = new Set(can(ctx, 'customers.edit') && can(ctx, 'billing.approve') ? found.filter((c) => !c.deletedAt).map((c) => String(c._id)) : []);
+  const editVendors = can(ctx, 'vendors.edit');
+  return rows.map((r) => ({
+    ...r,
+    canEdit: r.kind === 'company' ? editable.has(r.customerId) : r.kind === 'network' ? ctx.roleKey === 'tenant_admin' && r.active : editVendors,
+    ...(r.kind === 'company' && !readable.has(r.customerId) ? { open: false } : {}),
+  }));
+}
+
+/**
  * Every credit account on one page, with filters (over the limit, near it, overdue, a request
  * waiting, no limit) and the figures of each kind. Vendor accounts are shown to those who may see
  * vendors. Worst first: over the limit, then by how much of the limit is used.
@@ -236,7 +261,7 @@ export async function creditAccounts(ctx, q = {}) {
   rows.sort((a, b) => Number(b.over) - Number(a.over) || (b.usedPct ?? -1) - (a.usedPct ?? -1) || b.overdue.amount - a.overdue.amount || a.party.name.localeCompare(b.party.name));
   const page = q.page || 1;
   const limit = q.limit || 25;
-  return { items: rows.slice((page - 1) * limit, page * limit), total: rows.length, page, limit, summary, kinds };
+  return { items: await withEditRights(ctx, rows.slice((page - 1) * limit, page * limit)), total: rows.length, page, limit, summary, kinds };
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -424,10 +449,11 @@ async function myAccounts(ctx, p) {
   const t = { tenantId: ctx.tenantId };
   const out = [];
   if (p.customerId) {
-    const [bal, late, pending] = await Promise.all([
+    const [bal, late, pending, dfltDays] = await Promise.all([
       customerBalances(ctx, [p.customerId]),
-      overdueInvoices(ctx, p.customerId),
+      overdueByCustomer(ctx, [p.customerId]),
       PartnerCreditRequest.findOne({ ...t, buyerId: p.id, providerId: null, state: 'pending' }).lean(),
+      defaultCreditDays(ctx),
     ]);
     const b = bal.get(String(p.customerId)) || { balance: 0, creditLimit: 0, creditDays: 0, blockOverdue: null };
     const monthly = b.creditPeriod === 'monthly';
@@ -435,8 +461,8 @@ async function myAccounts(ctx, p) {
     out.push({
       provider: { id: 'company', name: ctx.tenantName || 'The company', kind: 'company' },
       period: monthly ? 'monthly' : 'total',
-      limit: b.creditLimit || 0, days: b.creditDays || 0, outstanding: b.balance, used, ...figures(b.creditLimit || 0, used),
-      overdue: { n: late.length, amount: late.reduce((a, d) => a + Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0)), 0) },
+      limit: b.creditLimit || 0, days: b.creditDays || dfltDays, daysIsDefault: !b.creditDays && dfltDays > 0, outstanding: b.balance, used, ...figures(b.creditLimit || 0, used),
+      overdue: late.get(String(p.customerId)) || { n: 0, amount: 0 },
       pendingRequest: pendingBrief(pending),
     });
   }
@@ -493,7 +519,7 @@ export async function portalCredit(ctx) {
     requests: mineViews,
     toMe: toMeViews.map((v, i) => ({ ...v, now: toMe[i].linkId ? nowBy.get(String(toMe[i].linkId)) || null : null })),
     history: history.map((h) => ({
-      ...changeView(h, { portal: true }),
+      ...changeView(h, { portal: true, company: ctx.tenantName || 'The company' }),
       // Whose account: the partner's own (from the company or its distributor), or a dealer's it supplies.
       account: h.kind === 'company' ? { from: ctx.tenantName || 'The company', to: 'You' }
         : String(h.providerId) === String(p.id) ? { from: 'You', to: dealerNames.get(String(h.partnerId))?.name || 'A dealer' }
@@ -507,7 +533,7 @@ export async function uploadCreditFile(ctx, file) {
   me(ctx, 'distributor', 'dealer');
   if (!file) throw ApiError.badRequest('Attach the document in the "file" field');
   if (!PROOF_TYPES.includes(String(file.mimetype).split(';')[0].trim().toLowerCase())) throw ApiError.badRequest('Upload a photo (JPEG, PNG or WebP) or a PDF');
-  const f = await saveFile(ctx, { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: 'portal.credit' });
+  const f = await savePortalFile(ctx, partnerOrigin(ctx), { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: 'portal.credit' });
   return { id: String(f._id), name: f.name, mime: f.mime, size: f.size };
 }
 
@@ -515,12 +541,12 @@ export async function uploadCreditFile(ctx, file) {
 async function accountFor(ctx, p, provider) {
   if (provider === 'company') {
     if (!p.customerId) throw ApiError.conflict(`You have no account with ${ctx.tenantName || 'the company'} yet: ask them to open one`);
-    const [bal, late] = await Promise.all([customerBalances(ctx, [p.customerId]), overdueInvoices(ctx, p.customerId)]);
+    const [bal, late] = await Promise.all([customerBalances(ctx, [p.customerId]), overdueByCustomer(ctx, [p.customerId])]);
     const b = bal.get(String(p.customerId)) || { balance: 0, creditLimit: 0 };
     return {
       providerId: null, providerName: ctx.tenantName || 'The company', customerId: p.customerId, linkId: null,
       limit: b.creditLimit || 0, outstanding: b.balance,
-      overdue: late.reduce((a, d) => a + Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0)), 0),
+      overdue: late.get(String(p.customerId))?.amount || 0,
     };
   }
   if (p.kind !== 'dealer') throw ApiError.badRequest(`Ask ${ctx.tenantName || 'the company'} for more credit`);
@@ -566,7 +592,8 @@ export async function raiseRequest(ctx, input) {
   if (a.providerId) {
     await tellPartner(ctx.tenantId, { _id: a.providerId }, { type: 'portal.credit', title: `${p.name} asks you for more credit`, body, link: PORTAL_LINK });
   } else {
-    await tellStaff(ctx.tenantId, 'billing.approve', { type: 'finance.credit', title: first ? `${p.name} asks for credit` : `${p.name} asks for more credit`, body, link: STAFF_LINK });
+    // Told to those who approve credit in the branch of the partner's customer record, and the roles that cover every branch (not another branch's).
+    await tellStaff(ctx.tenantId, 'billing.approve', { type: 'finance.credit', title: first ? `${p.name} asks for credit` : `${p.name} asks for more credit`, body, link: STAFF_LINK }, { about: p.id });
   }
   await audit(ctx, 'portal.credit.request', { entity: 'PartnerCreditRequest', entityId: r._id, summary: first ? `${p.name} asked ${a.providerName} for credit of ${rs(r.requestedLimit)} (${r.number})` : `${p.name} asked ${a.providerName} for ${rs(input.additional)} more credit (${r.number}: ${rs(a.limit)} to ${rs(r.requestedLimit)})` });
   changed(ctx);
@@ -584,7 +611,7 @@ export async function withdrawRequest(ctx, id) {
   if (!done.modifiedCount) throw ApiError.conflict(`This request is already ${STATE_WORD[r.state]}`);
   const notice = { type: r.providerId ? 'portal.credit' : 'finance.credit', title: `${p.name} withdrew ${r.number}`, body: `Its request for ${rs(r.additional)} more credit is withdrawn.` };
   if (r.providerId) await tellPartner(ctx.tenantId, { _id: r.providerId }, { ...notice, link: PORTAL_LINK });
-  else await tellStaff(ctx.tenantId, 'billing.approve', { ...notice, link: STAFF_LINK });
+  else await tellStaff(ctx.tenantId, 'billing.approve', { ...notice, link: STAFF_LINK }, { about: p.id });
   await audit(ctx, 'portal.credit.withdraw', { entity: 'PartnerCreditRequest', entityId: r._id, summary: `${p.name} withdrew credit request ${r.number}` });
   changed(ctx);
   const [view] = await views(ctx, [{ ...r, state: 'withdrawn', decidedAt: at, decidedByName: ctx.userName }], { portal: true });

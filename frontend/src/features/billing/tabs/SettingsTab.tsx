@@ -7,9 +7,11 @@ import type { FileRef } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Textarea } from '@/components/ui/form'
 import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
-import { PhotoPicker } from '@/components/media'
 import { errMsg } from '../../shared'
-import { useBillingSettings } from '../kit'
+import { BrandImage } from './BrandImage'
+import { toRupees } from '@/lib/utils'
+import { CREDIT_DAYS_HINT, creditDaysOf } from '@/lib/credit'
+import { rupeeInput, useBillingSettings } from '../kit'
 import type { BankDetails, BillingSettings, Template } from '../types'
 
 const TERM_TYPES = [
@@ -21,10 +23,19 @@ const TERM_TYPES = [
   ['purchase', 'Purchase orders / bills'],
 ] as const
 const TEMPLATES: { value: Template; label: string; hint: string }[] = [
+  {
+    value: 'gst',
+    label: 'Tax invoice (GST format)',
+    hint: 'The boxed A4 tax invoice of Indian accounting software: company, consignee and buyer, the dispatch and reference boxes, an HSN/SAC tax summary, declaration and signatory. A long invoice continues on the next page with the header repeated. Quotations and proformas print as a price sheet with your bank details. Print opens the PDF, so the printed pages are the PDF’s pages.',
+  },
+  {
+    value: 'supplier',
+    label: 'Tax invoice (supplier format)',
+    hint: 'A boxed A4 tax invoice in the form a supplier sends: your name, address, GSTIN, PAN and CIN on top, billed-to and shipped-to, the items, the tax lines, the HSN summary, your bank details, terms and signature. It uses the PIN, PAN, CIN and Udyam number from Settings. Quotations and proformas still print as the price sheet, and purchase bills as Classic. Print opens the PDF, so the printed pages are the PDF’s pages.',
+  },
   { value: 'classic', label: 'Classic', hint: 'Bordered A4 layout' },
   { value: 'modern', label: 'Modern', hint: 'A4 with a colour header band' },
   { value: 'thermal', label: 'Thermal', hint: '3-inch (80 mm) receipt printers' },
-  { value: 'gst', label: 'GST format', hint: 'Boxed A4: invoices, challans and credit notes as a tax invoice with an HSN tax summary; quotations and proformas as a price sheet with your bank details' },
 ]
 type Form = Omit<BillingSettings, 'logo' | 'signature' | 'seal' | 'expenseCategories'>
 
@@ -37,10 +48,14 @@ export default function SettingsTab() {
   const [sign, setSign] = useState<FileRef[]>([])
   const [seal, setSeal] = useState<FileRef[]>([])
   const [errors, setErrors] = useState<Record<string, string>>({})
+  // "Default credit limit with a new vendor", in rupees as it is typed (the server keeps paise).
+  const [vendorLimit, setVendorLimit] = useState('')
   useEffect(() => {
     if (!s.data) return
     const { logo: l, signature: g, seal: sl, expenseCategories: _c, ...rest } = s.data // eslint-disable-line @typescript-eslint/no-unused-vars
-    setV(rest)
+    // A default above the limit (kept from before it) is shown as the limit: the server brings it down when it starts.
+    setV({ ...rest, credit: { ...rest.credit, defaultDays: creditDaysOf(rest.credit.defaultDays) } })
+    setVendorLimit(rest.vendorCredit?.defaultLimit ? toRupees(rest.vendorCredit.defaultLimit) : '')
     setLogo(l ? [l] : [])
     setSign(g ? [g] : [])
     setSeal(sl ? [sl] : [])
@@ -58,9 +73,12 @@ export default function SettingsTab() {
         signName: v!.signName,
         template: v!.template,
         jurisdiction: v!.jurisdiction || '',
+        termsOfDelivery: (v!.termsOfDelivery || '').trim(),
+        declaration: (v!.declaration || '').trim(),
         color: v!.color,
         allowNegativeStock: v!.allowNegativeStock,
         credit: v!.credit,
+        vendorCredit: { defaultLimit: Number(vendorLimit || 0) },
       }),
     onSuccess: () => {
       setErrors({})
@@ -80,9 +98,10 @@ export default function SettingsTab() {
     <div className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="Print & PDF">
-          <div className="grid gap-4">
+          {/* grid-cols-1 (a column that may shrink to the panel): the five-option template strip scrolls inside itself and must not widen the panel */}
+          <div className="grid grid-cols-1 gap-4">
             <Field label="Template" hint={TEMPLATES.find((t) => t.value === v.template)?.hint}>
-              <Segmented value={v.template} onChange={(template) => setV({ ...v, template })} options={TEMPLATES.map((t) => ({ value: t.value, label: t.label }))} />
+              <Segmented value={v.template} onChange={(template) => setV({ ...v, template })} label="Print template" options={TEMPLATES.map((t) => ({ value: t.value, label: t.label }))} />
             </Field>
             <Field label="Accent colour" error={errors.color} hint="Used by the Modern template">
               <div className="flex items-center gap-2">
@@ -90,15 +109,15 @@ export default function SettingsTab() {
                 <Input className="w-32" value={v.color} maxLength={7} onChange={(e) => setV({ ...v, color: e.target.value })} aria-label="Accent colour hex code" />
               </div>
             </Field>
-            <Field label="Logo" error={errors.logoId} hint="PNG or JPG, shown on documents">
-              <PhotoPicker value={logo} onChange={setLogo} purpose="billing.logo" max={1} camera={false} label="Upload logo" />
+            <Field label="Logo" error={errors.logoId}>
+              <BrandImage value={logo[0] ?? null} onChange={(f) => setLogo(f ? [f] : [])} noun="logo" label="Upload logo" hint="Printed at the top left of your documents, beside the company name." purpose="billing.logo" />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Signature" error={errors.signatureId} hint="Printed above “Authorised signatory”">
-                <PhotoPicker value={sign} onChange={setSign} purpose="billing.signature" max={1} camera={false} label="Upload" />
+              <Field label="Signature" error={errors.signatureId}>
+                <BrandImage value={sign[0] ?? null} onChange={(f) => setSign(f ? [f] : [])} noun="signature" narrow label="Upload signature" hint="Printed above “Authorised Signatory”. A signature on white paper or on a clear background looks best." purpose="billing.signature" />
               </Field>
-              <Field label="Round seal" error={errors.sealId} hint="Company stamp printed beside the signature. A square PNG with a clear background looks best.">
-                <PhotoPicker value={seal} onChange={setSeal} purpose="billing.seal" max={1} camera={false} label="Upload seal" />
+              <Field label="Round seal" error={errors.sealId}>
+                <BrandImage value={seal[0] ?? null} onChange={(f) => setSeal(f ? [f] : [])} noun="seal" narrow label="Upload seal" hint="The company stamp, printed in the signature box. A square picture with a clear background looks best." purpose="billing.seal" />
               </Field>
             </div>
             <p className="-mt-2 text-xs text-faint">Each document can hide the seal and signature with “Show round seal & signature” in the editor.</p>
@@ -129,14 +148,18 @@ export default function SettingsTab() {
               <Checkbox checked={v.credit.blockOverdue} onChange={(blockOverdue) => setV({ ...v, credit: { ...v.credit, blockOverdue } })} label="Also need approval when the customer has overdue invoices" />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Default credit days" hint="Due date for customers without their own terms">
-                <Input inputMode="numeric" value={String(v.credit.defaultDays)} onChange={(e) => setV({ ...v, credit: { ...v.credit, defaultDays: Number(e.target.value.replace(/[^0-9]/g, '') || 0) } })} />
+              <Field label="Default credit days" error={errors['credit.defaultDays'] || errors.credit} hint={`${CREDIT_DAYS_HINT}. Due date for customers without their own terms`}>
+                <Input inputMode="numeric" value={String(v.credit.defaultDays)} onChange={(e) => setV({ ...v, credit: { ...v.credit, defaultDays: creditDaysOf(e.target.value) } })} />
               </Field>
               <Field label="Grace days before overdue" hint="Used with the overdue rule">
                 <Input inputMode="numeric" value={String(v.credit.graceDays)} onChange={(e) => setV({ ...v, credit: { ...v.credit, graceDays: Number(e.target.value.replace(/[^0-9]/g, '') || 0) } })} />
               </Field>
             </div>
           </div>
+          <h4 className="mb-2 mt-6 text-[13px] font-extrabold">Credit from vendors</h4>
+          <Field label="Default credit limit with a new vendor (₹)" error={errors['vendorCredit.defaultLimit'] || errors.vendorCredit} hint="The most you may owe a vendor on credit (unpaid bills plus orders on credit not billed yet), until that vendor sets its own limit. An order or bill that would go past it is refused; paying in full is never refused. 0 = no limit.">
+            <Input inputMode="decimal" value={vendorLimit} placeholder="0" onChange={(e) => setVendorLimit(rupeeInput(e.target.value))} />
+          </Field>
           <h4 className="mb-2 mt-6 text-[13px] font-extrabold">Stock</h4>
           <Field hint="When off, invoices and challans are refused if a tracked product has too little stock.">
             <Checkbox checked={v.allowNegativeStock} onChange={(allowNegativeStock) => setV({ ...v, allowNegativeStock })} label="Allow selling more than the stock on hand (negative stock)" />
@@ -193,19 +216,25 @@ export default function SettingsTab() {
       </Panel>
 
       <Panel title="Default terms by document type">
-        <p className="-mt-2 mb-3 text-xs text-faint">Filled in automatically when a document is created without its own terms. Leave empty to use the organization terms.</p>
+        <p className="-mt-2 mb-3 text-xs text-faint">Filled in automatically when a document is created without its own terms. Leave empty to use the organization terms. On a tax invoice, delivery challan or credit note they are printed under “Declaration”.</p>
         <div className="grid gap-4 md:grid-cols-2">
           {TERM_TYPES.map(([k, label]) => (
             <Field key={k} label={label}>
               <Textarea value={v.terms[k] || ''} maxLength={4000} onChange={(e) => setV({ ...v, terms: { ...v.terms, [k]: e.target.value } })} />
             </Field>
           ))}
+          <Field label="Default terms of delivery" error={errors.termsOfDelivery} hint="Printed in the “Terms of Delivery” box of the tax invoice. A new invoice starts with this text, and you can change it on that invoice. Leave empty to leave the box empty.">
+            <Textarea value={v.termsOfDelivery || ''} maxLength={500} onChange={(e) => setV({ ...v, termsOfDelivery: e.target.value })} />
+          </Field>
+          <Field label="Declaration on quotations and proformas" error={errors.declaration} hint="Printed under Declaration on quotations and proformas. Leave empty to use the standard sentence.">
+            <Textarea value={v.declaration || ''} maxLength={1000} onChange={(e) => setV({ ...v, declaration: e.target.value })} />
+          </Field>
         </div>
       </Panel>
 
-      {/* Clear of the help button in the corner on wider screens. */}
-      <div className="sticky bottom-20 z-10 flex justify-end md:bottom-4 md:mr-16">
-        <Button size="lg" loading={save.isPending} onClick={() => save.mutate()} className="shadow-pop">
+      {/* Clear of the help button in the corner on wider screens. Only the button takes taps: the empty band round it must not cover the box under it (the declaration, on a phone). */}
+      <div className="pointer-events-none sticky bottom-20 z-10 flex justify-end md:bottom-4 md:mr-16">
+        <Button size="lg" loading={save.isPending} onClick={() => save.mutate()} className="pointer-events-auto shadow-pop">
           Save billing settings
         </Button>
       </div>

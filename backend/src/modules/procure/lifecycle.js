@@ -47,7 +47,9 @@ export async function vendorLife(ctx, u) {
     u.receiptId ? GoodsReceipt.findOne({ ...t, _id: u.receiptId }).select('number receivedAt receivedByName').lean() : null,
     u.orderId ? DispatchSerial.findOne({ ...t, orderId: u.orderId, serial: u.serial }).sort({ createdAt: 1 }).select('shipmentId createdAt').lean() : null,
   ]);
-  const ship = listed && po ? (po.shipments || []).find((s) => same(s._id, listed.shipmentId)) : null;
+  // The courier and its tracking number are the buyers' (purchases.view): a login that reads the serial search for
+  // billing or warranty sees that the vendor listed the unit, not how the parcel travelled.
+  const ship = listed && po && ctx.permissions?.has('purchases.view') ? (po.shipments || []).find((s) => same(s._id, listed.shipmentId)) : null;
   const name = vendor?.name || 'The vendor';
   const steps = [
     po && { at: po.date, kind: 'ordered', by: ctx.tenantName || 'The company', ref: po.number, note: '' },

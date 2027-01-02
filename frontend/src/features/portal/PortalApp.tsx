@@ -19,7 +19,8 @@ import { BrandMark, Wordmark } from '@/components/layout/Brand'
 import { ThemeSwitch } from '@/components/layout/ThemeSwitch'
 import { HelperRailButton } from '@/features/helper/Helper'
 import { PortalHelper } from '@/features/helper/accounts'
-import { PortalHome, PortalOrders, PortalOrder, PortalBills, PortalBill, PortalPayments, PortalStatement, PortalAccount } from './pages'
+import { PortalHome } from './dashboard'
+import { PortalOrders, PortalOrder, PortalBills, PortalBill, PortalPayments, PortalStatement, PortalAccount } from './pages'
 import { PortalQuote, PortalQuotes } from './quotes'
 import { PortalCredit } from './credit'
 import { PortalProfile } from './profile'
@@ -42,6 +43,8 @@ const TradeReports = lazy(() => import('./trade/Reports').then((m) => ({ default
 const PortalVendorStock = lazy(() => import('./VendorStock').then((m) => ({ default: m.PortalVendorStock })))
 const PortalTeam = lazy(() => import('./Team').then((m) => ({ default: m.PortalTeam })))
 const PortalMessages = lazy(() => import('./Messages').then((m) => ({ default: m.PortalMessages })))
+// The tax invoice on screen: the vendor's own, and the company's invoice to a distributor or dealer (its paper is a big file, loaded when opened).
+const InvoiceScreen = lazy(() => import('./invoice/InvoiceScreen').then((m) => ({ default: m.InvoiceScreen })))
 
 /**
  * The partner portal (docs/PARTNER_NETWORK_PLAN.md): what a vendor's, distributor's or dealer's
@@ -241,7 +244,7 @@ function BottomNav() {
       {/* A vendor has more pages than fit across a phone: the bar scrolls sideways instead of squeezing them. */}
       <nav className="glass-clear no-print fixed inset-x-3 bottom-[calc(8px+env(safe-area-inset-bottom))] z-30 flex overflow-x-auto rounded-[26px] px-1.5 [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden" aria-label="Portal">
         {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => cn('press flex min-w-[54px] flex-1 shrink-0 flex-col items-center gap-1 whitespace-nowrap px-1 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
+          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => cn('press flex min-w-[54px] shrink-0 grow basis-auto flex-col items-center gap-1 whitespace-nowrap px-1 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
             {({ isActive }) => (
               <>
                 <span className={cn('relative isolate grid h-8 w-12 place-items-center rounded-2xl', isActive && 'text-accent-fg')}>
@@ -289,6 +292,7 @@ export default function PortalApp() {
                       <Route path="requests/:id" element={<Need perm="orders.view"><PortalQuote /></Need>} />
                       <Route path="orders" element={<Need perm="orders.view"><PortalOrders /></Need>} />
                       <Route path="orders/:id" element={<Need perm="orders.view"><PortalOrder /></Need>} />
+                      <Route path="orders/:orderId/dispatches/:shipmentId/invoice" element={<Need perm="orders.view"><InvoiceScreen kind="vendor" /></Need>} />
                       <Route path="stock" element={<Need perm="orders.view"><PortalVendorStock /></Need>} />
                       <Route path="claims" element={<Need perm="warranty.view"><PortalClaims /></Need>} />
                       <Route path="claims/:id" element={<Need perm="warranty.view"><PortalClaim /></Need>} />
@@ -309,6 +313,9 @@ export default function PortalApp() {
                       <Route index element={<TradeHome />} />
                       <Route path="buying" element={<Need perm="buying.view"><TradeBuying /></Need>} />
                       <Route path="buying/:id" element={<Need perm={TRANSFER}><TradeTransferPage side="buy" /></Need>} />
+                      {/* The company's invoice of a sale or a bill to this partner, in the supplier format (the page's own permissions, or Money: see). */}
+                      <Route path="invoice/transfer/:id" element={<Need perm={[...TRANSFER, 'money.view']}><InvoiceScreen kind="transfer" /></Need>} />
+                      <Route path="invoice/bill/:id" element={<Need perm="money.view"><InvoiceScreen kind="bill" /></Need>} />
                       <Route path="stock" element={<Need perm="stock.view"><TradeStock /></Need>} />
                       <Route path="selling" element={<Need perm="selling.view"><TradeSelling /></Need>} />
                       {kind === 'dealer' && <Route path="selling/retail/:id" element={<Need perm="selling.view"><TradeRetailPage /></Need>} />}

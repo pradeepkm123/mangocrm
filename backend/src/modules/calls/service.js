@@ -1,13 +1,14 @@
 import { User, Tenant, Setting } from '../../models/index.js';
-import { userHasPermission, permissionFilter } from '../../services/access.service.js';
+import { userHasPermission } from '../../services/access.service.js';
 import { entitlement, platformConfig } from '../../services/plan.service.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId, scopeFilter, inScope } from '../../middleware/auth.js';
 import { resolveRange, toCsv, peopleInView } from '../../services/helpers.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { audit } from '../../services/audit.service.js';
-import { notify } from '../../services/notification.service.js';
+import { notify, notifyMany, recipientsWithPerm } from '../../services/notification.service.js';
 import * as leads from '../../services/lead.service.js';
+import { openableIds } from '../../services/openable.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { randomToken, sha256 } from '../../utils/crypto.js';
@@ -355,6 +356,13 @@ function listFilter(ctx, who, q) {
   return f;
 }
 
+/** A call can be tied to another person's lead (the number matched it): that lead is named, not linked. */
+async function markLeads(ctx, calls) {
+  const out = calls.map((c) => c.toJSON());
+  const open = await openableIds(ctx, 'lead', out.map((c) => c.leadId?.id));
+  return out.map((c) => (c.leadId?.id && !open.has(String(c.leadId.id)) ? { ...c, leadId: { ...c.leadId, open: false } } : c));
+}
+
 export async function list(ctx, q) {
   const who = await listWho(ctx, q.userId);
   const filter = listFilter(ctx, who, q);
@@ -363,7 +371,7 @@ export async function list(ctx, q) {
     CallLog.find(filter).sort({ startedAt: -1 }).skip(paging.skip).limit(paging.limit).populate(POP),
     CallLog.countDocuments(filter),
   ]);
-  return { data: items, meta: pageMeta(total, paging) };
+  return { data: await markLeads(ctx, items), meta: pageMeta(total, paging) };
 }
 
 export async function counts(ctx, { userId }) {
@@ -431,7 +439,8 @@ export async function accept(ctx, id, input) {
     c.status = 'existing'; c.leadId = lead._id; c.reviewedBy = ctx.userId; c.reviewedAt = new Date();
     await c.save();
     changed(ctx.tenantId);
-    return { status: 'existing', lead: { id: String(lead._id), leadNo: lead.leadNo, name: [lead.firstName, lead.lastName].filter(Boolean).join(' '), stage: lead.stage }, call: await c.populate(POP) };
+    const open = (await openableIds(ctx, 'lead', [lead._id])).has(String(lead._id));
+    return { status: 'existing', lead: { id: String(lead._id), leadNo: lead.leadNo, name: [lead.firstName, lead.lastName].filter(Boolean).join(' '), stage: lead.stage, ...(open ? {} : { open }) }, call: await c.populate(POP) };
   };
   const dup = (await findByPhone(ctx, c.phone, { customers: false, limit: 1 }))[0];
   if (dup) return markExisting(dup.doc);
@@ -467,8 +476,14 @@ async function offerLeadSource(ctx) {
   await audit(ctx, 'calls.lead_source', { entity: 'Tenant', entityId: ctx.tenantId, summary: `Added "${LEAD_SOURCE}" to the lead sources for leads created from calls` });
 }
 
-async function managers(ctx) {
-  return User.find({ tenantId: ctx.tenantId, status: 'active', ...(await permissionFilter(ctx.tenantId, 'calls.manage')) }).select('_id');
+/**
+ * Who is asked to approve an ignore: the people who hold calls.manage AND may see the calls of the person it came from
+ * (calls.view_team; whether that person is inside their scope is checked by the notice, as `ownerId`). A manager who could not
+ * open the call is not told its number or the reason. Never the person asking.
+ */
+async function approversOf(ctx) {
+  const teamViewers = new Set((await recipientsWithPerm(ctx, 'calls.view_team', { exclude: [ctx.userId], limit: 0 })).map((u) => String(u._id)));
+  return (await recipientsWithPerm(ctx, 'calls.manage', { exclude: [ctx.userId], limit: 0 })).map((u) => u._id).filter((id) => teamViewers.has(String(id)));
 }
 
 /** Ignore with a reason. Managers ignore at once; anyone else's ignore waits for a manager's approval. */
@@ -482,9 +497,10 @@ export async function ignore(ctx, id, { reason, note }) {
     c.status = 'ignored'; c.decidedBy = ctx.userId; c.decidedAt = new Date();
   } else {
     c.status = 'ignore_requested'; c.requestedBy = ctx.userId; c.requestedAt = new Date();
-    for (const m of await managers(ctx)) {
-      if (String(m._id) !== String(ctx.userId)) await notify(ctx.tenantId, m._id, { type: 'calls.ignore_request', title: 'Approve ignoring a call', body: `${ctx.userName}: ${c.rawNumber || c.phone} — ${reason}`, link: '/calls?status=ignore_requested' });
-    }
+    await notifyMany(ctx.tenantId, await approversOf(ctx), {
+      type: 'calls.ignore_request', title: 'Approve ignoring a call', body: `${ctx.userName}: ${c.rawNumber || c.phone} — ${reason}`, link: '/calls?status=ignore_requested',
+      needs: 'calls.manage', ownerId: c.userId,
+    });
   }
   await c.save();
   await audit(ctx, c.status === 'ignored' ? 'calls.ignore' : 'calls.ignore_request', { entity: 'CallLog', entityId: c._id, summary: `${c.status === 'ignored' ? 'Ignored' : 'Asked to ignore'} call from ${c.rawNumber || c.phone}: ${reason}` });

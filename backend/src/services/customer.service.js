@@ -4,6 +4,7 @@ import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, parseSort, pageMeta } from '../utils/query.js';
 import { assertId, can } from '../middleware/auth.js';
 import { findScoped, toCsv } from './helpers.js';
+import { openableIds } from './openable.js';
 import { audit, diff } from './audit.service.js';
 import { emitToTenant } from '../realtime/socket.js';
 
@@ -70,7 +71,10 @@ export async function full(ctx, id) {
   const billed = invoices.reduce((a, d) => a + (d.totals?.grandTotal || 0), 0);
   const paid = payments.reduce((a, p) => a + p.amount, 0);
   const outstanding = invoices.reduce((a, d) => a + Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0)), 0);
-  return { customer: c, leads, services, docs, payments, tasks, timeline, summary: { billed, paid, outstanding, tickets: services.length, openTickets: services.filter((s) => !['Resolved', 'Cancelled'].includes(s.status)).length } };
+  // Every lead, ticket and bill of the customer is listed; one this login may not open (another person's, another crew's, or outside its plan) is marked, so it is not linked.
+  const [openLeads, openServices, openDocs] = await Promise.all([openableIds(ctx, 'lead', leads.map((l) => l._id)), openableIds(ctx, 'service', services.map((x) => x._id)), openableIds(ctx, 'doc', docs.map((d) => d._id))]);
+  const marked = (rows, open) => rows.map((x) => (open.has(String(x._id)) ? x : { ...x.toJSON(), open: false }));
+  return { customer: c, leads: marked(leads, openLeads), services: marked(services, openServices), docs: marked(docs, openDocs), payments, tasks, timeline, summary: { billed, paid, outstanding, tickets: services.length, openTickets: services.filter((s) => !['Resolved', 'Cancelled'].includes(s.status)).length } };
 }
 
 export async function create(ctx, data) {

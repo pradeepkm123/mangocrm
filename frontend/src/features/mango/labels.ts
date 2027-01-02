@@ -49,6 +49,7 @@ export const RULE_LABEL: Record<string, string> = {
   new_enquiry: 'New enquiry',
   silent_customer: 'Silent customer',
   low_stock: 'Low stock',
+  invoice_due_soon: 'Invoice due soon',
   overdue_payment: 'Overdue payment',
   leave_cover: 'Leave',
   late_delivery: 'Delayed delivery',

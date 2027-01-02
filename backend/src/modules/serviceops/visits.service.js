@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Service, Customer, Product, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
 import * as customers from '../../services/customer.service.js';
+import { openableIds } from '../../services/openable.js';
 import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
 import { assertTenantUser, assertTenantRef } from '../../services/helpers.js';
 import { audit } from '../../services/audit.service.js';
@@ -13,7 +14,7 @@ import { ApiError } from '../../utils/errors.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { approve as approveMaterial } from './materials.service.js';
 import { ensureReport, usedMaterials } from './report.service.js';
-import { OPEN_WORK, q3, outstanding, loadTicket, assertCrewOr, history, notifyPerm } from './common.js';
+import { OPEN_WORK, q3, outstanding, loadTicket, assertCrewOr, history, notifyPerm, ticketOwners } from './common.js';
 
 const changed = (ctx) => emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
 const sid = (v) => (v ? String(v._id || v) : '');
@@ -162,15 +163,16 @@ export async function reallocate(ctx, id, { technicianId, helperId, items = [], 
     }
   }
   if (added.length && issued < added.length) {
-    await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: work form for ${tech.name}`, link: `/services/${s._id}` }, { exclude: [ctx.userId], branchId: s.branchId });
+    await notifyPerm(ctx, 'materials.approve', { type: 'materials.request', title: `Material request for #${s.ticketNo}`, body: `${ctx.userName}: work form for ${tech.name}`, link: `/services/${s._id}`, ownerId: ticketOwners(s) }, { exclude: [ctx.userId], branchId: s.branchId, limit: 0 });
   }
 
   for (const u of [tech, helper].filter(Boolean)) {
     if (String(u._id) === String(ctx.userId)) continue;
     await notify(ctx.tenantId, u._id, { type: 'service.assigned', title: `Job #${s.ticketNo} allocated to you`, body: s.issueType, link: `/services/${s._id}` });
   }
+  // Those who lose the job are told it moved; the ticket itself is no longer theirs to open, so the link is their own job list.
   for (const u of [prevTech, prevHelper].filter((x) => x && x !== String(tech._id) && x !== sid(helper?._id) && x !== String(ctx.userId))) {
-    await notify(ctx.tenantId, u, { type: 'service.status', title: `Job #${s.ticketNo} was re-allocated`, body: `Now with ${crewText}`, link: `/services/${s._id}` });
+    await notify(ctx.tenantId, u, { type: 'service.status', title: `Job #${s.ticketNo} was re-allocated`, body: `Now with ${crewText}`, link: '/jobs' });
   }
   if (prevTech !== String(tech._id) || prevHelper !== sid(helper?._id)) await recordPeopleChanged(ctx, 'service', s);
   changed(ctx);
@@ -245,8 +247,18 @@ export async function previous(ctx, id) {
     .sort({ createdAt: -1 }).limit(30)
     .populate([{ path: 'technicianId', select: 'name' }, { path: 'helperId', select: 'name' }])
     .select('ticketNo kind issueType description status technicianId helperId createdAt doneAt completedAt resolution charges discount paid materials review photos visitMode branchId allocations');
-  const names = await branchNames(ctx, rows.map((r) => r.branchId));
+  const ids = rows.map((r) => r._id);
+  // The list covers every branch and crew. What this login can do with a row: `readable` false = the visit below
+  // cannot read it (another branch's, for someone held to theirs); `open` false = its ticket page is not theirs.
+  const [names, mine, open] = await Promise.all([
+    branchNames(ctx, rows.map((r) => r.branchId)),
+    Service.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('_id').lean(),
+    openableIds(ctx, 'service', ids),
+  ]);
+  const readable = new Set(mine.map((r) => String(r._id)));
   return rows.map((p) => ({
+    ...(readable.has(String(p._id)) ? {} : { readable: false }),
+    ...(open.has(String(p._id)) ? {} : { open: false }),
     id: String(p._id), ticketNo: p.ticketNo, kind: p.kind, issueType: p.issueType, description: p.description, status: p.status,
     technician: p.technicianId?.name, helper: p.helperId?.name, createdAt: p.createdAt, doneAt: p.doneAt || p.completedAt, resolution: p.resolution,
     total: p.charges - p.discount, paid: p.paid, rating: p.review?.rating, visitMode: p.visitMode || 'onsite',
@@ -270,11 +282,13 @@ export async function visit(ctx, id, visitId) {
   const names = await branchNames(ctx, [v.branchId]);
   const report = v.doneAt && v.status !== 'Cancelled' ? await ensureReport(ctx, v) : null;
   const signs = await loadFiles(ctx, [v.engineerSignature?.fileId, v.signature?.fileId].filter(Boolean));
+  const canOpen = (await openableIds(ctx, 'service', [v._id])).has(String(v._id));
   const sign = (x) => {
     const f = x?.fileId && signs.find((g) => g.id === String(x.fileId));
     return f ? { url: f.url, name: x.name || '', at: x.at || null } : null;
   };
   return {
+    canOpen, // whether this login may also open that ticket's own page
     id: String(v._id), ticketNo: v.ticketNo, kind: v.kind, issueType: v.issueType, product: v.product || '', status: v.status, visitMode: v.visitMode || 'onsite',
     branch: names.get(String(v.branchId)) || null,
     customer: { name: v.customerId?.name, phone: v.customerId?.phone, area: v.customerId?.city || v.customerId?.address || v.address || '' },

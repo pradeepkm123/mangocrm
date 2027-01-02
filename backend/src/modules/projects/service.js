@@ -513,9 +513,11 @@ export async function unlinkDoc(ctx, id, docId) {
  */
 export async function finance(ctx, id) {
   const p = await load(ctx, id);
-  const showDocs = can(ctx, 'billing.view');
+  const seesBills = can(ctx, 'billing.view');
   const showPay = can(ctx, 'payments.view');
-  if (!showDocs && !showPay) throw ApiError.forbidden('You need billing or payments access to see project money');
+  if (!seesBills && !showPay) throw ApiError.forbidden('You need billing or payments access to see project money');
+  // No bills to list (or open) for a company whose plan has no billing.
+  const showDocs = seesBills && hasFeature(ctx, 'billing');
   const or = [];
   if (p.docIds.length) or.push({ _id: { $in: p.docIds } });
   if (p.leadId) or.push({ leadId: p.leadId });

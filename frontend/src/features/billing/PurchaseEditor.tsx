@@ -3,18 +3,20 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowLeft, Plus, ScanBarcode, Trash2 } from 'lucide-react'
-import { api, get, patch, post, qs } from '@/lib/api'
+import { ApiError, api, get, patch, post, qs } from '@/lib/api'
 import type { FileRef, Page } from '@/lib/types'
 import { previewTotals } from '@/lib/money'
 import { inr, toRupees, ymd } from '@/lib/utils'
+import { MAX_CREDIT_DAYS } from '@/lib/credit'
 import { useAuth } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Select, Textarea } from '@/components/ui/form'
 import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { AttachButton, FileList } from '@/components/media'
-import { errMsg } from '../shared'
 import { GST_RATES, isoOf, money, refreshBilling, rupeeInput, ymdOf } from './kit'
 import { VendorForm } from './VendorForm'
+import { CreditRoom } from './vendor/CreditRoom'
+import { useCreditGate } from './vendor/creditGate'
 import type { BProduct, Purchase, Vendor } from './types'
 import type { ProductX } from './product/lib'
 import { productByBarcode, sameCode } from './product/scan'
@@ -80,7 +82,8 @@ export default function PurchaseEditor() {
   }, [linkedGone])
   // A new bill's pay-by date follows the vendor's credit days until it is typed in by hand.
   const [dueTyped, setDueTyped] = useState(false)
-  const creditDays = vendor?.creditDays || 0
+  // The days a vendor gives are 30 at most (lib/credit.ts): a larger number kept from before never gives a later date.
+  const creditDays = Math.min(MAX_CREDIT_DAYS, vendor?.creditDays || 0)
   useEffect(() => {
     if (editing || dueTyped || !date) return
     setDue(creditDays > 0 ? ymd(new Date(new Date(`${date}T12:00:00+05:30`).getTime() + creditDays * 864e5)) : '')
@@ -113,6 +116,7 @@ export default function PurchaseEditor() {
     })
   }
 
+  const gate = useCreditGate()
   const save = useMutation({
     mutationFn: () => {
       const body = {
@@ -129,14 +133,17 @@ export default function PurchaseEditor() {
       }
       return editing ? patch<Purchase>(`/billing/purchases/${id}`, body) : post<Purchase>('/billing/purchases', body)
     },
-    onSuccess: (p: Purchase & { creditAlert?: { limit: number; after: number; over: number } }) => {
+    onSuccess: (p: Purchase & { creditAlert?: { limit: number; after: number; usedPct: number | null } }) => {
       refreshBilling(qc)
       toast.success(`Purchase ${p.number} saved`)
-      // Over the vendor's credit limit now: an alert, not a block (backend procure/credit.js).
-      if (p.creditAlert) toast.warning(`Over ${p.vendorSnapshot?.name || 'the vendor'}'s credit limit by ${money(p.creditAlert.over)}`, { description: `${money(p.creditAlert.after)} owed and ordered on credit against ${money(p.creditAlert.limit)}.`, duration: 12000 })
+      // At 80% of the vendor's credit limit now (a bill past the limit is refused, backend procure/credit.js).
+      if (p.creditAlert) toast.warning(`${p.creditAlert.usedPct ?? ''}% of ${p.vendorSnapshot?.name || 'the vendor'}'s credit limit is used`, { description: `${money(p.creditAlert.after)} owed and ordered on credit against ${money(p.creditAlert.limit)}.`, duration: 12000 })
       navigate(`/billing/purchases/${p.id}`, { replace: true })
     },
-    onError: errMsg,
+    // A bill made from an order has no credit card on this page (its goods were counted with the order), but the server still refuses one
+    // made bigger than the order counted when that passes the limit: the refusal is not shown by the card, so its sentence (the amounts
+    // and the two ways out) is shown as it is, and nothing is left silent.
+    onError: (e) => (existing.data?.orderId && e instanceof ApiError && e.code === 'CREDIT_LIMIT' ? void toast.error(e.message) : gate.onError(e)),
   })
 
   if (editing && existing.error) return <ErrorState error={existing.error} onRetry={existing.refetch} />
@@ -187,6 +194,12 @@ export default function PurchaseEditor() {
               {[vendor.gstin && `GSTIN ${vendor.gstin}`, vendor.state, vendor.phone].filter(Boolean).join(' · ') || 'No GSTIN or state on this vendor'}
             </p>
           )}
+          {/* A bill typed in is owed to the vendor: its credit limit holds (a bill made from an order was counted with the order). */}
+          {vendorId && !existing.data?.orderId && (
+            <div className="mt-3">
+              <CreditRoom vendorId={vendorId} terms="credit" adding={Math.max(0, preview.totals.grandTotal - (editing && existing.data?.vendorId === vendorId ? existing.data.totals.grandTotal : 0))} gate={gate} />
+            </div>
+          )}
         </Panel>
         <Panel title="Bill">
           <div className="grid grid-cols-2 gap-3">
@@ -196,6 +209,7 @@ export default function PurchaseEditor() {
             <Field label="Bill date">
               <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
             </Field>
+            {/* The bill is the vendor's own paper: the date it states is kept as typed, not held to 30 days (only the vendor's default days are). */}
             <Field label="Pay by" hint={!editing && !dueTyped && creditDays > 0 ? `${creditDays} days credit from this vendor` : undefined}>
               <Input type="date" value={due} min={date} onChange={(e) => { setDueTyped(true); setDue(e.target.value) }} />
             </Field>

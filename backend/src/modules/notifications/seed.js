@@ -1,6 +1,8 @@
 import mongoose from 'mongoose';
 import { User, Role, Service, Lead, Task, Payment, Notification } from '../../models/index.js';
 import { localDate } from '../../services/helpers.js';
+import { judge } from '../../services/notification-guard.js';
+import { pathOf } from '../../services/notification-rules.js';
 
 /**
  * Demo data for the bell: two weeks of notifications for every member of the demo organization,
@@ -232,6 +234,29 @@ export async function seedNotifications({ tenant, now = new Date(), only = null 
       docs.push({ tenantId, userId: new mongoose.Types.ObjectId(uid), type: n.type, title: n.title, body: n.body, link: n.link, readAt, createdAt: n.at, updatedAt: readAt || n.at });
     });
   }
-  if (docs.length) await Notification.insertMany(docs, { timestamps: false });
-  return docs.length;
+  // The bell is the app's own: what the guard would refuse a login (another kind of login, a permission its role does not hold, a
+  // company it is not in) is not put in it, and a link to a page the login may not open is taken off, as when the app sends it.
+  const kept = await allowedByGuard(tenantId, docs);
+  if (kept.length) await Notification.insertMany(kept, { timestamps: false });
+  return kept.length;
+}
+
+/** The rows the notification guard lets through (services/notification-guard.js), one decision per kind of notice and page for all its people. */
+async function allowedByGuard(tenantId, docs) {
+  const groups = new Map();
+  for (const d of docs) {
+    const page = String(pathOf(d.link) ?? '').replace(/[a-f0-9]{24}/gi, ':id');
+    const key = `${d.type}|${page}`;
+    if (!groups.has(key)) groups.set(key, { type: d.type, link: d.link, rows: [] });
+    groups.get(key).rows.push(d);
+  }
+  const kept = [];
+  for (const { type, link, rows } of groups.values()) {
+    const decided = await judge(tenantId, [...new Set(rows.map((r) => String(r.userId)))], { type, link });
+    for (const r of rows) {
+      const d = decided.get(String(r.userId));
+      if (d?.ok) kept.push(d.link === undefined && r.link ? { ...r, link: undefined } : r);
+    }
+  }
+  return kept;
 }

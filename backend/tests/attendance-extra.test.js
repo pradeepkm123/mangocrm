@@ -536,6 +536,11 @@ describe('demo seed', () => {
     expect(reqs.some((r) => r.kind === 'attendance' && r.site.type === 'both' && r.status === 'pending')).toBe(true);
     const open = await Attendance.find({ ...q, userId: owner._id, date: { $gte: addDays(today, -9), $lt: today }, 'checkIn.at': { $exists: true }, 'checkOut.at': { $exists: false } });
     expect(open.length).toBeGreaterThanOrEqual(1);
+    // Last month's payroll is finalised in the demo and a request for a finalised month is refused: with a few past working days in this
+    // month, the day to ask about is in this month (on the first days of a month there is none, and it is in the month before).
+    const { register } = await import('../src/modules/hr/attendance.service.js');
+    const thisMonth = await runWithTenant(tenantId, () => register(ctx, {}));
+    if (thisMonth.days.filter((d) => d.date < today && !d.off).length >= 5) expect(open.some((a) => a.date >= `${today.slice(0, 7)}-01`)).toBe(true);
     // Sent before the day (leave and permissions) or right after the punch (site requests); decided after being sent.
     const show = (r) => `${r.kind} ${r.from} "${r.reason}" sent ${r.createdAt.toISOString()} decided ${r.decidedAt?.toISOString()}`;
     expect(reqs.filter((r) => r.kind !== 'attendance' && r.createdAt >= new Date(`${r.from}T00:00:00+05:30`)).map(show)).toEqual([]);
@@ -550,6 +555,8 @@ describe('demo seed', () => {
     const { overview } = await import('../src/modules/hr/attendance.service.js');
     const o = await runWithTenant(tenantId, () => overview(ctx, {}));
     expect(o.staff).toBe(await User.countDocuments({ tenantId, status: 'active' }));
-    expect(o.totals.present).toBeGreaterThan(0);
+    // The month may have only just begun (the 1st, or a holiday): the month before is the one the demo always fills.
+    const before = await runWithTenant(tenantId, () => overview(ctx, { month: prevMonth }));
+    expect(before.totals.present).toBeGreaterThan(0);
   }, 180_000);
 });

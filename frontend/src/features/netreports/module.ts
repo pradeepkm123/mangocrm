@@ -3,7 +3,7 @@ import { FileBarChart } from 'lucide-react'
 import type { ModuleDef } from '@/modules'
 
 /**
- * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4): the company's twenty reports on its whole
+ * The reports centre (docs/CHANNEL_NETWORK_PLAN.md H4): the company's twenty-seven reports on its whole
  * network. Each report is held to its own page's permission on the server; the list shows only those
  * a person may open.
  */

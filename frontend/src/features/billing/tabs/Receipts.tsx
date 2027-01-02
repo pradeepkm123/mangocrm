@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
@@ -17,6 +17,9 @@ import { errMsg } from '../../shared'
 import { refreshBilling } from '../kit'
 import { xlsxToCsv } from '../xlsx'
 import { useSerialGuard, type KnownSerials } from '../product/scan'
+import { SerialCheck } from './ReceiveCheck'
+import { clearDraft, compareSerials, loadDraft, scanTokens, useDraftSaver, usePressOnce } from './serialCompare'
+import { ReportToVendor, UnitsBrowser } from './ReceiptUnits'
 
 /**
  * Goods receipts with serial numbers and inspection (backend procure/inspect.js; VENDOR_SCM_PLAN
@@ -34,12 +37,14 @@ type ReceiptRow = {
   inspection: boolean; state: 'inspecting' | 'done'; inspectedAt: string | null; inspectedByName: string
   qty: number; passed: number | null; damaged: number | null; pending: number; missing: number; unexpected: number; items: RowItem[]
 }
-type Unit = { serial: string; status: string | null; result: Result | null; reason: string; files: FileLink[]; at: string | null; byName: string; withUs: boolean }
+type Unit = { serial: string; status: string | null; result: Result | null; reason: string; files: FileLink[]; at: string | null; byName: string; withUs: boolean; notListed: boolean }
 /** A claim raised on a receipt (backend procure/claims.js): what of it is claimed already. */
 export type ClaimKind = 'shortage' | 'damage'
 type ReceiptClaim = { id: string; number: string; kind: ClaimKind; state: string; lines: { lineId: string; qty: number; serials: string[] }[] }
 type Receipt = Omit<ReceiptRow, 'items'> & {
   shipmentId: string | null; missingSerials: string[]; unexpectedSerials: string[]
+  // The whole receipt against the vendor's list and inspection (its own lists carry only a page of each).
+  check: { serials: number; correct: number; wrong: number; missing: number; waiting: number; waitingWrong: number; passed: number; damaged: number }
   claimId: string | null; claims: ReceiptClaim[]
   dispatch: { lineId: string; name: string; qty: number; serialCount: number }[]
   missingByLine: { lineId: string; name: string; serials: string[] }[]
@@ -175,31 +180,40 @@ export function SerialBox({ value, onChange, label, hint, known }: { value: stri
 /** `notComing`: of what is missing, what is closed with the vendor as not coming; `toCome`: what is still expected (backend orderView). */
 export type ReceiveOrder = { id: string; number: string; items: { id: string; name: string; unit?: string; qty: number; received: number; notComing?: number; toCome?: number }[]; shipments: Shipment[] }
 
+/** The serial numbers typed in a box, without the ones in `gone`. */
+const without = (text: string, gone: Set<string>) => text.split(/\r?\n/).filter((l) => !scanList(l).some((s) => gone.has(s))).join('\n')
+
 /**
  * What arrived on an order: the quantity per line, optionally its serials and batch, the vendor's
- * dispatch it came with (the serials are compared with its list), and whether it is inspected first.
- * Goods closed as not coming are not counted as to come, yet can be entered here: they may arrive after all.
+ * dispatch it came with (the serials are compared with its list, with the counts as filters), and
+ * whether it is inspected first. Goods closed as not coming are not counted as to come, yet can be entered
+ * here: they may arrive after all. What is typed is kept on this device until it is received, so a big
+ * delivery can be scanned in several sittings; a sitting can say more is still to come.
  */
 export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (msg: string) => void }) {
-  const toCome = order.items.filter((i) => i.received < i.qty)
+  const toCome = useMemo(() => order.items.filter((i) => i.received < i.qty), [order.items])
   const withList = order.shipments.filter((s) => s.lines.some((l) => l.serials.length))
-  const [shipmentId, setShipmentId] = useState('')
-  const [qty, setQty] = useState<Record<string, string>>({})
-  const [serials, setSerials] = useState<Record<string, string>>({})
-  const [batch, setBatch] = useState<Record<string, string>>({})
-  const [open, setOpen] = useState<Record<string, boolean>>({})
-  const [inspection, setInspection] = useState(false)
-  const [challanNo, setChallanNo] = useState('')
+  const [draft] = useState(() => loadDraft(order.id))
+  const [shipmentId, setShipmentId] = useState(draft?.shipmentId && order.shipments.some((s) => s.id === draft.shipmentId) ? draft.shipmentId : '')
+  const [qty, setQty] = useState<Record<string, string>>(draft?.qty ?? {})
+  const [serials, setSerials] = useState<Record<string, string>>(draft?.serials ?? {})
+  const [batch, setBatch] = useState<Record<string, string>>(draft?.batch ?? {})
+  const [open, setOpen] = useState<Record<string, boolean>>(draft?.open ?? {})
+  // With the vendor's serial numbers on the dispatch, inspecting first is the safe way to bring them in.
+  const [inspection, setInspection] = useState(draft?.inspection ?? withList.length > 0)
+  const [more, setMore] = useState(draft?.more ?? false)
+  const [challanNo, setChallanNo] = useState(draft?.challanNo ?? '')
+  const [kept, setKept] = useState(Boolean(draft))
+  useDraftSaver(order.id, { shipmentId, qty, serials, batch, open, inspection, more, challanNo }, kept)
   const ship = order.shipments.find((s) => s.id === shipmentId)
   // `left`: the most the order takes; `rest`: what is still expected of it, less what is closed as not coming.
   const lines = toCome.map((i) => { const left = Math.round((i.qty - i.received) * 1000) / 1000; return { i, left, rest: i.toCome ?? left, closed: i.notComing || 0, list: unique(scanList(serials[i.id] || '')), n: Number(qty[i.id] || 0) } })
-  // What the vendor listed for a line on any of its dispatches (not received yet): a scanned serial
-  // not among them is unexpected. Lines the vendor listed nothing for are not compared.
-  const listedFor = (lineId: string) => order.shipments.flatMap((s) => s.lines.filter((l) => l.lineId === lineId).flatMap((l) => l.serials.filter((x) => x.status === 'expected' || x.status === 'missing').map((x) => x.serial)))
-  const hasList = (lineId: string) => order.shipments.some((s) => s.lines.some((l) => l.lineId === lineId && l.serials.length))
-  const scanned = new Set(lines.flatMap((x) => x.list))
-  const missing = ship ? ship.lines.flatMap((l) => l.serials.filter((x) => x.status === 'expected').map((x) => x.serial)).filter((s) => !scanned.has(s)) : []
-  const unexpected = lines.flatMap((x) => (hasList(x.i.id) ? x.list.filter((s) => !listedFor(x.i.id).includes(s)) : []))
+  // Scanned against the vendor's list: one pass over Sets, whatever the size of the delivery.
+  const check = useMemo(
+    () => compareSerials(order.shipments, shipmentId, toCome.map((i) => ({ lineId: i.id, name: i.name, tokens: scanTokens(serials[i.id] || '') }))),
+    [order.shipments, shipmentId, toCome, serials],
+  )
+  const listedSet = useMemo(() => new Set(order.shipments.flatMap((s) => s.lines.flatMap((l) => l.serials.map((x) => x.serial.toUpperCase())))), [order.shipments])
   const wrong = lines.filter((x) => x.list.length > 0 && x.list.length !== x.n)
   const over = lines.filter((x) => x.n > x.left + 1e-9)
   const pick = (id: string) => {
@@ -212,23 +226,27 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
     for (const l of s.lines) {
       const line = lines.find((x) => x.i.id === l.lineId)
       if (!line) continue
-      q[l.lineId] = String(Math.min(l.qty, line.left))
+      // Not over what was scanned already: the box may be filled before the dispatch is chosen.
+      if (!line.list.length) q[l.lineId] = String(Math.min(l.qty, line.left))
       if (l.serials.length) o[l.lineId] = true
     }
     setQty(q)
     setOpen(o)
   }
+  const once = usePressOnce()
   const receive = useMutation({
     mutationFn: () => post<{ receipts?: { number: string }[] }>(`/procure/orders/${order.id}/receive`, {
       items: lines.filter((x) => x.n > 0).map((x) => ({ lineId: x.i.id, qty: x.n, serials: x.list.length ? x.list : undefined, batch: batch[x.i.id]?.trim() || undefined })),
       challanNo: challanNo.trim() || undefined,
       inspection: inspection || undefined,
       shipmentId: shipmentId || undefined,
+      partial: more && Boolean(shipmentId) ? true : undefined,
     }),
-    onSuccess: (r) => onDone(`${inspection ? 'Received for inspection' : 'Goods received'}: ${r.receipts?.at(-1)?.number || ''}`),
+    onSuccess: (r) => { clearDraft(order.id); setKept(false); onDone(`${inspection ? 'Received for inspection' : 'Goods received'}: ${r.receipts?.at(-1)?.number || ''}`) },
     onError: errMsg,
   })
   if (!toCome.length) return null
+  const comparing = check.scanned > 0 || (Boolean(ship) && check.counts.missing > 0)
   return (
     <section aria-label="Receive goods" className="grid gap-3 rounded-[18px] border border-card-line p-3">
       <b className="text-[13.5px]">Goods that arrived</b>
@@ -261,12 +279,13 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
                 label={`Serials of ${i.name}`}
                 value={serials[i.id] || ''}
                 onChange={(v) => {
+                  setKept(true)
                   setSerials({ ...serials, [i.id]: v })
                   const c = unique(scanList(v)).length
                   if (c) setQty((q) => ({ ...q, [i.id]: String(c) }))
                 }}
                 hint={list.length && list.length !== n ? `${n} received but ${list.length} serials: one per unit` : undefined}
-                known={listedFor(i.id)}
+                known={(s) => listedSet.has(s.toUpperCase())}
               />
               <Field label="Batch or lot"><Input value={batch[i.id] || ''} onChange={(e) => setBatch({ ...batch, [i.id]: e.target.value })} maxLength={60} /></Field>
             </div>
@@ -274,24 +293,48 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
         </div>
       ))}
       {lines.some((x) => x.closed > 0) && <p className="-mt-1 text-xs text-dim">Goods closed with the vendor as not coming are not expected. Enter them only if they arrive after all.</p>}
-      {(missing.length > 0 || unexpected.length > 0) && (
-        <div className="grid gap-1 rounded-xl bg-warn/10 px-3 py-2 text-[12.5px] text-warn">
-          {missing.length > 0 && <p>Listed by the vendor and not scanned ({missing.length}): <span className="font-mono">{few(missing)}</span>. They are counted missing.</p>}
-          {unexpected.length > 0 && <p>Not on the vendor’s list ({unexpected.length}): <span className="font-mono">{few(unexpected)}</span>.</p>}
+      {comparing && (
+        <SerialCheck
+          result={check}
+          more={more}
+          onTakeOut={(gone) => {
+            const set = new Set(gone)
+            setSerials(Object.fromEntries(Object.entries(serials).map(([k, v]) => [k, without(v, set)])))
+            setQty((q) => Object.fromEntries(Object.entries(q).map(([k, v]) => [k, serials[k] ? String(unique(scanList(without(serials[k], set))).length) : v])))
+          }}
+        />
+      )}
+      {ship && check.counts.missing > 0 && (
+        <div role="radiogroup" aria-label="Is this all that arrived" className="grid gap-1.5 rounded-xl bg-warn/10 px-3 py-2 text-[12.5px]">
+          <label className="flex items-start gap-2"><input type="radio" name="all-arrived" className="mt-0.5 accent-[var(--accent)]" checked={!more} onChange={() => setMore(false)} /><span><b>This is all that arrived.</b> The {check.counts.missing.toLocaleString('en-IN')} the vendor listed and you did not scan are counted missing.</span></label>
+          <label className="flex items-start gap-2"><input type="radio" name="all-arrived" className="mt-0.5 accent-[var(--accent)]" checked={more} onChange={() => setMore(true)} /><span><b>More is still to be scanned.</b> Save this part now and scan the rest another time: nothing is counted missing yet.</span></label>
         </div>
       )}
-      <Input value={challanNo} onChange={(e) => setChallanNo(e.target.value)} placeholder="Vendor’s delivery note no. (optional)" aria-label="Vendor’s delivery note number" />
+      <Input value={challanNo} onChange={(e) => { setKept(true); setChallanNo(e.target.value) }} placeholder="Vendor’s delivery note no. (optional)" aria-label="Vendor’s delivery note number" />
       <Checkbox checked={inspection} onChange={setInspection} label="Inspect before it goes into stock" />
       {inspection && <p className="-mt-1 text-xs text-dim">Nothing goes into stock until it passes. Damaged goods go to quarantine. Inspect it from Goods receipts.</p>}
-      <Button
-        size="sm"
-        className="w-fit"
-        disabled={!lines.some((x) => x.n > 0) || wrong.length > 0 || over.length > 0}
-        loading={receive.isPending}
-        onClick={() => receive.mutate()}
-      >
-        {inspection ? <ClipboardCheck className="h-4 w-4" /> : <PackageCheck className="h-4 w-4" />} {inspection ? 'Receive for inspection' : 'Receive into stock'}
-      </Button>
+      {!inspection && check.counts.wrong > 0 && <p className="-mt-1 text-xs text-warn">{check.counts.wrong} serial number{check.counts.wrong === 1 ? ' is' : 's are'} not on the vendor’s list and would go straight into stock. Inspect first to send them back.</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          className="w-full sm:w-fit"
+          disabled={!lines.some((x) => x.n > 0) || wrong.length > 0 || over.length > 0 || check.received.length > 0}
+          loading={receive.isPending}
+          onClick={() => once((done) => receive.mutate(undefined, { onSettled: done }))}
+        >
+          {inspection ? <ClipboardCheck className="h-4 w-4" /> : <PackageCheck className="h-4 w-4" />} {more && shipmentId ? 'Save this part' : inspection ? 'Receive for inspection' : 'Receive into stock'}
+        </Button>
+        {kept && draft && (
+          <button
+            type="button"
+            className="text-xs font-semibold text-dim hover:text-bad hover:underline"
+            onClick={() => { clearDraft(order.id); setKept(false); setSerials({}); setQty({}); setBatch({}); setOpen({}); setChallanNo(''); setShipmentId(''); setMore(false) }}
+          >
+            Discard what was kept from last time
+          </button>
+        )}
+        {kept && <span className="text-xs text-faint">What you type here is kept on this device until it is received.</span>}
+      </div>
     </section>
   )
 }
@@ -300,7 +343,6 @@ export function ReceiveForm({ order, onDone }: { order: ReceiveOrder; onDone: (m
 
 const STATE: Record<string, [string, Tone]> = { inspecting: ['Being inspected', 'warn'], inspected: ['Inspected', 'ok'], received: ['Received', 'info'] }
 const stateOf = (r: Pick<ReceiptRow, 'inspection' | 'state'>) => STATE[r.state === 'inspecting' ? 'inspecting' : r.inspection ? 'inspected' : 'received']
-const RESULT: Record<Result, [string, Tone]> = { pending: ['Waiting', 'warn'], passed: ['Passed', 'ok'], damaged: ['Damaged', 'bad'] }
 
 /** Goods receipts: those waiting for inspection first, or all of them. */
 export function ReceiptsView({ focus }: { focus: string | null }) {
@@ -381,6 +423,7 @@ function ReceiptSheet({ id, onClose }: { id: string | null; onClose: () => void 
   const q = useQuery({ queryKey: ['procure', 'receipt', id], queryFn: () => get<Receipt>(`/procure/receipts/${id}`), enabled: Boolean(id) })
   const r = q.data
   const mayInspect = ['purchases.create', 'inventory.adjust'].some(can)
+  const mayReport = ['purchases.edit', 'purchases.create', 'inventory.adjust'].some(can)
   const [raising, setRaising] = useState(false)
   useEffect(() => setRaising(false), [id])
   const claimable = r ? claimOptions(r) : null
@@ -400,8 +443,9 @@ function ReceiptSheet({ id, onClose }: { id: string | null; onClose: () => void 
             <Badge tone={stateOf(r)[1]}>{stateOf(r)[0]}</Badge>
             {r.inspection && <span className="text-[12.5px] text-dim">{num(r.passed || 0)} passed · {num(r.damaged || 0)} damaged · {num(r.pending)} to inspect{r.inspectedAt ? ` · done ${fmtDate(r.inspectedAt)}${r.inspectedByName ? ` by ${r.inspectedByName}` : ''}` : ''}</span>}
           </div>
-          {r.missingSerials.length > 0 && <p className="rounded-xl bg-bad/10 px-3 py-2 text-[12.5px] text-bad">Listed by the vendor and not in the goods ({r.missingSerials.length}): <span className="font-mono">{few(r.missingSerials, 20)}</span></p>}
-          {r.unexpectedSerials.length > 0 && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[12.5px] text-warn">In the goods and not on the vendor’s list ({r.unexpectedSerials.length}): <span className="font-mono">{few(r.unexpectedSerials, 20)}</span></p>}
+          {r.missingSerials.length > 0 && <p className="rounded-xl bg-bad/10 px-3 py-2 text-[12.5px] text-bad">Listed by the vendor and not in the goods ({num(r.check.missing)}): <span className="break-all font-mono">{few(r.missingSerials, 20)}</span></p>}
+          {r.unexpectedSerials.length > 0 && <p className="rounded-xl bg-warn/10 px-3 py-2 text-[12.5px] text-warn">In the goods and not on the vendor’s list ({num(r.check.wrong)}): <span className="break-all font-mono">{few(r.unexpectedSerials, 20)}</span></p>}
+          <ReportToVendor key={`report-${r.id}`} id={r.id} allowed={mayReport} />
           {(r.claimId || r.claims.length > 0 || mayClaim) && (
             <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
               {r.claimId && <Link className="font-semibold text-accent hover:underline" to={`/billing?tab=buying&claim=${r.claimId}`} onClick={onClose}>The replacement for a claim</Link>}
@@ -425,21 +469,9 @@ function ReceiptSheet({ id, onClose }: { id: string | null; onClose: () => void 
               </div>
               {i.reason && <p className="text-[12.5px] text-bad">Damage: {i.reason}</p>}
               <Files files={i.files} />
-              {i.units.length > 0 && (
-                <ul className="grid max-h-60 gap-1 overflow-y-auto sm:grid-cols-2" aria-label={`Serials of ${i.name}`}>
-                  {i.units.map((u) => (
-                    <li key={u.serial} className="flex flex-wrap items-center gap-2 rounded-lg bg-s2 px-2 py-1 text-[12.5px]">
-                      <span className="font-mono">{u.serial}</span>
-                      {u.result && <Badge tone={RESULT[u.result][1]}>{RESULT[u.result][0]}</Badge>}
-                      {!u.withUs && <span className="text-xs text-faint">sent on</span>}
-                      {u.reason && <span className="w-full text-xs text-bad">{u.reason}</span>}
-                      <Files files={u.files} />
-                    </li>
-                  ))}
-                </ul>
-              )}
             </section>
           ))}
+          <UnitsBrowser key={`units-${r.id}`} id={r.id} total={r.check.serials} />
           {r.state === 'inspecting' && mayInspect && (
             <InspectForm key={r.inspections.length} r={r} onDone={() => { qc.invalidateQueries({ queryKey: ['procure'] }); refreshBilling(qc) }} />
           )}
@@ -464,7 +496,9 @@ function ReceiptSheet({ id, onClose }: { id: string | null; onClose: () => void 
  * serials, the reason for the damage and its photos. What is decided here stays decided.
  */
 function InspectForm({ r, onDone }: { r: Receipt; onDone: () => void }) {
-  const waiting = r.items.flatMap((i) => i.units.filter((u) => u.result === 'pending').map((u) => u.serial))
+  // How many units wait comes from the whole receipt: its own lists carry only a page of each line.
+  const waiting = r.check.waiting
+  const [passRest, setPassRest] = useState(false)
   const qtyLines = r.items.filter((i) => !i.serialCount && i.qty - (i.passed || 0) - (i.damaged || 0) > 1e-9)
   const [passed, setPassed] = useState('')
   const [damaged, setDamaged] = useState('')
@@ -476,17 +510,21 @@ function InspectForm({ r, onDone }: { r: Receipt; onDone: () => void }) {
   const photo = useRef<HTMLInputElement>(null)
   const ok = unique(scanList(passed))
   const bad = unique(scanList(damaged))
+  // What one tick passes: the units waiting, less those marked damaged here and those not on the vendor’s list (decided by the report).
+  const restCount = Math.max(0, waiting - r.check.waitingWrong - bad.length)
   const both = ok.filter((s) => bad.includes(s))
-  const stranger = [...ok, ...bad].filter((s) => !waiting.includes(s))
   const line = (id: string) => lines[id] || { passed: '', damaged: '', reason: '' }
   const setLine = (id: string, patch: Partial<{ passed: string; damaged: string; reason: string }>) => setLines({ ...lines, [id]: { ...line(id), ...patch } })
   const qtyOut = qtyLines.map((i) => ({ i, p: Number(line(i.lineId).passed || 0), d: Number(line(i.lineId).damaged || 0), why: line(i.lineId).reason.trim() }))
   const tooMany = qtyOut.filter((x) => x.p + x.d > x.i.qty - (x.i.passed || 0) - (x.i.damaged || 0) + 1e-9)
   const needsReason = (bad.length > 0 || qtyOut.some((x) => x.d > 0 && !x.why)) && !reason.trim()
-  const anything = ok.length + bad.length > 0 || qtyOut.some((x) => x.p > 0 || x.d > 0)
+  const passing = passRest && restCount > 0
+  const anything = ok.length + bad.length > 0 || passing || qtyOut.some((x) => x.p > 0 || x.d > 0)
+  const once = usePressOnce()
   const m = useMutation({
     mutationFn: () => post<Receipt>(`/procure/receipts/${r.id}/inspect`, {
       units: [...ok.map((serial) => ({ serial, result: 'passed' })), ...bad.map((serial) => ({ serial, result: 'damaged' }))],
+      passRest: passing || undefined,
       lines: qtyOut.filter((x) => x.p > 0 || x.d > 0).map((x) => ({ lineId: x.i.lineId, passed: x.p || undefined, damaged: x.d || undefined, reason: x.why || undefined })),
       reason: reason.trim() || undefined,
       fileIds: photos.length ? photos.map((p) => p.id) : undefined,
@@ -511,13 +549,20 @@ function InspectForm({ r, onDone }: { r: Receipt; onDone: () => void }) {
   return (
     <section aria-label="Inspect" className="grid gap-3 rounded-[18px] border border-accent/40 p-3">
       <b className="text-[13.5px]">Inspect</b>
-      {waiting.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="grid gap-1">
-            <SerialBox label="Passed" value={passed} onChange={setPassed} hint={`${waiting.length} waiting`} known={waiting} />
-            <Button size="sm" variant="ghost" className="w-fit" onClick={() => setPassed(waiting.filter((s) => !bad.includes(s)).join('\n'))}>All waiting, except damaged</Button>
+      {waiting > 0 && (
+        <div className="grid gap-3">
+          <p className="text-[12.5px] text-dim">
+            {restCount === 0 && r.check.waitingWrong > 0
+              ? `Only the ${num(r.check.waitingWrong)} serial number${r.check.waitingWrong === 1 ? '' : 's'} that ${r.check.waitingWrong === 1 ? 'is' : 'are'} not on the vendor’s list ${r.check.waitingWrong === 1 ? 'is' : 'are'} still waiting. “Report to vendor now” above sends ${r.check.waitingWrong === 1 ? 'it' : 'them'} back; or decide ${r.check.waitingWrong === 1 ? 'it' : 'them'} here.`
+              : `${num(waiting)} unit${waiting === 1 ? '' : 's'} waiting. Mark the damaged ones, then pass all the rest with one tick${r.check.waitingWrong > 0 ? `; the ${num(r.check.waitingWrong)} serial number${r.check.waitingWrong === 1 ? '' : 's'} not on the vendor’s list wait for you to decide them` : ''}.`}
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <SerialBox label="Damaged: scan or paste their serial numbers" value={damaged} onChange={setDamaged} hint="These go to quarantine" />
+            <div className="grid content-start gap-2">
+              {restCount > 0 && <Checkbox checked={passRest} onChange={setPassRest} label={`Pass all the other ${num(restCount)} waiting units`} />}
+              <SerialBox label="Or pass only these: scan or paste their serial numbers" value={passed} onChange={setPassed} hint={passing ? 'Not needed: all the rest pass' : undefined} />
+            </div>
           </div>
-          <SerialBox label="Damaged" value={damaged} onChange={setDamaged} hint="These go to quarantine" known={waiting} />
         </div>
       )}
       {qtyLines.map((i) => (
@@ -547,15 +592,14 @@ function InspectForm({ r, onDone }: { r: Receipt; onDone: () => void }) {
       )}
       <Field label="Note (optional)"><Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} /></Field>
       {both.length > 0 && <p className="text-[12.5px] text-bad">In both lists: <span className="font-mono">{few(both)}</span></p>}
-      {stranger.length > 0 && <p className="text-[12.5px] text-bad">Not waiting on this receipt: <span className="font-mono">{few(stranger)}</span></p>}
       {tooMany.length > 0 && <p className="text-[12.5px] text-bad">More than is left to inspect: {tooMany.map((x) => x.i.name).join(', ')}</p>}
       {needsReason && <p className="text-[12.5px] text-warn">Say what is wrong with the damaged goods.</p>}
       <Button
         size="sm"
         className="w-fit"
-        disabled={!anything || both.length > 0 || stranger.length > 0 || tooMany.length > 0 || needsReason || uploading}
+        disabled={!anything || both.length > 0 || tooMany.length > 0 || needsReason || uploading}
         loading={m.isPending}
-        onClick={() => m.mutate()}
+        onClick={() => once((done) => m.mutate(undefined, { onSettled: done }))}
       >
         <ClipboardCheck className="h-4 w-4" /> Record inspection
       </Button>

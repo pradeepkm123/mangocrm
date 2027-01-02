@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Building2, ChevronDown, ChevronRight, Copy, Crown, KeyRound, Lock, MailPlus, Plus, Search, Shield, ShieldCheck, ShieldOff, Trash2, UserPlus } from 'lucide-react'
+import { Building2, ChevronDown, ChevronRight, Copy, Crown, KeyRound, Lock, Plus, Search, Shield, ShieldCheck, ShieldOff, Trash2, UserPlus } from 'lucide-react'
 import { del, get, patch, post, put } from '@/lib/api'
 import type { Member, Role } from '@/lib/types'
 import { ago, cn, fmtDateTime, ymd } from '@/lib/utils'
@@ -17,6 +17,9 @@ import { MemberPayRules } from '../hr/MemberPayRules'
 import { FeatureChecklist, RolesButton, useRoles } from './RolesDialog'
 import { MemberFeatures } from './MemberFeatures'
 import { RolePicker } from './RolePicker'
+import { InviteLine, NoMailNotice, ResendInvite } from '@/components/ui/invite-mail'
+import { announceMail, mailFail, type MailReply } from '@/lib/inviteOutcome'
+import { useOpenerFocus } from '@/lib/useOpenerFocus'
 
 type LoginEvent = { id: string; email: string; success: boolean; reason?: string; method?: string; ip?: string; userAgent?: string; createdAt: string }
 type Tab = 'members' | 'branches' | 'roles' | 'usernames' | 'logins'
@@ -121,7 +124,18 @@ function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (
     onSuccess: (r, u) => setTemp({ name: u.name, username: u.email, password: r.temporaryPassword }),
     onError: errMsg,
   })
-  const resend = useMutation({ mutationFn: (u: Member) => post<{ emailDelivered: boolean; devInviteLink?: string }>(`/users/${u.id}/resend-invite`), onSuccess: (r) => { toast.success(r.emailDelivered ? 'Invitation sent' : 'Email is not configured — invitation link was not emailed'); if (r.devInviteLink) console.info('[dev] invite link:', r.devInviteLink) }, onError: errMsg })
+  // Send again: the list is read again before the press is over, so the button already waits (lastInviteMail) when it is free again.
+  const resend = useMutation({
+    mutationFn: (u: Member) => post<MailReply>(`/users/${u.id}/resend-invite`),
+    onSuccess: async (r, u) => {
+      announceMail(r, { to: u.email, devLink: 'console' })
+      await qc.invalidateQueries({ queryKey: ['users'] })
+    },
+    onError: (e) => {
+      mailFail(e)
+      qc.invalidateQueries({ queryKey: ['users'] })
+    },
+  })
   const remove = useMutation({ mutationFn: (u: Member) => del(`/users/${u.id}`), onSuccess: () => { toast.success('Member removed'); qc.invalidateQueries({ queryKey: ['users'] }) }, onError: errMsg })
   // A lost phone: only the Super Admin resets someone's two-factor sign-in (the API checks it too).
   const superAdmin = me?.role.key === 'tenant_admin'
@@ -167,9 +181,10 @@ function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (
             return (
               <li key={u.id} className={cn('flex flex-wrap items-center gap-3 py-3', u.status === 'disabled' && 'opacity-50')}>
                 <Avatar name={u.name} src={u.photoUrl} />
-                <button className="min-w-0 flex-1 text-left" onClick={() => can('team.edit') && mine && onEdit(u)} disabled={!can('team.edit') || !mine}>
+                <button className="min-w-[10rem] flex-1 text-left" onClick={() => can('team.edit') && mine && onEdit(u)} disabled={!can('team.edit') || !mine}>
                   <b className="block truncate">{u.name} {u.id === me?.user.id && <span className="text-xs font-semibold text-faint">(you)</span>}</b>
                   <span className="block truncate text-xs text-dim">{[u.title, u.email, u.phone, u.managerId && `reports to ${u.managerId.name}`].filter(Boolean).join(' · ')}</span>
+                  {u.status === 'invited' && <InviteLine last={u.lastInviteMail} />}
                 </button>
                 <Badge tone={admin ? 'warn' : 'accent'}>{u.roleId?.key === 'tenant_admin' ? <Crown className="h-3 w-3" /> : admin ? <Shield className="h-3 w-3" /> : null}{u.roleId?.name}</Badge>
                 {u.branchId && <Badge><Building2 className="h-3 w-3" />{u.branchId.name}</Badge>}
@@ -180,7 +195,7 @@ function Members({ users, onEdit }: { users: UseQueryResult<Member[]>; onEdit: (
                 <span className="hidden w-28 text-right text-xs text-faint sm:block">{u.lastLoginAt ? `Seen ${ago(u.lastLoginAt)}` : 'Never signed in'}</span>
                 <div className="flex gap-1">
                   {!mine && <span className="grid h-9 w-9 place-items-center text-faint" title="Only the Super Admin manages admins"><Lock className="h-4 w-4" /></span>}
-                  {mine && can('team.create') && u.status === 'invited' && <Button size="icon" variant="ghost" aria-label="Resend invite" onClick={() => resend.mutate(u)}><MailPlus className="h-4 w-4" /></Button>}
+                  {mine && can('team.create') && u.status === 'invited' && <ResendInvite last={u.lastInviteMail} name={u.name} send={() => resend.mutateAsync(u)} />}
                   {mine && !hr && can('team.edit') && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Reset password" onClick={async () => (await confirm({ title: `Reset ${u.name}'s password?`, body: 'Their sessions are signed out and a temporary password is generated, shown to you once.', confirm: 'Reset' })).ok && reset.mutate(u)}><KeyRound className="h-4 w-4" /></Button>}
                   {superAdmin && u.twoFactor?.enabled && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Reset two-factor sign-in" title="Reset two-factor sign-in" onClick={async () => (await confirm({ title: `Reset ${u.name}'s two-factor sign-in?`, body: 'For a lost phone. It is turned off and they are signed out everywhere. If the company requires it, they set it up again at their next sign-in.', confirm: 'Reset', danger: true })).ok && resetTwoFactor.mutate(u)}><ShieldOff className="h-4 w-4" /></Button>}
                   {mine && can('team.delete') && u.id !== me?.user.id && <Button size="icon" variant="ghost" aria-label="Remove" onClick={async () => (await confirm({ title: `Remove ${u.name}?`, body: 'Their records stay. Open jobs must be reassigned first. To keep history visible, disable instead.', confirm: 'Remove', danger: true })).ok && remove.mutate(u)}><Trash2 className="h-4 w-4" /></Button>}
@@ -222,6 +237,7 @@ function TempPassword({ value, onClose }: { value: { name: string; username: str
 
 function MemberForm({ open, onOpenChange, member, preset, roles, members }: { open: boolean; onOpenChange: (o: boolean) => void; member: Member | null; preset: Preset; roles: Role[]; members: Member[] }) {
   const qc = useQueryClient()
+  const back = useOpenerFocus(open)
   const { can, superAdmin, locked, me, assignable } = useTeamRights()
   const rolesData = useRoles().data
   const catalog = rolesData?.catalog
@@ -258,7 +274,7 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
     mutationFn: async () => {
       const base = { name: v.name, phone: v.phone, title: v.title, roleId: v.roleId, managerId: v.managerId || null, ...(!locked && (branches.length || v.branchId) ? { branchId: v.branchId || null } : {}) }
       if (member) return patch(`/users/${member.id}`, { ...base, status: v.status, ...(v.dob !== (member.dob || '') ? { dob: v.dob || null } : {}) })
-      const r = await post<{ user: { id: string }; emailDelivered?: boolean; devInviteLink?: string }>('/users', { ...base, email: v.email, phone: v.phone || undefined, dob: v.dob || undefined, title: v.title || undefined, password: v.setPassword ? v.password : undefined })
+      const r = await post<{ user: { id: string } } & MailReply>('/users', { ...base, email: v.email, phone: v.phone || undefined, dob: v.dob || undefined, title: v.title || undefined, password: v.setPassword ? v.password : undefined })
       // Their own set of features, when it differs from the role's usual set.
       const usual = new Set(role?.permissions || [])
       if (access && (access.size !== usual.size || [...access].some((p) => !usual.has(p)))) {
@@ -267,9 +283,9 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
       return r
     },
     onSuccess: (r) => {
-      const res = r as { emailDelivered?: boolean; devInviteLink?: string }
-      toast.success(member ? 'Member updated' : v.setPassword ? 'Member added — they can sign in now' : res.emailDelivered ? 'Invitation emailed' : 'Member added — email is not configured, so no invitation was emailed')
-      if (res?.devInviteLink) console.info('[dev] invite link:', res.devInviteLink)
+      if (member) toast.success('Member updated')
+      else if (v.setPassword) toast.success('Member added — they can sign in now')
+      else announceMail(r as MailReply, { lead: 'The member was added', to: v.email, devLink: 'console' })
       for (const k of ['users', 'people', 'branches', 'roles', 'user-logins', 'birthdays', 'holidays']) qc.invalidateQueries({ queryKey: [k] })
       onOpenChange(false)
     },
@@ -279,9 +295,10 @@ function MemberForm({ open, onOpenChange, member, preset, roles, members }: { op
   const needsBranch = runsBranch && !v.branchId
   const homeName = branches.find((b) => b.id === home)?.name
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title={member ? `Edit ${member.name}` : runsBranch ? 'Add a branch admin' : 'Add team member'}
+    <Dialog open={open} onOpenChange={onOpenChange} onCloseAutoFocus={back} title={member ? `Edit ${member.name}` : runsBranch ? 'Add a branch admin' : 'Add team member'}
       description={member ? undefined : `${runsBranch ? 'They run the branch you pick and add its staff. ' : ''}They get an email invitation to set their password, or you can set one now.`}
       footer={<><Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button><Button loading={m.isPending} disabled={!v.name.trim() || !v.roleId || (!member && !v.email) || needsBranch} onClick={() => m.mutate()}>{member ? 'Save' : 'Add member'}</Button></>}>
+      {!member && !v.setPassword && <NoMailNotice open={open} className="mb-4" />}
       <div className="grid grid-cols-2 gap-4">
         <Field label="Name" error={errors.name} className="col-span-2"><Input value={v.name} onChange={s('name')} autoFocus /></Field>
         <Field label="Email (their username)" error={errors.email}><Input type="email" value={v.email} onChange={s('email')} disabled={!!member} autoComplete="off" /></Field>
@@ -421,7 +438,7 @@ function BranchCard({ b, person, onAddAdmin, onAddStaff }: { b: Tree['branches']
 
 // ---------- Usernames & passwords ----------
 
-type LoginRow = { id: string; name: string; username: string; phone: string | null; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; locked: boolean; role: { name: string; key: string } | null; branch: { id: string; name: string; code: string | null } | null; canReset: boolean }
+type LoginRow = { id: string; name: string; username: string; phone: string | null; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; locked: boolean; role: { name: string; key: string } | null; branch: { id: string; name: string; code: string | null } | null; canReset: boolean; lastInviteMail?: Member['lastInviteMail'] }
 
 /**
  * Each member's username (their sign-in email) and whether they can sign in. Passwords are kept only
@@ -491,7 +508,7 @@ function Usernames() {
                     </span>
                   </td>
                   <td className="px-4 py-2.5 text-faint" aria-label="Password hidden">••••••••</td>
-                  <td className="px-4 py-2.5">{status(u)}</td>
+                  <td className="px-4 py-2.5">{status(u)}{u.status === 'invited' && <InviteLine last={u.lastInviteMail} className="mt-1" />}</td>
                   <td className="whitespace-nowrap px-4 py-2.5 text-dim">{u.lastLoginAt ? fmtDateTime(u.lastLoginAt) : 'Never'}</td>
                   <td className="px-4 py-2.5 text-right">
                     {can('team.edit') && u.canReset && u.status !== 'disabled' ? (

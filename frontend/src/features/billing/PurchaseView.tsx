@@ -81,7 +81,7 @@ export default function PurchaseView() {
       <div className="grid gap-4 lg:grid-cols-3">
         <Panel title="Vendor" className="lg:col-span-2">
           <dl className="grid gap-4 sm:grid-cols-3">
-            <KV k="Name" v={<Link className="hover:text-accent" to={`/billing/ledger/vendor/${p.vendorId}`}>{v.name}</Link>} />
+            <KV k="Name" v={can('vendors.view') ? <Link className="hover:text-accent" to={`/billing/ledger/vendor/${p.vendorId}`}>{v.name}</Link> : v.name} />
             <KV k="GSTIN" v={v.gstin} />
             <KV k="State" v={v.state} />
             <KV k="Vendor bill no." v={p.billNo} />

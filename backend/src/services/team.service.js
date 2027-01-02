@@ -7,8 +7,14 @@ import { assertId, can } from '../middleware/auth.js';
 import { assertTenantUser, branchPeopleIds } from './helpers.js';
 import { branchMatch } from '../models/plugins.js';
 import { hashPassword, createInvite, changeEmail } from './auth.service.js';
+import { inviteMailView } from './account-mail.js';
 import { audit } from './audit.service.js';
 import { entitlement, platformConfig } from './plan.service.js';
+import { keepOneAdmin } from './admin-guard.js';
+import { lockedAmong } from './sign-in-lock.js';
+import { auditAssign, auditStatus } from './access-audit.js';
+import { loginEnded } from './notification.service.js';
+import { refreshUserSockets, disconnectUserSockets } from '../realtime/socket.js';
 
 const X = { crossTenant: true };
 
@@ -112,11 +118,13 @@ export async function hierarchy(ctx) {
 export async function logins(ctx) {
   assertMayHandleLogins(ctx);
   const users = await User.find({ tenantId: ctx.tenantId, ...memberFilter(ctx) }).sort({ name: 1 })
-    .select('name email phone status lastLoginAt branchId roleId lockedUntil')
+    .select('name email phone status lastLoginAt branchId roleId lastInviteMail')
     .populate([{ path: 'roleId', select: 'name key scope worksLike' }, { path: 'branchId', select: 'name code' }]).lean();
+  const lockedOut = await lockedAmong(users.map((u) => u.email)); // some address is locked out of this sign-in right now (services/sign-in-lock.js)
   return users.map((u) => ({
     id: String(u._id), name: u.name, username: u.email, phone: u.phone || null, status: u.status,
-    lastLoginAt: u.lastLoginAt || null, locked: Boolean(u.lockedUntil && u.lockedUntil > new Date()),
+    lastLoginAt: u.lastLoginAt || null, locked: lockedOut.has(u.email),
+    lastInviteMail: inviteMailView(u), // the last invitation email: { at, delivered, via, reason }, or null
     role: u.roleId ? { name: u.roleId.name, key: u.roleId.key } : null,
     branch: u.branchId ? { id: String(u.branchId._id), name: u.branchId.name, code: u.branchId.code || null } : null,
     // Who may reset it: not yourself (use Profile), and an admin only by the Super Admin.
@@ -172,8 +180,9 @@ export async function createUser(ctx, input) {
     passwordHash: password ? await hashPassword(password) : undefined,
   });
   await saveDob(ctx, user._id, dob || undefined);
-  const invite = password ? {} : await createInvite(user);
+  const invite = password ? {} : await createInvite(user, { ctx });
   await audit(ctx, 'user.create', { entity: 'User', entityId: user._id, summary: `Added ${user.name} as ${role.name}` });
+  await auditAssign(ctx, user, { toRoleId: role._id }); // the private record of who joins the HR lock (access-audit.js)
   return { user, ...invite };
 }
 
@@ -202,21 +211,28 @@ export async function updateUser(ctx, id, input) {
     const after = role || await Role.findOne({ tenantId: ctx.tenantId, _id: user.roleId }).select('scope');
     if (after?.scope === 'branch') throw ApiError.badRequest('Pick the branch this admin runs');
   }
-  if (await isLastAdmin(ctx, user) && (data.status === 'disabled' || data.roleId)) throw ApiError.badRequest('The organization needs at least one active Super Admin');
   // A new role starts from that role's features: one-person overrides made for the old role are dropped.
+  const before = { status: user.status, roleId: user.roleId, permGrants: [...(user.permGrants || [])], permRevokes: [...(user.permRevokes || [])] };
   if (data.roleId && String(data.roleId) !== String(user.roleId)) Object.assign(user, { permGrants: [], permRevokes: [] });
   Object.assign(user, data);
-  await user.save();
+  const write = () => user.save();
+  // Taking a Super Admin out (disabled, or moved to another role) leaves at least one active Super Admin, also when two such requests arrive at once (admin-guard.js).
+  if (data.status === 'disabled' || (role && role.key !== 'tenant_admin')) {
+    await keepOneAdmin(ctx, user, { apply: write, undo: () => User.updateOne({ tenantId: ctx.tenantId, _id: user._id }, { $set: before }) });
+  } else await write();
   await saveDob(ctx, user._id, dob);
-  if (data.status === 'disabled') await Session.updateMany({ tenantId: ctx.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  if (data.status === 'disabled') {
+    await Session.updateMany({ tenantId: ctx.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+    await disconnectUserSockets(user._id);
+    loginEnded(ctx.tenantId, user._id); // its phones and browsers are forgotten: nothing more is sent to them
+  }
+  // A changed role, features, branch or account moves the login's open sockets to the rooms it has now (realtime/socket.js).
+  else if (data.roleId || data.branchId !== undefined || data.status) await refreshUserSockets(user._id);
   await audit(ctx, 'user.update', { entity: 'User', entityId: user._id, summary: `Updated ${user.name}`, changes: { ...data, ...(dob !== undefined ? { dob: dob ? 'changed' : 'removed' } : {}) } });
+  // The private record of a change to who holds the HR lock: the person's role, or their being switched off or on (access-audit.js).
+  if (data.roleId && String(data.roleId) !== String(before.roleId)) await auditAssign(ctx, user, { fromRoleId: before.roleId, toRoleId: user.roleId });
+  if (data.status && data.status !== before.status) await auditStatus(ctx, user, data.status);
   return user.populate({ path: 'roleId', select: 'name key scope worksLike' });
-}
-
-async function isLastAdmin(ctx, user) {
-  const adminRole = await Role.findOne({ tenantId: ctx.tenantId, key: 'tenant_admin' });
-  if (String(user.roleId) !== String(adminRole?._id)) return false;
-  return (await User.countDocuments({ tenantId: ctx.tenantId, roleId: adminRole._id, status: 'active' })) <= 1;
 }
 
 /** Admin password reset: generates a temporary password shown once to the admin. */
@@ -226,31 +242,45 @@ export async function resetUserPassword(ctx, id) {
   if (String(user._id) === String(ctx.userId)) throw ApiError.badRequest('Change your own password in Profile');
   const temp = crypto.randomBytes(6).toString('base64url') + '9a';
   user.passwordHash = await hashPassword(temp);
-  user.status = user.status === 'invited' ? 'active' : user.status;
+  const wasInvited = user.status === 'invited';
+  user.status = wasInvited ? 'active' : user.status;
   await user.save();
   await Session.updateMany({ tenantId: ctx.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  await disconnectUserSockets(user._id); // every session of theirs ended: no open socket outlives it
+  loginEnded(ctx.tenantId, user._id); // nor any phone or browser they had (a lost phone stops being told); they are handed one again when they sign in
   await audit(ctx, 'user.reset_password', { entity: 'User', entityId: user._id, summary: `Reset password for ${user.name}` });
+  // An invited account that a new password switches on starts to work now: the private record when the person holds the HR rights (access-audit.js).
+  if (wasInvited) await auditStatus(ctx, user, 'active', { via: 'password_reset' });
   return { temporaryPassword: temp };
 }
 
 export async function resendInvite(ctx, id) {
   if (!isSuperAdmin(ctx)) throw ApiError.forbidden('Only the Super Admin can create user accounts');
   const user = await managedMember(ctx, id);
-  if (user.status !== 'invited') throw ApiError.badRequest('This user has already joined');
-  return createInvite(user);
+  if (user.status === 'disabled') throw ApiError.conflict('This account is switched off. Switch it on first.');
+  if (user.status !== 'invited') throw ApiError.conflict('This person has already set their password');
+  return createInvite(user, { ctx }); // one email a minute and five a day per login: a faster resend answers 429
 }
 
 export async function removeUser(ctx, id) {
   const user = await managedMember(ctx, id, { self: true });
   if (String(user._id) === String(ctx.userId)) throw ApiError.badRequest('You cannot delete yourself');
-  if (await isLastAdmin(ctx, user)) throw ApiError.badRequest('The organization needs at least one Super Admin');
   const open = await Service.countDocuments({ tenantId: ctx.tenantId, technicianId: user._id, status: { $in: ['Assigned', 'In Progress', 'Work Pending'] } });
   if (open) throw ApiError.conflict(`${user.name} has ${open} open job(s). Reassign them first, or disable the account instead.`);
+  const was = { status: user.status, email: user.email };
   user.deletedAt = new Date(); user.deletedBy = ctx.userId; user.status = 'disabled';
   user.email = `deleted+${user._id}+${user.email}`; // frees the email for reuse
-  await user.save();
+  // Removing the last active Super Admin is refused, also when two are removed at the same moment (admin-guard.js).
+  await keepOneAdmin(ctx, user, {
+    apply: () => user.save(),
+    undo: () => User.updateOne({ tenantId: ctx.tenantId, _id: user._id }, { $set: { ...was, deletedAt: null, deletedBy: null } }).setOptions({ withDeleted: true }),
+    message: 'The organization needs at least one Super Admin',
+  });
   await Session.updateMany({ tenantId: ctx.tenantId, userId: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  await disconnectUserSockets(user._id);
+  loginEnded(ctx.tenantId, user._id);
   await audit(ctx, 'user.delete', { entity: 'User', entityId: user._id, summary: `Removed ${user.name}` });
+  await auditStatus(ctx, user, 'removed');
 }
 
 /**

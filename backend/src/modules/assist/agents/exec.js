@@ -4,6 +4,7 @@ import { OPEN_LEAD_STAGES, OPEN_SERVICE_STATUSES } from '../../../config/permiss
 import { can, hasFeature, scopeFilter } from '../../../middleware/auth.js';
 import { branchMatch } from '../../../models/plugins.js';
 import { localDate } from '../../../services/helpers.js';
+import { openableIds } from '../../../services/openable.js';
 import { branchTaskFilter } from '../../../services/task.service.js';
 import { SCOPE as SERVICE_SCOPE } from '../../../services/service.service.js';
 import { billed, monthWindows, compareSales } from './sales.js';
@@ -72,7 +73,7 @@ export async function insights(ctx) {
       const seen = new Set(mine.map((r) => String(r._id)));
       const quiet = last.filter((r) => r._id && !seen.has(String(r._id))).sort((a, b) => b.value - a.value);
       if (quiet.length && Number(w.today.slice(8, 10)) >= 7) {
-        out.push({ key: 'quiet', title: 'Customers not billed this month', sub: `${names(quiet.map((r) => r.name || 'a customer'), 3)} bought last month (${inr(quiet.reduce((a, r) => a + r.value, 0))})`, n: quiet.length, tone: 'warn', to: can(ctx, 'customers.view') && quiet.length === 1 ? `/customers/${quiet[0]._id}` : '/customers', say: `${plural(quiet.length, 'customer')} who bought last month ${quiet.length === 1 ? 'has' : 'have'} not been billed yet this month.` });
+        out.push({ key: 'quiet', title: 'Customers not billed this month', sub: `${names(quiet.map((r) => r.name || 'a customer'), 3)} bought last month (${inr(quiet.reduce((a, r) => a + r.value, 0))})`, n: quiet.length, tone: 'warn', to: quiet.length === 1 && (await openableIds(ctx, 'customer', [quiet[0]._id])).size ? `/customers/${quiet[0]._id}` : '/customers', say: `${plural(quiet.length, 'customer')} who bought last month ${quiet.length === 1 ? 'has' : 'have'} not been billed yet this month.` });
       }
     })());
   }

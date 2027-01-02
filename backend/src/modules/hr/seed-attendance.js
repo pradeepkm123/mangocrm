@@ -193,8 +193,10 @@ export async function seedAttendance({ ctx, users = {} }) {
     permission(me, dayBetween(me, start, lastEnd, 0.66), fromMin(toMin(r.shiftEnd) - 150), fromMin(toMin(r.shiftEnd) - 30), 'Need to leave early for a family visit', no('Stock audit that evening — please pick another day'));
     leave(me, dayBetween(me, start, lastEnd, 0.5), null, typeOf('Sick Leave', 1), 'Health check-up at the hospital', ok);
     leave(me, dayBetween(me, start, lastEnd, 0.38), null, typeOf('Sick Leave', 1), 'Not feeling well', no('Client review meeting that day — please take it next week'));
-    // A recent day with a check-in and no check-out: what an attendance request is for.
-    const open = dayBetween(me, addDays(today, -9), yesterday, 0.5);
+    // A recent day with a check-in and no check-out: what an attendance request is for. In this month when it has a past working day:
+    // last month's payroll is finalised here, and a request for a finalised month is refused. Else (the first days of a month) the last days of the month before.
+    const recentFrom = addDays(today, -9);
+    const open = dayBetween(me, recentFrom > monthStart ? recentFrom : monthStart, yesterday, 0.5) || dayBetween(me, recentFrom, yesterday, 0.5);
     if (open) forgotOut.add(key(me._id, open));
   }
 
@@ -289,10 +291,14 @@ export async function seedAttendance({ ctx, users = {} }) {
   // ---------- Special leave given by the company ----------
   const grants = [];
   const busy = new Set([...taken.values()].flatMap((set) => [...set]));
-  const everyoneDay = workingBetween(people[0], start, addDays(today, -1)).filter((d) => !busy.has(d))[8];
+  // On the first days of a month the window is the month before, and nearly every day in it holds somebody's request: take the 9th free day, else the last free one, else any working day.
+  const open = workingBetween(people[0], start, addDays(today, -1));
+  const free = open.filter((d) => !busy.has(d));
+  const everyoneDay = free[8] ?? free[free.length - 1] ?? open[open.length - 1];
   if (everyoneDay) grants.push({ kind: 'leave', from: everyoneDay, to: everyoneDay, reason: 'Office annual day — a day off for everyone', everyone: true, userIds: people.map((p) => p._id) });
   const chosen = [pick(1), pick(4), pick(7)].filter((u, i, a) => a.findIndex((x) => String(x._id) === String(u._id)) === i);
-  const chosenDay = workingBetween(chosen[0], addDays(today, -12), addDays(today, -1)).filter((d) => !busy.has(d) && d !== everyoneDay && chosen.every((u) => usualWorking(u, d)))[0];
+  const chosenDays = workingBetween(chosen[0], addDays(today, -12), addDays(today, -1)).filter((d) => d !== everyoneDay && chosen.every((u) => usualWorking(u, d)));
+  const chosenDay = chosenDays.find((d) => !busy.has(d)) ?? chosenDays[0];
   if (chosenDay) grants.push({ kind: 'permission', from: chosenDay, to: chosenDay, fromTime: '16:30', toTime: settings.shiftEnd, reason: 'Leave early — worked late for the product launch', everyone: false, userIds: chosen.map((u) => u._id) });
   const grantHave = new Set((await CompanyLeave.find({ tenantId: tid }).select('reason').setOptions({ withDeleted: true })).map((g) => g.reason));
   const freshGrants = grants.filter((g) => !grantHave.has(g.reason));

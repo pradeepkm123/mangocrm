@@ -131,6 +131,8 @@ export function HelpButton() {
       >
         {/* The orb breathes on an inner layer, so the button itself stays still (and easy to hit). */}
         {!shown && <span aria-hidden className="orb absolute inset-0 -z-10" />}
+        {/* A soft shade behind the icon: the orb's gloss is white, and a white icon on it is under 3:1. */}
+        {!shown && <span aria-hidden className="absolute inset-1.5 rounded-full bg-[radial-gradient(circle,rgba(30,20,120,0.42)_0_50%,rgba(30,20,120,0)_72%)]" />}
         {shown ? (
           <X className="h-5 w-5" />
         ) : minimized && talking ? (

@@ -252,7 +252,7 @@ export async function create(ctx, input) {
     ...(pin ? { siteLocation: { ...pin, at: new Date(), by: ctx.userId, byName: ctx.userName, source: 'link' } } : {}),
   });
   await audit(ctx, 'service.create', { entity: 'Service', entityId: s._id, summary: `Created ${s.kind.toLowerCase()} #${ticketNo}` });
-  if (tech) await notify(ctx.tenantId, tech._id, { type: 'service.assigned', title: `New job #${ticketNo} assigned to you`, body: s.issueType, link: `/services/${s._id}` });
+  if (tech && String(tech._id) !== String(ctx.userId)) await notify(ctx.tenantId, tech._id, { type: 'service.assigned', title: `New job #${ticketNo} assigned to you`, body: s.issueType, link: `/services/${s._id}` });
   await recordPeopleChanged(ctx, 'service', s, { created: true });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
   emitEvent('service.created', ctx, { serviceId: String(s._id) });
@@ -298,7 +298,7 @@ export async function assign(ctx, id, { technicianId, helperId }) {
   if (!tech && s.status === 'Assigned') { s.history.push({ from: 'Assigned', to: 'New', by: ctx.userId, byName: ctx.userName, note: 'Unassigned' }); s.status = 'New'; }
   await s.save();
   await audit(ctx, 'service.assign', { entity: 'Service', entityId: s._id, summary: `#${s.ticketNo} assigned to ${tech?.name || 'nobody'}` });
-  if (tech && String(prev) !== String(tech._id)) await notify(ctx.tenantId, tech._id, { type: 'service.assigned', title: `Job #${s.ticketNo} assigned to you`, body: s.issueType, link: `/services/${s._id}` });
+  if (tech && String(prev) !== String(tech._id) && String(tech._id) !== String(ctx.userId)) await notify(ctx.tenantId, tech._id, { type: 'service.assigned', title: `Job #${s.ticketNo} assigned to you`, body: s.issueType, link: `/services/${s._id}` });
   if (String(prev || '') !== String(s.technicianId || '') || String(prevHelper || '') !== String(s.helperId || '')) await recordPeopleChanged(ctx, 'service', s);
   emitToTenant(ctx.tenantId, 'changed', { entity: 'service' });
   return get(ctx, id);

@@ -2,7 +2,7 @@ import type { FileRef } from '@/lib/types'
 
 export type Fix = { lat: number; lng: number; accuracy?: number; at: string }
 /** `name` is the contact, `location` where the last check-in at this customer / lead was made (plans only). */
-export type Target = { kind: 'customer' | 'lead'; id: string; label: string; name?: string | null; company?: string | null; phone?: string; address?: string; location?: { lat: number; lng: number } | null }
+export type Target = { open?: boolean; kind: 'customer' | 'lead'; id: string; label: string; name?: string | null; company?: string | null; phone?: string; address?: string; location?: { lat: number; lng: number } | null }
 export type DayStatus = 'not_started' | 'active' | 'at_site' | 'ended'
 
 export type FieldSettings = { ratePerKm: number; petrolPerKm: number; minAccuracyM: number; maxSpeedKmh: number; requireCheckinPhoto: boolean; trackingIntervalSec: number }
@@ -117,7 +117,7 @@ export type Dashboard = {
   /** How the day's visits went: count per recorded outcome ("In progress" while still on site). */
   outcomes?: { outcome: string; count: number }[]
   /** The day's latest visits, newest first. */
-  latest?: { id: string; user: { id: string; name: string }; target: { kind: 'customer' | 'lead'; id: string | null; label: string }; at: string; outAt: string | null; outcome: string | null; createdHere: boolean }[]
+  latest?: { id: string; user: { id: string; name: string }; target: { kind: 'customer' | 'lead'; id: string | null; label: string; open?: boolean }; at: string; outAt: string | null; outcome: string | null; createdHere: boolean }[]
   trend: { date: string; visits: number }[]
 }
 

@@ -26,7 +26,7 @@ reports, print templates, PDFs and CSV import/export. Plan feature: `billing`.
   the payment mode). Statements with running balance.
 - **Ledgers** for customers (opening balance from the billing profile, invoices, credit notes,
   payments) and vendors (opening, bills, payments), printable.
-- **Credit control:** per-customer credit limit and credit days (`BillingProfile`). Creating an
+- **Credit control:** per-customer credit limit and credit days (`BillingProfile`; credit days are 0 to 30 everywhere, and an invoice's typed due date is at most 30 days after the invoice date: 422 `dueDate`). Creating an
   invoice through the API that exceeds the limit (or, if enabled, while bills are overdue) returns
   409 `CREDIT_LIMIT` unless the user holds `billing.approve` or an approval granted today exists.
   Requests notify approvers; decisions notify the requester; an approval is used by one invoice.
@@ -53,6 +53,35 @@ reports, print templates, PDFs and CSV import/export. Plan feature: `billing`.
   - Purchases keep the Classic layout.
   - Boxes that have no field in MangoFlo stay blank to fill by hand: buyer's order no., dispatch doc
     no., destination and terms of delivery.
+- **Supplier format** (`template: 'supplier'`, shown as "Tax invoice (supplier format)" in Billing settings):
+  a boxed A4 tax invoice in the form a supplier sends: the seller's name, address, GSTIN, PAN and CIN on
+  top, billed-to and shipped-to, the items, the tax lines, the HSN summary, the bank
+  details, terms and signature. It is used for invoices, delivery challans and credit notes; a
+  quotation or a pro forma still prints as the price sheet, and a purchase bill as Classic. The
+  company's PIN code, second phone, PAN, CIN and Udyam number come from Settings (Business & GST
+  details); a box left empty prints nothing. Any one document can be printed in another layout from its
+  "Print layout" choice. The copy of a company invoice that a distributor or a dealer opens in its
+  portal is always in this format, whatever template the company chose.
+- **One sheet for the paper and the screen.** The supplier-format invoice is one neutral sheet made by
+  the server (`modules/billing-plus/invoice-sheet.js`, with `invoice-sheet-doc.js` for the company's own
+  documents; the type `InvoiceSheet`). Every string on it is what is printed, and every amount is
+  already worked out from the books: the PDF (`pdf-supplier.js`) and the React paper
+  (`frontend/src/features/billing/supplier`) only draw it and calculate nothing. If the amounts do not
+  add up to the paisa the server refuses to make the sheet (500 `SHEET_MISMATCH`) and nothing is
+  printed. Three sources use it: the company's own documents, a vendor's own tax invoice for a
+  dispatch (`modules/vendor-invoices`), and the partner's copy of a company sale
+  (`modules/partner-invoices`). **Print** opens the PDF, so the printed pages are the PDF's pages.
+- **Ledger paper.** A ledger is also one server-made sheet (`LedgerSheet`,
+  `modules/ledger-sheets/sheet.js`, drawn by `frontend/src/features/billing/ledger` and by
+  `pdf-ledger-account.js` and `pdf-ledger-tally.js`), in two layouts: **Account** (date, type, voucher
+  or bill number, account, debit, credit and a running balance with Dr or Cr) and **Tally** (two sides,
+  debit and credit, with the closing balance on the smaller side). It is made for three books: the
+  seller's copy of a customer, distributor or dealer, the company's books of a vendor, and the vendor's
+  own books. The period is a financial year, a month, From and To, or all time (default: this financial
+  year), and a ledger of more than 5,000 entries is refused with "Choose a shorter period". Staff open it
+  from Customers or Vendors (a vendor's switch "Vendor's copy" shows the vendor's own books), a
+  distributor or dealer from Money, and a vendor from its Ledger page. Partners > Monthly ledger has a
+  Ledger and a Financial year button on every line.
 - **Line descriptions:** each line can carry a multi-line `description` (serial numbers, warranty,
   model details). It prints under the item name in every template and is kept when a document is
   converted.
@@ -65,6 +94,7 @@ reports, print templates, PDFs and CSV import/export. Plan feature: `billing`.
 | --- | --- |
 | GET `/billing/overview`, `/billing/insights`, `/billing/tab-counts` | billing.view |
 | GET `/billing/docs/:id/pdf?template=&download=1`, `/billing/docs/:id/print-data` | billing.view |
+| GET `/billing/docs/:id/sheet` (an invoice, a challan or a credit note as the supplier-format sheet; a purchase bill is 404, a quotation or a pro forma 409) | billing.view |
 | POST `/billing/docs/:id/delivery` | billing.edit |
 | GET `/billing/credit-check?customerId=&amount=` | billing.create |
 | GET / POST `/billing/credit-approvals` | billing.view / billing.create |
@@ -74,9 +104,11 @@ reports, print templates, PDFs and CSV import/export. Plan feature: `billing`.
 | GET `/billing/customers/export` | customers.export |
 | GET / PUT `/billing/customers/:id/profile` | billing.view / customers.edit + billing.approve |
 | GET `/billing/ledger/customer/:id` | billing.view |
+| GET `/billing/ledger/customer/:id/sheet`, `/pdf` (`month`, `fy`, `from`, `to`, `all`, `style=tally\|account`; `/pdf` also `download=1`) | billing.view |
 | GET, POST `/billing/vendors`; GET, PATCH, DELETE `/billing/vendors/:id` | vendors.view / create / edit / delete |
 | GET `/billing/vendors/export` | vendors.view + billing.export |
 | GET `/billing/ledger/vendor/:id` | vendors.view |
+| GET `/billing/ledger/vendor/:id/sheet`, `/pdf` (the same query, and `books=company\|vendor`) | vendors.view |
 | GET, POST `/billing/purchases`; GET `/billing/purchases/:id`, `/:id/pdf` | purchases.view / create |
 | PATCH `/billing/purchases/:id`, POST `/:id/cancel`, POST `/:id/payments` | purchases.edit |
 | DELETE `/billing/purchases/:id` | purchases.delete |
@@ -109,9 +141,14 @@ document editor/view.
 
 Bank accounts printed on documents (first one printed), UPI ID and payee name, default terms per
 document type, logo (`billing.logo`) and signature (`billing.signature`) with signatory name,
-template (classic / modern / thermal / gst) and accent colour, jurisdiction city (printed as
+template (classic / modern / thermal / gst / supplier) and accent colour, jurisdiction city (printed as
 "SUBJECT TO <CITY> JURISDICTION" in the GST format; blank leaves it out), allow negative stock, credit control
-(enforce limit, block when overdue, default credit days, grace days), expense categories.
+(enforce limit, block when overdue, default credit days (0 to 30), grace days), expense categories.
+
+The vendor's tax invoice, the vendor's and partners' ledgers and the partner's copy of a company invoice are
+served to the portals by `modules/vendor-invoices`, `modules/vendor-identity`, `modules/ledger-sheets` and
+`modules/partner-invoices`; their routes are in [../API_DOCUMENTATION.md](../API_DOCUMENTATION.md) and the
+generated OpenAPI spec, and their records in [../DATABASE_SCHEMA.md](../DATABASE_SCHEMA.md).
 
 ## Integration points
 

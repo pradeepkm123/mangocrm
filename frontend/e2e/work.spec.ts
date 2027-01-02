@@ -51,7 +51,9 @@ test.describe('To-dos: proof, checking it, suggestions', () => {
       await expect(mine.getByText(/^Proof checked/)).toBeVisible()
 
       // The giver checks the proof the other person sent.
-      await page.getByLabel('Whose list').selectOption({ label: 'Everyone' })
+      // The giver opens the list of the person who sent the proof. (Not "Everyone": on the demo that is every open to-do of the company,
+      // a response of about 350 KB, and one that large can stall part-way on a Windows loopback, leaving the list loading or stale.)
+      await page.getByLabel('Whose list').selectOption({ label: login.user.name })
       const theirs = page.locator('li', { hasText: `Photo of the fitted camera ${stamp}` })
       await expect(theirs.getByText('Proof waiting to be checked')).toBeVisible()
       await theirs.getByRole('button', { name: 'Check the proof' }).click()

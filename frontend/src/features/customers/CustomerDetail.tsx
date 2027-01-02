@@ -20,9 +20,9 @@ import { BranchChip } from '../settings/Branches'
 
 type Full = {
   customer: Customer
-  leads: Lead[]
-  services: Service[]
-  docs: BillingDoc[]
+  leads: (Lead & { open?: boolean })[] // `open: false`: listed, but not this login's to open
+  services: (Service & { open?: boolean })[]
+  docs: (BillingDoc & { open?: boolean })[]
   payments: Payment[]
   tasks: Task[]
   timeline: AuditEntry[]
@@ -148,14 +148,14 @@ export default function CustomerDetail() {
             {tab === 'Tickets' && (
               <List empty="No service tickets">
                 {data.services.map((s) => (
-                  <Row key={s.id} to={`/services/${s.id}`} title={`#${s.ticketNo} · ${s.issueType || s.kind}`} sub={`${fmtDate(s.createdAt)}${s.technicianId ? ` · ${s.technicianId.name}` : ''}`} right={<Badge color={SERVICE_COLOR[s.status]}>{s.status}</Badge>} />
+                  <Row key={s.id} to={s.open === false ? undefined : `/services/${s.id}`} hint={s.open === false ? 'Your login cannot open this ticket' : undefined} title={`#${s.ticketNo} · ${s.issueType || s.kind}`} sub={`${fmtDate(s.createdAt)}${s.technicianId ? ` · ${s.technicianId.name}` : ''}`} right={<Badge color={SERVICE_COLOR[s.status]}>{s.status}</Badge>} />
                 ))}
               </List>
             )}
             {tab === 'Billing' && (
               <List empty="No quotations or invoices">
                 {data.docs.map((d) => (
-                  <Row key={d.id} to={`/billing/${d.id}`} title={`${d.number}`} sub={`${DOC_LABEL[d.type]} · ${fmtDate(d.date)}`} right={<span className="text-right"><b className="block tabular-nums">{inr(d.totals.grandTotal)}</b><Badge tone={d.status === 'Paid' ? 'ok' : d.status.includes('Paid') || d.status === 'Unpaid' ? 'warn' : 'neutral'}>{d.status}</Badge></span>} />
+                  <Row key={d.id} to={d.open === false ? undefined : `/billing/${d.id}`} hint={d.open === false ? 'Your login cannot open this document' : undefined} title={`${d.number}`} sub={`${DOC_LABEL[d.type]} · ${fmtDate(d.date)}`} right={<span className="text-right"><b className="block tabular-nums">{inr(d.totals.grandTotal)}</b><Badge tone={d.status === 'Paid' ? 'ok' : d.status.includes('Paid') || d.status === 'Unpaid' ? 'warn' : 'neutral'}>{d.status}</Badge></span>} />
                 ))}
               </List>
             )}
@@ -169,7 +169,7 @@ export default function CustomerDetail() {
             {tab === 'Leads' && (
               <List empty="No related leads">
                 {data.leads.map((l) => (
-                  <Row key={l.id} to={`/leads/${l.id}`} title={`#${l.leadNo} ${l.firstName} ${l.lastName || ''}`} sub={inr(l.value)} right={<Badge color={STAGE_COLOR[l.stage]}>{l.stage}</Badge>} />
+                  <Row key={l.id} to={l.open === false ? undefined : `/leads/${l.id}`} hint={l.open === false ? 'Your login cannot open this lead' : undefined} title={`#${l.leadNo} ${l.firstName} ${l.lastName || ''}`} sub={inr(l.value)} right={<Badge color={STAGE_COLOR[l.stage]}>{l.stage}</Badge>} />
                 ))}
               </List>
             )}
@@ -213,7 +213,7 @@ function List({ children, empty }: { children: React.ReactNode; empty: string })
   const arr = Array.isArray(children) ? children : [children]
   return arr.flat().filter(Boolean).length ? <ul className="space-y-2">{children}</ul> : <Empty title={empty} />
 }
-function Row({ to, title, sub, right }: { to?: string; title: React.ReactNode; sub?: React.ReactNode; right?: React.ReactNode }) {
+function Row({ to, title, sub, right, hint }: { to?: string; title: React.ReactNode; sub?: React.ReactNode; right?: React.ReactNode; hint?: string }) {
   const inner = (
     <div className="flex items-center gap-3 rounded-xl border border-line px-3 py-2.5 hover:bg-hover/60">
       <div className="min-w-0 flex-1">
@@ -223,7 +223,7 @@ function Row({ to, title, sub, right }: { to?: string; title: React.ReactNode; s
       {right}
     </div>
   )
-  return <li>{to ? <Link to={to}>{inner}</Link> : inner}</li>
+  return <li title={hint}>{to ? <Link to={to}>{inner}</Link> : inner}</li>
 }
 
 function MergeDialog({ open, onOpenChange, target }: { open: boolean; onOpenChange: (o: boolean) => void; target: Customer }) {

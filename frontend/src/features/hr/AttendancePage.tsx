@@ -185,14 +185,14 @@ function BannerSelfie({ value, onChange, required }: { value: FileRef | null; on
     return (
       <span className="relative shrink-0">
         <img src={value.url} alt="Your selfie" className="h-12 w-12 rounded-xl border-2 border-white/60 object-cover" />
-        <button type="button" aria-label="Remove selfie" onClick={() => onChange(null)} className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-white text-accent shadow">
+        <button type="button" aria-label="Remove selfie" onClick={() => onChange(null)} className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full bg-white text-[color:var(--accent)] shadow">
           <X className="h-3 w-3" />
         </button>
       </span>
     )
   }
   return (
-    <label className={cn('flex h-12 cursor-pointer items-center gap-1.5 rounded-2xl bg-white/15 px-3 text-xs font-bold transition hover:bg-white/25', busy && 'pointer-events-none opacity-70')}>
+    <label className={cn('flex h-12 cursor-pointer items-center gap-1.5 rounded-2xl bg-black/20 px-3 text-xs font-bold transition hover:bg-black/30', busy && 'pointer-events-none opacity-70')}>
       {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
       {busy ? 'Uploading' : required ? 'Selfie (required)' : 'Selfie'}
       <input type="file" accept="image/*" capture="user" className="sr-only" onChange={(e) => { pick(e.target.files?.[0]); e.target.value = '' }} />
@@ -285,21 +285,21 @@ function TodayBanner({ onRequest }: { onRequest: (outside?: Outside) => void }) 
         <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-white/15" aria-hidden><Clock className="h-6 w-6" /></span>
         <div className="min-w-0 flex-1 basis-[220px]">
           <h2 className="text-[17px] font-extrabold leading-tight">{headline}</h2>
-          <p className="mt-0.5 text-[12.5px] opacity-90">
+          <p className="mt-0.5 text-[12.5px] opacity-95">
             {dayLabel(q.data.date, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} · <time className="tabular-nums" data-testid="clock">{istTime(now, true)}</time> IST
           </p>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px]">
             <span>In <b>{inP ? t12(inP.time) : '—'}</b></span>
             <span>Out <b>{outP ? t12(outP.time) : '—'}</b></span>
             <span>Worked <b>{hm(worked)}</b></span>
-            {day.late && <span className="rounded-full bg-white/20 px-2 py-0.5 text-[11.5px] font-bold">Late by {day.lateMinutes} min</span>}
-            {day.extra && <span className="rounded-full bg-white/20 px-2 py-0.5 text-[11.5px] font-bold">Working on a day off</span>}
+            {day.late && <span className="rounded-full bg-black/20 px-2 py-0.5 text-[11.5px] font-bold">Late by {day.lateMinutes} min</span>}
+            {day.extra && <span className="rounded-full bg-black/20 px-2 py-0.5 text-[11.5px] font-bold">Working on a day off</span>}
           </p>
-          {inP && punchWhere(inP) && <p className="mt-0.5 text-[12px] opacity-90">In {punchWhere(inP)}{outP && punchWhere(outP) ? ` · Out ${punchWhere(outP)}` : ''}</p>}
-          <p className={cn('mt-1.5 inline-flex items-center gap-1.5 text-[12px] font-semibold', geoOff ? 'rounded-lg bg-white/20 px-2 py-1' : 'opacity-90')}>
+          {inP && punchWhere(inP) && <p className="mt-0.5 text-[12px] opacity-95">In {punchWhere(inP)}{outP && punchWhere(outP) ? ` · Out ${punchWhere(outP)}` : ''}</p>}
+          <p className={cn('mt-1.5 inline-flex items-center gap-1.5 text-[12px] font-semibold', geoOff ? 'rounded-lg bg-black/20 px-2 py-1' : 'opacity-95')}>
             <MapPin className="h-3.5 w-3.5 shrink-0" /> {location}
           </p>
-          {notes.map((n) => <p key={n} className="mt-1 text-[12px] opacity-90">{n}</p>)}
+          {notes.map((n) => <p key={n} className="mt-1 text-[12px] opacity-95">{n}</p>)}
         </div>
         <div className="flex flex-col items-stretch gap-2 sm:items-end">
           {(inP?.selfie || outP?.selfie) && (
@@ -310,15 +310,15 @@ function TodayBanner({ onRequest }: { onRequest: (outside?: Outside) => void }) 
           {next && (
             <div className="flex items-center gap-2">
               {settings.selfie !== 'off' && <BannerSelfie value={selfie} onChange={setSelfie} required={settings.selfie === 'required'} />}
-              {/* The banner's white pill (`light`); the primary variant's gradient would hide a plain bg-white. */}
-              <Button size="lg" variant="light" className="text-accent" loading={punch.isPending} disabled={needSelfie} onClick={() => punch.mutate(next)}>
+              {/* The banner's white pill (`light`); the primary variant's gradient would hide a plain bg-white. Its words take the brand colour itself: the deeper/paler text-accent follows the theme, and pale on a white pill is unreadable in dark. */}
+              <Button size="lg" variant="light" className="text-[color:var(--accent)]" loading={punch.isPending} disabled={needSelfie} onClick={() => punch.mutate(next)}>
                 {next === 'check-in' ? <LogIn className="h-4 w-4" /> : <LogOut className="h-4 w-4" />}
                 {locating ? 'Getting location…' : next === 'check-in' ? 'Check in' : 'Check out'}
               </Button>
             </div>
           )}
           {inP && outP ? <span className="text-[12.5px] font-bold">Day complete. See you tomorrow.</span> : (
-            <button type="button" onClick={() => onRequest()} className="text-xs font-bold underline underline-offset-2 opacity-90 hover:opacity-100">
+            <button type="button" onClick={() => onRequest()} className="text-xs font-bold underline underline-offset-2 opacity-95 hover:opacity-100">
               {/* Outside the office a check-in needs no request unless the company asks for approval or blocks it. */}
               {offices.length && settings.geofence !== 'flag' ? 'Not at office? Send request' : 'Forgot to check in or out? Send request'}
             </button>
@@ -328,12 +328,13 @@ function TodayBanner({ onRequest }: { onRequest: (outside?: Outside) => void }) 
       {siteRequests.length > 0 && (
         <ul className="mt-3 space-y-1.5" aria-label="Today's attendance requests">
           {siteRequests.map((r) => (
-            <li key={r.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-white/15 px-3 py-2 text-[12.5px]">
+            <li key={r.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-black/20 px-3 py-2 text-[12.5px]">
               <MapPin className="h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 flex-1 truncate">
                 {r.type === 'both' ? `Check-in & check-out request · ${t12(r.time)} – ${t12(r.outTime)}` : `${r.type === 'in' ? 'Check-in' : 'Check-out'} request · ${t12(r.time)}`} · {r.place}
               </span>
-              <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold" style={{ color: r.status === 'pending' ? WAITING : r.status === 'approved' ? CODE.present.color : CODE.absent.color }}>
+              {/* The status colours are mid-tones (amber and green read at about 3.5:1 on white): darkened a fifth to read at 4.5:1. */}
+              <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold" style={{ color: `color-mix(in srgb, ${r.status === 'pending' ? WAITING : r.status === 'approved' ? CODE.present.color : CODE.absent.color} 80%, #000)` }}>
                 {r.status === 'pending' ? 'Waiting for approval' : r.status === 'approved' ? `Approved${r.decidedByName ? ` by ${r.decidedByName}` : ''}` : 'Rejected'}
               </span>
             </li>

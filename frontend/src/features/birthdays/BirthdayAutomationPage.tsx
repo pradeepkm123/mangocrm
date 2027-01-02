@@ -5,6 +5,8 @@ import { toast } from 'sonner'
 import { Cake, Mail, MessageCircle, RotateCw } from 'lucide-react'
 import { api, get, post, put, qs } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { useAuth } from '@/store/auth'
+import { allowed, type Access } from '@/components/layout/nav'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Segmented, Select, Switch, Textarea } from '@/components/ui/form'
 import { Avatar, Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows, StatTabs } from '@/components/ui/misc'
@@ -74,7 +76,7 @@ export default function BirthdayAutomationPage() {
             ]}
           />
           {d.tiles.samples > 0 && (
-            <p className="-mt-2 mb-4 text-xs text-faint">Includes {d.tiles.samples} sample messages from the demo data, marked <b>Sample</b>: nothing was sent for those.</p>
+            <p className="-mt-2 mb-4 text-xs text-dim">Includes {d.tiles.samples} sample messages from the demo data, marked <b>Sample</b>: nothing was sent for those.</p>
           )}
           <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
             <div className="min-w-0 space-y-5">
@@ -278,7 +280,7 @@ function SettingsPanel({ d }: { d: Overview }) {
             <legend className="mb-1.5 text-[13px] font-extrabold">Delivery channels</legend>
             <div>
               <Checkbox checked={f.channels.whatsapp} onChange={(c) => set('channels', { ...f.channels, whatsapp: c })} label="WhatsApp" />
-              <ChannelNote ready={d.channels.whatsapp.ready} problem={d.channels.whatsapp.problem} ok="Ready: sent with the template below." fix={d.whatsapp.connected ? { to: '/whatsapp/templates', label: 'WhatsApp Templates' } : { to: '/whatsapp', label: 'WhatsApp' }} />
+              <ChannelNote ready={d.channels.whatsapp.ready} problem={d.channels.whatsapp.problem} ok="Ready: sent with the template below." fix={d.whatsapp.connected ? { to: '/whatsapp/templates', label: 'WhatsApp Templates', access: { perm: ['whatsapp.templates', 'whatsapp.view'], feature: 'whatsapp' } } : { to: '/whatsapp', label: 'WhatsApp', access: { perm: 'whatsapp.view', feature: 'whatsapp' } }} />
             </div>
             {f.channels.whatsapp && (
               <div className="grid gap-3 rounded-2xl border border-line p-3">
@@ -299,7 +301,7 @@ function SettingsPanel({ d }: { d: Overview }) {
             )}
             <div>
               <Checkbox checked={f.channels.email} onChange={(c) => set('channels', { ...f.channels, email: c })} label="Email" />
-              <ChannelNote ready={d.channels.email.ready} problem={d.channels.email.problem} ok={`Ready: sent from ${d.channels.email.from} through the organisation mail relay.`} fix={{ to: '/mail', label: 'Mail' }} />
+              <ChannelNote ready={d.channels.email.ready} problem={d.channels.email.problem} ok={`Ready: sent from ${d.channels.email.from} through the organisation mail relay.`} fix={{ to: '/mail', label: 'Mail', access: { perm: 'mail.use', feature: 'whatsapp' } }} />
             </div>
           </fieldset>
           <Field label="Email subject" error={errors.subject}><Input value={f.subject} onChange={(e) => set('subject', e.target.value)} maxLength={150} /></Field>
@@ -326,10 +328,12 @@ function SettingsPanel({ d }: { d: Overview }) {
   )
 }
 
-function ChannelNote({ ready, problem, ok, fix }: { ready: boolean; problem: string | null; ok: string; fix: { to: string; label: string } }) {
+/** `fix.access`: that page's own rule, so a login without it (HR and WhatsApp) is told the problem but offered no link. */
+function ChannelNote({ ready, problem, ok, fix }: { ready: boolean; problem: string | null; ok: string; fix: { to: string; label: string; access: Access } }) {
+  const may = useAuth((s) => allowed(s.profile, fix.access))
   return (
     <p className={cn('ml-7 mt-0.5 text-xs', ready ? 'text-ok' : 'text-warn')}>
-      {ready ? ok : <>{problem} <Link to={fix.to} className="font-bold underline">Open {fix.label}</Link></>}
+      {ready ? ok : <>{problem}{may && <> <Link to={fix.to} className="font-bold underline">Open {fix.label}</Link></>}</>}
     </p>
   )
 }

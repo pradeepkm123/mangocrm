@@ -192,9 +192,11 @@ function ItemRow({ i, onManage, onDecide }: { i: ActionItem; onManage: () => voi
         {i.decide === 'credit' && <Button size="sm" onClick={() => onDecide('approve')}><Check className="h-4 w-4" />Decide</Button>}
         {i.decide === 'review' && <Button size="sm" onClick={() => onDecide('review')}><CheckCheck className="h-4 w-4" />Mark reviewed</Button>}
         <Button size="sm" variant="secondary" onClick={onManage}>{i.canManage ? 'Assign' : 'Remarks'}</Button>
-        <Link to={i.link} className="press inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-bold text-accent hover:bg-tint" aria-label={`Open ${i.number || i.title}`}>
-          Open <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
-        </Link>
+        {i.link && (
+          <Link to={i.link} className="press inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-bold text-accent hover:bg-tint" aria-label={`Open ${i.number || i.title}`}>
+            Open <ArrowUpRight className="h-3.5 w-3.5" aria-hidden />
+          </Link>
+        )}
       </div>
     </li>
   )
@@ -238,7 +240,7 @@ function DecideDialog({ x, onClose, onDone }: { x: { item: ActionItem; decision:
           <Field label={rejecting ? 'Why (needed)' : 'Note (optional)'}>
             <Textarea value={note} maxLength={500} rows={2} autoFocus onChange={(e) => setNote(e.target.value)} />
           </Field>
-          <p className="text-xs text-faint">The same rules hold as on its own page. <Link className="font-semibold text-accent" to={i.link}>Open it there</Link> to see everything first.</p>
+          <p className="text-xs text-faint">The same rules hold as on its own page.{i.link && <> <Link className="font-semibold text-accent" to={i.link}>Open it there</Link> to see everything first.</>}</p>
         </div>
       )}
     </Dialog>

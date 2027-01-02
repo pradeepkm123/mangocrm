@@ -50,6 +50,12 @@ export async function templatePhoto(ctx, tpl, pickedId) {
   return assertTemplatePhoto(ctx, tpl.header.fileId, { ownOnly: false });
 }
 
+/**
+ * A picture or file sent into a chat goes with the chat (whoever may open the chat may open it: services/file-guards.js), except
+ * one that belongs to a template or a campaign: that one is only used here and stays with its owner.
+ */
+const linkToChat = (ctx, file, thread) => (['WaTemplate', 'WaCampaign'].includes(file.ref?.kind) ? null : linkFiles(ctx, [file._id], { kind: 'WaThread', id: thread._id }));
+
 /** The text the customer sees for a template (stored as the message body). */
 export function renderTemplate(tpl, params = [], headerParams = []) {
   const head = tpl.header?.format === 'TEXT' && tpl.header.text ? `*${fillParams(tpl.header.text, headerParams)}*\n` : '';
@@ -158,7 +164,7 @@ export async function sendFromThread(ctx, threadId, input) {
       ...base, type: 'template', body: renderTemplate(tpl, params, headerParams), template: { name: tpl.name, language: tpl.language, category: tpl.category, params: [...headerParams, ...params] },
       ...(photo ? { fileId: photo._id, media: { mime: photo.mime, name: photo.name, size: photo.size } } : {}),
     });
-    if (photo) await linkFiles(ctx, [photo._id], { kind: 'WaThread', id: thread._id });
+    if (photo) await linkToChat(ctx, photo, thread);
   } else {
     if (!windowOpen(thread)) {
       throw new ApiError(409, 'TEMPLATE_REQUIRED', thread.lastInboundAt
@@ -171,7 +177,7 @@ export async function sendFromThread(ctx, threadId, input) {
       if (!kind) throw ApiError.badRequest(`WhatsApp does not accept ${file.mime} files. Send a JPG/PNG photo, MP4 video, PDF or Office document.`);
       if (kind === 'audio' && input.text) throw ApiError.badRequest('Audio messages cannot have a caption');
       m = new WaMessage({ ...base, type: kind, body: input.text || undefined, fileId: file._id, media: { mime: file.mime, name: file.name, size: file.size } });
-      await linkFiles(ctx, [file._id], { kind: 'WaThread', id: thread._id });
+      await linkToChat(ctx, file, thread);
     } else {
       if (!input.text?.trim()) throw ApiError.badRequest('Write a message');
       m = new WaMessage({ ...base, type: 'text', body: input.text });

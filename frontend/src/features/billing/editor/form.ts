@@ -2,6 +2,7 @@ import { DOC_LABEL, DOC_TYPES, type Customer, type DocType } from '@/lib/types'
 import { toRupees, ymd } from '@/lib/utils'
 import { isoOf, ymdOf } from '../kit'
 import type { BDoc, BProduct, TaxMode } from '../types'
+import { DISPATCH_TYPES, blankDispatch, dispatchBody, dispatchFromDoc, type DispatchForm } from './dispatch'
 
 /** One editable line of the document. Numbers stay strings while typing. */
 /** description: printed under the item name (serial numbers, warranty…). */
@@ -29,6 +30,8 @@ export type EditorForm = {
   interOverride: boolean | null
   moveStock: boolean
   againstId: string
+  /** "Dispatch and reference details" (invoices, challans, credit notes): the boxes of the tax invoice's grid. */
+  dispatch: DispatchForm
 }
 
 /** Documents that move stock when issued (the editor offers a switch to skip it). */
@@ -65,6 +68,7 @@ export const blankForm = (type: DocType): EditorForm => ({
   interOverride: null,
   moveStock: true,
   againstId: '',
+  dispatch: blankDispatch(),
 })
 
 export const formFromDoc = (d: BDoc): EditorForm => ({
@@ -87,6 +91,7 @@ export const formFromDoc = (d: BDoc): EditorForm => ({
   interOverride: d.interState,
   moveStock: d.stockMode !== 'none',
   againstId: d.againstDocId || '',
+  dispatch: dispatchFromDoc(d),
 })
 
 /**
@@ -141,6 +146,7 @@ export function docBody(f: EditorForm, o: { editing: boolean; saveAs: 'draft' | 
     showSeal: f.showSeal,
     ...(f.bankId === '' ? {} : { bankAccountId: f.bankId === 'none' ? null : f.bankId }),
     ...(STOCK_TYPES.includes(f.type) ? { stockMode: f.moveStock ? 'auto' : 'none' } : {}),
+    ...(DISPATCH_TYPES.includes(f.type) ? { dispatch: dispatchBody(f.dispatch) } : {}),
     saveAs: o.saveAs,
   }
   if (o.editing) return body

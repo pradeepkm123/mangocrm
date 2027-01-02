@@ -66,7 +66,7 @@ export const C = {
   customers: async (req, res) => sent(res, await parties.listCustomers(req.ctx, q(req))),
   profile: async (req, res) => ok(res, await parties.getProfile(req.ctx, req.params.id)),
   setProfile: async (req, res) => ok(res, await parties.setProfile(req.ctx, req.params.id, req.body)),
-  customerLedger: async (req, res) => ok(res, await parties.customerLedger(req.ctx, req.params.id, q(req))),
+  customerLedger: async (req, res) => ok(res, await parties.customerLedger(req.ctx, req.params.id, q(req), { withArchived: true })),
   vendors: async (req, res) => sent(res, await parties.listVendors(req.ctx, q(req))),
   vendor: async (req, res) => ok(res, await parties.getVendor(req.ctx, req.params.id)),
   createVendor: async (req, res) => ok(res, parties.vendorView(await parties.createVendor(req.ctx, req.body)), undefined, 201),
@@ -81,19 +81,22 @@ export const C = {
   updateVendorDoc: async (req, res) => sent(res, await vendorDocs.updateDoc(req.ctx, req.params.id, req.params.docId, req.body)),
   removeVendorDoc: async (req, res) => sent(res, await vendorDocs.removeDoc(req.ctx, req.params.id, req.params.docId)),
   removeVendor: async (req, res) => { await parties.removeVendor(req.ctx, req.params.id); noContent(res); },
-  vendorLedger: async (req, res) => ok(res, await parties.vendorLedger(req.ctx, req.params.id, q(req))),
+  vendorLedger: async (req, res) => ok(res, await parties.vendorLedger(req.ctx, req.params.id, q(req), { withArchived: true })),
 
   // purchases
   purchases: async (req, res) => sent(res, await purchases.listPurchases(req.ctx, q(req))),
   purchase: async (req, res) => ok(res, await purchases.getPurchase(req.ctx, req.params.id)),
   createPurchase: async (req, res) => {
     const p = await purchases.createPurchase(req.ctx, req.body);
-    // Over the vendor's credit limit now: an alert with the bill, never a block (procure/credit.js).
-    const { creditAlert } = await import('../procure/credit.js');
-    const alert = await creditAlert(req.ctx, p.vendorId, p.totals.grandTotal);
+    // Past 80% of the vendor's credit limit now: said with the bill (a bill that would pass the limit is refused, procure/credit.js).
+    const alert = p.$locals?.creditAlert;
     ok(res, alert ? { ...p.toJSON(), creditAlert: alert } : p, undefined, 201);
   },
-  updatePurchase: async (req, res) => ok(res, await purchases.updatePurchase(req.ctx, req.params.id, req.body)),
+  updatePurchase: async (req, res) => {
+    const p = await purchases.updatePurchase(req.ctx, req.params.id, req.body);
+    const alert = p.$locals?.creditAlert;
+    ok(res, alert ? { ...p.toJSON(), creditAlert: alert } : p);
+  },
   cancelPurchase: async (req, res) => ok(res, await purchases.cancelPurchase(req.ctx, req.params.id)),
   removePurchase: async (req, res) => { await purchases.removePurchase(req.ctx, req.params.id); noContent(res); },
   purchasePdf: async (req, res) => {

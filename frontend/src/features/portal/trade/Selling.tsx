@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Boxes, KeyRound, Plus, Receipt, Search, Settings2, UserPlus } from 'lucide-react'
 import { ApiError, get, patch, post, qs } from '@/lib/api'
 import { fmtDate, toRupees } from '@/lib/utils'
+import { CREDIT_DAYS_HINT, REMINDED_PARTNER, creditDaysText } from '@/lib/credit'
 import { useAuth } from '@/store/auth'
 import { MODES, rupeeInput } from '@/features/billing/kit'
 import { Button } from '@/components/ui/button'
@@ -146,7 +147,7 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
   const [blocked, setBlocked] = useState<string | null>(null)
   const [override, setOverride] = useState(false)
   const [reason, setReason] = useState('')
-  // A coupon the company made, once you agreed to it (Rewards › Coupons); the dealer's order may carry one.
+  // A coupon the company made, once you agreed to it (Rewards › My Coupons); the dealer's order may carry one.
   const coupon = useCouponCheck('/portal/rewards/coupons/check', buyer, linesOut(rows), rows.length > 0 && !linesProblem(rows))
   const { reset: resetCoupon } = coupon
   useEffect(() => {
@@ -208,7 +209,7 @@ function SaleDialog({ open, order, onOpenChange }: { open: boolean; order?: Orde
         </Field>
         {link && <CreditNote c={link.credit} />}
         <LinesEditor rows={rows} onChange={(r) => { setRows(r); setBlocked(null) }} search={portalCatalog} stock quote={buyer ? { path: '/portal/pricing/quote', buyerId: buyer } : null} />
-        {rows.length > 0 && <CouponBox c={coupon} hint="A company coupon you agreed to in Rewards › Coupons: its discount comes off the bill before GST." />}
+        {rows.length > 0 && <CouponBox c={coupon} hint="A company coupon you agreed to in Rewards › My Coupons: its discount comes off the bill before GST." />}
         <Field label="Note (optional)">
           <Input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
         </Field>
@@ -262,7 +263,8 @@ function Dealers() {
     <>
       {bar}
       <Table
-        min={760}
+        min={860}
+        stack
         head={
           <tr>
             <th className={th}>Dealer</th>
@@ -283,7 +285,7 @@ function Dealers() {
               {d.active && d.registeredByMe && <span className="block text-xs text-dim">Registered by you</span>}
               {d.active && d.blockOverdue && <span className="block text-xs text-dim">Overdue stops new credit</span>}
             </td>
-            <td className={`${th} text-right tabular-nums`}>
+            <td className={`${th} text-right tabular-nums`} data-label="Stock">
               {d.stock && (d.stock.balance > 0 || d.stock.incoming > 0 || d.stock.low > 0 || d.stock.out > 0) ? (
                 <>
                   <b>{d.stock.available}</b> <span className="text-dim">/ {d.stock.balance}</span>
@@ -294,10 +296,10 @@ function Dealers() {
                 <span className="text-faint">—</span>
               )}
             </td>
-            <td className={`${th} text-right font-bold tabular-nums`}><Owed p={d.credit.outstanding} /></td>
-            <td className={`${th} text-right tabular-nums ${d.credit.overdue.n ? 'font-bold text-bad' : 'text-faint'}`}>{d.credit.overdue.n ? money(d.credit.overdue.amount) : '—'}</td>
-            <td className={`${th} text-right tabular-nums`}>{d.creditLimit ? money(d.creditLimit) : '—'}</td>
-            <td className={`${th} text-right tabular-nums`}>{d.creditDays || '—'}</td>
+            <td className={`${th} text-right font-bold tabular-nums`} data-label="Owes you"><Owed p={d.credit.outstanding} /></td>
+            <td className={`${th} text-right tabular-nums ${d.credit.overdue.n ? 'font-bold text-bad' : 'text-faint'}`} data-label="Overdue">{d.credit.overdue.n ? money(d.credit.overdue.amount) : '—'}</td>
+            <td className={`${th} text-right tabular-nums`} data-label="Credit limit">{d.creditLimit ? money(d.creditLimit) : '—'}</td>
+            <td className={`${th} text-right tabular-nums`} data-label="Days">{d.creditDays || '—'}</td>
             <td className={`${th} whitespace-nowrap text-right`}>
               {d.active && (
                 <Button size="sm" variant="ghost" onClick={() => setStock(d.dealer)}>
@@ -328,7 +330,7 @@ function TermsDialog({ d, onOpenChange }: { d: Dealer | null; onOpenChange: (o: 
   const qc = useQueryClient()
   const [v, setV] = useState({ creditDays: '', creditLimit: '', blockOverdue: false, reason: '' })
   useEffect(() => {
-    if (d) setV({ creditDays: d.creditDays ? String(d.creditDays) : '', creditLimit: d.creditLimit ? toRupees(d.creditLimit) : '', blockOverdue: d.blockOverdue, reason: '' })
+    if (d) setV({ creditDays: d.creditDays ? creditDaysText(d.creditDays) : '', creditLimit: d.creditLimit ? toRupees(d.creditLimit) : '', blockOverdue: d.blockOverdue, reason: '' })
   }, [d])
   const m = useMutation({
     mutationFn: () => patch(`/portal/trade/dealers/${d!.id}`, { creditDays: Number(v.creditDays || 0), creditLimit: Number(v.creditLimit || 0), blockOverdue: v.blockOverdue, reason: v.reason.trim() || undefined }),
@@ -357,12 +359,13 @@ function TermsDialog({ d, onOpenChange }: { d: Dealer | null; onOpenChange: (o: 
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Days to pay" hint="Sets each sale's due date">
-          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} autoFocus />
+        <Field label="Days to pay" hint={`${CREDIT_DAYS_HINT}. Sets each sale's due date`}>
+          <Input inputMode="numeric" value={v.creditDays} onChange={(e) => setV({ ...v, creditDays: creditDaysText(e.target.value) })} autoFocus />
         </Field>
         <Field label="Credit limit (₹)" hint="0 = no limit">
           <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => setV({ ...v, creditLimit: rupeeInput(e.target.value) })} />
         </Field>
+        <p className="text-xs text-dim sm:col-span-2">{REMINDED_PARTNER}</p>
         <Field className="sm:col-span-2">
           <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => setV({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
         </Field>

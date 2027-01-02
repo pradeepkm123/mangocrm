@@ -221,7 +221,7 @@ export function RequestCard({ r, showPerson }: { r: LeaveReq; showPerson?: boole
           </span>
         )}
         <div className="min-w-0 flex-1">
-          <b className="block text-[13.5px]">{showPerson ? `${person.name} · ` : ''}<span style={showPerson ? { color: reqColor(r) } : undefined}>{reqTitle(r)}</span></b>
+          <b className="block text-[13.5px]">{showPerson ? `${person.name} · ` : ''}<span style={showPerson ? { color: `color-mix(in srgb, ${reqColor(r)} 60%, var(--text))` } : undefined}>{reqTitle(r)}</span></b>
           <span className="block text-xs text-dim">
             {reqWhen(r)}
             {r.kind === 'leave' ? ` · ${r.half ? '½ day' : plural(r.days, 'working day')}${r.paid ? '' : ' unpaid'}` : ''}

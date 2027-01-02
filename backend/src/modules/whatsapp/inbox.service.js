@@ -10,6 +10,7 @@ import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { setSetting } from '../../services/settings.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
+import { openableIds } from '../../services/openable.js';
 import { WaThread, WaMessage, WaLabel, WaQuickReply, WaOptOut } from './model.js';
 import { KEY, loadSettings, loadConfig, normalizePhone, phoneRegex, crmPhone, notConfigured } from './config.js';
 import { visibleNumbers, threadScope, loadThread, threadJson, THREAD_POP, findOrCreateThread, userCanSeeNumber, previewOf, matchRecords } from './common.js';
@@ -115,10 +116,21 @@ async function messagesJson(ctx, msgs) {
   });
 }
 
+/** A chat can be linked to another person's lead or another branch's customer: marked, so no link is drawn to it. */
+async function markOpen(ctx, json) {
+  const [leads, customers] = await Promise.all([openableIds(ctx, 'lead', [json.lead?.id]), openableIds(ctx, 'customer', [json.customer?.id])]);
+  return {
+    ...json,
+    lead: json.lead && !leads.has(json.lead.id) ? { ...json.lead, open: false } : json.lead,
+    customer: json.customer && !customers.has(json.customer.id) ? { ...json.customer, open: false } : json.customer,
+  };
+}
+
 /** One chat with a page of messages (newest last). `before` pages back; `after` returns only newer ones. */
 export async function getThread(ctx, id, { before, after, limit = 40 } = {}) {
   const settings = await loadSettings(ctx);
   const { thread, numbers } = await loadThread(ctx, id, settings);
+  const leadId = thread.leadId;
   await thread.populate(THREAD_POP);
   const f = { tenantId: ctx.tenantId, threadId: thread._id };
   if (before) f._id = { $lt: assertId(before) };
@@ -128,7 +140,10 @@ export async function getThread(ctx, id, { before, after, limit = 40 } = {}) {
   const more = !after && rows.length > n;
   const msgs = rows.slice(0, n).reverse();
   const optedOut = Boolean(await WaOptOut.exists({ tenantId: ctx.tenantId, phone: thread.phone }));
-  return { thread: { ...threadJson(thread, numbers), optedOut }, messages: await messagesJson(ctx, msgs), more };
+  const json = await markOpen(ctx, threadJson(thread, numbers));
+  // Linked to a lead this login cannot even read (another branch's): the screen offers no second lead for it.
+  const elsewhere = leadId && !json.lead && await Lead.exists({ tenantId: ctx.tenantId, _id: leadId }).setOptions({ allBranches: true });
+  return { thread: { ...json, optedOut, ...(elsewhere ? { leadElsewhere: true } : {}) }, messages: await messagesJson(ctx, msgs), more };
 }
 
 export async function markRead(ctx, id) {
@@ -313,12 +328,17 @@ export async function startThread(ctx, { numberId, phone, name, leadId }) {
 export async function createLead(ctx, id, input) {
   const settings = await loadSettings(ctx);
   const { thread } = await loadThread(ctx, id, settings);
-  if (thread.leadId && await Lead.exists({ tenantId: ctx.tenantId, _id: thread.leadId })) throw ApiError.conflict('This chat is already linked to a lead');
+  // The link counts even when the lead is another branch's: a second lead must not take over the chat.
+  if (thread.leadId && await Lead.exists({ tenantId: ctx.tenantId, _id: thread.leadId }).setOptions({ allBranches: true })) throw ApiError.conflict('This chat is already linked to a lead');
   const { allowDuplicate, ...rest } = input;
   if (!allowDuplicate) {
     const rx = phoneRegex(thread.phone);
     const dups = await Lead.find({ tenantId: ctx.tenantId, $or: [{ phone: rx }, { whatsapp: rx }] }).limit(5).select('leadNo firstName lastName phone email stage');
-    if (dups.length) throw ApiError.conflict('A lead with this phone number already exists', { duplicates: dups });
+    if (dups.length) {
+      // Another person's lead may be named, but neither opened nor linked by this login.
+      const open = await openableIds(ctx, 'lead', dups.map((d) => d._id));
+      throw ApiError.conflict('A lead with this phone number already exists', { duplicates: dups.map((d) => ({ ...d.toJSON(), open: open.has(String(d._id)) })) });
+    }
   }
   const phone = crmPhone(thread.phone, settings.defaultCountryCode);
   const lead = await leads.create(ctx, { ...rest, phone, whatsapp: phone, source: rest.source || 'WhatsApp' }, { skipDuplicateCheck: true });

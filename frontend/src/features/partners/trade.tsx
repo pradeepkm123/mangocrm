@@ -347,10 +347,11 @@ export type CouponCheck = {
  * as they are now (checked again, after a pause, when they change). `problem` blocks the sale while
  * the applied coupon is being checked or does not apply; `code` is what the sale sends ('' for none).
  */
-export function useCouponCheck(path: string, buyerId: string, lines: ReturnType<typeof linesOut>, ready: boolean) {
+export function useCouponCheck(path: string, buyerId: string, lines: ReturnType<typeof linesOut>, ready: boolean, terms?: { payment?: 'full'; dueDate?: string }) {
   const [text, setText] = useState('')
   const [code, setCode] = useState('')
-  const body = JSON.stringify({ buyerId, lines })
+  // `terms`: how the company's sale is paid, for a coupon that is only for credit or only for full payment.
+  const body = JSON.stringify({ buyerId, lines, ...terms })
   const [deb, setDeb] = useState(body)
   useEffect(() => {
     const t = setTimeout(() => setDeb(body), 400)
@@ -364,7 +365,9 @@ export function useCouponCheck(path: string, buyerId: string, lines: ReturnType<
     staleTime: 30_000,
   })
   const current = deb === body && !q.isFetching
-  const problem = !code ? '' : !buyerId || !ready ? '' : q.error && current ? `Coupon ${code}: ${errMsg(q.error)}` : !current || !q.data ? 'Checking the coupon…' : ''
+  // The server's own reason, as text (errMsg shows a toast and gives back true, so it must not be used in the sentence).
+  const why = q.error?.message || ''
+  const problem = !code ? '' : !buyerId || !ready ? '' : q.error && current ? (why.includes(code) ? why : `Coupon ${code}: ${why}`) : !current || !q.data ? 'Checking the coupon…' : ''
   return {
     text, setText, code, check: q, problem,
     apply: () => setCode(text.trim().toUpperCase()),
@@ -412,7 +415,7 @@ export function CouponBox({ c, hint }: { c: ReturnType<typeof useCouponCheck>; h
           <b>{d.code}</b> · {d.offer}: <b className="tabular-nums">{money(d.discount)}</b> off before GST. Total {money(d.totals.before)} → <b className="tabular-nums">{money(d.totals.grandTotal)}</b>
         </p>
       ) : applied && c.problem ? (
-        <p className={cn('mt-2 text-xs', c.problem.startsWith('Checking') ? 'text-dim' : 'font-semibold text-bad')}>{c.problem}{!c.problem.startsWith('Checking') && ' Remove it to bill without one.'}</p>
+        <p className={cn('mt-2 text-xs', c.problem.startsWith('Checking') ? 'text-dim' : 'font-semibold text-bad')}>{c.problem.startsWith('Checking') ? c.problem : `${c.problem.replace(/\.$/, '')}. Remove it to bill without one.`}</p>
       ) : (
         hint && <p className="mt-2 text-xs text-dim">{hint}</p>
       )}

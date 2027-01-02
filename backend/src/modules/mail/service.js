@@ -6,13 +6,14 @@ import { can, hasFeature } from '../../middleware/auth.js';
 import { findScoped } from '../../services/helpers.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { getSetting, setSetting, getSecret, setSecret } from '../../services/settings.service.js';
-import { assertFiles, readFileBuffer } from '../../services/files.service.js';
+import { assertFiles, linkFiles, readFileBuffer } from '../../services/files.service.js';
 import { audit } from '../../services/audit.service.js';
-import { emitToTenant } from '../../realtime/socket.js';
+import { emitToUser, emitToPerm } from '../../realtime/socket.js';
 import { Setting } from '../../models/index.js';
 import { renderPdf } from '../billing-plus/pdf.js';
 import { MailLog } from './model.js';
 import { factories, smtpOptions, imapOptions } from './transport.js';
+import { openableIds } from '../../services/openable.js';
 
 /**
  * Mail: every user connects their own mailbox (SMTP to send, IMAP to read). The password is stored
@@ -26,9 +27,21 @@ const MAX_MESSAGE_BYTES = 25 * 1024 * 1024;
 const me = (ctx) => ({ userId: ctx.userId });
 
 const notConfigured = () => new ApiError(409, 'MAIL_NOT_CONFIGURED', 'No mailbox is connected. Connect your email in Mail → Settings, or ask an administrator to set up the organisation mail relay.');
-const mailError = (e) => (e?.authenticationFailed || /auth|535|534|login/i.test(e?.response || e?.responseText || e?.message || '')
-  ? `The server did not accept the username or password: ${e.responseText || e.response || e.message}`
-  : e?.responseText || e?.response || e?.message || 'Connection failed');
+/**
+ * A mail server whose security certificate this computer cannot verify. On a Windows PC this is almost always antivirus or a
+ * firewall that scans secure mail connections and hands out its own certificate (Avast Mail Shield, for example): nothing
+ * is wrong with the mailbox or its password. The raw text ("unable to verify the first certificate; try --use-system-ca")
+ * means nothing to the person reading it.
+ */
+const CERT_CODES = new Set(['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'CERT_UNTRUSTED', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID']);
+export const isCertError = (e) => CERT_CODES.has(e?.code) || CERT_CODES.has(e?.cause?.code)
+  || /unable to verify the first certificate|unable to get (local )?issuer certificate|self[- ]signed certificate|certificate has expired|does not match certificate/i.test(String(e?.message || ''));
+const CERT_TEXT = 'The mail server\u2019s security certificate could not be verified, so nothing was read or sent. Your mailbox and password may be fine. This usually means antivirus or a firewall on the computer that runs MangoFlo is scanning secure mail connections (Avast Mail Shield, for example): turn off its SSL/TLS scanning for this mail server, or run MangoFlo on a server without it, then try again.';
+const mailError = (e) => (isCertError(e)
+  ? CERT_TEXT
+  : e?.authenticationFailed || /auth|535|534|login/i.test(e?.response || e?.responseText || e?.message || '')
+    ? `The server did not accept the username or password: ${e.responseText || e.response || e.message}`
+    : e?.responseText || e?.response || e?.message || 'Connection failed');
 
 async function loadAccount(ctx) {
   const acc = await getSetting(ctx, ACCOUNT, {}, me(ctx));
@@ -256,10 +269,14 @@ export async function send(ctx, { to, cc = [], bcc = [], subject, text, html, fi
   }
   if (log.status === 'sent' && acc?.saveToSent && acc.imap?.host) log.sentCopy = await saveSentCopy(acc, mail, log.messageId);
   await log.save();
+  // The attachments are on the email's log from now on: they are used, not waiting (services/files.service.js assertUploadQuota).
+  if (files.length) await linkFiles(ctx, files, { kind: 'MailLog', id: log._id });
   await audit(ctx, log.status === 'sent' ? 'mail.send' : 'mail.send_failed', { entity: 'MailLog', entityId: log._id, summary: `${log.status === 'sent' ? 'Sent' : 'Could not send'} email "${subject}" to ${to.join(', ')}` });
   // Also on the document's own trail (customer timeline), only when the server accepted it.
   if (log.status === 'sent' && related?.kind === 'billing') await audit(ctx, 'billing.email', { entity: 'BillingDoc', entityId: about._id, summary: `Emailed ${about.number} to ${to.join(', ')}${attachPdf ? ' (PDF attached)' : ''}` });
-  emitToTenant(ctx.tenantId, 'changed', { entity: 'mail' });
+  // A sent list is the sender's own (and every person's for a mail manager): only they are told to reload it, not everyone who reads mail.
+  emitToUser(ctx.userId, 'changed', { entity: 'mail' });
+  emitToPerm(ctx.tenantId, 'mail.manage', 'changed', { entity: 'mail' });
   if (log.status !== 'sent') throw new ApiError(502, 'MAIL_SEND_FAILED', `The mail server did not accept the email: ${log.error}`, { log: log.toJSON() });
   return log;
 }
@@ -273,21 +290,23 @@ export async function relayStatus(ctx) {
 /**
  * Email the CRM sends by itself (Birthday Automation), through the organisation relay: there is
  * no signed-in sender. Never throws, and reports "sent" only when the SMTP server accepted it:
- * returns { status: 'sent', ref } or { status: 'failed', error }.
+ * returns { status: 'sent', ref } or { status: 'failed', error } (with recipientRefused: true when the server turned the address down).
+ * replyTo: where replies go (services/account-mail.js gives the relay's own address).
  */
-export async function sendAsOrganisation(ctx, { to, subject, text, html, fromName, list }) {
+export async function sendAsOrganisation(ctx, { to, subject, text, html, fromName, list, replyTo }) {
   const relay = await loadRelay(ctx);
   if (!relay) return { status: 'failed', error: 'The organisation mail relay is not set up. An administrator sets it up in Mail → Settings.' };
   const from = `"${quote(relay.fromName || fromName || 'CRM')}" <${relay.fromEmail}>`;
   try {
     const t = await factories.smtp(smtpOptions(relay, { user: relay.username || relay.fromEmail, pass: relay.password }));
     // list: List-Unsubscribe (and its one-click form) for messages to customers, e.g. { unsubscribe: { url, comment } }.
-    const info = await t.sendMail({ from, to, subject, text, ...(html ? { html } : {}), ...(list ? { list } : {}) });
+    const info = await t.sendMail({ from, to, subject, text, ...(html ? { html } : {}), ...(list ? { list } : {}), ...(replyTo ? { replyTo } : {}) });
     t.close?.();
-    if ((info.rejected || []).length) return { status: 'failed', error: `The mail server refused ${info.rejected.join(', ')}` };
+    if ((info.rejected || []).length) return { status: 'failed', error: `The mail server refused ${info.rejected.join(', ')}`, recipientRefused: true };
     return { status: 'sent', ref: info.messageId || null };
   } catch (e) {
-    return { status: 'failed', error: mailError(e).slice(0, 500) };
+    // recipientRefused: the server turned the ADDRESS down (nodemailer's EENVELOPE, or a failed RCPT TO), not a connection or login problem.
+    return { status: 'failed', error: mailError(e).slice(0, 500), ...(e?.code === 'EENVELOPE' || e?.command === 'RCPT TO' ? { recipientRefused: true } : {}) };
   }
 }
 
@@ -322,7 +341,7 @@ async function withClient(acc, fn) {
   try {
     await client.connect();
   } catch (e) {
-    throw new ApiError(502, 'IMAP_ERROR', `Could not sign in to your mailbox: ${mailError(e)}`);
+    throw new ApiError(502, 'IMAP_ERROR', isCertError(e) ? mailError(e) : `Could not sign in to your mailbox: ${mailError(e)}`);
   }
   try {
     return await fn(client);
@@ -408,7 +427,9 @@ export async function message(ctx, uid, { folder = 'inbox' } = {}) {
       can(ctx, 'leads.view') ? Lead.findOne({ tenantId: ctx.tenantId, email }).select('leadNo firstName lastName') : null,
       can(ctx, 'customers.view') ? Customer.findOne({ tenantId: ctx.tenantId, email }).select('name') : null,
     ]);
-    out.lead = lead ? { id: String(lead._id), leadNo: lead.leadNo, name: [lead.firstName, lead.lastName].filter(Boolean).join(' ') } : null;
+    // The sender can be another person's lead: named, not linked.
+    const mine = lead ? (await openableIds(ctx, 'lead', [lead._id])).has(String(lead._id)) : false;
+    out.lead = lead ? { id: String(lead._id), leadNo: lead.leadNo, name: [lead.firstName, lead.lastName].filter(Boolean).join(' '), ...(mine ? {} : { open: false }) } : null;
     out.customer = customer ? { id: String(customer._id), name: customer.name } : null;
   }
   return out;

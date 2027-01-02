@@ -7,6 +7,7 @@ import type { Transfer } from '@/features/partners/trade'
 /** Where the gift that went with a sale is, in the words of the sale's page (its order is the gift order in Partner Rewards). */
 const GIFT_STATE: Record<string, string> = {
   approved: 'goes out with the shipment',
+  packed: 'being packed with the shipment',
   dispatched: 'sent with the shipment',
   delivered: 'received',
   cancelled: 'cancelled with the sale',

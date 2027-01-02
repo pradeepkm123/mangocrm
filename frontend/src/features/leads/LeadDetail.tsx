@@ -135,7 +135,7 @@ export default function LeadDetail() {
               <KV k="Assigned to" v={lead.assigneeId?.name} />
               <KV k="Created" v={fmtDateTime(lead.createdAt)} />
               {lead.lostReason && <KV k="Lost reason" v={lead.lostReason} />}
-              {lead.customerId && <KV k="Customer" v={<Link className="text-accent" to={`/customers/${lead.customerId.id}`}>{lead.customerId.name}</Link>} />}
+              {lead.customerId && <KV k="Customer" v={can('customers.view') ? <Link className="text-accent" to={`/customers/${lead.customerId.id}`}>{lead.customerId.name}</Link> : lead.customerId.name} />}
             </dl>
           </Panel>
           <Panel title="Notes">

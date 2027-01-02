@@ -1,4 +1,4 @@
-import { User, Role, Customer } from '../../models/index.js';
+import { User, Customer } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { can, assertId } from '../../middleware/auth.js';
 import { assertTenantUser, peopleInView } from '../../services/helpers.js';
@@ -6,8 +6,9 @@ import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { emitEvent } from '../../jobs/events.js';
-import { effectivePermissions, OVERRIDE_FIELDS, permissionFilter } from '../../services/access.service.js';
+import { openableIds } from '../../services/openable.js';
 import { Attendance, LeaveRequest, CompanyLeave } from './models.js';
+import { tellDeciders } from './deciders.js';
 import {
   attSettings, daysBetween, monthsBetween, monthBounds, monthOf, assertOpen, visibleIds, inScope, toMin, todayYmd, istHM,
   rulesFor, workingDaysFor, usualOffsInWeek, weekStart, addDays, permissionSlot, nearestOffice, isOutside, fmtDistance, atIST,
@@ -46,28 +47,14 @@ export function canDecide(ctx, req) {
   return can(ctx, 'attendance.manage') || inScope(ctx, req.userId?._id || req.userId);
 }
 
-/** Active people who should hear about a new request: the applicant's manager and organization-wide approvers. */
-async function approversFor(ctx, applicantId) {
-  // Everyone who can approve leave (role or personal grant, minus personal removals); of them, the
-  // applicant's manager plus people who approve organization-wide (scope "all" or attendance.manage).
-  const applicant = await User.findOne({ tenantId: ctx.tenantId, _id: applicantId }).select('managerId');
-  const candidates = await User.find({ tenantId: ctx.tenantId, status: 'active', _id: { $nin: [applicantId, ctx.userId] }, ...(await permissionFilter(ctx.tenantId, 'leave.approve')) })
-    .select(OVERRIDE_FIELDS).limit(200);
-  const roles = new Map((await Role.find({ tenantId: ctx.tenantId, _id: { $in: [...new Set(candidates.map((u) => String(u.roleId)))] } }).select('key worksLike scope permissions')).map((r) => [String(r._id), r]));
-  const manager = applicant?.managerId ? String(applicant.managerId) : null;
-  return candidates.filter((u) => {
-    const role = roles.get(String(u.roleId));
-    return String(u._id) === manager || role?.scope === 'all' || effectivePermissions(role, u).has('attendance.manage');
-  }).slice(0, 25).map((u) => u._id);
-}
-
-/** "leave.request" is only ever a request someone has to decide: the app pops it up for them. */
+/**
+ * "leave.request" is only ever a request someone has to decide: the app pops it up for them. It goes to the people who may decide it
+ * (hr/deciders.js): those who hold leave.approve now and cover the applicant, never the applicant or the person who did it.
+ */
 async function tellApprovers(ctx, req, title, applicantName = ctx.userName) {
   // An attendance request from outside the office says how far away the place is.
   const far = req.kind === 'attendance' && req.site?.distanceM != null ? ` (${fmtDistance(req.site.distanceM)} from ${req.site.officeName || 'the office'})` : '';
-  for (const uid of await approversFor(ctx, req.userId)) {
-    await notify(ctx.tenantId, uid, { type: 'leave.request', title, body: `${applicantName} · ${what(req)} · ${when(req)}${far}${req.reason ? ` — ${req.reason}` : ''}`, link: '/attendance?tab=requests' });
-  }
+  return tellDeciders(ctx, req.userId, { type: 'leave.request', title, body: `${applicantName} · ${what(req)} · ${when(req)}${far}${req.reason ? ` — ${req.reason}` : ''}`, link: '/attendance?tab=requests' });
 }
 
 function dto(ctx, l) {
@@ -294,7 +281,13 @@ export async function list(ctx, { scope = 'mine', status, month, userId } = {}) 
     f.from = { $lte: to }; f.to = { $gte: from };
   }
   const items = await LeaveRequest.find(f).sort({ from: -1, createdAt: -1 }).limit(300).populate({ path: 'userId', select: 'name title photoFileId branchId' });
-  return items.map((l) => dto(ctx, l));
+  // "Open customer" only where the reader can open that customer (the visit may be in another branch).
+  const opens = await openableIds(ctx, 'customer', items.map((l) => l.site?.customerId));
+  return items.map((l) => {
+    const o = dto(ctx, l);
+    if (o.site?.customerId && !opens.has(String(o.site.customerId))) delete o.site.customerId;
+    return o;
+  });
 }
 
 async function loadVisible(ctx, id) {
@@ -420,12 +413,14 @@ export async function grantCompanyLeave(ctx, { kind, from, to, fromTime, toTime,
   });
   const range = from === end ? fmt(from) : `${fmt(from)} – ${fmt(end)}`;
   const label = kind === 'leave' ? range : `${range} ${fromTime}–${toTime}`;
+  // Each person is told through their own login; one the guard refuses (no attendance access) is given the day all the same, but not told.
+  let notified = 0;
   for (const uid of ids) {
-    await notify(ctx.tenantId, uid, { type: 'leave.company', title: `${kind === 'leave' ? 'Special leave' : 'Special permission'}: ${reason}`, body: `${label} · not counted in your leave or permissions`, link: '/attendance' });
+    if (await notify(ctx.tenantId, uid, { type: 'leave.company', title: `${kind === 'leave' ? 'Special leave' : 'Special permission'}: ${reason}`, body: `${label} · not counted in your leave or permissions`, link: '/attendance' })) notified++;
   }
   await audit(ctx, 'leave.company_grant', { entity: 'CompanyLeave', entityId: g._id, summary: `Gave ${kind} "${reason}" (${label}) to ${everyone ? 'everyone' : `${ids.length} people`}` });
   changed(ctx);
-  return { grant: grantDto(g, new Map()), count: ids.length };
+  return { grant: grantDto(g, new Map()), count: ids.length, notified };
 }
 
 export async function listCompanyLeave(ctx, { year } = {}) {
@@ -452,11 +447,12 @@ export async function cancelCompanyLeave(ctx, id, { userIds } = {}) {
   g.cancelledUserIds.push(...target);
   if (!g.userIds.length) g.status = 'cancelled';
   await g.save();
+  let notified = 0;
   for (const uid of target) {
-    await notify(ctx.tenantId, uid, { type: 'leave.company_cancelled', title: `Special ${g.kind} cancelled: ${g.reason}`, body: `${fmt(g.from)}${g.to !== g.from ? ` – ${fmt(g.to)}` : ''} is a normal working day again`, link: '/attendance' });
+    if (await notify(ctx.tenantId, uid, { type: 'leave.company_cancelled', title: `Special ${g.kind} cancelled: ${g.reason}`, body: `${fmt(g.from)}${g.to !== g.from ? ` – ${fmt(g.to)}` : ''} is a normal working day again`, link: '/attendance' })) notified++;
   }
   await audit(ctx, 'leave.company_cancel', { entity: 'CompanyLeave', entityId: g._id, summary: `Cancelled "${g.reason}" for ${g.status === 'cancelled' && !userIds?.length ? 'everyone' : `${target.length} people`}` });
   changed(ctx);
-  return { cancelled: target.length, status: g.status };
+  return { cancelled: target.length, status: g.status, notified };
 }
 

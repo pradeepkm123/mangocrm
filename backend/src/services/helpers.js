@@ -51,6 +51,16 @@ export async function findScoped(Model, ctx, id, scopeFields = []) {
   return doc;
 }
 
+/**
+ * A customer or vendor whose account is read: an archived one too, because what was billed and paid stays on the books.
+ * The tenant and branch narrowing is the usual one.
+ */
+export async function findParty(Model, ctx, id) {
+  const doc = await Model.findOne({ tenantId: ctx.tenantId, _id: assertId(id) }).setOptions({ withDeleted: true });
+  if (!doc) throw ApiError.notFound(`${Model.modelName} not found`);
+  return doc;
+}
+
 /** Ensure a referenced user exists, is active and belongs to the same tenant. */
 export async function assertTenantUser(ctx, userId, label = 'User', { anyBranch = false } = {}) {
   if (!userId) return null;

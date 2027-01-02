@@ -1,12 +1,14 @@
 import { ApiError } from '../../utils/errors.js';
 import { assertId } from '../../middleware/auth.js';
+import { userHasPermission } from '../../services/access.service.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { encrypt } from '../../utils/crypto.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
-import { loadFiles, saveFile } from '../../services/files.service.js';
+import { loadFiles } from '../../services/files.service.js';
+import { savePortalFile, partnerOrigin } from '../../services/portal-uploads.js';
 import { withTxn, undoReceipt } from '../../services/billing.service.js';
 import { BillingDoc, FileObject, Payment, User } from '../../models/index.js';
 import { Purchase, VendorPayment } from '../billing-plus/model.js';
@@ -33,6 +35,8 @@ import { razorpay } from './razorpay.js';
  */
 
 const rs = (p) => `₹${((p || 0) / 100).toLocaleString('en-IN')}`;
+/** What lets a login record the payment a check follows, hence hear that it was rejected: a customer's receipt (payments), a vendor payment (purchases.edit). */
+const RECORDERS = { receipt: ['payments.create', 'payments.view', 'payments.verify'], vendor: ['purchases.edit', 'purchases.view', 'payments.verify'] };
 const changed = (ctx) => {
   emitToTenant(ctx.tenantId, 'changed', { entity: 'billing' });
   emitToTenant(ctx.tenantId, 'changed', { entity: 'payment-checks' });
@@ -247,7 +251,15 @@ export async function rejectCheck(ctx, id, { reason, release = false }) {
   if (c.reportedBy) {
     await tellPartner(ctx.tenantId, { _id: c.reportedBy }, { type: 'portal.payment', title: `Payment not accepted: ${rs(c.amount)}`, body: `${ctx.tenantName} did not accept your payment of ${rs(c.amount)} (${c.mode}${c.reference ? `, ${c.reference}` : ''}): ${reason}`, link: '/portal/money?tab=checks' });
   } else if (c.recordedBy && !sameId(c.recordedBy, ctx.userId)) {
-    await asCompany(() => notify(ctx.tenantId, c.recordedBy, { type: 'payment.check', title: `A payment you recorded was rejected`, body: `${describeCheck(c)}: ${reason}${c.applied ? ' It was reversed.' : ''}`, link: `/billing?tab=checks&check=${c._id}` }));
+    // The person who recorded it is told, by the permission they recorded it with (a receipt: payments; a vendor payment: purchases.edit).
+    // The Payment checks tab is for those who verify payments: anyone else gets the news without a link to a tab they cannot open.
+    await asCompany(async () => {
+      const opens = await userHasPermission(ctx.tenantId, c.recordedBy, 'payments.verify', { crossTenant: true });
+      await notify(ctx.tenantId, c.recordedBy, {
+        type: 'payment.check', needs: RECORDERS[c.kind] || RECORDERS.receipt, title: `A payment you recorded was rejected`, body: `${describeCheck(c)}: ${reason}${c.applied ? ' It was reversed.' : ''}`,
+        ...(opens ? { link: `/billing?tab=checks&check=${c._id}` } : {}),
+      });
+    });
   }
   changed(ctx);
   return getCheck(ctx, id);
@@ -428,7 +440,8 @@ export async function reportPayment(ctx, input) {
   }, session));
   await audit(ctx, 'payment.report', { entity: 'PaymentCheck', entityId: check._id, summary: `${me2?.name || 'A partner'} reported paying ${toCompany ? 'the company' : 'its distributor'} ${rs(input.amount)} (${input.mode})` });
   const notice = { type: 'payment.report', title: `${me2?.name || 'A partner'} reported a payment of ${rs(input.amount)}`, body: `${input.mode}${input.reference ? `, ${input.reference}` : ''}. Check the proof and verify it: it counts once verified.` };
-  if (toCompany) await tellStaff(ctx.tenantId, 'payments.verify', { ...notice, link: `/billing?tab=checks&check=${check._id}` });
+  // To the company: those who verify payments in the branch of the payer's customer record, and the roles that cover every branch.
+  if (toCompany) await tellStaff(ctx.tenantId, 'payments.verify', { ...notice, link: `/billing?tab=checks&check=${check._id}` }, { about: p.id });
   else await tellPartner(ctx.tenantId, { _id: spec.sellerId }, { ...notice, type: 'portal.payment', link: '/portal/money?tab=checks' });
   changed(ctx);
   return getPortalCheck(ctx, String(check._id));
@@ -490,6 +503,6 @@ const PROOF_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
 export async function uploadPortalProof(ctx, file) {
   if (!file) throw ApiError.badRequest('Attach the proof in the "file" field');
   if (!PROOF_TYPES.includes(String(file.mimetype).split(';')[0].trim().toLowerCase())) throw ApiError.badRequest('Upload the proof as a photo (JPEG, PNG or WebP) or a PDF');
-  const f = await saveFile(ctx, { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: 'portal.payment' });
+  const f = await savePortalFile(ctx, partnerOrigin(ctx), { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: 'portal.payment' });
   return { id: String(f._id), name: f.name, mime: f.mime, size: f.size };
 }

@@ -89,7 +89,7 @@ export function SignOffPanel({ s, job }: { s: Job; job?: JobDetail }) {
 function SignDialog({ s, who, onClose }: { s: Job; who: 'customer' | 'engineer'; onClose: () => void }) {
   const me = useAuth((st) => st.profile?.user.name)
   const pad = useRef<SignaturePadHandle>(null)
-  const [name, setName] = useState(who === 'engineer' ? me || '' : s.customerId.name)
+  const [name, setName] = useState(who === 'engineer' ? me || '' : s.customerId.hidden ? '' : s.customerId.name)
   const [empty, setEmpty] = useState(true)
   const [busy, setBusy] = useState(false)
   const refresh = useJobRefresh(s.id)
@@ -251,7 +251,7 @@ export function SharePanel({ s, job }: { s: Job; job?: JobDetail }) {
         {wa && <a href={wa} target="_blank" rel="noreferrer" className={buttonClass({ size: 'sm' })}><MessageCircle className="h-4 w-4" /> Send on WhatsApp</a>}
         <Button size="sm" variant="secondary" onClick={() => copy(text, 'Report')}><Copy className="h-4 w-4" /> Copy</Button>
       </div>
-      {!wa && <p className="mt-2 text-xs text-faint">Add the customer’s phone number to share on WhatsApp.</p>}
+      {!wa && !s.customerId.hidden && <p className="mt-2 text-xs text-faint">Add the customer’s phone number to share on WhatsApp.</p>}
       {wa && <p className="mt-2 text-xs text-faint">Opens WhatsApp on this device with the message ready to send.</p>}
     </Panel>
   )
@@ -261,24 +261,34 @@ export function SharePanel({ s, job }: { s: Job; job?: JobDetail }) {
 
 export function LinkedCases({ s, job }: { s: Job; job?: JobDetail }) {
   const [creating, setCreating] = useState(false)
-  if (!job || (!job.cases.length && !job.can.warranty)) return null
+  // A new case needs the customer, so it is not offered for a ticket that came without one.
+  const canOpen = !!job?.can.warranty && !s.customerId.hidden
+  if (!job || (!job.cases.length && !canOpen)) return null
   return (
-    <Panel title="Warranty & service" actions={job.can.warranty && <Button size="sm" variant="secondary" onClick={() => setCreating(true)}><Plus className="h-4 w-4" /> New case</Button>}>
+    <Panel title="Warranty & service" actions={canOpen && <Button size="sm" variant="secondary" onClick={() => setCreating(true)}><Plus className="h-4 w-4" /> New case</Button>}>
       {job.cases.length ? (
         <ul className="space-y-1.5 text-[13px]">
-          {job.cases.map((c) => (
-            <li key={c.id}>
-              <Link to={`/warranty/${c.id}`} className="flex items-center justify-between gap-2 rounded-xl bg-s2 px-3 py-2 hover:bg-hover">
+          {job.cases.map((c) => {
+            const row = (
+              <>
                 <span className="min-w-0 truncate"><ShieldCheck className="mr-1 inline h-3.5 w-3.5 text-accent" /><b>W&amp;S #{c.caseNo}</b> {c.item}{c.partnerId ? ` · ${c.partnerId.name}` : ''}</span>
                 <Badge>{caseLabel(c.status)}</Badge>
-              </Link>
-            </li>
-          ))}
+              </>
+            )
+            const box = 'flex items-center justify-between gap-2 rounded-xl bg-s2 px-3 py-2'
+            return (
+              <li key={c.id}>
+                {c.open === false
+                  ? <div className={box} title="Your login cannot open this case">{row}</div>
+                  : <Link to={`/warranty/${c.id}`} className={`${box} hover:bg-hover`}>{row}</Link>}
+              </li>
+            )
+          })}
         </ul>
       ) : (
         <p className="text-[13px] text-faint">Taking the customer’s product for warranty or repair? Open a case to track it.</p>
       )}
-      <CaseForm open={creating} onOpenChange={setCreating} customer={{ id: s.customerId.id, name: s.customerId.name, phone: s.customerId.phone }} serviceId={s.id} />
+      {canOpen && <CaseForm open={creating} onOpenChange={setCreating} customer={{ id: s.customerId.id, name: s.customerId.name, phone: s.customerId.phone }} serviceId={s.id} />}
     </Panel>
   )
 }

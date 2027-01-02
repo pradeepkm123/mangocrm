@@ -21,8 +21,8 @@ import { CustomerForm } from './CustomerForm'
 /** The parts of GET /customers/:id/full (the customer page's data) this panel shows; lists come permission-filtered. */
 type Full = {
   customer: Customer
-  services: Service[]
-  docs: BillingDoc[]
+  services: (Service & { open?: boolean })[] // `open: false`: listed, but not this login's to open
+  docs: (BillingDoc & { open?: boolean })[]
   payments: Payment[]
   summary: { billed: number; paid: number; outstanding: number; tickets: number; openTickets: number }
 }
@@ -277,7 +277,7 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
                       </span>
                     </>
                   )
-                  return seeBilling ? (
+                  return seeBilling && d.open !== false ? (
                     <button type="button" onClick={() => openDoc(d.id)} className={cn(row, 'hover:border-accent/50')}>
                       {inner}
                     </button>
@@ -312,20 +312,30 @@ function CustomerPanel({ data, onClose }: { data: Full; onClose: () => void }) {
           {seeServices && (
             <Section icon={Wrench} label="Services & jobs" count={data.services.length}>
               <ShowMore items={data.services} empty="No service tickets yet.">
-                {(s) => (
-                  <button type="button" onClick={() => openTicket(s.id)} className={cn(row, 'hover:border-accent/50')}>
-                    <Wrench className="h-4 w-4 shrink-0 text-faint" aria-hidden />
-                    <span className="min-w-0 flex-1">
-                      <b className="block truncate text-[13.5px]">
-                        #{s.ticketNo} · {s.issueType || s.kind}
-                      </b>
-                      <span className="block truncate text-xs text-dim">{[fmtDate(s.createdAt), s.technicianId?.name].filter(Boolean).join(' · ')}</span>
-                    </span>
-                    <Badge color={SERVICE_COLOR[s.status]} className="shrink-0">
-                      {s.status}
-                    </Badge>
-                  </button>
-                )}
+                {(s) => {
+                  const inner = (
+                    <>
+                      <Wrench className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+                      <span className="min-w-0 flex-1">
+                        <b className="block truncate text-[13.5px]">
+                          #{s.ticketNo} · {s.issueType || s.kind}
+                        </b>
+                        <span className="block truncate text-xs text-dim">{[fmtDate(s.createdAt), s.technicianId?.name].filter(Boolean).join(' · ')}</span>
+                      </span>
+                      <Badge color={SERVICE_COLOR[s.status]} className="shrink-0">
+                        {s.status}
+                      </Badge>
+                    </>
+                  )
+                  // Another crew's ticket is still part of the customer's history, but there is nothing to open.
+                  return s.open === false ? (
+                    <div className={row} title="Your login cannot open this ticket">{inner}</div>
+                  ) : (
+                    <button type="button" onClick={() => openTicket(s.id)} className={cn(row, 'hover:border-accent/50')}>
+                      {inner}
+                    </button>
+                  )
+                }}
               </ShowMore>
             </Section>
           )}

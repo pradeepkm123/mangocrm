@@ -16,7 +16,7 @@ import type { AgingPage, AgingRow, AgingSide, BucketKey } from './types'
 
 const LIMIT = 25
 const SIDE_LABEL: Record<AgingSide, string> = { receivable: 'Receivables', payable: 'Payables', network: 'Network' }
-const ledgerOf = (r: AgingRow) => (r.customerId ? `/billing/ledger/customer/${r.customerId}` : r.vendorId ? `/billing/ledger/vendor/${r.vendorId}` : null)
+const ledgerOf = (r: AgingRow) => (r.open === false ? null : r.customerId ? `/billing/ledger/customer/${r.customerId}` : r.vendorId ? `/billing/ledger/vendor/${r.vendorId}` : null)
 /** Money in an older bucket reads stronger: past due in the bad ink, not due in the faint one. */
 const cellTone = (k: BucketKey, v: number) => (!v ? 'text-faint' : k === 'notDue' ? 'text-dim' : k === 'd61_90' || k === 'd90' ? 'font-bold text-bad' : 'text-fg')
 
@@ -24,8 +24,8 @@ const cellTone = (k: BucketKey, v: number) => (!v ? 'text-faint' : k === 'notDue
  * Outstanding aging (G2): unpaid bills by party in the buckets not due, 1–30, 31–60, 61–90 and 90+
  * days past due, the most overdue first; receivables (the company's), payables (to vendors, with
  * purchases.view) and the network (dealers to their distributors, theirs to collect). Each row opens
- * the party's statement; a receivable can be given to someone as a collection to-do. Reminders are
- * sent by Automation ("Overdue payment", "Partner bill due").
+ * the party's statement; a receivable can be given to someone as a collection to-do. Reminders
+ * come from the Mango AI rules ("Invoice due soon", "Overdue payment", "Supplier bill due", "Partner bill due").
  */
 export default function AgingTab() {
   const can = useCan()
@@ -92,6 +92,8 @@ export default function AgingTab() {
                       {r.limit ? ` · limit ${money(r.limit)}` : ''}
                     </span>
                     {r.balance != null && r.balance !== r.total && <span className="block text-xs text-dim">Balance {money(r.balance)} (with advances and opening)</span>}
+                    {r.archived && <span className="block text-xs text-faint">Archived customer</span>}
+                    {r.open === false && r.customerId && <span className="block text-xs text-faint">Customer record not available</span>}
                     {!!r.todos && <Badge tone="info" className="mt-1">{r.todos} open to-do{r.todos === 1 ? '' : 's'}</Badge>}
                   </td>
                   {d.buckets.map((b) => <td key={b.key} className={cn(th, 'text-right tabular-nums', cellTone(b.key, r.buckets[b.key]))}>{r.buckets[b.key] ? money(r.buckets[b.key]) : '—'}</td>)}
@@ -99,7 +101,7 @@ export default function AgingTab() {
                   <td className={`${th} text-right tabular-nums ${r.overdue ? '' : 'text-faint'}`}>{r.overdue ? `${r.oldestDays} d` : 'Not due'}</td>
                   <td className={`${th} text-right`}>
                     <div className="flex justify-end gap-1">
-                      {side === 'receivable' && can('tasks.create') && r.overdue > 0 && (
+                      {side === 'receivable' && can('tasks.create') && r.overdue > 0 && r.open !== false && !r.archived && (
                         <Button size="sm" variant="ghost" onClick={() => setTodo(r)} aria-label={`Collection to-do for ${r.name}`}><ListPlus className="h-4 w-4" /></Button>
                       )}
                       {ledger && <Link to={ledger} className="rounded-lg px-2 py-1 text-xs font-bold text-accent hover:bg-hover">Statement</Link>}
@@ -119,7 +121,7 @@ export default function AgingTab() {
         </>
       )}
       <p className="mt-3 text-xs text-faint">
-        Days past the due date (a bill with no due date, from its date). Payment reminders are sent by Automation’s “Overdue payment” and “Partner bill due” rules
+        Days past the due date (a bill with no due date, from its date). Payment reminders come from the Mango AI rules “Invoice due soon”, “Overdue payment”, “Supplier bill due” and “Partner bill due”
         {can('settings.manage') ? <> (<Link to="/mango?tab=rules" className="font-bold text-accent hover:underline">set them up</Link>)</> : null}.
       </p>
       <TodoDialog r={todo} onClose={() => setTodo(null)} />

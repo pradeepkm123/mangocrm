@@ -3,13 +3,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowUpCircle, Check, FileMinus, Undo2, X } from 'lucide-react'
 import { ApiError, get, post } from '@/lib/api'
-import { cn, fmtDate } from '@/lib/utils'
+import { cn, figureSize, fmtDate } from '@/lib/utils'
+import { useOpenerFocus } from '@/lib/useOpenerFocus'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Field, Input, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/misc'
 import { errMsg } from '../../shared'
+import { daysToPay } from '@/features/finance/words'
 import { money, refreshBilling, rupeeInput } from '../kit'
 
 export type CreditRequest = {
@@ -51,7 +53,12 @@ export type OpenBill = { id: string; number: string; billNo: string; date: strin
 export type CreditAccount = {
   vendorId: string
   vendorName: string
+  /** The limit in force: the vendor's own, else the company's default for a new vendor (Billing settings). */
   limit: number
+  /** The vendor's own limit (0: none, so the default is the limit) and the default. */
+  ownLimit: number
+  defaultLimit: number
+  isDefault: boolean
   days: number
   outstanding: number
   used: number
@@ -103,10 +110,10 @@ export function CreditMeter({ c }: { c: Pick<CreditAccount, 'limit' | 'used' | '
 
 function Tile({ label, value, tone, sub }: { label: string; value: React.ReactNode; tone?: 'bad' | 'ok' | 'warn'; sub?: React.ReactNode }) {
   return (
-    <div className="rounded-2xl border border-line bg-s2 px-3 py-2.5">
+    <div className="min-w-0 rounded-2xl border border-line bg-s2 px-3 py-2.5">
       <p className="text-[11px] font-bold uppercase tracking-wider text-faint">{label}</p>
-      <p className={cn('mt-0.5 text-lg font-extrabold tabular-nums', tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
-      {sub && <p className="truncate text-xs text-dim">{sub}</p>}
+      <p className={cn('mt-0.5 break-words text-lg font-extrabold tabular-nums', figureSize(value), tone === 'bad' && 'text-bad', tone === 'ok' && 'text-ok', tone === 'warn' && 'text-warn')}>{value}</p>
+      {sub && <p className="break-words text-xs text-dim">{sub}</p>}
     </div>
   )
 }
@@ -157,7 +164,7 @@ export function VendorCredit({ vendorId }: { vendorId: string }) {
         )}
       </div>
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <Tile label="Credit limit" value={c.limit ? money(c.limit) : 'Not set'} sub={c.days ? `${c.days} days to pay` : undefined} />
+        <Tile label="Credit limit" value={c.limit ? money(c.limit) : 'No limit'} sub={[c.isDefault && 'The company default, until it sets its own', daysToPay(c.days)].filter(Boolean).join(' · ')} />
         <Tile label="Available" value={c.available == null ? '–' : money(c.available)} tone={c.available != null && c.available < 0 ? 'bad' : c.near ? 'warn' : undefined} sub={c.usedPct != null ? `${c.usedPct}% used` : undefined} />
         <Tile label="Overdue" value={money(c.overdue.amount)} tone={c.overdue.amount > 0 ? 'bad' : undefined} sub={c.overdue.count ? `${c.overdue.count} bill${c.overdue.count === 1 ? '' : 's'}` : 'None'} />
         <Tile label="Not due yet" value={money(c.pending.amount)} sub={c.nextDue ? `Next due ${fmtDate(c.nextDue)}` : c.pending.count ? `${c.pending.count} bill${c.pending.count === 1 ? '' : 's'}` : 'None'} />
@@ -168,6 +175,7 @@ export function VendorCredit({ vendorId }: { vendorId: string }) {
           Paid ahead: {[c.advance.onAccount > 0 && `${money(c.advance.onAccount)} on account`, c.advance.onOrders > 0 && `${money(c.advance.onOrders)} against orders not billed yet`].filter(Boolean).join(' · ')}
         </p>
       )}
+      {c.limit > 0 && <p className="mt-1 text-xs text-dim">The limit holds: an order on credit, or a bill, that would take what you owe {c.vendorName} past {money(c.limit)} is refused. Paying in full is never refused.</p>}
       {!c.portal && <p className="mt-1 text-xs text-dim">This vendor has no portal login, so you set its credit limit yourself (Edit). With a login, the vendor approves any change.</p>}
       {r && (
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-s2 p-3 text-[13px]">
@@ -247,8 +255,13 @@ export function VendorCredit({ vendorId }: { vendorId: string }) {
   )
 }
 
-function AskCreditDialog({ open, c, onClose, onDone }: { open: boolean; c: CreditAccount; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ additional: '', reason: '' })
+/**
+ * Ask the vendor for a higher limit. `initial`: what to fill in when it is first shown (the amount a refused order needs, and why); give it a new `key` to fill it in again.
+ * When it closes the keyboard goes back to the button that opened it, or wherever `onCloseAutoFocus` says (a dialog that opens this one and closes first).
+ */
+export function AskCreditDialog({ open, c, onClose, onDone, initial, onCloseAutoFocus }: { open: boolean; c: Pick<CreditAccount, 'vendorId' | 'vendorName' | 'limit' | 'used'>; onClose: () => void; onDone: () => void; initial?: { additional: string; reason: string }; onCloseAutoFocus?: (e: Event) => void }) {
+  const back = useOpenerFocus(open)
+  const [f, setF] = useState(initial || { additional: '', reason: '' })
   const [errors, setErrors] = useState<Record<string, string>>({})
   const add = Math.round(Number(f.additional || 0) * 100)
   const m = useMutation({
@@ -256,7 +269,7 @@ function AskCreditDialog({ open, c, onClose, onDone }: { open: boolean; c: Credi
     onSuccess: (r) => {
       if (r.told) toast.success(`Sent to ${c.vendorName}: the limit changes when they approve`)
       else toast.warning(`Request ${r.number} saved, but nobody at ${c.vendorName} could be told: their portal logins are off`)
-      setF({ additional: '', reason: '' })
+      setF(initial || { additional: '', reason: '' })
       onDone()
       onClose()
     },
@@ -270,22 +283,24 @@ function AskCreditDialog({ open, c, onClose, onDone }: { open: boolean; c: Credi
       open={open}
       onOpenChange={(o) => !o && onClose()}
       title={`Ask ${c.vendorName} for more credit`}
-      description={`Now ${c.limit ? money(c.limit) : 'no limit set'}; owed ${money(c.used)}. ${c.vendorName} approves, approves part of it or rejects it in their portal.`}
+      description={`Now ${c.limit ? money(c.limit) : 'no limit'}; owed ${money(c.used)}. ${c.vendorName} approves, approves part of it or rejects it in their portal.`}
+      className="wrap-anywhere"
+      onCloseAutoFocus={onCloseAutoFocus ?? back}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button disabled={add <= 0} loading={m.isPending} onClick={() => m.mutate()}>Send request</Button>
+          <Button type="submit" form="ask-credit-form" disabled={add <= 0} loading={m.isPending}>Send request</Button>
         </>
       }
     >
-      <div className="grid gap-4">
+      <form id="ask-credit-form" noValidate onSubmit={(e) => { e.preventDefault(); if (add > 0 && !m.isPending) m.mutate() }} className="grid gap-4">
         <Field label="How much more (₹)" error={errors.additional} hint={add > 0 ? `New limit ${money(c.limit + add)}` : undefined}>
           <Input inputMode="decimal" autoFocus value={f.additional} onChange={(e) => setF({ ...f, additional: rupeeInput(e.target.value) })} />
         </Field>
         <Field label="Why (they see this)" error={errors.reason}>
           <Textarea value={f.reason} maxLength={500} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="Season stock, a large project order…" />
         </Field>
-      </div>
+      </form>
     </Dialog>
   )
 }

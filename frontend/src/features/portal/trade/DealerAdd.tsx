@@ -4,12 +4,16 @@ import { toast } from 'sonner'
 import { Check, KeyRound, Mail, Search, Send, UserPlus, X } from 'lucide-react'
 import { ApiError, get, post, qs } from '@/lib/api'
 import { fmtDate, fmtDateTime } from '@/lib/utils'
+import { CREDIT_DAYS_HINT, REMINDED_PARTNER, creditDaysText } from '@/lib/credit'
 import { rupeeInput } from '@/features/billing/kit'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, Input, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, SkeletonRows } from '@/components/ui/misc'
 import { money } from '../ui'
+import { InviteLine, NoMailNotice, ResendInvite } from '@/components/ui/invite-mail'
+import { announceMail, mailFail, type LastMail, type MailReply } from '@/lib/inviteOutcome'
+import { useOpenerFocus } from '@/lib/useOpenerFocus'
 
 /**
  * A distributor adds its own dealers (docs/CHANNEL_NETWORK_PLAN.md, phase A). It types the dealer's
@@ -27,17 +31,10 @@ export type Invite = {
   note: string; reason: string; createdAt: string; decidedAt: string | null
   distributor: { id: string; name: string }; dealer: { id: string; name: string }
 }
-type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string }
-type InviteOut = { emailDelivered: boolean; devInviteLink?: string }
+type Login = { id: string; name: string; email: string; phone: string; status: 'invited' | 'active' | 'disabled'; lastLoginAt: string | null; createdAt: string; lastInviteMail?: LastMail }
 
 const INVITE_STATE: Record<Invite['state'], [string, 'warn' | 'ok' | 'bad' | 'neutral']> = { pending: ['Waiting', 'warn'], accepted: ['Joined', 'ok'], declined: ['Declined', 'bad'], withdrawn: ['Withdrawn', 'neutral'] }
 export const InviteBadge = ({ s }: { s: Invite['state'] }) => <Badge tone={INVITE_STATE[s][1]}>{INVITE_STATE[s][0]}</Badge>
-
-function invited(r: InviteOut, who: string) {
-  if (r.emailDelivered) toast.success(`Invitation emailed to ${who}`)
-  else if (r.devInviteLink) toast.success('Login made', { description: `Email is not set up, so share this link with them: ${r.devInviteLink}`, duration: 20000 })
-  else toast.warning('Login made, but the invitation email could not be sent. Send it again later.')
-}
 
 const blankTerms = { creditDays: '30', creditLimit: '', blockOverdue: true }
 const termsOut = (t: typeof blankTerms) => ({ creditDays: Number(t.creditDays || 0), creditLimit: Number(t.creditLimit || 0), blockOverdue: t.blockOverdue })
@@ -45,12 +42,13 @@ const termsOut = (t: typeof blankTerms) => ({ creditDays: Number(t.creditDays ||
 function Terms({ v, onChange }: { v: typeof blankTerms; onChange: (v: typeof blankTerms) => void }) {
   return (
     <>
-      <Field label="Days to pay" hint="Sets each sale's due date">
-        <Input inputMode="numeric" value={v.creditDays} onChange={(e) => onChange({ ...v, creditDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 3) })} />
+      <Field label="Days to pay" hint={`${CREDIT_DAYS_HINT}. Sets each sale's due date`}>
+        <Input inputMode="numeric" value={v.creditDays} onChange={(e) => onChange({ ...v, creditDays: creditDaysText(e.target.value) })} />
       </Field>
       <Field label="Credit limit (₹)" hint="0 = no limit">
         <Input inputMode="decimal" value={v.creditLimit} onChange={(e) => onChange({ ...v, creditLimit: rupeeInput(e.target.value) })} />
       </Field>
+      <p className="text-xs text-dim sm:col-span-2">{REMINDED_PARTNER}</p>
       <Field className="sm:col-span-2">
         <Checkbox checked={v.blockOverdue} onChange={(blockOverdue) => onChange({ ...v, blockOverdue })} label="An overdue sale stops new credit until it is paid" />
       </Field>
@@ -61,6 +59,7 @@ function Terms({ v, onChange }: { v: typeof blankTerms; onChange: (v: typeof bla
 /** Check the details, then register a new dealer or ask an unassigned one to join. */
 export function AddDealerDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
+  const back = useOpenerFocus(open)
   const [contact, setContact] = useState({ phone: '', email: '', gstin: '' })
   const [result, setResult] = useState<CheckResult | null>(null)
   const [form, setForm] = useState({ name: '', company: '', address: '', city: '', state: '', pincode: '' })
@@ -87,13 +86,13 @@ export function AddDealerDialog({ open, onOpenChange }: { open: boolean; onOpenC
   }
   const register = useMutation({
     mutationFn: () =>
-      post<{ dealer: { name: string; code: string }; login?: Login } & Partial<InviteOut>>('/portal/trade/dealers', {
+      post<{ dealer: { name: string; code: string }; login?: Login } & MailReply>('/portal/trade/dealers', {
         ...typed, ...form, ...termsOut(terms),
         login: withLogin && login.email.trim() ? { name: login.name.trim() || form.name.trim(), email: login.email.trim() } : undefined,
       }),
     onSuccess: (r) => {
       toast.success(`${r.dealer.name} (${r.dealer.code}) is now your dealer`)
-      if (r.login) invited({ emailDelivered: !!r.emailDelivered, devInviteLink: r.devInviteLink }, r.login.email)
+      if (r.login) announceMail(r, { lead: 'The login was made', to: r.login.email, devLink: 'toast' })
       done()
     },
     onError: (e) => {
@@ -121,6 +120,7 @@ export function AddDealerDialog({ open, onOpenChange }: { open: boolean; onOpenC
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
+      onCloseAutoFocus={back}
       title="Add a dealer"
       description="Type the dealer's phone, email or GSTIN first: you will see whether it is new, already registered with no distributor, or not available."
       className="max-w-2xl"
@@ -196,6 +196,7 @@ export function AddDealerDialog({ open, onOpenChange }: { open: boolean; onOpenC
             </Field>
             {withLogin && (
               <>
+                <NoMailNotice open={open} portal className="sm:col-span-2" />
                 <Field label="Login name" hint="Defaults to the dealer name">
                   <Input value={login.name} onChange={(e) => setLogin({ ...login, name: e.target.value })} maxLength={100} />
                 </Field>
@@ -257,23 +258,35 @@ const LOGIN: Record<Login['status'], [string, 'ok' | 'warn' | 'neutral']> = { ac
 /** The logins of a dealer the distributor registered: add one, send an invitation again. */
 export function DealerLoginsDialog({ dealer, onOpenChange }: { dealer: { id: string; name: string } | null; onOpenChange: (o: boolean) => void }) {
   const qc = useQueryClient()
+  const back = useOpenerFocus(!!dealer)
   const q = useQuery({ queryKey: ['portal', 'trade', 'dealer-logins', dealer?.id], queryFn: () => get<{ items: Login[] }>(`/portal/trade/dealers/${dealer!.id}/logins`), enabled: !!dealer })
   const [v, setV] = useState({ name: '', email: '', phone: '' })
   useEffect(() => {
     if (dealer) setV({ name: '', email: '', phone: '' })
   }, [dealer])
   const add = useMutation({
-    mutationFn: () => post<{ login: Login } & InviteOut>(`/portal/trade/dealers/${dealer!.id}/logins`, { name: v.name.trim(), email: v.email.trim(), phone: v.phone.trim() || undefined }),
+    mutationFn: () => post<{ login: Login } & MailReply>(`/portal/trade/dealers/${dealer!.id}/logins`, { name: v.name.trim(), email: v.email.trim(), phone: v.phone.trim() || undefined }),
     onSuccess: (r) => {
-      invited(r, r.login.email)
+      announceMail(r, { lead: 'The login was made', to: r.login.email, devLink: 'toast' })
       setV({ name: '', email: '', phone: '' })
       qc.invalidateQueries({ queryKey: ['portal', 'trade', 'dealer-logins'] })
     },
     onError: fail,
   })
-  const resend = useMutation({ mutationFn: (l: Login) => post<InviteOut>(`/portal/trade/dealers/${dealer!.id}/logins/${l.id}/invite`), onSuccess: (r, l) => invited(r, l.email), onError: fail })
+  // Send again: the list is read again before the press is over, so the button already waits (lastInviteMail) when it is free again.
+  const resend = useMutation({
+    mutationFn: (l: Login) => post<MailReply>(`/portal/trade/dealers/${dealer!.id}/logins/${l.id}/invite`),
+    onSuccess: async (r, l) => {
+      announceMail(r, { to: l.email, devLink: 'toast' })
+      await qc.invalidateQueries({ queryKey: ['portal', 'trade', 'dealer-logins'] })
+    },
+    onError: (e) => {
+      mailFail(e)
+      qc.invalidateQueries({ queryKey: ['portal', 'trade', 'dealer-logins'] })
+    },
+  })
   return (
-    <Dialog open={!!dealer} onOpenChange={onOpenChange} title={`Logins of ${dealer?.name || ''}`} description="People at the dealer who sign in to its portal. Only the company can switch a login off.">
+    <Dialog open={!!dealer} onOpenChange={onOpenChange} onCloseAutoFocus={back} title={`Logins of ${dealer?.name || ''}`} description="People at the dealer who sign in to its portal. Only the company can switch a login off.">
       {q.error ? (
         <ErrorState error={q.error} onRetry={q.refetch} />
       ) : !q.data ? (
@@ -285,22 +298,20 @@ export function DealerLoginsDialog({ dealer, onOpenChange }: { dealer: { id: str
               {q.data.items.map((l) => (
                 <li key={l.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5 text-[13px]">
                   <KeyRound className="h-4 w-4 shrink-0 text-faint" aria-hidden />
-                  <span className="min-w-0 flex-1">
-                    <b>{l.name}</b> <span className="text-dim">{l.email}</span>
+                  <span className="min-w-[10rem] flex-1">
+                    <b>{l.name}</b> <span className="break-all text-dim">{l.email}</span>
                     <span className="block text-xs text-faint">{l.lastLoginAt ? `Last signed in ${fmtDateTime(l.lastLoginAt)}` : `Added ${fmtDate(l.createdAt)}, not signed in yet`}</span>
+                    {l.status === 'invited' && <InviteLine last={l.lastInviteMail} />}
                   </span>
                   <Badge tone={LOGIN[l.status][1]}>{LOGIN[l.status][0]}</Badge>
-                  {l.status === 'invited' && (
-                    <Button size="sm" variant="ghost" loading={resend.isPending && resend.variables?.id === l.id} onClick={() => resend.mutate(l)}>
-                      Send again
-                    </Button>
-                  )}
+                  {l.status === 'invited' && <ResendInvite last={l.lastInviteMail} name={l.name} send={() => resend.mutateAsync(l)} />}
                 </li>
               ))}
             </ul>
           ) : (
             <Empty title="No logins yet" />
           )}
+          <NoMailNotice open={!!dealer} portal />
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Name">
               <Input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} maxLength={100} />

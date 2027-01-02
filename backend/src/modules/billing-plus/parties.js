@@ -2,18 +2,19 @@ import { BillingDoc, Customer, Payment, Product } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { escapeRegex, parsePaging, pageMeta } from '../../utils/query.js';
 import { assertId } from '../../middleware/auth.js';
-import { findScoped } from '../../services/helpers.js';
+import { findParty, findScoped } from '../../services/helpers.js';
 import { audit, diff } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { BillingProfile, Purchase, Vendor, VendorPayment, vendorStatus } from './model.js';
 import { customerBalances, vendorBalances, LEDGER_PAYMENT } from './balances.js';
 import { addDaysYmd, ymdBounds, ymdOf } from './util.js';
+import { dayText } from '../procure/words.js';
 import { TradePartner } from '../partners/model.js';
+import { stateOfGstin } from '../serviceops/gstin.js';
 import { noteCreditChange } from '../finance/history.js';
-import { staffWith, superAdminIds } from '../partners/common.js';
+import { defaultVendorLimit } from './settings.js';
 import { encrypt, decrypt } from '../../utils/crypto.js';
-import { notify } from '../../services/notification.service.js';
-import { asCompany } from '../../utils/tenantContext.js';
+import { notifyPerm } from '../../services/notification.service.js';
 
 // ---------------- Vendors ----------------
 const STATUS_LABEL = { active: 'Active', on_hold: 'On hold', blocked: 'Blocked' };
@@ -70,6 +71,12 @@ function checkPan(pan, gstin) {
   if (ofGstin) {
     throw new ApiError(422, 'VALIDATION_ERROR', `The PAN does not match the GSTIN: characters 3 to 12 of ${gstin} are ${ofGstin}`, { fieldErrors: { pan: `Does not match the GSTIN (its PAN part is ${ofGstin})` } });
   }
+}
+
+/** A GSTIN saved with no state: the state its first two digits name (a state that is typed or already saved is never changed). */
+function stateFromGstin(rest, savedState) {
+  const state = rest.gstin && !('state' in rest ? rest.state : savedState) && stateOfGstin(rest.gstin);
+  if (state) rest.state = state;
 }
 
 /** The brands the company's products carry (spelt as they are), for the vendor form's suggestions. */
@@ -132,13 +139,11 @@ async function bankChanged(ctx, v, changes, { created = false } = {}) {
   await audit(ctx, 'vendor.bank', { entity: 'Vendor', entityId: v._id, summary: `${created ? 'Added' : 'Changed'} the bank details of ${v.name} (${what})`, changes });
   if (created) return;
   try {
-    const ids = new Map();
-    for (const u of [...await superAdminIds(ctx.tenantId), ...await staffWith(ctx.tenantId, 'purchases.edit')]) if (String(u) !== String(ctx.userId)) ids.set(String(u), u);
-    const notice = {
+    // Whoever holds purchases.edit now (the Super Admin always does), checked again as each notice is sent; the labels only, never a number.
+    await notifyPerm(ctx, 'purchases.edit', {
       type: 'vendor.bank', title: `Bank details of ${v.name} changed by ${ctx.userName}`,
       body: `Changed: ${what}. Check the new account with ${v.name} before paying into it.`, link: `/billing?tab=vendors&vendor=${v._id}`,
-    };
-    await asCompany(async () => { for (const u of ids.values()) await notify(ctx.tenantId, u, notice); });
+    }, { exclude: [ctx.userId], limit: 0 });
   } catch { /* a notice never fails the change */ }
 }
 
@@ -146,6 +151,9 @@ async function bankChanged(ctx, v, changes, { created = false } = {}) {
  * The vendor list. status: active (in use: active or on hold), on_hold, blocked; include: one vendor
  * listed whatever its status (the one a picker already has).
  */
+/** The credit limit in force (its own, else the company's default), for screens: `creditLimit` stays the vendor's own (0: none). */
+const limitView = (v, dflt) => ({ creditLimitEffective: v.creditLimit > 0 ? v.creditLimit : dflt, creditLimitIsDefault: !(v.creditLimit > 0) && dflt > 0 });
+
 export async function listVendors(ctx, q) {
   const and = [];
   if (q.q) {
@@ -159,8 +167,8 @@ export async function listVendors(ctx, q) {
   const f = { tenantId: ctx.tenantId, ...(and.length ? { $and: and } : {}) };
   const paging = parsePaging(q, { defaultLimit: 50, maxLimit: 200 });
   const [rows, total] = await Promise.all([Vendor.find(f).sort({ name: 1 }).skip(paging.skip).limit(paging.limit), Vendor.countDocuments(f)]);
-  const bal = await vendorBalances(ctx, rows.map((v) => v._id));
-  const data = rows.map((v) => ({ ...vendorView(v), ...(bal.get(String(v._id)) || { purchased: 0, paid: 0, balance: v.openingBalance || 0, bills: 0 }) }));
+  const [bal, dflt] = await Promise.all([vendorBalances(ctx, rows.map((v) => v._id)), defaultVendorLimit(ctx)]);
+  const data = rows.map((v) => ({ ...vendorView(v), ...limitView(v, dflt), ...(bal.get(String(v._id)) || { purchased: 0, paid: 0, balance: v.openingBalance || 0, bills: 0 }) }));
   const all = await vendorBalances(ctx);
   const payable = [...all.values()].reduce((a, r) => a + Math.max(0, r.balance), 0);
   return { data, meta: { ...pageMeta(total, paging), payable } };
@@ -169,8 +177,8 @@ export async function listVendors(ctx, q) {
 export async function getVendor(ctx, id) {
   const v = await findScoped(Vendor, ctx, id);
   const bal = (await vendorBalances(ctx, [v._id])).get(String(v._id)) || { purchased: 0, paid: 0, balance: v.openingBalance || 0, bills: 0 };
-  const portal = await TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' });
-  return { ...vendorView(v), ...bal, portal: Boolean(portal) };
+  const [portal, dflt] = await Promise.all([TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' }), defaultVendorLimit(ctx)]);
+  return { ...vendorView(v), ...limitView(v, dflt), ...bal, portal: Boolean(portal) };
 }
 
 async function loadWithAccount(ctx, id) {
@@ -186,6 +194,7 @@ export async function createVendor(ctx, data) {
     if (dup) throw ApiError.conflict(`${dup.name} already uses this GSTIN`);
   }
   checkPan(rest.pan, rest.gstin);
+  stateFromGstin(rest, '');
   if (rest.brands) rest.brands = await normalBrands(ctx, rest.brands);
   const v = new Vendor({ ...rest, tenantId: ctx.tenantId });
   const bankSet = bank ? setBank(ctx, v, bank) : null;
@@ -202,17 +211,25 @@ export async function updateVendor(ctx, id, data) {
   // A vendor with portal access decides the credit it gives: its limit changes only through a
   // request it approves (docs/VENDOR_SCM_PLAN.md, decision 3).
   if (rest.creditLimit !== undefined && rest.creditLimit !== (v.creditLimit || 0) && await TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' })) {
-    throw ApiError.conflict(`${v.name} has portal access: ask for a new credit limit (Request credit limit increase) and ${v.name} approves it`, { fieldErrors: { creditLimit: 'Changed only when the vendor approves' } });
+    throw ApiError.conflict(`${v.name} has portal access and decides its own credit limit: press Ask for more credit and ${v.name} approves it`, { fieldErrors: { creditLimit: 'Changed only when the vendor approves' } });
   }
   // A field sent cleared ('' arrives as undefined) counts as cleared, not as the one saved.
   checkPan('pan' in rest ? rest.pan : v.pan, 'gstin' in rest ? rest.gstin : v.gstin);
+  stateFromGstin(rest, v.state);
   if (rest.brands) rest.brands = await normalBrands(ctx, rest.brands);
   const before = v.toObject();
   Object.assign(v, rest);
   const bankSet = bank !== undefined ? setBank(ctx, v, bank) : null;
   await v.save();
-  // The vendor's credit to the company: its history (finance/history.js).
-  await noteCreditChange(ctx, { kind: 'vendor', vendorId: v._id, from: { limit: before.creditLimit, days: before.creditDays }, to: { limit: v.creditLimit, days: v.creditDays }, why: 'edit' });
+  if ((before.creditLimit || 0) !== (v.creditLimit || 0) || (before.creditDays || 0) !== (v.creditDays || 0)) {
+    // The vendor's credit to the company: its history (finance/history.js), with the limit in force on each side (its own, else the company's
+    // default), as a decided request writes it: a vendor on the default reads "from the default", not "from no limit".
+    const dflt = await defaultVendorLimit(ctx);
+    const was = limitView(before, dflt).creditLimitEffective;
+    await noteCreditChange(ctx, { kind: 'vendor', vendorId: v._id, from: { limit: was, days: before.creditDays }, to: { limit: limitView(v, dflt).creditLimitEffective, days: v.creditDays }, why: 'edit' });
+    // A lower limit can put what is owed near it or over it: the buyers are told, once (procure/credit.js).
+    if ((before.creditLimit || 0) !== (v.creditLimit || 0)) await (await import('../procure/credit.js')).limitChanged(ctx, v._id, was);
+  }
   const changes = diff(before, v, ['name', 'gstin', 'pan', 'state', 'phone', 'openingBalance', 'creditDays', 'creditLimit', 'warrantyMonths', 'brands']);
   if (changes || !bankSet) await audit(ctx, 'vendor.update', { entity: 'Vendor', entityId: v._id, summary: `Updated vendor ${v.name}`, changes });
   if (bankSet) await bankChanged(ctx, v, bankSet);
@@ -315,8 +332,8 @@ function running(opening, rows) {
 }
 
 /** Customer statement: debit = invoices, credit = credit notes and payments; balance = what they owe. */
-export async function customerLedger(ctx, customerId, q = {}) {
-  const c = await findScoped(Customer, ctx, customerId);
+export async function customerLedger(ctx, customerId, q = {}, { withArchived = false } = {}) {
+  const c = await (withArchived ? findParty : findScoped)(Customer, ctx, customerId);
   const { from, to, fromYmd, toYmd } = ymdBounds(q, { defaultFrom: null });
   const before = from ? (await customerBalances(ctx, [c._id], { before: from })).get(String(c._id)) : null;
   const profile = await BillingProfile.findOne({ tenantId: ctx.tenantId, customerId: c._id });
@@ -328,20 +345,20 @@ export async function customerLedger(ctx, customerId, q = {}) {
     Payment.find({ ...t, ...LEDGER_PAYMENT, receivedAt: dr }).populate({ path: 'docId', select: 'number' }).select('amount mode reference receivedAt docId'),
   ]);
   const rows = [
-    ...docs.map((d) => ({ date: d.date, order: d.type === 'invoice' ? 0 : 1, kind: d.type, ref: d.number, refId: String(d._id), note: d.type === 'invoice' && d.dueDate ? `Due ${d.dueDate.toISOString().slice(0, 10)}` : '', debit: d.type === 'invoice' ? d.totals.grandTotal : 0, credit: d.type === 'credit_note' ? d.totals.grandTotal : 0 })),
+    ...docs.map((d) => ({ date: d.date, order: d.type === 'invoice' ? 0 : 1, kind: d.type, ref: d.number, refId: String(d._id), note: d.type === 'invoice' && d.dueDate ? `Due ${dayText(ymdOf(d.dueDate))}` : '', debit: d.type === 'invoice' ? d.totals.grandTotal : 0, credit: d.type === 'credit_note' ? d.totals.grandTotal : 0 })),
     ...pays.map((p) => ({ date: p.receivedAt, order: 2, kind: 'payment', ref: p.docId?.number ? `Payment · ${p.docId.number}` : 'Payment on account', refId: p.docId ? String(p.docId._id) : null, note: [p.mode, p.reference].filter(Boolean).join(' · '), debit: 0, credit: p.amount })),
   ];
   const closing = running(opening, rows);
   return {
-    party: { id: String(c._id), name: c.name, company: c.company, phone: c.phone, gstin: c.gstin, address: c.address, state: c.state, kind: 'customer' },
+    party: { id: String(c._id), name: c.name, company: c.company, phone: c.phone, gstin: c.gstin, address: c.address, state: c.state, kind: 'customer', ...(c.deletedAt ? { archived: true } : {}) },
     from: fromYmd, to: toYmd, opening, rows, closing,
     totals: { debit: rows.reduce((a, r) => a + r.debit, 0), credit: rows.reduce((a, r) => a + r.credit, 0) },
   };
 }
 
 /** Vendor statement: credit = purchase bills (we owe), debit = payments made; balance = what we owe. */
-export async function vendorLedger(ctx, vendorId, q = {}) {
-  const v = await findScoped(Vendor, ctx, vendorId);
+export async function vendorLedger(ctx, vendorId, q = {}, { withArchived = false } = {}) {
+  const v = await (withArchived ? findParty : findScoped)(Vendor, ctx, vendorId);
   const { from, to, fromYmd, toYmd } = ymdBounds(q, { defaultFrom: null });
   const before = from ? (await vendorBalances(ctx, [v._id], { before: from })).get(String(v._id)) : null;
   const opening = before ? before.balance : v.openingBalance || 0;
@@ -361,7 +378,7 @@ export async function vendorLedger(ctx, vendorId, q = {}) {
   ];
   const closing = running(opening, rows);
   return {
-    party: { id: String(v._id), name: v.name, company: v.company, phone: v.phone, gstin: v.gstin, address: v.address, state: v.state, kind: 'vendor' },
+    party: { id: String(v._id), name: v.name, company: v.company, phone: v.phone, gstin: v.gstin, address: v.address, state: v.state, kind: 'vendor', ...(v.deletedAt ? { archived: true } : {}) },
     from: fromYmd, to: toYmd, opening, rows, closing,
     totals: { debit: rows.reduce((a, r) => a + r.debit, 0), credit: rows.reduce((a, r) => a + r.credit, 0) },
   };

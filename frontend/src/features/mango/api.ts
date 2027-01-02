@@ -12,7 +12,7 @@ export type AiActionRow = {
   kind: string
   title: string | null
   reason: string | null
-  records: { entity: string; id: string; label?: string }[]
+  records: { entity: string; id: string; label?: string; open?: boolean }[]
   approvalId: string | null
   error: string | null
   provider?: string
@@ -34,7 +34,7 @@ export type ApprovalRow = {
   stats: { label: string; value: string; note?: string; tone?: Tone }[]
   action: string | null
   reason: string | null
-  records: { entity: string; id: string; label?: string }[]
+  records: { entity: string; id: string; label?: string; open?: boolean }[]
   source: 'person' | 'agent' | 'rule'
   requestedBy: string | null
   requestedByName: string | null

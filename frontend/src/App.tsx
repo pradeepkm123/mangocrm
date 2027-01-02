@@ -65,6 +65,8 @@ function Gate({ children, ...access }: Access & { children: ReactNode }) {
   if (access.feature && allowed(profile, { perm: access.perm }))
     return <Empty title="Not included in your plan">Upgrade your plan to use this module.</Empty>
   const perm = Array.isArray(access.perm) ? access.perm.join(' or ') : access.perm
+  // The Human Resources tools can only ever be held by HR and the Super Admin: no administrator can hand the key out, so do not suggest it.
+  if (perm === 'hrms.manage') return <Empty title="This page is for HR only">Only the HR team and the Super Admin can open the Human Resources tools.</Empty>
   return <Empty title="You don’t have access to this page">Ask your administrator for the “{perm || 'platform admin'}” permission.</Empty>
 }
 
@@ -76,15 +78,22 @@ function HomeOrSay({ home }: { home: string }) {
   return <Navigate to={new URLSearchParams(search).get('say') === '1' ? '/todo?say=1' : home} replace />
 }
 
+/** The pages an end customer is sent or signs in to: their own portal, the service report and the offer page. */
+const CUSTOMER_PAGE = /^\/(my|r|c)\//
+
 export default function App() {
   const { restore } = useSession()
   const ready = useAuth((s) => s.ready)
   const profile = useAuth((s) => s.profile)
-  useEffect(() => {
-    restore()
-  }, [restore])
   const reduceMotion = useUi((s) => s.reduceMotion)
   const { pathname } = useLocation()
+  const customerPage = CUSTOMER_PAGE.test(pathname)
+  useEffect(() => {
+    // Whoever used this browser before (a staff or portal login) is not signed back in behind a customer's page: no live connection of
+    // theirs, no pop-ups of their notifications on the customer's screen. Their session starts when the browser opens the app itself.
+    if (customerPage) useAuth.getState().setReady()
+    else void restore()
+  }, [restore, customerPage])
   // An end customer's own pages (/my/<company>): their own sign-in, whatever session this browser has.
   if (pathname.startsWith('/my/')) {
     return (

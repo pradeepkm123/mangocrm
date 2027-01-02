@@ -1,6 +1,7 @@
 import { Customer, User } from '../../models/index.js';
 import { nextSeq } from '../../models/core.js';
 import { ApiError } from '../../utils/errors.js';
+import { clampCreditDays } from '../../utils/creditDays.js';
 import { assertId } from '../../middleware/auth.js';
 import { escapeRegex } from '../../utils/query.js';
 import { asCompany } from '../../utils/tenantContext.js';
@@ -154,7 +155,7 @@ export async function registerDealer(ctx, input) {
   return {
     dealer: { id: String(tp._id), name: tp.name, code, registeredBy: String(p.id) },
     link: { id: String(link._id), creditDays: link.creditDays, creditLimit: link.creditLimit, blockOverdue: link.blockOverdue },
-    ...(login ? { login: login.login, emailDelivered: login.emailDelivered, devInviteLink: login.devInviteLink } : {}),
+    ...(login ? { login: login.login, emailDelivered: login.emailDelivered, emailVia: login.emailVia, emailReason: login.emailReason, emailTo: login.emailTo, devInviteLink: login.devInviteLink } : {}),
   };
 }
 
@@ -256,7 +257,8 @@ export async function decideInvite(ctx, id, { accept, reason }) {
       if (!r.modifiedCount) throw ApiError.conflict('This request is no longer waiting');
       await TradeLink.findOneAndUpdate(
         { tenantId: ctx.tenantId, distributorId: inv.distributorId, dealerId: p.id },
-        { $set: { active: true, creditDays: inv.creditDays, creditLimit: inv.creditLimit, blockOverdue: inv.blockOverdue }, $unset: { endedAt: 1, endedBy: 1, endReason: 1 }, $setOnInsert: { createdBy: ctx.userId } },
+        // The request's credit days, at most 30 (a request made before the limit and not yet brought down is cut here).
+        { $set: { active: true, creditDays: clampCreditDays(inv.creditDays ?? 30), creditLimit: inv.creditLimit, blockOverdue: inv.blockOverdue }, $unset: { endedAt: 1, endedBy: 1, endReason: 1 }, $setOnInsert: { createdBy: ctx.userId } },
         { upsert: true, session, setDefaultsOnInsert: true },
       );
       // Its other waiting requests are closed: a dealer has one distributor.

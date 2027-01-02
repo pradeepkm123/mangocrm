@@ -3,6 +3,7 @@ import { branchMatch, branchValue } from '../../models/plugins.js';
 import { can, hasFeature, assertId, scopeIds } from '../../middleware/auth.js';
 import { ApiError } from '../../utils/errors.js';
 import { localDate } from '../../services/helpers.js';
+import { openableIds } from '../../services/openable.js';
 import { CallLog } from '../calls/model.js';
 import { FieldDay, FieldVisit } from '../field/model.js';
 import { WarrantyCase } from '../serviceops/model.js';
@@ -10,6 +11,9 @@ import { WaMessage, WaNumber, WaThread } from '../whatsapp/model.js';
 import { attSettings, loadPeriod, buildDays, summarise } from '../hr/calendar.js';
 import { Attendance } from '../hr/models.js';
 import { TALLY, ANSWERED } from '../champions/service.js';
+import { hrPrivateAuditHidden, ownExitAuditHidden, mergeHidden } from '../hrms/audit-scope.js';
+import { oldDataAuditHidden } from '../olddata/audit-scope.js';
+import { purchasingAuditHidden } from '../procure/audit-scope.js';
 
 /**
  * Staff report: how much each person did between two days (India time, both inclusive) — leads,
@@ -301,6 +305,13 @@ export async function person(ctx, userId, query) {
     : new Map();
   const me = String(p._id);
   const days = T.att.get(p.id)?.days || [];
+  // A report can be read by someone who cannot open what it lists: those lines carry no link.
+  const [openService, openDoc, openLead] = await Promise.all([
+    openableIds(ctx, 'service', [...services.map((s) => s._id), ...money.map((x) => x.serviceId?._id)]),
+    openableIds(ctx, 'doc', [...docs.map((d) => d._id), ...money.map((x) => x.docId?._id)]),
+    openableIds(ctx, 'lead', leads.map((l) => l._id)),
+  ]);
+  const shut = (set, id) => (id && !set.has(String(id)) ? { open: false } : {});
   return {
     range: { from: r.fromYmd, to: r.toYmd, today: r.today, days: r.days },
     columns: cols,
@@ -310,7 +321,7 @@ export async function person(ctx, userId, query) {
       services: services.map((s) => ({
         id: String(s._id), ticketNo: s.ticketNo, kind: s.kind, issueType: s.issueType || '', status: s.status,
         date: s.doneAt || s.completedAt || s.createdAt, customer: s.customerId?.name || '', company: s.customerId?.company || '',
-        role: String(s.technicianId) === me ? 'Technician' : 'Helper',
+        role: String(s.technicianId) === me ? 'Technician' : 'Helper', ...shut(openService, s._id),
         ...(cols.money ? { amount: Math.max(0, (s.charges || 0) - (s.discount || 0)) } : {}),
       })),
     } : {}),
@@ -319,10 +330,11 @@ export async function person(ctx, userId, query) {
         id: String(x._id), date: x.receivedAt, mode: x.mode, amount: x.amount, reference: x.reference || '',
         customer: x.customerId?.name || '', ticketNo: x.serviceId?.ticketNo ?? null, serviceId: x.serviceId ? String(x.serviceId._id) : null,
         doc: x.docId ? { id: String(x.docId._id), number: x.docId.number, type: x.docId.type } : null,
+        ...shut(x.serviceId ? openService : openDoc, x.serviceId?._id || x.docId?._id),
       })),
     } : {}),
     ...(cols.billing ? {
-      docs: docs.map((d) => ({ id: String(d._id), type: d.type, number: d.number, date: d.date, status: d.status, total: d.totals?.grandTotal || 0, customer: d.customerId?.name || '' })),
+      docs: docs.map((d) => ({ id: String(d._id), type: d.type, number: d.number, date: d.date, status: d.status, total: d.totals?.grandTotal || 0, customer: d.customerId?.name || '', ...shut(openDoc, d._id) })),
     } : {}),
     ...(cols.attendance ? {
       attendance: days.filter((d) => d.code !== 'future' && d.code !== 'na').reverse()
@@ -332,7 +344,7 @@ export async function person(ctx, userId, query) {
       fieldDays: fieldDays.map((d) => ({ id: String(d._id), date: d.date, km: round1(d.km || 0), allowance: d.allowance || 0, petrol: d.petrol || 0, visits: visitsPerDay.get(String(d._id)) || 0, startedAt: d.startedAt, endedAt: d.endedAt || null })),
     } : {}),
     ...(cols.leads ? {
-      leads: leads.map((l) => ({ id: String(l._id), leadNo: l.leadNo, name: [l.title, l.firstName, l.lastName].filter(Boolean).join(' '), company: l.company || '', phone: l.phone || '', stage: l.stage, value: l.value || 0, createdAt: l.createdAt })),
+      leads: leads.map((l) => ({ id: String(l._id), leadNo: l.leadNo, name: [l.title, l.firstName, l.lastName].filter(Boolean).join(' '), company: l.company || '', phone: l.phone || '', stage: l.stage, value: l.value || 0, createdAt: l.createdAt, ...shut(openLead, l._id) })),
     } : {}),
   };
 }
@@ -362,7 +374,7 @@ export async function history(ctx, userId, query) {
   const customers = can(ctx, 'customers.view');
   const cap = MAX_EVENTS + 1;
   const [audits, calls, punches, notes, visits, wa] = await Promise.all([
-    AuditLog.find({ tenantId: ctx.tenantId, userId: p._id, createdAt: inRange, action: { $not: /^auth\./ } }).sort({ createdAt: -1 }).limit(cap).select('action entity summary createdAt'),
+    AuditLog.find({ tenantId: ctx.tenantId, userId: p._id, createdAt: inRange, action: { $not: /^auth\./ }, entity: { $ne: 'Grievance' }, ...mergeHidden(hrPrivateAuditHidden(ctx), await ownExitAuditHidden(ctx), oldDataAuditHidden(ctx, { everyone: true }), purchasingAuditHidden(ctx)) }).sort({ createdAt: -1 }).limit(cap).select('action entity summary createdAt'),
     cols.calls ? CallLog.find({ ...live, userId: p._id, startedAt: inRange }).sort({ startedAt: -1 }).limit(cap).select('direction phone contactName match durationSec startedAt') : [],
     cols.attendance
       ? Attendance.find({ tenantId: ctx.tenantId, userId: p._id, date: { $gte: r.fromYmd, $lte: r.toYmd }, 'checkIn.at': { $ne: null } }).sort({ date: -1 }).select('date checkIn checkOut late lateMinutes')

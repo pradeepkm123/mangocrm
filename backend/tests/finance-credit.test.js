@@ -68,7 +68,7 @@ describe('Finance: credit accounts and requests for more credit', () => {
     R1 = await tradeLogin(org, d1.id, 'Mani person');
     R2 = await tradeLogin(org, d2.id, 'Solo person');
     sales = await addMember(org, 'sales_executive');
-    vendor = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Lens Vendor', phone: '9840085009', creditLimit: 100000, creditDays: 45 }), 201);
+    vendor = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Lens Vendor', phone: '9840085009', creditLimit: 100000, creditDays: 30 }), 201);
 
     // The company sells ₹42,480 to the distributor (85% of its limit) and ₹5,900 to the other dealer.
     const sell = async (buyer, lines) => {
@@ -98,7 +98,7 @@ describe('Finance: credit accounts and requests for more credit', () => {
       kind: 'network', provider: { id: dist.id, name: 'Parthi Distributor', kind: 'distributor' }, party: { id: d1.id, name: 'Mani Dealer' },
       limit: 1000000, days: 15, outstanding: 944000, used: 944000, usedPct: 94, near: true, active: true,
     });
-    expect(row(all, `vendor:${vendor.id}`)).toMatchObject({ kind: 'vendor', provider: { name: 'Lens Vendor', kind: 'vendor' }, limit: 10000000, days: 45, used: 0, usedPct: 0, portal: false });
+    expect(row(all, `vendor:${vendor.id}`)).toMatchObject({ kind: 'vendor', provider: { name: 'Lens Vendor', kind: 'vendor' }, limit: 10000000, days: 30, used: 0, usedPct: 0, portal: false });
     expect(all.summary.company).toMatchObject({ n: 3, near: 1, overdue: 1, overdueAmount: 566400, noLimit: 1 });
     expect(all.summary.network).toMatchObject({ n: 1, near: 1 });
     // Worst first: the most used of its limit.
@@ -212,7 +212,7 @@ describe('Finance: credit accounts and requests for more credit', () => {
 
     // A vendor's limit changed by hand is in its history, for those who may see vendors.
     ok(await api.patch(`${V}/billing/vendors/${vendor.id}`).set(org.auth).send({ creditLimit: 120000 }));
-    expect(ok(await api.get(`${V}/finance/credit-history`).query({ vendorId: vendor.id }).set(org.auth)).items[0]).toMatchObject({ kind: 'vendor', from: { limit: 10000000, days: 45 }, to: { limit: 12000000, days: 45 } });
+    expect(ok(await api.get(`${V}/finance/credit-history`).query({ vendorId: vendor.id }).set(org.auth)).items[0]).toMatchObject({ kind: 'vendor', from: { limit: 10000000, days: 30 }, to: { limit: 12000000, days: 30 } });
     expect(ok(await api.get(`${V}/finance/credit-history`).set(sales.auth)).items.some((h) => h.kind === 'vendor')).toBe(false);
 
     // The dealer sees its own accounts' changes; the distributor sees its own and its dealers'.

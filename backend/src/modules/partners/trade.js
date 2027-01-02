@@ -1,5 +1,6 @@
-import { BillingDoc, Product } from '../../models/index.js';
+import { BillingDoc, Customer, Product, Tenant } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
+import { clampCreditDays } from '../../utils/creditDays.js';
 import { assertId } from '../../middleware/auth.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { createDoc, setDocStatus, withTxn } from '../../services/billing.service.js';
@@ -7,15 +8,16 @@ import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, TradeTransfer, TradeOrder, TradePayment, ReturnNote, SerialUnit } from './model.js';
-import { tellPartner, rs } from './notices.js';
+import { tellPartner, rs, dayIst } from './notices.js';
 import { returnLines } from './orders.js';
 import { sideOf, trackingOf } from './track.js';
 import { onCredit, endOfDay } from '../billing-plus/monthly-credit.js';
+import { interStateOf } from '../billing-plus/identity.js';
 import { creditApproved, NO_CREDIT, noCreditText } from './credit-gate.js';
 import { prepareCheck, saveCheck } from '../payproof/checks.js';
 import { recordSalesThrough } from '../procure/sales.js';
 import { planDispatch, saveDispatch, settleQuietly, tell as tellRewards } from '../rewards/engine.js';
-import { couponFor, discountLines, giveBackCoupon, pctOf, useCoupon } from '../rewards/coupons.js';
+import { companySaleOnCredit, couponFor, discountLines, giveBackCoupon, pctOf, useCoupon } from '../rewards/coupons.js';
 import { beforeDispatch, cancelRewards, dispatchRewards, giveGift, prepareRewards, receiveRewards, recordOf, rewardsOf, toldOfDispatch, toldOfSale } from '../rewards/sale.js';
 import { fillRates } from '../pricing/engine.js';
 import { unitsLeft } from '../stores/split.js';
@@ -141,11 +143,15 @@ export async function sendFromCompany(ctx, input) {
   }
   // A coupon (Partner Rewards F3): the one given, or the one the buyer picked on its order ('' for none).
   const code = input.couponCode !== undefined ? input.couponCode : order?.couponCode;
-  const applied = code ? await couponFor(ctx, { code, buyerId: buyer._id, sellerId: null, lines }) : null;
+  const applied = code ? await couponFor(ctx, { code, buyerId: buyer._id, sellerId: null, lines, credit: await companySaleOnCredit(ctx, buyer, { payment, dueDate: input.dueDate }) }) : null;
   const pct = lines.map((l, i) => (applied?.perLine[i] ? pctOf(applied.perLine[i], Math.round(l.qty * l.rate)) : 0));
   const notes = [input.note, applied && `Coupon ${applied.coupon.code} (${applied.coupon.name}): ${applied.offer}, before GST`].filter(Boolean).join('\n') || undefined;
   // Bonus points and a gift the person gives with the sale (rewards/sale.js); the gift is taken out of the gift stock with the sale.
   const given = await prepareRewards(ctx, buyer, input.rewards);
+  // The kind of GST comes from the two GSTINs' states (the place of supply printed on the partner's copy is the GSTIN's state too), not from the
+  // free-text state of the customer, which may be empty or spelled another way; when a GSTIN cannot be read the typed states decide, as before.
+  const [org, cust] = await Promise.all([Tenant.findById(ctx.tenantId).select('settings.gstin').lean(), Customer.findOne({ tenantId: ctx.tenantId, _id: buyer.customerId }).select('gstin').lean()]);
+  const interState = interStateOf(org?.settings?.gstin, cust?.gstin);
   const saleDay = new Date();
   const { doc, t, gift } = await withTxn(async (session) => {
     if (order) await moveState(TradeOrder, order, 'sent', 'fulfilled', session); // an order is sent once
@@ -155,6 +161,7 @@ export async function sendFromCompany(ctx, input) {
       // reads "due today" and is not overdue, nor stops new credit, before the day is over.
       ...(payment === 'full' ? { date: saleDay, dueDate: endOfDay(saleDay) } : { dueDate: input.dueDate }),
       reference: order ? `Order ${order.number} from ${buyer.name}` : `Stock sent to ${buyer.name}`,
+      ...(interState === null ? {} : { interState }),
       items: lines.map((l, i) => ({
         productId: String(l.productId), name: l.name, hsn: l.hsn, unit: l.unit, qty: l.qty, unitPrice: l.rate, gstRate: l.gstRate, ...(pct[i] ? { discountPct: pct[i] } : {}),
         description: [l.serials?.length ? `Serial no: ${l.serials.join(', ')}` : '', l.batch ? `Batch ${l.batch}` : ''].filter(Boolean).join('\n') || undefined,
@@ -240,13 +247,15 @@ export async function sellToDealer(ctx, input) {
   }
   // A coupon (Partner Rewards F3), only one this distributor has agreed to: its discount lowers the lines' value before GST.
   const code = input.couponCode !== undefined ? input.couponCode : order?.couponCode;
-  const applied = code ? await couponFor(ctx, { code, buyerId: link.dealerId, sellerId: p.id, lines }) : null;
+  const applied = code ? await couponFor(ctx, { code, buyerId: link.dealerId, sellerId: p.id, lines, credit: clampCreditDays(link.creditDays) > 0 }) : null;
   if (applied) {
     lines = discountLines(lines, applied.perLine);
     totals = totalsOf(lines);
   }
   const date = input.date || new Date();
   const number = await seriesNumber(ctx, p.id, 'sale', 'S', date);
+  // Due the link's credit days after the sale, never more than 30 (a link stored with more, before the limit, is cut here).
+  const dueOn = addDays(date, clampCreditDays(link.creditDays));
   let credit;
   const t = await withTxn(async (session) => {
     // The link first: a second sale to this dealer at the same time waits for this one, then checks
@@ -257,7 +266,7 @@ export async function sellToDealer(ctx, input) {
     if (credit.blocked && !input.overrideCredit) throw new ApiError(409, 'CREDIT_LIMIT', `${credit.why}. Sell anyway only if you accept the risk.`, { credit });
     const [x] = await TradeTransfer.create([{
       tenantId: ctx.tenantId, key: `p:${p.id}:sale:${number}`, number, sellerId: p.id, buyerId: link.dealerId, orderId: order?._id || null,
-      date, dueDate: addDays(date, link.creditDays || 0), lines, totals, note: input.note, createdBy: ctx.userId,
+      date, dueDate: dueOn, lines, totals, note: input.note, createdBy: ctx.userId,
       ...(credit.blocked ? { creditOverride: { by: ctx.userId, at: new Date(), reason: input.overrideReason || credit.why } } : {}),
       ...(applied ? { coupon: { couponId: applied.coupon._id, code: applied.coupon.code, name: applied.coupon.name, discount: applied.discount } } : {}),
     }], { session });
@@ -271,7 +280,7 @@ export async function sellToDealer(ctx, input) {
   await audit(ctx, 'partner.sale', { entity: 'TradeTransfer', entityId: t._id, summary: `${p.name} packed ${number} for ${dealer.name} (${rs(totals.grandTotal)})` });
   await tellPartner(ctx.tenantId, { _id: link.dealerId }, {
     type: 'portal.sale', title: `New bill ${number} from ${p.name}`, link: `/portal/buying/${t._id}`,
-    body: `${p.name} billed you ${rs(totals.grandTotal)}${order ? ` for your order ${order.number}` : ''}, due ${addDays(date, link.creditDays || 0).toISOString().slice(0, 10)}.`,
+    body: `${p.name} billed you ${rs(totals.grandTotal)}${order ? ` for your order ${order.number}` : ''}, due ${dayIst(dueOn)}.`,
   });
   changed(ctx);
   return transferView(ctx, t);
@@ -441,7 +450,7 @@ export async function receiveTransfer(ctx, id, input = {}) {
     const n = note.lines.reduce((a, l) => a + l.qty, 0);
     const notice = { type: 'partner.shortage', title: `Shortage ${note.number} on ${t.number} from ${p.name}`, body: `${n} item${n === 1 ? '' : 's'} did not arrive, worth ${rs(note.amount)}: ${note.reason}. Credit it, or say it was delivered.` };
     if (t.sellerId) await tellPartner(ctx.tenantId, { _id: t.sellerId }, { ...notice, link: '/portal/selling?tab=returns' });
-    else await tellStaff(ctx.tenantId, 'billing.edit', { ...notice, link: '/billing?tab=partners&view=returns' });
+    else await tellStaff(ctx.tenantId, 'billing.edit', { ...notice, link: '/billing?tab=partners&view=returns' }, { about: p.id });
     await audit(ctx, 'partner.shortage', { entity: 'ReturnNote', entityId: note._id, summary: `${p.name} reported ${n} item${n === 1 ? '' : 's'} short on ${t.number} (${rs(note.amount)})` });
   }
   // Warranty started at the receipt (19.1, the holder): the dealer's logins hear of it as from the 6-hourly job.
@@ -451,9 +460,9 @@ export async function receiveTransfer(ctx, id, input = {}) {
   }
   const shortWords = note ? `, ${note.lines.reduce((a, l) => a + l.qty, 0)} item(s) short: see ${note.number}` : '';
   if (t.sellerId) {
-    await tellPartner(ctx.tenantId, { _id: t.sellerId }, { type: 'portal.received', title: `${p.name} received ${t.number}`, body: `The shipment arrived on ${now.toISOString().slice(0, 10)}${shortWords}.`, link: `/portal/selling/${t._id}` });
+    await tellPartner(ctx.tenantId, { _id: t.sellerId }, { type: 'portal.received', title: `${p.name} received ${t.number}`, body: `The shipment arrived on ${dayIst(now)}${shortWords}.`, link: `/portal/selling/${t._id}` });
   } else if (t.createdBy) {
-    await asCompany(() => notify(ctx.tenantId, t.createdBy, { type: 'partner.received', title: `${p.name} received ${t.number}`, body: `The stock you sent arrived on ${now.toISOString().slice(0, 10)}${shortWords}.`, link: `/billing?tab=partners&view=sales` }));
+    await asCompany(() => notify(ctx.tenantId, t.createdBy, { type: 'partner.received', title: `${p.name} received ${t.number}`, body: `The stock you sent arrived on ${dayIst(now)}${shortWords}.`, link: `/billing?tab=partners&view=sales` }));
   }
   changed(ctx);
   return transferView(ctx, t);
@@ -564,7 +573,7 @@ export async function tradeStatement(ctx, sellerId, buyerId, q = {}) {
     ? { kind: 'shortage', ref: `Shortage ${r.number}`, note: `Did not arrive${saleNo.has(String(r.transferId)) ? ` on ${saleNo.get(String(r.transferId))}` : ''}` }
     : { kind: 'return', ref: `Return ${r.number}`, note: '' });
   const all = [
-    ...sales.map((s) => ({ date: s.date, order: 0, kind: 'sale', ref: s.number, refId: String(s._id), note: s.dueDate ? `Due ${s.dueDate.toISOString().slice(0, 10)}` : '', debit: s.totals?.grandTotal || 0, credit: 0 })),
+    ...sales.map((s) => ({ date: s.date, order: 0, kind: 'sale', ref: s.number, refId: String(s._id), note: s.dueDate ? `Due ${dayIst(s.dueDate)}` : '', debit: s.totals?.grandTotal || 0, credit: 0 })),
     ...pays.map((x) => ({ date: x.paidAt, order: 1, kind: 'payment', ref: x.allocations?.length ? `Payment · ${x.allocations.map((a) => a.number).join(', ')}` : 'Payment on account', refId: String(x._id), note: [x.mode, x.reference].filter(Boolean).join(' · '), debit: 0, credit: x.amount })),
     ...rets.map((r) => ({ date: r.decidedAt, order: 2, ...creditRow(r), refId: String(r._id), debit: 0, credit: r.amount || 0 })),
   ].sort((a, b) => new Date(a.date) - new Date(b.date) || a.order - b.order);

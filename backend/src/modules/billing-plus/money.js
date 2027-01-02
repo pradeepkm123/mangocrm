@@ -6,6 +6,7 @@ import { findScoped, toCsv, paymentBranchFilter } from '../../services/helpers.j
 import { currentBranchId } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
+import { openableIds } from '../../services/openable.js';
 import { AccountEntry, BillingAccount, Expense, Purchase, Vendor, VendorPayment } from './model.js';
 import { ymdBounds, ymdOf } from './util.js';
 
@@ -109,6 +110,8 @@ async function describe(ctx, rows) {
     Expense.populate(of('expense'), [p('vendorId', 'name'), p('createdBy', 'name')]),
     AccountEntry.populate(of('entry'), [p('createdBy', 'name')]),
   ]);
+  // A ticket a payment was for can be outside this login's own work: it is named, not linked.
+  const tickets = await openableIds(ctx, 'service', of('payment').map((x) => x.serviceId?._id));
   const accs = new Map(accounts.map((a) => [String(a._id), { id: String(a._id), name: a.name, kind: a.kind }]));
   const account = (v) => (v ? accs.get(String(v._id || v)) || null : null);
   const ref = (v) => (v && typeof v === 'object' && v._id ? v : null);
@@ -121,7 +124,7 @@ async function describe(ctx, rows) {
     };
     if (r.source === 'payment') {
       const svc = ref(x.serviceId), doc = ref(x.docId), cust = ref(x.customerId);
-      if (svc) row.links.push({ kind: 'ticket', id: String(svc._id), label: `Ticket #${svc.ticketNo}` });
+      if (svc) row.links.push({ kind: 'ticket', id: String(svc._id), label: `Ticket #${svc.ticketNo}`, ...(tickets.has(String(svc._id)) ? {} : { open: false }) });
       if (doc) row.links.push({ kind: 'doc', id: String(doc._id), label: doc.number, docType: doc.type });
       if (cust) row.party = { kind: 'customer', id: String(cust._id), name: cust.name, phone: cust.phone || '' };
       row.by = user(x.receivedBy);

@@ -16,6 +16,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
  *   seed: async ({ tenant, users, ctxFor }) => {},       // optional demo data (dev / SEED_DEMO only)
  *   seedPeople: async ({ tenant, users, ctxFor }) => {}, // optional: demo people/roles, run before every module's seed
  *   wipe: [{ key, label, models: ['Attendance'], fileKinds: [] }], // optional "Delete old data" categories (modules/data)
+ *   backupFilters: { Grievance: async (ctx) => filter },   // optional: what a backup holds of a model, for the person who downloads it (modules/backup)
+ *   backupRedactions: { Model: async (ctx) => (doc) => doc }, // optional: fields of a row a backup blanks for the person who downloads it (null: nothing to blank)
  *   enabled: false,                          // optional: switched off (an env setting); nothing of it is mounted or run
  * }
  *

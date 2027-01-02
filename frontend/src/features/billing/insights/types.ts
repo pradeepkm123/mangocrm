@@ -61,7 +61,7 @@ export type InsightsData = {
     repeat: number
     withDues: number
     dues: number
-    top: { id: Id; name: string; amount: number; invoices: number; share: number }[]
+    top: { id: Id; name: string; amount: number; invoices: number; share: number; open?: boolean }[]
   }
   vendors: {
     total: number | null

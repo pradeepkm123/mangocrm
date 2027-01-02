@@ -6,10 +6,13 @@ import { useAuth } from '@/store/auth'
 import { Badge, Empty, ErrorState, KV, PageHeader, Panel, SkeletonRows } from '@/components/ui/misc'
 import { DOC_STATE, STATUS_LABEL, STATUS_TONE, type DocState, type VendorStatus } from '../billing/vendor/types'
 import { money } from './ui'
+import { InvoiceDetails } from './invoice/InvoiceDetails'
 
 /**
  * The vendor's own record as the company keeps it (backend partners/vendor-profile.js), read only: no
- * page, button or route changes any of it, the company does. The credit terms and the bank details come
+ * page, button or route changes any of it, the company does. The one exception is the section "Your invoice details" below it
+ * (./invoice/InvoiceDetails.tsx, backend modules/vendor-identity): what the vendor's tax invoices print about it, which its business
+ * administrator changes itself. The credit terms and the bank details come
  * back null for a role without "Money: see" (the page says they are not shown to it); the bank account number only ever as its last four digits;
  * documents without their files, and a cancelled cheque without its number. The reason staff wrote when
  * they held or blocked the vendor is a note for staff and is not sent: the page says to ask the company.
@@ -18,7 +21,7 @@ type PortalDoc = { id: string; kind: string; label: string; number: string; guar
 type Profile = {
   id: string; name: string; company: string; contactPerson: string; phone: string; email: string; address: string; city: string; state: string
   gstin: string; pan: string; brands: string[]; status: VendorStatus
-  credit: { days: number; limit: number } | null
+  credit: { days: number; limit: number; isDefault?: boolean } | null
   bank: { holder: string; accountMasked: string; ifsc: string; bankName: string; branch: string; upiId: string } | null
   documents: PortalDoc[]
 }
@@ -32,7 +35,7 @@ export function PortalProfile() {
   const place = [p.address, p.city, p.state].filter(Boolean).join(', ')
   return (
     <div className="page-in">
-      <PageHeader kicker="Partner portal" title="Your profile" subtitle={`Your details as ${company} keeps them. They are shown here to read; to correct one, tell ${company}.`} />
+      <PageHeader kicker="Partner portal" title="Your profile" subtitle={`Your details as ${company} keeps them. They are shown here to read; to correct one, tell ${company}. The details printed on your invoices are in their own section below: your business administrator can change those here.`} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Your business" actions={<Badge tone={STATUS_TONE[p.status]}>{STATUS_LABEL[p.status]}</Badge>}>
           <dl className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
@@ -64,7 +67,7 @@ export function PortalProfile() {
             <Panel title="Credit you give us">
               <dl className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
                 <KV k="Days to pay" v={p.credit.days ? `${p.credit.days} days` : 'Not set'} />
-                <KV k="Credit limit" v={p.credit.limit ? money(p.credit.limit) : 'No limit set'} />
+                <KV k="Credit limit" v={p.credit.limit ? `${money(p.credit.limit)}${p.credit.isDefault ? ' (the starting limit)' : ''}` : 'No limit set'} />
               </dl>
             </Panel>
             <Panel title="Bank details">
@@ -86,6 +89,8 @@ export function PortalProfile() {
           <p className="rounded-xl border border-line px-3 py-2 text-[13px] text-dim lg:self-start">Credit and bank details are not shown to your role. They are shown to roles with money access.</p>
         )}
       </div>
+
+      <InvoiceDetails company={company} />
 
       <h2 className="mb-2 mt-6 text-sm font-extrabold">Your documents</h2>
       {!p.documents.length ? (

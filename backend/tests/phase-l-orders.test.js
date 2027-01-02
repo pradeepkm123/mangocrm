@@ -692,7 +692,7 @@ describe('L2 an order closed short owes what came, however it is read', () => {
     await claim(o, g, 1);
     const j = ok(await api.get(`${V}/procure/orders/${o.id}/journey`).set(org.auth));
     const detail = (kind) => j.events.find((e) => e.kind === kind).detail;
-    expect(detail('order')).toMatch(/ · ₹5,006\.03 with GST · \d+ days' credit$/);
+    expect(detail('order')).toMatch(/ · ₹5,006\.03 with GST · on credit, \d+ days$/);
     expect(detail('dispatch')).toContain('10 items · sent 5 Jan 2026 · expected 9 Jan 2026');
     expect(detail('claim')).toContain('1 item · ₹500.60');
     expect(JSON.stringify(j.events)).not.toMatch(/₹\d[\d,]*\.\d(?!\d)/);

@@ -106,7 +106,7 @@ export default function AccountStatement() {
                         {r.note && <span className="block text-xs text-dim">{r.note}</span>}
                       </td>
                       <td className="px-2 py-1.5">
-                        {r.refId ? (
+                        {r.refId && can(r.source === 'vendor_payment' ? 'purchases.view' : 'billing.view') ? (
                           <Link className="text-accent hover:underline print:text-inherit" to={r.source === 'vendor_payment' ? `/billing/purchases/${r.refId}` : `/billing/${r.refId}`}>
                             {r.ref}
                           </Link>

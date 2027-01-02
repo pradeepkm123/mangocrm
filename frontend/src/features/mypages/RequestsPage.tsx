@@ -12,7 +12,7 @@ import { Badge, Empty, ErrorState, PageHeader, Pagination, Panel, SkeletonRows }
 import { RequestCard, type CustomerRequest, type RequestState } from './kit'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
-type PageList = { items: (CustomerRequest & { serviceId: string | null })[]; total: number; page: number; limit: number }
+type PageList = { items: (CustomerRequest & { serviceId: string | null; ticketOpen?: boolean })[]; total: number; page: number; limit: number }
 type PagesSettings = { enabled: boolean; smsTemplateId: string; link: string; signIn: { sms: boolean; email: boolean } }
 
 /**
@@ -57,7 +57,7 @@ export default function CustomerRequestsPage() {
               r={r}
               actions={to === 'company' && (
                 <>
-                  {r.serviceId && <Link to={`/services/${r.serviceId}`} className="inline-flex h-9 items-center gap-1 px-2 text-xs font-bold text-accent"><ExternalLink className="h-3.5 w-3.5" />Ticket #{r.ticket?.number}</Link>}
+                  {r.serviceId && r.ticketOpen !== false && <Link to={`/services/${r.serviceId}`} className="inline-flex h-9 items-center gap-1 px-2 text-xs font-bold text-accent"><ExternalLink className="h-3.5 w-3.5" />Ticket #{r.ticket?.number}</Link>}
                   {r.state === 'open' && can('services.edit') && <Button size="sm" variant="ghost" onClick={() => setClosing(r)}>Close</Button>}
                   {r.state === 'open' && can('services.create') && <Button size="sm" loading={ticket.isPending && ticket.variables?.id === r.id} onClick={() => ticket.mutate(r)}><Wrench className="h-4 w-4" />Open a service ticket</Button>}
                 </>

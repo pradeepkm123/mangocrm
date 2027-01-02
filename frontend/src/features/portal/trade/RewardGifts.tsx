@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Gift as GiftIcon, Lock } from 'lucide-react'
+import { ExternalLink, Gift as GiftIcon, Lock } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
 import { fmtDate, fmtDateTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -9,8 +9,8 @@ import { Field, Input, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import { AddressFields, addressBody, addressLine, addressReady } from '@/features/rewards/address'
-import { ORDER_LABEL, ORDER_TONE, REASON_LABEL, pts, type Address, type GiftOrder, type PortalCatalogue, type PortalGift } from '@/features/rewards/types'
-import { type List } from '../ui'
+import { ORDER_TONE, PORTAL_ORDER_LABEL, REASON_LABEL, pts, type Address, type GiftOrder, type PortalCatalogue, type PortalGift } from '@/features/rewards/types'
+import { Can, type List } from '../ui'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 const LIMIT = 20
@@ -21,8 +21,8 @@ function Picture({ photo, className = 'h-28' }: { photo: PortalGift['photo']; cl
     : <span className={`${className} grid w-full place-items-center rounded-xl bg-s2 text-faint`} aria-hidden><GiftIcon className="h-7 w-7" /></span>
 }
 
-/** The gifts this partner can ask for, with the points it still needs for each. */
-export function GiftShop({ onAsked }: { onAsked: () => void }) {
+/** The gifts this partner can ask for, with the points it still needs for each. `frozen`: the company froze its rewards, so nothing can be asked for. */
+export function GiftShop({ onAsked, frozen }: { onAsked: () => void; frozen?: boolean }) {
   const c = useQuery({ queryKey: ['portal', 'rewards', 'gifts'], queryFn: () => get<PortalCatalogue>('/portal/rewards/gifts') })
   const [pick, setPick] = useState<PortalGift | null>(null)
   if (c.error) return <ErrorState error={c.error} onRetry={() => c.refetch()} />
@@ -32,6 +32,7 @@ export function GiftShop({ onAsked }: { onAsked: () => void }) {
   return (
     <>
       {!v.enabled && <p className="mb-3 rounded-2xl bg-warn-d px-4 py-3 text-[13px] text-warn">The rewards programme is paused: gifts cannot be asked for now.</p>}
+      {frozen && <p className="mb-3 rounded-2xl bg-warn-d px-4 py-3 text-[13px] text-warn">Your rewards are frozen: gifts cannot be asked for now.</p>}
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {v.items.map((g) => {
           const out = g.stock < 1
@@ -48,7 +49,7 @@ export function GiftShop({ onAsked }: { onAsked: () => void }) {
               <div className="mt-auto pt-2">
                 {g.lockedTo
                   ? <Badge><Lock className="h-3 w-3" /> {g.lockedTo}</Badge>
-                  : <Button size="sm" disabled={!v.enabled || out || g.needed > 0} onClick={() => setPick(g)}>Ask for it</Button>}
+                  : <Can perm="rewards.manage"><Button size="sm" disabled={frozen || !v.enabled || out || g.needed > 0} onClick={() => setPick(g)}>Ask for it</Button></Can>}
               </div>
             </li>
           )
@@ -115,12 +116,21 @@ export function MyGiftOrders() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <b className="text-[14px]">{o.name}{o.qty > 1 ? ` ×${o.qty}` : ''}</b>
-                    <Badge tone={ORDER_TONE[o.state]}>{ORDER_LABEL[o.state]}</Badge>
+                    <Badge tone={ORDER_TONE[o.state]}>{PORTAL_ORDER_LABEL[o.state]}</Badge>
                     {o.kind === 'direct' && <Badge tone="accent">{o.reason === 'purchase' ? 'A gift with your purchase' : `${o.reason ? `${REASON_LABEL[o.reason]} gift` : 'A gift'} from the company`}</Badge>}
                   </div>
                   <p className="text-xs text-dim">{o.number} · {fmtDate(o.createdAt)}{o.kind === 'redemption' ? ` · ${pts(o.points)} points` : ''}</p>
                   {o.decisionNote && <p className="mt-0.5 text-xs text-bad">{o.decisionNote}</p>}
-                  {(o.carrier || o.tracking) && <p className="mt-0.5 text-xs text-dim">Sent{o.carrier ? ` by ${o.carrier}` : ''}{o.tracking ? `, tracking ${o.tracking}` : ''}</p>}
+                  {(o.carrier || o.tracking) && (
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-dim">
+                      <span>Sent{o.carrier ? ` by ${o.carrier}` : ''}{o.tracking ? `, tracking ${o.tracking}` : ''}</span>
+                      {o.track && (
+                        <a href={o.track.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 font-bold text-accent hover:underline">
+                          <ExternalLink className="h-3 w-3" aria-hidden /> {o.track.label}
+                        </a>
+                      )}
+                    </p>
+                  )}
                   <p className="mt-0.5 text-xs text-faint">To {addressLine(o.address) || '—'}</p>
                   <details className="mt-1 text-xs">
                     <summary className="cursor-pointer text-faint">History</summary>
@@ -129,7 +139,7 @@ export function MyGiftOrders() {
                     </ol>
                   </details>
                 </div>
-                <div className="flex gap-2">
+                <Can perm="rewards.manage"><div className="flex gap-2">
                   {o.canCancel && (
                     <Button size="sm" variant="ghost" loading={cancel.isPending && cancel.variables === o.id}
                       onClick={async () => { if ((await confirm({ title: `Cancel ${o.number}?`, body: `Your ${pts(o.points)} points come back.`, confirm: 'Cancel the request', danger: true })).ok) cancel.mutate(o.id) }}>
@@ -137,7 +147,7 @@ export function MyGiftOrders() {
                     </Button>
                   )}
                   {o.canConfirm && <Button size="sm" onClick={() => setReceiving(o)}>I received it</Button>}
-                </div>
+                </div></Can>
               </div>
             </Panel>
           </li>

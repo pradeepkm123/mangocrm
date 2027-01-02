@@ -4,10 +4,12 @@ import { ApiError, ok } from '../../utils/errors.js';
 import { S, billOrder, cancelOrder, cancelRequest, createOrder, createRequest, decideRequest, getOrder, listOrders, listRequests, payOrder, receive, refreshShortOrders, reorderList } from './service.js';
 import { QS, acceptQuote, askQuotes, closeQuote, getQuote, listQuotes, quoteVendors, sendRequestToVendor } from './quotes.js';
 import { IS, getReceipt, inspectReceipt, listReceipts } from './inspect.js';
+import { RV, reportNow, reportPreview, unitsPage } from './receiving.js';
 import { CS, applyCreditToBills, approveNote, cancelNote, createNote, getNote, listNotes, raiseCreditRequest, vendorCredit, withdrawCreditRequest } from './credit.js';
 import { vendorStockFlow } from './sales.js';
 import { CL, cancelClaim, closeShort, getClaim, listClaims, raiseClaim, receiveReplacement, returnToVendor, settleByNote } from './claims.js';
 import { orderJourney } from './journey.js';
+import { CR, companyRecords } from './courier.js';
 
 const anyOf = (...perms) => {
   const mw = (req, _res, next) => (perms.some((p) => req.ctx?.permissions.has(p)) ? next() : next(ApiError.forbidden(`Missing permission: one of ${perms.join(', ')}`)));
@@ -43,12 +45,21 @@ export default {
     r.get('/procure/orders/:id/journey', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await orderJourney(req.ctx, req.params.id)));
     r.get('/procure/orders/:id', P('purchases.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getOrder(req.ctx, req.params.id)));
     r.post('/procure/orders/:id/cancel', P('purchases.edit'), validate({ params: S.idParam }), async (req, res) => ok(res, await cancelOrder(req.ctx, req.params.id)));
+    // The courier's steps on one of the vendor's dispatches, recorded by the company (after ringing the courier, or when the goods reached us).
+    r.post('/procure/orders/:id/shipments/:shipmentId/status', anyOf('purchases.edit', 'purchases.create', 'inventory.adjust'), validate({ params: CR.param, body: CR.step }), async (req, res) => {
+      await companyRecords(req.ctx, req.params.id, req.params.shipmentId, req.body);
+      ok(res, await getOrder(req.ctx, req.params.id));
+    });
     r.post('/procure/orders/:id/receive', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: S.receive }), async (req, res) => ok(res, await receive(req.ctx, req.params.id, req.body)));
     r.post('/procure/orders/:id/bill', P('purchases.create'), validate({ params: S.idParam, body: S.bill }), async (req, res) => ok(res, await billOrder(req.ctx, req.params.id, req.body), undefined, 201));
     // Goods receipts: those waiting for inspection, one receipt's units, and passing or marking damaged.
     r.get('/procure/receipts', anyOf('purchases.view', 'inventory.view'), validate({ query: IS.list }), async (req, res) => ok(res, await listReceipts(req.ctx, req.valid.query)));
     r.get('/procure/receipts/:id', anyOf('purchases.view', 'inventory.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await getReceipt(req.ctx, req.params.id)));
     r.post('/procure/receipts/:id/inspect', anyOf('purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: IS.inspect }), async (req, res) => ok(res, await inspectReceipt(req.ctx, req.params.id, req.body)));
+    // A big receipt a page at a time, and 'Report to vendor now': the claims for what is damaged, wrong or missing, in one press.
+    r.get('/procure/receipts/:id/units', anyOf('purchases.view', 'inventory.view'), validate({ params: S.idParam, query: RV.units }), async (req, res) => ok(res, await unitsPage(req.ctx, req.params.id, req.valid.query)));
+    r.get('/procure/receipts/:id/report', anyOf('purchases.view', 'inventory.view'), validate({ params: S.idParam }), async (req, res) => ok(res, await reportPreview(req.ctx, req.params.id)));
+    r.post('/procure/receipts/:id/report', anyOf('purchases.edit', 'purchases.create', 'inventory.adjust'), validate({ params: S.idParam, body: RV.report }), async (req, res) => ok(res, await reportNow(req.ctx, req.params.id, req.body), undefined, 201));
     // Shortage and damage claims to the vendor, raised from a receipt and settled by a replacement
     // (received like any goods), a debit note (damage), or as not coming (a shortage: never billed).
     r.get('/procure/claims', P('purchases.view'), validate({ query: CL.list }), async (req, res) => ok(res, await listClaims(req.ctx, req.valid.query)));

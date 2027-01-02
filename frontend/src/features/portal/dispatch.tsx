@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { FileText, FileUp, Paperclip, Truck, X } from 'lucide-react'
@@ -8,7 +9,11 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/form'
 import { Badge, Panel } from '@/components/ui/misc'
 import { SerialTextarea, sameCode } from '@/features/billing/product/scan'
-import { money, serialsOf } from './ui'
+import { money, serialsOf, usePortalCan } from './ui'
+import { payWords } from './words'
+import { CourierTrack, type CourierView } from './courier'
+import { invoicePage, useHasGstin } from './invoice/api'
+import { InvoiceBlock } from './invoice/InvoiceBlock'
 
 /**
  * How the goods are coming (docs/VENDOR_SCM_PLAN.md, phase 3): one row per dispatch, and the next
@@ -17,17 +22,24 @@ import { money, serialsOf } from './ui'
  * The server refuses a serial or an invoice number that is already taken.
  */
 export type ShipmentLine = { lineId: string; name: string; unit: string; qty: number; serials: { serial: string; status: string }[] }
-export type ShipmentInvoice = { id: string; number: string; date: string | null; amount: number | null; billed: boolean; files: { id: string; name: string; mime: string; url: string }[] }
-export type Shipment = { id: string; carrier: string; trackingNo: string; dispatchedOn: string | null; expectedOn: string | null; note: string; at: string; byName: string; lines: ShipmentLine[]; invoice: ShipmentInvoice | null }
+/** made: the vendor made it in the portal, in the tax-invoice format (modules/vendor-invoices); editable: the company has not billed it (the order is open); rev: its version. */
+export type ShipmentInvoice = { id: string; number: string; date: string | null; amount: number | null; billed: boolean; terms: string; creditDays: number; made?: boolean; editable?: boolean; rev?: number; files: { id: string; name: string; mime: string; url: string }[] }
+export type Shipment = CourierView & { id: string; carrier: string; trackingNo: string; dispatchedOn: string | null; expectedOn: string | null; note: string; at: string; byName: string; lines: ShipmentLine[]; invoice: ShipmentInvoice | null }
 /** barcode: the company's barcode of the item's product (a vendor cannot search the company's products). */
-type Item = { id: string; name: string; unit: string; qty: number; received: number; dispatched?: number; barcode?: string }
-type Order = { id: string; number: string; status: string; vendorState: string; shipments: Shipment[]; items: Item[] }
+type Item = { id: string; name: string; unit: string; qty: number; unitPrice?: number; gstRate?: number; received: number; dispatched?: number; barcode?: string }
+type Order = { id: string; number: string; status: string; vendorState: string; terms?: string; creditDays?: number; shipments: Shipment[]; items: Item[] }
 
 const ymd = () => new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10)
 /** How many serials in the text are typed more than once. */
 const repeats = (text: string) => text.split(/[\s,;]+/).filter(Boolean).length - serialsOf(text).length
+/** What the lines typed come to at the order's prices with GST, in paise (the server flags an invoice that differs from its dispatch at these prices). */
+const worth = (items: Item[], lines: Record<string, { qty: string }>) => items.reduce((a, i) => {
+  const t = Math.round(Number(lines[i.id]?.qty || 0) * (i.unitPrice || 0))
+  return a + t + Math.round((t * (i.gstRate ?? 0)) / 100)
+}, 0)
 const STILL_OPEN = ['open', 'partly_received']
-type Draft = { carrier: string; trackingNo: string; dispatchedOn: string; expectedOn: string; note: string; lines: Record<string, { qty: string; serials: string }>; invoiceNo: string; invoiceDate: string; invoiceAmount: string; file: { id: string; name: string } | null }
+/** makeNext: the tick of "Make the invoice next" (null = not touched: ticked when it can be). */
+type Draft = { carrier: string; trackingNo: string; dispatchedOn: string; expectedOn: string; note: string; lines: Record<string, { qty: string; serials: string }>; invoiceNo: string; invoiceDate: string; invoiceAmount: string; file: { id: string; name: string } | null; makeNext: boolean | null }
 
 /** The serials and invoice of one dispatch, as both sides see them. */
 export function ShipmentDocs({ s }: { s: Shipment }) {
@@ -47,7 +59,8 @@ export function ShipmentDocs({ s }: { s: Shipment }) {
         </p>
       )}
       {open && (
-        <div className="mt-1 grid gap-1">
+        // A thousand serials scroll inside their own box, so the invoice and the courier stay in reach.
+        <div className="mt-1 grid max-h-48 gap-1 overflow-y-auto rounded-lg border border-line p-2" tabIndex={0} aria-label="Serial numbers">
           {s.lines.filter((l) => l.serials.length).map((l) => (
             <p key={l.lineId} className="break-words font-mono text-[11px]">
               <b className="font-sans">{l.name}:</b> {l.serials.map((x) => x.serial).join(', ')}
@@ -60,6 +73,7 @@ export function ShipmentDocs({ s }: { s: Shipment }) {
           <FileText className="h-3.5 w-3.5" aria-hidden /> Invoice <b className="text-ink">{s.invoice.number}</b>
           {s.invoice.date && <span>{fmtDate(s.invoice.date)}</span>}
           {s.invoice.amount != null && <span className="tabular-nums">{money(s.invoice.amount)}</span>}
+          <Badge tone="neutral">{payWords(s.invoice.terms, s.invoice.creditDays)}</Badge>
           {s.invoice.billed && <Badge tone="ok">Billed</Badge>}
           {s.invoice.files.map((f) => (
             <a key={f.id} href={f.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-bold text-accent hover:underline">
@@ -72,15 +86,43 @@ export function ShipmentDocs({ s }: { s: Shipment }) {
   )
 }
 
+/** One dispatch as a row: the courier and its number, the dates, what is in it with its invoice, and how it is coming (courier.tsx). */
+export function ShipmentCard<T>({ s, url, side, canRecord, onRecorded, orderId }: { s: Shipment; url: string; side: 'vendor' | 'company'; canRecord: boolean; onRecorded: (o: T) => void; orderId?: string }) {
+  return (
+    <li className="flex gap-2 py-2.5 text-[13.5px]">
+      <Truck className="mt-0.5 h-4 w-4 shrink-0 text-faint" aria-hidden />
+      <span className="min-w-0 flex-1">
+        <b>{s.carrier}</b>{s.trackingNo && <> · tracking <b className="tabular-nums">{s.trackingNo}</b></>}
+        <span className="block text-xs text-dim">
+          {[s.dispatchedOn && `Dispatched ${fmtDate(s.dispatchedOn)}`, s.expectedOn && `expected ${fmtDate(s.expectedOn)}`, s.byName && side === 'company' && `by ${s.byName}`].filter(Boolean).join(' · ')}{s.note ? ` · ${s.note}` : ''}
+        </span>
+        <ShipmentDocs s={s} />
+        {/* The vendor's own tax invoice of this dispatch (the company's screens do not pass an order id: they print it from the order's own page). */}
+        {side === 'vendor' && orderId && <InvoiceBlock orderId={orderId} s={s} />}
+        <CourierTrack<T> c={s} trackingNo={s.trackingNo} url={url} side={side} canRecord={canRecord} onRecorded={onRecorded} />
+      </span>
+    </li>
+  )
+}
+
 export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; onFail: (e: unknown) => void; onDone: (msg: string) => (r: T) => void }) {
   const left = (i: Item) => Math.max(0, Math.round((i.qty - (i.dispatched || 0)) * 1000) / 1000)
   const open = o.items.filter((i) => left(i) > 0)
-  const blank = (): Draft => ({ carrier: '', trackingNo: '', dispatchedOn: ymd(), expectedOn: '', note: '', lines: {}, invoiceNo: '', invoiceDate: ymd(), invoiceAmount: '', file: null })
+  const blank = (): Draft => ({ carrier: '', trackingNo: '', dispatchedOn: ymd(), expectedOn: '', note: '', lines: {}, invoiceNo: '', invoiceDate: ymd(), invoiceAmount: '', file: null, makeNext: null })
+  const navigate = useNavigate()
+  /** Has the vendor a GSTIN on the company's record? A tax invoice needs it (null while that is read). */
+  const hasGstin = useHasGstin()
+  /** The tax invoice follows the dispatch when the box is ticked (it is, unless the vendor unticks it), the GSTIN is saved and the dispatch lists what is in it. */
+  const hasItems = (v: Draft) => Object.values(v.lines).some((l) => Number(l.qty) > 0)
+  const makeNext = (v: Draft) => hasGstin === true && hasItems(v) && (v.makeNext ?? true)
   const [f, setF] = useState<Draft | null>(null)
   const [uploading, setUploading] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  const can = usePortalCan()
   const canDispatch = STILL_OPEN.includes(o.status) && (o.vendorState === 'accepted' || o.vendorState === 'dispatched') && o.shipments.length < 50
+  // "always": with no connection the save fails at once in plain words; the default would wait (a spinner with no words) and send it later on its own.
   const send = useMutation({
+    networkMode: 'always',
     mutationFn: (v: Draft) => {
       const lines = Object.entries(v.lines)
         .map(([lineId, l]) => ({ lineId, qty: Number(l.qty), serials: serialsOf(l.serials) }))
@@ -93,7 +135,14 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
         invoiceAmount: v.invoiceNo.trim() && v.invoiceAmount ? Number(v.invoiceAmount) : undefined, fileIds: v.file ? [v.file.id] : undefined,
       })
     },
-    onSuccess: (r) => { setF(null); onDone(`${o.number} marked dispatched`)(r) },
+    onSuccess: (r, v) => {
+      // "Make the invoice next": the dispatch is saved first as always, then the page of its tax invoice opens.
+      const before = new Set(o.shipments.map((x) => x.id))
+      const added = r.shipments.find((x) => !before.has(x.id))
+      setF(null)
+      onDone(`${o.number} marked dispatched`)(r)
+      if (added && makeNext(v) && added.lines.length) navigate(invoicePage.vendor(o.id, added.id))
+    },
     onError: onFail,
   })
   /** A product's barcode scanned into a serial box: the order's own items say which (no lookup needed). */
@@ -126,6 +175,7 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
       if (fileRef.current) fileRef.current.value = ''
     }
   }
+  const suggest = f ? worth(open, f.lines) : 0
   const bad = f ? open.find((i) => {
     const l = f.lines[i.id]
     const n = Number(l?.qty || 0)
@@ -135,25 +185,16 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
   return (
     <Panel
       title="Dispatches"
-      actions={canDispatch && !f ? <Button size="sm" variant="secondary" onClick={() => setF(blank())}><Truck className="h-4 w-4" /> {o.shipments.length ? 'Add a dispatch' : 'Mark dispatched'}</Button> : undefined}
+      actions={canDispatch && !f ? <Button size="sm" variant="secondary" className="sm:h-9" onClick={() => setF(blank())}><Truck className="h-4 w-4" /> {o.shipments.length ? 'Add a dispatch' : 'Mark dispatched'}</Button> : undefined}
     >
       {o.shipments.length ? (
         <ul className="divide-y divide-line">
           {o.shipments.map((s) => (
-            <li key={s.id} className="flex gap-2 py-2.5 text-[13.5px]">
-              <Truck className="mt-0.5 h-4 w-4 shrink-0 text-faint" aria-hidden />
-              <span className="min-w-0 flex-1">
-                <b>{s.carrier}</b>{s.trackingNo && <> · tracking <b className="tabular-nums">{s.trackingNo}</b></>}
-                <span className="block text-xs text-dim">
-                  {[s.dispatchedOn && `Dispatched ${fmtDate(s.dispatchedOn)}`, s.expectedOn && `expected ${fmtDate(s.expectedOn)}`, s.byName && `by ${s.byName}`].filter(Boolean).join(' · ')}{s.note ? ` · ${s.note}` : ''}
-                </span>
-                <ShipmentDocs s={s} />
-              </span>
-            </li>
+            <ShipmentCard<T> key={s.id} s={s} side="vendor" orderId={o.id} url={`/portal/vendor/orders/${o.id}/shipments/${s.id}/status`} canRecord={can('orders.manage')} onRecorded={(r) => onDone('Courier updated')(r)} />
           ))}
         </ul>
       ) : (
-        <p className="text-[13px] text-dim">{o.vendorState === 'sent' && o.status === 'open' ? 'Accept the order first, then mark it dispatched here.' : 'Nothing dispatched on this order yet.'}</p>
+        <p className="text-[13px] text-dim">{o.vendorState === 'sent' && o.status === 'open' ? 'Approve the order first, then mark it dispatched here.' : 'Nothing dispatched on this order yet.'}</p>
       )}
       {f && (
         <form className="mt-3 grid gap-3" onSubmit={(e) => { e.preventDefault(); send.mutate(f) }}>
@@ -213,7 +254,8 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
           )}
 
           <fieldset className="grid gap-2 rounded-xl border border-line p-3 sm:grid-cols-3">
-            <legend className="px-1 text-xs font-bold text-dim">Your invoice (optional)</legend>
+            <legend className="px-1 text-xs font-bold text-dim">Your invoice for this dispatch (optional)</legend>
+            {o.terms && <p className="text-xs text-dim sm:col-span-3">This order is paid: <b className="text-ink">{payWords(o.terms, o.creditDays || 0)}</b>.{suggest > 0 && <> At the order's prices these items come to <b className="tabular-nums text-ink">{money(suggest)}</b> with GST.{f.invoiceNo.trim() && f.invoiceAmount === '' && <> <button type="button" className="font-bold text-accent hover:underline" onClick={() => setF({ ...f, invoiceAmount: String(suggest / 100) })}>Use this amount</button></>}</>}</p>}
             <Field label="Invoice no."><Input value={f.invoiceNo} onChange={(e) => setF({ ...f, invoiceNo: e.target.value })} maxLength={60} /></Field>
             <Field label="Invoice date"><Input type="date" value={f.invoiceDate} max={ymd()} onChange={(e) => setF({ ...f, invoiceDate: e.target.value })} disabled={!f.invoiceNo.trim()} /></Field>
             <Field label="Amount with GST (₹)"><Input inputMode="decimal" value={f.invoiceAmount} onChange={(e) => setF({ ...f, invoiceAmount: e.target.value.replace(/[^0-9.]/g, '') })} disabled={!f.invoiceNo.trim()} /></Field>
@@ -224,7 +266,7 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
                   <button type="button" aria-label="Remove the file" onClick={() => setF({ ...f, file: null })}><X className="h-3.5 w-3.5" /></button>
                 </span>
               ) : (
-                <Button size="sm" variant="secondary" loading={uploading} disabled={!f.invoiceNo.trim()} onClick={() => fileRef.current?.click()}>
+                <Button size="sm" variant="secondary" className="sm:h-9" loading={uploading} disabled={!f.invoiceNo.trim()} onClick={() => fileRef.current?.click()}>
                   <Paperclip className="h-4 w-4" /> Attach the invoice (PDF or photo)
                 </Button>
               )}
@@ -232,9 +274,30 @@ export function OrderDispatches<T extends Order>({ o, onFail, onDone }: { o: T; 
             </div>
           </fieldset>
 
+          {/* The vendor's own tax invoice: made on the next page from this dispatch (its items are the invoice's lines). */}
+          <div className="rounded-xl border border-line p-3">
+            <label className={`inline-flex min-h-11 items-center gap-2.5 text-[13.5px] font-bold ${hasGstin === true && hasItems(f) ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}>
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-[var(--accent)]"
+                checked={makeNext(f)}
+                disabled={hasGstin !== true || !hasItems(f)}
+                onChange={(e) => setF({ ...f, makeNext: e.target.checked })}
+              />
+              Make the invoice next
+            </label>
+            <p className="text-xs text-dim">
+              {hasGstin === false
+                ? 'Ask the company to save your GSTIN: a tax invoice needs it. You can still attach your own invoice file above.'
+                : !hasItems(f)
+                  ? 'Type the quantity of each item above to make the tax invoice: its lines are the items of this dispatch.'
+                  : 'After you save the dispatch, the page to make your tax invoice opens. It is worked out from this dispatch and the order.'}
+            </p>
+          </div>
+
           <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={f.carrier.trim().length < 2 || !!bad || uploading} loading={send.isPending}>Save dispatch</Button>
-            <Button size="sm" variant="ghost" onClick={() => setF(null)}>Cancel</Button>
+            <Button type="submit" size="sm" className="h-11 sm:h-9" disabled={f.carrier.trim().length < 2 || !!bad || uploading} loading={send.isPending}>Save dispatch</Button>
+            <Button size="sm" variant="ghost" className="h-11 sm:h-9" onClick={() => setF(null)}>Cancel</Button>
           </div>
         </form>
       )}

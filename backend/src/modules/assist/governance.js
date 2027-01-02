@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { can } from '../../middleware/auth.js';
+import { openableIds } from '../../services/openable.js';
 import { emitToAdmins, emitToUser } from '../../realtime/socket.js';
 import { logger } from '../../utils/logger.js';
 import { AiAction } from './models.js';
@@ -22,6 +23,17 @@ export function recordsOf(out) {
   const a = out?.audit;
   if (a?.entity && a.entityId) list.push({ entity: short(a.entity, 40), id: String(a.entityId), label: short(a.summary, 160) });
   return list;
+}
+
+/** Record names that have a page of their own, as openableIds calls them. */
+const PAGE_OF = { Lead: 'lead', Customer: 'customer', Service: 'service', BillingDoc: 'doc' };
+
+/** Marks `open: false` the records of these entries that this login cannot open (deleted since, or out of its reach). */
+export async function markRecords(ctx, entries) {
+  const all = entries.flatMap((e) => e.records || []);
+  const open = new Map(await Promise.all(Object.entries(PAGE_OF).map(async ([entity, kind]) => [entity, await openableIds(ctx, kind, all.filter((x) => x.entity === entity && ID.test(x.id)).map((x) => x.id))])));
+  for (const e of entries) e.records = (e.records || []).map((x) => (!open.has(x.entity) || open.get(x.entity).has(x.id) ? x : { entity: x.entity, id: x.id, label: x.label, open: false }));
+  return entries;
 }
 
 /** Writes one entry. `ctx` is the person's (or the agent owner's) context. */
@@ -82,5 +94,5 @@ export async function listActions(ctx, q) {
     approvalId: a.approvalId ? String(a.approvalId) : null, error: a.error || null,
     ...(a.model ? { provider: a.provider, model: a.model, tokensIn: a.tokensIn ?? null, tokensOut: a.tokensOut ?? null, costCents: a.costCents ?? null } : {}),
   }));
-  return { items, more: rows.length > q.limit, all };
+  return { items: await markRecords(ctx, items), more: rows.length > q.limit, all };
 }

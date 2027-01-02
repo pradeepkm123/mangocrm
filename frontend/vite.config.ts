@@ -1,4 +1,6 @@
 import path from 'node:path'
+import http from 'node:http'
+import https from 'node:https'
 import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
@@ -34,6 +36,13 @@ export default defineConfig(({ command, mode }) => {
   // to https://mangocrmbackend.onrender.com by default, to http://localhost:4000 with --mode local (npm run dev:local), or to VITE_API_PROXY.
   const apiUrl = (env.VITE_API_URL ?? (command === 'build' ? LIVE_API : '')).trim().replace(/\/+$/, '')
   const apiTarget = env.VITE_API_PROXY || (mode === 'local' ? 'http://localhost:4000' : LIVE_API)
+  // Without an agent the proxy asks the API for "Connection: close" on every request and the API shuts the socket right after the answer.
+  // On Windows that close loses the end of a big answer (a list of 70 KB or more): the request waits about 19 s and the page gets a cut-off body.
+  // Measured here: 20 of 240 big answers stalled that way through the proxy, none with the connection kept open. So the proxy keeps it open,
+  // and lets go of an idle socket after 2 s, before any API closes it (ours waits 65 s, see backend/src/config/http-server.js), so it never
+  // reuses one that is just closing (a "socket hang up" and a 502).
+  const keepOpen = { keepAlive: true, timeout: 2000 }
+  const agent = apiTarget.startsWith('https:') ? new https.Agent(keepOpen) : new http.Agent(keepOpen)
   return {
     plugins: [react(), tailwindcss()],
     define: {
@@ -45,7 +54,7 @@ export default defineConfig(({ command, mode }) => {
     server: {
       port: 5173,
       proxy: {
-        '/api': { target: apiTarget, changeOrigin: true },
+        '/api': { target: apiTarget, changeOrigin: true, agent },
         '/socket.io': { target: apiTarget, ws: true, changeOrigin: true },
       },
     },

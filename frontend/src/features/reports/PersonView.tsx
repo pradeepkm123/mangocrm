@@ -61,7 +61,7 @@ export function PersonView({ id, from, to, onBack, onHistory }: { id: string; fr
             <tbody>
               {d.services.map((s) => (
                 <tr key={s.id} className="border-t border-line">
-                  <td className={td}><Link to={`/services/${s.id}`} className="font-bold text-accent hover:underline print:text-inherit">#{s.ticketNo}</Link></td>
+                  <td className={td}>{s.open === false ? <b>#{s.ticketNo}</b> : <Link to={`/services/${s.id}`} className="font-bold text-accent hover:underline print:text-inherit">#{s.ticketNo}</Link>}</td>
                   <td className={td}>{fmtDate(s.date)}</td>
                   <td className="max-w-[220px] truncate py-2 pr-3">{s.customer}{s.company ? <span className="text-faint"> · {s.company}</span> : null}</td>
                   <td className="max-w-[240px] truncate py-2 pr-3">{s.issueType || s.kind}{s.role === 'Helper' && <span className="text-faint"> · as helper</span>}</td>
@@ -83,8 +83,9 @@ export function PersonView({ id, from, to, onBack, onHistory }: { id: string; fr
                 <tr key={m.id} className="border-t border-line">
                   <td className={td}>{fmtDateTime(m.date)}</td>
                   <td className="max-w-[320px] truncate py-2 pr-3">
-                    {m.ticketNo != null && m.serviceId ? <Link to={`/services/${m.serviceId}`} className="font-bold text-accent hover:underline print:text-inherit">Ticket #{m.ticketNo}</Link>
-                      : m.doc ? <Link to={`/billing/${m.doc.id}`} className="font-bold text-accent hover:underline print:text-inherit">{m.doc.number}</Link> : null}
+                    {/* Money is listed for anyone who sees payments: the ticket or bill is a link only for those who can open it. */}
+                    {m.ticketNo != null && m.serviceId ? (m.open !== false ? <Link to={`/services/${m.serviceId}`} className="font-bold text-accent hover:underline print:text-inherit">Ticket #{m.ticketNo}</Link> : <b>Ticket #{m.ticketNo}</b>)
+                      : m.doc ? (m.open !== false ? <Link to={`/billing/${m.doc.id}`} className="font-bold text-accent hover:underline print:text-inherit">{m.doc.number}</Link> : <b>{m.doc.number}</b>) : null}
                     {(m.ticketNo != null || m.doc) && m.customer ? ' · ' : ''}{m.customer || (!m.doc && m.ticketNo == null ? 'Payment' : '')}
                   </td>
                   <td className={td}>{m.mode}{m.reference ? <span className="text-faint"> · {m.reference}</span> : null}</td>
@@ -104,7 +105,7 @@ export function PersonView({ id, from, to, onBack, onHistory }: { id: string; fr
               {d.docs.map((x) => (
                 <tr key={x.id} className="border-t border-line">
                   <td className={td}>{fmtDate(x.date)}</td>
-                  <td className={td}><Link to={`/billing/${x.id}`} className="font-bold text-accent hover:underline print:text-inherit">{x.number}</Link></td>
+                  <td className={td}>{x.open === false ? <b>{x.number}</b> : <Link to={`/billing/${x.id}`} className="font-bold text-accent hover:underline print:text-inherit">{x.number}</Link>}</td>
                   <td className={td}>{x.type === 'invoice' ? 'Invoice' : 'Quotation'}</td>
                   <td className="max-w-[240px] truncate py-2 pr-3">{x.customer}</td>
                   <td className={td}><Badge tone={DOC_TONE[x.status] || 'neutral'}>{x.status}</Badge></td>
@@ -162,7 +163,7 @@ export function PersonView({ id, from, to, onBack, onHistory }: { id: string; fr
             <tbody>
               {d.leads.map((l) => (
                 <tr key={l.id} className="border-t border-line">
-                  <td className="max-w-[240px] truncate py-2 pr-3"><Link to={`/leads/${l.id}`} className="font-bold text-accent hover:underline print:text-inherit">#{l.leadNo} {l.name}</Link></td>
+                  <td className="max-w-[240px] truncate py-2 pr-3">{l.open === false ? <b>#{l.leadNo} {l.name}</b> : <Link to={`/leads/${l.id}`} className="font-bold text-accent hover:underline print:text-inherit">#{l.leadNo} {l.name}</Link>}</td>
                   <td className={td}>{fmtDate(l.createdAt)}</td>
                   <td className="max-w-[200px] truncate py-2 pr-3">{l.company || '—'}</td>
                   <td className={td}><Badge tone={l.stage === 'Closed Won' ? 'ok' : l.stage === 'Closed Lost' ? 'bad' : 'accent'}>{l.stage}</Badge></td>

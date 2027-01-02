@@ -11,7 +11,7 @@ import type { Page } from '@playwright/test'
 type Punch = { time: string } | null
 type Today = { date: string; checkIn: Punch; checkOut: Punch; settings: { offices: { name: string }[]; geofence: 'flag' | 'request' | 'block' } }
 type Day = { date: string; code: string; in: string | null; out: string | null; missingOut: boolean; pending: string[]; permissions: unknown[]; leaveType: string | null }
-type Register = { today: string; days: Day[]; rules: { shiftStart: string; shiftEnd: string; weeklyOff: number[] } }
+type Register = { today: string; days: Day[]; locked: boolean; rules: { shiftStart: string; shiftEnd: string; weeklyOff: number[] } }
 type Req = { id: string; kind: string; from: string; to: string; workDate?: string; reason: string; status: string; decidedByName?: string }
 type Customer = { id: string; name: string }
 
@@ -65,8 +65,8 @@ test('Attendance: today with a live clock, the three asks, My attendance first, 
     await expect(banner).toContainText(`In ${today.checkIn ? t12(today.checkIn.time) : '—'}`)
     await expect(banner).toContainText(`Out ${today.checkOut ? t12(today.checkOut.time) : '—'}`)
     await expect(banner).toContainText('Worked')
-    if (today.checkIn && !today.checkOut) await expect(banner.getByRole('button', { name: 'Check out' })).toBeVisible()
-    if (!today.checkIn) await expect(banner.getByRole('button', { name: 'Check in' })).toBeVisible()
+    if (today.checkIn && !today.checkOut) await expect(banner.getByRole('button', { name: 'Check out', exact: true })).toBeVisible()
+    if (!today.checkIn) await expect(banner.getByRole('button', { name: 'Check in', exact: true })).toBeVisible()
     const office = checkedAgainst(today)
     if (office) await expect(banner).toContainText(office) // where the location is checked
   })
@@ -99,11 +99,17 @@ test('Attendance: today with a live clock, the three asks, My attendance first, 
 
   await test.step('My requests for the month, and the other months under Other requests', async () => {
     const mine = await api<Req[]>('/leave?scope=mine')
-    const inMonth = (r: Req) => (r.from <= `${month}-31` && r.to >= `${month}-01`) || !!r.workDate?.startsWith(month)
+    const inMonthOf = (m: string) => (r: Req) => (r.from <= `${m}-31` && r.to >= `${m}-01`) || !!r.workDate?.startsWith(m)
+    // The month shown: this one, unless nothing in it is decided yet. On the first days of a month no day of it is past
+    // (and the 1st may be a holiday), so the demo's decided requests are in the month before: the page is taken back to it.
+    const decidedIn = (m: string) => mine.some((r) => inMonthOf(m)(r) && r.status === 'approved' && r.decidedByName)
+    const shown = decidedIn(month) ? month : addMonths(month, -1)
+    if (shown !== month) await page.getByRole('button', { name: 'Previous month' }).click()
+    const inMonth = inMonthOf(shown)
     const these = mine.filter(inMonth)
     const others = mine.filter((r) => !inMonth(r))
     const panel = page.locator('section').filter({ has: page.getByRole('heading', { name: 'My requests', exact: true }) })
-    expect(these.length, 'the demo admin has requests this month').toBeGreaterThan(0)
+    expect(these.length, `the demo admin has requests in ${shown}`).toBeGreaterThan(0)
     for (const r of these) await expect(panel.getByText(r.reason, { exact: true })).toBeVisible()
     const decided = these.find((r) => r.status === 'approved' && r.decidedByName)
     expect(decided, 'one of them was approved by someone').toBeTruthy()
@@ -116,6 +122,7 @@ test('Attendance: today with a live clock, the three asks, My attendance first, 
       const rejected = others.find((r) => r.status === 'rejected' && r.decidedByName)
       if (rejected && others.indexOf(rejected) < 6) await expect(other.getByText(`Rejected by ${rejected.decidedByName}`).first()).toBeVisible()
     }
+    if (shown !== month) await page.getByRole('button', { name: 'Next month' }).click() // back to the month the page opened on
   })
 
   // Outside the office a punch needs a request only when the company asks for approval or blocks it;
@@ -226,20 +233,37 @@ test.describe('with the location allowed', () => {
   test('Attendance: a forgotten check-out is asked for from the calendar with the pin and a CRM customer', async ({ page, problems }) => {
     void problems
     const { h, api } = await open(page)
-    await page.goto('/attendance')
-    const today = await api<Today>('/attendance/today')
-    const office = checkedAgainst(today)
-    if (office) await expect(page.getByRole('region', { name: 'Today' })).toContainText(`Location is on · saved and checked against ${office}`)
 
-    // A day in the last 30 with a check-in and no check-out, nothing waiting (the demo has one).
-    const reg = await api<Register>('/attendance/register')
-    const day = reg.days.find((d) => d.missingOut && d.in && !d.out && !d.pending.length && d.date < reg.today)
-    expect(day, 'a day without a check-out this month').toBeTruthy()
+    // A recent day with a check-in and no check-out, nothing waiting (the demo has one within the last days): in this month, or,
+    // when none of this month's past days is such a day (on the first days of a month, or after a holiday on the 1st), in the month before.
+    const forgotten = (r: Register) => r.days.find((d) => d.missingOut && d.in && !d.out && !d.pending.length && d.date < r.today)
+    let reg = await api<Register>('/attendance/register')
+    let month = reg.today.slice(0, 7)
+    let day = forgotten(reg)
+    if (!day) {
+      month = addMonths(month, -1)
+      reg = await api<Register>(`/attendance/register?month=${month}`)
+      day = forgotten(reg)
+    }
+    expect(day, 'a day without a check-out this month or the month before').toBeTruthy()
     const customers = await api<Customer[]>('/customers/pick')
     expect(customers.length, 'customers to pick from').toBeGreaterThan(0)
+    // The demo's payroll of the month before is finalised, and a request for a day of a finalised month is refused ("Reopen that month in
+    // Payroll"). When the day is in it, payroll is reopened as that message says, and finalised again at the end.
+    let reopened: string | null = null
+    if (reg.locked) {
+      expect((await page.request.post(`/api/v1/payroll/runs/${month}/reopen`, h)).status()).toBe(200)
+      reopened = month
+    }
     let made: string | null = null
 
     try {
+      await page.goto('/attendance')
+      const today = await api<Today>('/attendance/today')
+      const office = checkedAgainst(today)
+      if (office) await expect(page.getByRole('region', { name: 'Today' })).toContainText(`Location is on · saved and checked against ${office}`)
+
+      if (month !== reg.today.slice(0, 7)) await page.getByRole('button', { name: 'Previous month' }).click() // the calendar opens on this month
       const cell = await label(page, day!.date, { weekday: 'long', day: 'numeric', month: 'long' })
       await page.getByRole('button', { name: new RegExp(`^${cell}: `) }).click()
       const dayDialog = page.getByRole('dialog', { name: await label(page, day!.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) })
@@ -306,6 +330,7 @@ test.describe('with the location allowed', () => {
       await expect(card.getByRole('link', { name: 'Open customer' })).toHaveAttribute('href', `/customers/${c.id}`)
     } finally {
       if (made) expect((await page.request.delete(`/api/v1/leave/${made}`, h)).status()).toBe(204)
+      if (reopened) expect((await page.request.post(`/api/v1/payroll/runs/${reopened}/finalise`, h)).status()).toBe(200)
     }
   })
 })

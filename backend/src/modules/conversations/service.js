@@ -5,7 +5,8 @@ import { escapeRegex } from '../../utils/query.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { audit } from '../../services/audit.service.js';
 import { notify } from '../../services/notification.service.js';
-import { loadFiles, saveFile } from '../../services/files.service.js';
+import { loadFiles } from '../../services/files.service.js';
+import { savePortalFile, partnerOrigin, customerOrigin } from '../../services/portal-uploads.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { TradePartner, TradeLink, TradeTransfer, WarrantyClaim, RetailSale } from '../partners/model.js';
 import { staffWith } from '../partners/common.js';
@@ -44,6 +45,17 @@ function visible(r) {
   if (r.type === 'partner') return { partnerIds: r.partner.id };
   const kinds = ['vendor', 'distributor', 'dealer', 'customer'].filter((k) => may(r.ctx, k));
   return { company: true, counterpart: { $in: kinds } };
+}
+
+/**
+ * Whether a member of staff may read the conversation a message is in (the messages' files: the file-by-id guard,
+ * services/file-guards.js). A portal login or an end customer never comes here: they get their files from their own pages.
+ */
+export async function mayReadConversation(ctx, messageId) {
+  if (ctx.partner) return false;
+  const m = await ConversationMessage.findOne({ tenantId: ctx.tenantId, _id: assertId(messageId) }).select('conversationId').lean();
+  if (!m) return false;
+  return Boolean(await Conversation.exists({ tenantId: ctx.tenantId, _id: m.conversationId, ...visible(readerOf(ctx)) }));
 }
 
 const partnersOf = async (tenantId, ids) => new Map((await asCompany(() => TradePartner.find({ tenantId, _id: { $in: ids } }).select('name kind status').lean())).map((p) => [String(p._id), p]));
@@ -266,7 +278,9 @@ async function checkReport(r, ref, report) {
 export async function upload(r, file) {
   if (!file) throw ApiError.badRequest('Choose a file');
   const purpose = r.type === 'customer' ? `customer.${r.customerId}` : r.type === 'partner' ? 'portal.message' : 'conversation.file';
-  const f = await saveFile(r.ctx, { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose });
+  // A partner's and a customer's pictures count against their own daily quota (services/portal-uploads.js); staff's are held by POST /files.
+  const origin = r.type === 'customer' ? customerOrigin(r.customerId) : r.type === 'partner' ? partnerOrigin(r.ctx) : null;
+  const f = await savePortalFile(r.ctx, origin, { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose });
   return (await loadFiles(r.ctx, [f._id]))[0];
 }
 
@@ -328,10 +342,17 @@ async function tellOthers(r, c, text, report = null) {
   const title = (fallback) => (report ? `${REPORT[report.kind]} reported on ${report.number} by ${r.org}` : fallback);
   if (c.company && r.side !== 'company') {
     const staff = (c.staffIds || []).map(String);
-    const notice = { type: report ? 'partner.shipment_report' : 'conversation.message', title: title(`Message from ${from}${subject}`), body, link: `/messages?c=${c._id}` };
+    // needs: what opens this conversation for a member of staff (visible() above), not any conversation: someone who wrote in it
+    // before their role changed is told only while their role still reads conversations with this kind of counterpart.
+    const notice = { type: report ? 'partner.shipment_report' : 'conversation.message', title: title(`Message from ${from}${subject}`), body, link: `/messages?c=${c._id}`, needs: [STAFF_PERM[c.counterpart]].flat() };
     try {
-      // Else everyone whose role reads such conversations: for a customer, warranty.view or services.view.
-      const ids = staff.length ? staff : [...new Set((await Promise.all([STAFF_PERM[c.counterpart]].flat().map((p) => staffWith(tenantId, p)))).flat().map(String))];
+      // Everyone whose role reads such conversations now (for a customer, warranty.view or services.view): the staff who wrote in it
+      // are told while they still do; else (nobody wrote, or none of the writers reads them any more) all of those, so it never goes unheard.
+      const perms = [STAFF_PERM[c.counterpart]].flat();
+      const readers = [...new Set((await Promise.all(perms.map((p) => staffWith(tenantId, p)))).flat().map(String))];
+      const writers = staff.filter((id) => readers.includes(id));
+      // Nobody wrote: those who read such conversations in the branch of the partner's account, the roles that cover every branch and its account manager.
+      const ids = writers.length ? writers : [...new Set((await Promise.all(perms.map((p) => staffWith(tenantId, p, { about: c.partnerIds?.[0] })))).flat().map(String))];
       await asCompany(async () => { for (const id of ids) await notify(tenantId, id, notice); });
     } catch { /* a notice never fails the message */ }
   }

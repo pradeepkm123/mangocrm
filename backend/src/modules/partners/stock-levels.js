@@ -99,6 +99,9 @@ export async function dealerStock(ctx, dealerId) {
 
 // ------------------------------------------------------------------ a vendor sees the company's stock of its products
 
+/** The most rows of it sent at once. The levels and totals are counted over every product; the worst come first, so a cap never hides one. */
+export const VENDOR_STOCK_ROWS = 500;
+
 /**
  * The company's stock of the products this vendor supplies (the ones on its purchase orders, and the ones made its own in the catalogue):
  * supplied by it so far, the company's balance and available stock, the low level, and what is still on order. A product whose
@@ -121,8 +124,8 @@ export async function vendorStock(ctx, q = {}) {
   }
   const f = { ...t, active: true, trackStock: true, kind: { $ne: 'service' }, $or: [{ _id: { $in: [...supplied.keys()] } }, { vendorId: v.vendorId }] };
   if (q.q) f.name = new RegExp(escapeRegex(q.q), 'i');
-  // The company's products, read as the company, for exactly the ones this vendor supplies.
-  const products = await asCompany(() => Product.find(f).select('name sku unit stock lowStockAt').sort({ name: 1 }).limit(500).lean());
+  // The company's products, read as the company, for exactly the ones this vendor supplies: all of them, as the totals count them all.
+  const products = await asCompany(() => Product.find(f).select('name sku unit stock lowStockAt').lean());
   const held = await heldForDispatch(ctx.tenantId, products.map((x) => x._id));
   let items = products.map((x) => {
     const l = productLevel(x);
@@ -139,7 +142,7 @@ export async function vendorStock(ctx, q = {}) {
     balance: items.reduce((a, x) => a + x.balance, 0), available: items.reduce((a, x) => a + x.available, 0), onOrder: items.reduce((a, x) => a + x.onOrder, 0),
   };
   if (q.level) items = items.filter((x) => x.level === q.level);
-  return { items, totals };
+  return { items: items.slice(0, VENDOR_STOCK_ROWS), totals };
 }
 
 /** Units the company has invoiced to partners and not yet dispatched: off its stock count, still in its warehouse. By product id. */

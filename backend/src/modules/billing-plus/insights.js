@@ -266,12 +266,13 @@ export async function insights(ctx, q = {}) {
   const owing = [...balances.values()].filter((r) => r.balance > 0);
   const buyers = custRows.filter((c) => c.invoices > 0);
   const [customerTotal, customerNew, vendorTotal, productsActive] = counts;
+  const readable = new Set((await Customer.find({ tenantId: ctx.tenantId, _id: { $in: custRows.slice(0, 6).map((c) => c._id) } }).setOptions({ withDeleted: true }).select('_id').lean()).map((c) => String(c._id)));
   const customers = {
     total: customerTotal, new: customerNew,
     active: buyers.length,
     repeat: buyers.filter((c) => c.invoices >= 2).length,
     withDues: owing.length, dues: receivable,
-    top: custRows.slice(0, 6).map((c) => ({ id: String(c._id), name: c.name || '—', amount: c.amount, invoices: c.invoices, share: shareOf(c.amount, s.v) })),
+    top: custRows.slice(0, 6).map((c) => ({ id: String(c._id), name: c.name || '—', amount: c.amount, invoices: c.invoices, share: shareOf(c.amount, s.v), ...(readable.has(String(c._id)) ? {} : { open: false }) })),
   };
 
   // ---- Vendors ----

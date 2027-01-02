@@ -7,7 +7,7 @@ import { leadScoreExpr } from '../utils/leadScore.js';
 import { LEAD_STAGES, OPEN_LEAD_STAGES } from '../config/permissions.js';
 import { ApiError } from '../utils/errors.js';
 import { escapeRegex, parsePaging, parseSort, pageMeta } from '../utils/query.js';
-import { scopeFilter, can, assertId } from '../middleware/auth.js';
+import { scopeFilter, can, hasFeature, assertId } from '../middleware/auth.js';
 import { findScoped, assertTenantUser, localDate, resolveRange, toCsv, parseCsv } from './helpers.js';
 import { audit, diff } from './audit.service.js';
 import { notify } from './notification.service.js';
@@ -226,8 +226,11 @@ export async function bulk(ctx, { ids, action, assigneeId, stage }) {
     if (!can(ctx, 'leads.assign')) throw ApiError.forbidden();
     const u = await assertTenantUser(ctx, assigneeId, 'Assignee');
     if (!u) throw ApiError.badRequest('Choose a person to assign to');
+    // Counted before the update: the leads that were not theirs yet (a write that changes nothing still counts as "modified").
+    const moving = await Lead.countDocuments({ ...filter, assigneeId: { $ne: u._id } });
     n = (await Lead.updateMany(filter, { $set: { assigneeId: u._id } })).modifiedCount;
-    await notify(ctx.tenantId, u._id, { type: 'lead.assigned', title: `${n} lead(s) assigned to you`, link: '/leads' });
+    // Told only of what really changed hands, and never the person who did it (as when one lead is assigned).
+    if (moving > 0 && String(u._id) !== String(ctx.userId)) await notify(ctx.tenantId, u._id, { type: 'lead.assigned', title: `${moving} lead(s) assigned to you`, link: '/leads' });
     for (const l of await Lead.find({ tenantId: ctx.tenantId, _id: filter._id, assigneeId: u._id })) await recordPeopleChanged(ctx, 'lead', l);
   } else if (action === 'stage') {
     if (!stage) throw ApiError.badRequest('Choose a stage');
@@ -316,7 +319,7 @@ export async function convert(ctx, id, { customerId, createService, issueType })
         if (!customer) ({ customer } = await customerFromLead(ctx, lead, session));
       }
       let service = null;
-      if (createService) {
+      if (createService && hasFeature(ctx, 'service')) {
         const ticketNo = await nextSeq(ctx.tenantId, 'service');
         [service] = await Service.create([{
           tenantId: ctx.tenantId, ticketNo, kind: 'Job', customerId: customer._id, issueType: issueType || lead.interest, description: `From lead #${lead.leadNo}`,

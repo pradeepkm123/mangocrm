@@ -57,11 +57,11 @@ describe('purchase orders sent to a vendor: its answer, dispatches, and the mone
     // Dispatch needs an answer first; two accepts at once: one wins.
     const early = await api.post(`${V}/portal/vendor/orders/${id}/dispatch`).set(a.auth).send({ carrier: 'VRL Logistics' });
     expect(early.status).toBe(409);
-    expect(early.body.error?.message || early.body.message).toMatch(/Accept the order/);
+    expect(early.body.error?.message || early.body.message).toMatch(/Approve the order/);
     const both = await Promise.all([api.post(`${V}/portal/vendor/orders/${id}/accept`).set(a.auth), api.post(`${V}/portal/vendor/orders/${id}/accept`).set(a.auth)]);
     expect(both.map((x) => x.status).sort()).toEqual([200, 409]);
     expect((await staffView(id)).vendorState).toBe('accepted');
-    expect(await Notification.countDocuments({ tenantId, title: { $regex: 'Vendor A accepted' } })).toBeGreaterThan(0);
+    expect(await Notification.countDocuments({ tenantId, title: { $regex: 'Vendor A approved' } })).toBeGreaterThan(0);
 
     // The advance, in full; not more than is owed.
     const pay = await api.post(`${V}/procure/orders/${id}/pay`).set(org.auth).send({ amount: 4720, mode: 'UPI', reference: 'UTR-9001' });

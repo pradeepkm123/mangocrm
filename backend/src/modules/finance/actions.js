@@ -1,4 +1,4 @@
-import { BillingDoc, User } from '../../models/index.js';
+import { BillingDoc, Customer, User } from '../../models/index.js';
 import { CreditApproval, Vendor } from '../billing-plus/model.js';
 import { decideApproval } from '../billing-plus/credit.js';
 import { PurchaseRequest, VendorQuote, VendorClaim, VendorNote } from '../procure/models.js';
@@ -103,10 +103,12 @@ export const SOURCES = [
   {
     key: 'overdue_invoice', label: 'Overdue invoices', see: 'billing.view', act: 'billing.edit',
     model: BillingDoc, filter: () => ({ type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: startOfToday() } }), sort: { dueDate: 1 },
-    view: (d) => {
+    // The customers whose statement this login can open (an archived one's too); another branch's item opens the invoice.
+    names: async (ctx, docs) => new Set((await Customer.find({ tenantId: ctx.tenantId, _id: { $in: docs.map((d) => d.customerId).filter(Boolean) } }).setOptions({ withDeleted: true }).select('_id').lean()).map((c) => String(c._id))),
+    view: (d, listed) => {
       const due = Math.max(0, (d.totals?.grandTotal || 0) - (d.amountPaid || 0) - (d.amountCredited || 0));
       const days = Math.floor((startOfToday() - new Date(d.dueDate)) / DAY) + 1;
-      return { number: d.number, title: `Due ${localDate('Asia/Kolkata', new Date(d.dueDate))}, ${days} day${days === 1 ? '' : 's'} overdue`, party: d.customerSnapshot?.name || '', amount: due, since: d.dueDate, hint: null, link: `/billing/ledger/customer/${d.customerId}` };
+      return { number: d.number, title: `Due ${localDate('Asia/Kolkata', new Date(d.dueDate))}, ${days} day${days === 1 ? '' : 's'} overdue`, party: d.customerSnapshot?.name || '', amount: due, since: d.dueDate, hint: null, link: listed.has(String(d.customerId)) ? `/billing/ledger/customer/${d.customerId}` : `/billing/${d._id}` };
     },
   },
   {
@@ -194,9 +196,12 @@ export async function listActions(ctx, q = {}) {
     for (const d of docs) {
       const m = metaOf.get(`${s.key}:${d._id}`);
       const meta = metaView(m);
+      const view = s.view(d, names);
+      // Billing pages ask billing.view, which some of these lists do not.
+      if (view.link?.startsWith('/billing') && !can(ctx, 'billing.view')) view.link = null;
       items.push({
         key: `${s.key}:${d._id}`, source: s.key, sourceLabel: s.label, id: String(d._id),
-        ...s.view(d, names),
+        ...view,
         ...meta,
         late: Boolean(meta.due && meta.due < today),
         mine: Boolean(m?.assigneeId && String(m.assigneeId) === String(ctx.userId)),
@@ -278,10 +283,12 @@ export async function updateAction(ctx, key, id, input) {
   const v = s.view(doc, s.names ? await s.names(ctx, [doc]) : new Map());
   const what = [v.number, v.party].filter(Boolean).join(', ') || v.title;
   if (assignee && String(assignee._id) !== String(before?.assigneeId || '') && String(assignee._id) !== String(ctx.userId)) {
+    // Told only while they can still see this kind of item (the permission it was given by) and work in its branch: checked as it is sent.
     await notify(ctx.tenantId, assignee._id, {
       type: 'actions.assigned', title: `Given to you: ${s.label.replace(/s$/, '').toLowerCase()} ${what}`,
       body: `${ctx.userName} gave you this in the action centre${m.due ? `, due ${m.due}` : ''}${m.priority !== 'normal' ? ` (${m.priority})` : ''}.`,
       link: `/actions?mine=true&source=${s.key}`,
+      needs: s.see, ...(doc.branchId ? { branchId: doc.branchId } : {}),
     });
   }
   const changes = [

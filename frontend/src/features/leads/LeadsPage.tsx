@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { Download, Kanban, List, Plus, Search, Trash2, Upload, UserPlus, X } from 'lucide-react'
 import { api, download, get, post, qs } from '@/lib/api'
 import { LEAD_STAGES, STAGE_COLOR, type Lead, type LeadStage, type Page } from '@/lib/types'
-import { cn, fmtYmd, inr, inrShort, ymd } from '@/lib/utils'
+import { cn, fmtYmd, inr, inrShort, isRealDay, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Input, Select, Segmented } from '@/components/ui/form'
@@ -28,7 +28,7 @@ export default function LeadsPage() {
   const confirm = useConfirm()
   const { data: people } = usePeople()
   const view = (sp.get('view') as 'list' | 'board') || (localStorage.getItem('leads:view') as 'list' | 'board') || 'list'
-  const f = { q: sp.get('q') || '', stage: sp.get('stage') || '', priority: sp.get('priority') || '', assigneeId: sp.get('assigneeId') || '', due: sp.get('due') || '', source: sp.get('source') || '', from: sp.get('from') || '', to: sp.get('to') || '', sort: sp.get('sort') || '-createdAt', page: Number(sp.get('page') || 1) }
+  const f = { q: sp.get('q') || '', stage: sp.get('stage') || '', priority: sp.get('priority') || '', assigneeId: sp.get('assigneeId') || '', due: sp.get('due') || '', source: sp.get('source') || '', from: isRealDay(sp.get('from')) ? sp.get('from')! : '', to: isRealDay(sp.get('to')) ? sp.get('to')! : '', sort: sp.get('sort') || '-createdAt', page: Number(sp.get('page') || 1) }
   const set = (patch: Record<string, string | number | undefined>) => {
     const n = new URLSearchParams(sp)
     for (const [k, v] of Object.entries(patch)) v ? n.set(k, String(v)) : n.delete(k)

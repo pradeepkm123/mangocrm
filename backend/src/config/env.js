@@ -1,6 +1,9 @@
 import 'dotenv/config';
 import { z } from 'zod';
 
+// A number that a blank line in .env leaves at its default (a bare z.coerce.number() would read a blank as 0).
+const number = (def, min = 1) => z.preprocess((v) => (v === '' || v == null ? undefined : v), z.coerce.number().min(min).default(def));
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().default(4000),
@@ -35,6 +38,17 @@ const schema = z.object({
   // AI calls (the Bolna voice assistant). Off by default: no AI calls page, API, call reports or
   // calling job. Set to true to switch it on (blank counts as off); its saved data stays either way.
   AI_CALLS_ENABLED: z.enum(['true', 'false', '']).default('false'),
+  // Uploads from the portals and the customer pages (services/portal-uploads.js): what ONE partner (vendor, distributor, dealer) or ONE end customer
+  // may upload in a rolling 24 hours, and what a whole company's portals and customer pages may upload together. A blank value uses the default.
+  PORTAL_UPLOAD_FILES_PER_DAY: number(100),
+  PORTAL_UPLOAD_MB_PER_DAY: number(200),
+  PORTAL_UPLOAD_TENANT_FILES_PER_DAY: number(2000),
+  PORTAL_UPLOAD_TENANT_MB_PER_DAY: number(4096),
+  // The clean-up of file bytes nobody claimed (services/file-cleanup.js): an upload that is on no record, and a file a record dropped, is
+  // removed after this many days (at least 1). FILE_CLEANUP_BATCH is how many files one company's run looks at. FILE_CLEANUP_ENABLED=false stops the job.
+  FILE_CLEANUP_DAYS: number(7),
+  FILE_CLEANUP_BATCH: number(500, 10),
+  FILE_CLEANUP_ENABLED: z.enum(['true', 'false', '']).default('true'), // blank counts as on
 });
 
 const parsed = schema.safeParse(process.env);
@@ -66,5 +80,6 @@ env.APP_URL = noTrailingSlash(env.APP_URL);
 env.isProd = env.NODE_ENV === 'production';
 env.isTest = env.NODE_ENV === 'test';
 env.aiCallsEnabled = env.AI_CALLS_ENABLED === 'true';
+env.fileCleanupEnabled = env.FILE_CLEANUP_ENABLED !== 'false';
 
 export default env;

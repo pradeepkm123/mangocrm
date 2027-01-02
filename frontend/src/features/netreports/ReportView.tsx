@@ -21,14 +21,15 @@ export type NetReport = {
   columns: Column[]; rows: Row[]; totals: Record<string, unknown> | null
   more?: Table[]; cards?: Card[]; scope?: string; notes?: string
 }
-export type Filter = 'date' | 'partner' | 'vendor' | 'product' | 'serial'
+export type Filter = 'date' | 'partner' | 'vendor' | 'product' | 'serial' | 'entry'
 
 export const cell = (type: ColType, v: unknown) => {
   if (v === null || v === undefined || v === '') return type === 'money' || type === 'num' || type === 'pct' ? '' : '—'
   if (type === 'money') return money(Number(v))
   if (type === 'num') return Number(v).toLocaleString('en-IN', { maximumFractionDigits: 1 })
   if (type === 'pct') return `${Number(v).toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`
-  if (type === 'date') return fmtYmd(String(v))
+  // A day of another year shows its year (points that lapse next year, say); this year's days stay short.
+  if (type === 'date') return String(v).startsWith(String(new Date().getFullYear())) ? fmtYmd(String(v)) : fmtDate(String(v))
   return String(v)
 }
 const right = (c: Column) => c.type === 'money' || c.type === 'num' || c.type === 'pct'

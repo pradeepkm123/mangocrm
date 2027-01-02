@@ -39,16 +39,19 @@ export default function VendorsTab() {
   const [open, setOpen] = useState<{ id: string; tab: VendorTab } | null>(null)
   const [sp, setSp] = useSearchParams()
   // ?add=1 (Create new › Vendor) opens the new-vendor form once; ?vendor=<id> opens that vendor's page.
+  // It depends on a value, not on `can` (a new function on every render): the address is replaced while this runs, and an effect that
+  // ran again on every render, before the new address arrived, replaced it again and again, over any link the person then followed.
+  const mayAdd = can('vendors.create')
   useEffect(() => {
     const vendor = sp.get('vendor')
     if (sp.get('add') !== '1' && !vendor) return
-    if (sp.get('add') === '1' && can('vendors.create')) setEdit('new')
+    if (sp.get('add') === '1' && mayAdd) setEdit('new')
     if (vendor && /^[a-f\d]{24}$/i.test(vendor)) {
       const view = sp.get('view') as VendorTab | null
       setOpen({ id: vendor, tab: view && TABS.includes(view) ? view : 'overview' })
     }
     setSp(new URLSearchParams({ tab: 'vendors' }), { replace: true })
-  }, [sp, setSp, can])
+  }, [sp, setSp, mayAdd])
   const list = useQuery({ queryKey: ['billing', 'vendors', f], queryFn: () => api<{ data: VendorProfile[]; meta: Meta }>(`/billing/vendors${qs({ ...f, limit: 50 })}`), placeholderData: keepPreviousData })
   const remove = useMutation({
     mutationFn: (id: string) => del(`/billing/vendors/${id}`),
@@ -78,8 +81,8 @@ export default function VendorsTab() {
       },
     },
     { key: 'gstin', header: 'GSTIN / State', cell: (v) => <span className="text-xs">{[v.gstin, v.state].filter(Boolean).join(' · ') || '—'}</span> },
-    { key: 'pan', header: 'PAN', cell: (v) => <span className="text-xs">{v.pan || '—'}</span>, hidden: true },
-    { key: 'bank', header: 'Bank account', cell: (v) => <span className="text-xs">{v.bank ? [v.bank.accountMasked, v.bank.ifsc].filter(Boolean).join(' · ') : '—'}</span>, hidden: true },
+    { key: 'pan', header: 'PAN', cell: (v) => <span className="text-xs">{v.pan || '—'}</span>, hidden: true, added: true },
+    { key: 'bank', header: 'Bank account', cell: (v) => <span className="text-xs">{v.bank ? [v.bank.accountMasked, v.bank.ifsc].filter(Boolean).join(' · ') : '—'}</span>, hidden: true, added: true },
     { key: 'purchased', header: 'Purchased', className: 'text-right', cell: (v) => <span className="tabular-nums">{money(v.purchased)}</span> },
     { key: 'paid', header: 'Paid', className: 'text-right', cell: (v) => <span className="tabular-nums text-dim">{money(v.paid)}</span>, hidden: true },
     { key: 'balance', header: 'Payable', className: 'text-right', cell: (v) => <b className={`tabular-nums ${(v.balance || 0) > 0 ? 'text-warn' : ''}`}>{money(v.balance)}</b> },

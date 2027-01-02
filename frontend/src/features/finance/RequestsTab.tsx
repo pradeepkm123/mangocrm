@@ -5,7 +5,7 @@ import { fmtDate } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/form'
 import { Badge, Empty, ErrorState, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
-import { Table, money, th } from '@/features/portal/ui'
+import { Owed, Table, money, th } from '@/features/portal/ui'
 import { DecideCredit } from './Decide'
 import { asked } from './kit'
 import { REQ_STATE, type CreditReq, type RequestList, type RequestState } from './types'
@@ -80,7 +80,7 @@ export default function RequestsTab() {
                   </td>
                   <td className={`${th} tabular-nums`}>{asked(r)}</td>
                   <td className={`${th} text-right tabular-nums`}>
-                    {money(r.outstanding)}
+                    <Owed p={r.outstanding} />
                     {r.overdue > 0 && <span className="block text-xs text-bad">{money(r.overdue)} overdue</span>}
                   </td>
                   <td className={th}>

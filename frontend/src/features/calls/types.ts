@@ -20,7 +20,7 @@ export type Call = {
   simLabel?: string
   match: { kind: 'lead' | 'customer' | 'staff' | null; id?: string; label?: string }
   status: CallStatus | null
-  leadId: { id: string; leadNo: number; firstName: string; lastName?: string; stage: string } | null
+  leadId: { id: string; leadNo: number; firstName: string; lastName?: string; stage: string; open?: boolean } | null // open false: another person's lead
   ignoreReason?: string
   ignoreNote?: string
   requestedBy: Named
@@ -64,7 +64,8 @@ export type LeadListItem = {
   note: string | null
   updatedAt: string | null
   updatedBy: string | null
-  lead: { id: string; leadNo: number; name: string; company?: string; phone?: string; stage: string; priority: string; followUp?: string; location?: string } | null
+  // `open: false`: the list gives the contact details, but the lead's own page is not this login's.
+  lead: { id: string; leadNo: number; name: string; company?: string; phone?: string; stage: string; priority: string; followUp?: string; location?: string; open?: boolean } | null
 }
 export type LeadListFull = LeadListSummary & { canManage: boolean; items: LeadListItem[] }
 

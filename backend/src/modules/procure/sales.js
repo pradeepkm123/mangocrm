@@ -112,7 +112,7 @@ export async function portalSalesThrough(ctx, q = {}) {
 }
 
 /** Over all of a vendor's units the company sent out (once or more): where they are now. */
-async function unitTotals(tenantId, vendorId) {
+export async function unitTotals(tenantId, vendorId) {
   const [x] = await SerialUnit.aggregate([
     { $match: { tenantId: oid(tenantId), vendorId: oid(vendorId), 'trail.0': { $exists: true } } },
     { $project: { where: whereExpr } },

@@ -10,6 +10,7 @@ import { notify } from '../../services/notification.service.js';
 import * as customers from '../../services/customer.service.js';
 import * as leads from '../../services/lead.service.js';
 import * as tasks from '../../services/task.service.js';
+import { openableIds } from '../../services/openable.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { escapeRegex } from '../../utils/query.js';
 import { findByPhone, publicMatch, displayPhone } from '../calls/phone.js';
@@ -123,6 +124,19 @@ const planJson = (p, { locations = new Map(), asOf } = {}) => ({
   visitId: p.visitId ? String(p.visitId) : null,
 });
 
+/**
+ * Sets `target.open = false` where this login cannot open the customer or lead itself (a manager can plan a visit
+ * to a lead the visitor does not own), so the screens name it without a link.
+ */
+async function markTargets(ctx, ...lists) {
+  const rows = lists.flat().filter((x) => x?.target?.id);
+  for (const kind of ['customer', 'lead']) {
+    const ofKind = rows.filter((x) => x.target.kind === kind);
+    const open = await openableIds(ctx, kind, ofKind.map((x) => x.target.id));
+    for (const x of ofKind) if (!open.has(String(x.target.id))) x.target.open = false;
+  }
+}
+
 /** Where the latest check-in at each customer / lead was made: a saved location to navigate to. */
 async function savedLocations(ctx, targetIds) {
   if (!targetIds.length) return new Map();
@@ -161,13 +175,17 @@ export async function dayView(ctx, { date, userId } = {}) {
   const open = visits.find((v) => !v.checkOut?.at) || null;
   const track = day ? downsample([fix(day.start), ...points.map((p) => ({ lat: p.lat, lng: p.lng, at: p.at })), ...(day.end?.lat != null ? [fix(day.end)] : [])].filter(Boolean)) : [];
   const vs = visits.map((v) => visitJson(v, files));
+  const now = open ? visitJson(open, files) : null;
+  const planned = plans.map((p) => planJson(p, { locations, asOf: d }));
+  const late = overdue.map((p) => planJson(p, { locations, asOf: d }));
+  await markTargets(ctx, vs, now ? [now] : [], planned, late);
   return {
     date: d, today, user: { id: String(user._id), name: user.name },
     mine: String(user._id) === String(ctx.userId),
-    status: statusOf(day, open), day: dayJson(day, files), open: open ? visitJson(open, files) : null,
+    status: statusOf(day, open), day: dayJson(day, files), open: now,
     visits: vs, track: track.map((p) => ({ lat: p.lat, lng: p.lng, at: p.at })),
-    plans: plans.map((p) => planJson(p, { locations, asOf: d })),
-    overdue: overdue.map((p) => planJson(p, { locations, asOf: d })),
+    plans: planned,
+    overdue: late,
     summary: { visits: vs.length, created: vs.filter((v) => v.createdHere).length, onSiteMinutes: vs.reduce((a, v) => a + (v.minutes || 0), 0) },
   };
 }
@@ -584,12 +602,14 @@ export async function dashboard(ctx, { date }) {
     id: String(v._id), user: { id: String(v.userId), name: names.get(String(v.userId)) || '' }, target: { kind: v.target.kind, id: v.target.id ? String(v.target.id) : null, label: v.target.label },
     at: v.checkIn.at, outAt: v.checkOut?.at || null, outcome: v.outcome || null, createdHere: !!v.createdHere,
   }));
+  const items = [...overdue, ...dayPlans].map((p) => planJson(p, { asOf: d }));
+  await markTargets(ctx, items, latest);
   return {
     date: d, today, self: !teamView,
     totals: summary.totals,
     plans: {
       total: dayPlans.length, visited, pending: dayPlans.length - visited, overdue: overdueCount,
-      items: [...overdue, ...dayPlans].map((p) => planJson(p, { asOf: d })),
+      items,
     },
     rows: summary.rows,
     live: liveOf(summary.rows),
@@ -696,7 +716,9 @@ export async function listPlans(ctx, { date, from, to, userId, status }) {
   else if (from || to) f.date = { ...(from ? { $gte: from } : {}), ...(to ? { $lte: to } : {}) };
   if (status) f.status = status;
   const items = await FieldPlan.find(f).sort({ date: 1, createdAt: 1 }).limit(500).populate([{ path: 'userId', select: 'name' }, { path: 'createdBy', select: 'name' }]);
-  return items.map((p) => planJson(p));
+  const out = items.map((p) => planJson(p));
+  await markTargets(ctx, out);
+  return out;
 }
 
 /**

@@ -2,12 +2,13 @@ import { z } from 'zod';
 import { fields } from '../../validators/index.js';
 import mongoose from 'mongoose';
 import { DispatchSerial, VendorInvoice } from './models.js';
-import { Purchase } from '../billing-plus/model.js';
+import { Purchase, Vendor } from '../billing-plus/model.js';
 import { SerialUnit } from '../partners/model.js';
 import { ApiError } from '../../utils/errors.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { localDate } from '../../services/helpers.js';
-import { assertFiles, linkFiles, loadFiles, saveFile } from '../../services/files.service.js';
+import { assertFiles, linkFiles, loadFiles } from '../../services/files.service.js';
+import { savePortalFile, partnerOrigin } from '../../services/portal-uploads.js';
 import { stillToCome } from './payments.js';
 import { rupees as money } from './words.js';
 
@@ -101,7 +102,10 @@ export async function saveDispatch(ctx, o, shipmentId, docs, session) {
     tenantId: ctx.tenantId, serial: s, vendorId: o.vendorId, orderId: o._id, shipmentId, lineId: l.lineId, productId: l.productId, name: l.name,
   })));
   try {
-    if (rows.length) await DispatchSerial.create(rows, { session, ordered: true });
+    // One bulk insert: a thousand serials are one round trip to the database, not a thousand (a remote database makes that the whole wait).
+    // A partner's request may not bulk write (the partner guard), so it is made as the company: every row is built here from the
+    // vendor's own order (checked by the caller), never from the request.
+    if (rows.length) await asCompany(() => DispatchSerial.insertMany(rows, { session, ordered: true }));
     if (docs.invoice) {
       const [inv] = await VendorInvoice.create([{ tenantId: ctx.tenantId, vendorId: o.vendorId, orderId: o._id, shipmentId, ...docs.invoice, byName: ctx.userName }], { session });
       out.invoiceId = inv._id;
@@ -125,8 +129,20 @@ const INVOICE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp
 export async function uploadInvoiceFile(ctx, file) {
   if (!file) throw ApiError.badRequest('Attach the invoice in the "file" field');
   if (!INVOICE_TYPES.includes(String(file.mimetype).split(';')[0].trim().toLowerCase())) throw ApiError.badRequest('Upload the invoice as a PDF or a photo (JPEG, PNG or WebP)');
-  const f = await saveFile(ctx, { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: 'portal.invoice' });
+  const f = await savePortalFile(ctx, partnerOrigin(ctx), { buffer: file.buffer, name: file.originalname, mime: file.mimetype, purpose: 'portal.invoice' });
   return { id: String(f._id), name: f.name, mime: f.mime, size: f.size };
+}
+
+/**
+ * The bank line a vendor typed on its own invoice shows an account number (9 to 18 digits) that does not end in the last four digits the
+ * company saved for the vendor (or the company saved none): staff look at it before paying, because a changed bank line is how payment
+ * fraud happens. A line with no account number has nothing to compare: false.
+ */
+export function bankLineDiffers(bankLine, last4) {
+  const numbers = String(bankLine || '').match(/\d(?:[ -]?\d){8,17}/g) || [];
+  if (!numbers.length) return false;
+  const saved = String(last4 || '');
+  return !saved || !numbers.some((n) => n.replace(/\D/g, '').endsWith(saved));
 }
 
 /**
@@ -144,6 +160,10 @@ export async function shipmentDocs(ctx, orders) {
   const files = await asCompany(() => loadFiles(ctx, invoices.flatMap((i) => i.fileIds || [])));
   const fileById = new Map(files.map((f) => [f.id, f]));
   const invBy = new Map(invoices.map((i) => [String(i.shipmentId), i]));
+  // The typed bank line of an invoice made in the portal against the bank saved for its vendor (see bankLineDiffers).
+  const typed = invoices.filter((i) => i.lines?.length && i.issuer?.bankLine);
+  const saved = typed.length ? await asCompany(() => Vendor.find({ tenantId: ctx.tenantId, _id: { $in: typed.map((i) => i.vendorId) } }).select('bank.last4').lean()) : [];
+  const last4Of = new Map(saved.map((v) => [String(v._id), v.bank?.last4 || '']));
   for (const o of orders) {
     const names = new Map(o.items.map((i) => [String(i._id), i]));
     for (const s of o.shipments || []) {
@@ -156,6 +176,13 @@ export async function shipmentDocs(ctx, orders) {
         })),
         invoice: inv ? {
           id: String(inv._id), number: inv.number, date: inv.date || null, amount: inv.amount ?? null, billed: Boolean(inv.purchaseId),
+          // Made in the vendor's portal (it has lines: modules/vendor-invoices) rather than a file only; the vendor may change it until the company bills it.
+          made: Boolean(inv.lines?.length), editable: !inv.purchaseId && o.status !== 'cancelled' && o.vendorState !== 'declined', rev: inv.rev || 0,
+          // The company's own check of the typed bank line against the bank it saved: for the company's staff only (a vendor's own login is not told
+          // whether its line passes, so it cannot tune the line until it does).
+          ...(ctx.partner ? {} : { bankLineDiffers: Boolean(inv.lines?.length && inv.issuer?.bankLine) && bankLineDiffers(inv.issuer.bankLine, last4Of.get(String(inv.vendorId))) }),
+          // How the order says it is paid: credit (the days after the bill), or in full (in advance or on delivery).
+          terms: o.terms || 'credit', creditDays: o.creditDays || 0,
           files: (inv.fileIds || []).map((f) => fileById.get(String(f))).filter(Boolean).map((f) => ({ id: f.id, name: f.name, mime: f.mime, url: f.url })),
         } : null,
       });
@@ -221,6 +248,14 @@ export function matchOf(o, { billed, invoices, bills, allBills = bills, notComin
   for (const x of invoices) {
     const s = (o.shipments || []).find((sh) => String(sh._id) === String(x.shipmentId));
     if (x.amount == null || !s?.lines?.length) continue;
+    // An invoice made in the vendor's portal (modules/vendor-invoices) names each line whose price or GST rate is not the order's, with the
+    // vendor's reason. The amount then differs for that reason, not by a slip, so it is not reported a second time.
+    const apart = (x.lines || []).filter((l) => l.unitPrice !== l.orderPrice || l.gstRate !== l.orderGstRate);
+    for (const l of apart) {
+      const what = [l.unitPrice !== l.orderPrice ? `price ${money(l.unitPrice)}, order price ${money(l.orderPrice)}` : '', l.gstRate !== l.orderGstRate ? `GST ${l.gstRate}%, order GST ${l.orderGstRate}%` : ''].filter(Boolean).join('; ');
+      issues.push(`Line "${l.desc}" of invoice ${x.number}: ${what}${String(l.why || '').trim() ? ` (${String(l.why).trim()})` : ''}`);
+    }
+    if (apart.length && apart.every((l) => String(l.why || '').trim())) continue;
     const worth = valueOf(s.lines.map((l) => ({ qty: l.qty, unitPrice: byLine.get(String(l.lineId))?.unitPrice || 0, gstRate: byLine.get(String(l.lineId))?.gstRate })));
     if (Math.abs(worth - x.amount) > 100) issues.push(`Invoice ${x.number} is ${money(x.amount)}; its dispatch comes to ${money(worth)} at the order's prices`);
   }

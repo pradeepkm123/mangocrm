@@ -19,7 +19,7 @@ import { BillPanel } from './JobBill'
 import { AllocationsPanel, AssignForm, CustomerCard, CustomerHistory, JobActions, LocationPanel, TimelinePanel, VoicePanel, WhatsAppSection } from './JobSections'
 import { JobFrame } from './JobBits'
 import { ReportSection } from './JobExtras'
-import { canReallocate, due, VISIT_MODE, type Job, type JobDetail } from './ops'
+import { canReallocate, due, VISIT_MODE, withCustomer, type Job, type JobDetail } from './ops'
 
 const PRIORITY_TONE = { Urgent: 'bad', High: 'warn', Low: 'neutral', Normal: 'neutral' } as const
 
@@ -33,7 +33,7 @@ const PRIORITY_TONE = { Urgent: 'bad', High: 'warn', Low: 'neutral', Normal: 'ne
  */
 export default function TicketSheet({ id, focus, onClose }: { id: string; focus: 'assign' | null; onClose: () => void }) {
   const content = useRef<HTMLDivElement>(null)
-  const q = useQuery({ queryKey: ['service', id], queryFn: () => get<Job>(`/services/${id}`) })
+  const q = useQuery({ queryKey: ['service', id], queryFn: () => get<Job>(`/services/${id}`), select: withCustomer })
   const s = q.data
   // The API answers 404 both for a deleted ticket and for one outside the viewer's scope. That wins
   // over a cached copy, e.g. after the ticket was deleted or re-allocated away from the viewer.

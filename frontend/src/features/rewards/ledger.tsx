@@ -1,32 +1,33 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn, fmtDate, fmtDateTime } from '@/lib/utils'
-import { Badge, type Tone } from '@/components/ui/misc'
-import { ENTRY_LABEL, pts, signed, type Entry, type EntryKind } from './types'
-
-const TONE: Record<EntryKind, Tone> = { earned: 'ok', target: 'ok', adjusted: 'accent', taken_back: 'bad', held: 'warn', redeemed: 'info', released: 'neutral' }
+import { Badge } from '@/components/ui/misc'
+import { ENTRY_LABEL, ENTRY_TONE, pts, signed, tierAmount, type Entry, type TierBasis, type TierUnit } from './types'
 
 /**
  * A points ledger, newest first: when, what, the points in or out and the balance after. Each line
  * opens to show the rules and campaigns behind it, the serial numbers, the products and how it was
  * approved. `staff` adds the partner's name and who approved it (partners see the how and when only).
+ * `action` puts a button under an opened line (reversing a hand entry).
  */
-export function Ledger({ items, staff }: { items: Entry[]; staff?: boolean }) {
+export function Ledger({ items, staff, action }: { items: Entry[]; staff?: boolean; action?: (e: Entry) => ReactNode }) {
   return (
     <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
-      {items.map((e) => <Line key={e.id} e={e} staff={staff} />)}
+      {items.map((e) => <Line key={e.id} e={e} staff={staff} action={action?.(e)} />)}
     </ul>
   )
 }
 
-function Line({ e, staff }: { e: Entry; staff?: boolean }) {
+function Line({ e, staff, action }: { e: Entry; staff?: boolean; action?: ReactNode }) {
   const [open, setOpen] = useState(false)
-  const more = e.rules.length + e.campaigns.length + e.serials.length + e.items.length > 0 || !!e.note || !!e.approval.how
+  const more = e.rules.length + e.campaigns.length + e.serials.length + e.items.length > 0 || !!e.note || !!e.approval.how || !!e.batchId || !!action
   const head = (
     <>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={TONE[e.kind]}>{ENTRY_LABEL[e.kind]}</Badge>
+          <Badge tone={ENTRY_TONE[e.kind]}>{ENTRY_LABEL[e.kind]}</Badge>
+          {e.reversal && <Badge>Reversal</Badge>}
+          {e.reversed && <Badge tone="warn">Reversed</Badge>}
           {staff && e.partner && <b className="truncate text-[13px]">{e.partner.name}</b>}
           <span className="text-xs text-faint">{fmtDateTime(e.at)}</span>
         </div>
@@ -71,6 +72,8 @@ function Line({ e, staff }: { e: Entry; staff?: boolean }) {
               {staff && e.approval.byName ? ` by ${e.approval.byName}` : ''}
             </p>
           )}
+          {e.batchId && <p><span className="text-faint">Batch: </span>{e.batchId}</p>}
+          {action && <div>{action}</div>}
         </div>
       )}
     </li>
@@ -78,17 +81,18 @@ function Line({ e, staff }: { e: Entry; staff?: boolean }) {
 }
 
 /** A tier and how far to the next one. */
-export function TierProgress({ s, basis }: { s: { tier: { name: string; multiplier: number }; next: { name: string; needed: number } | null; progress: number; qualifying: number }; basis?: 'lifetime' | '12m' }) {
+export function TierProgress({ s, basis }: { s: { tier: { name: string; multiplier: number }; next: { name: string; needed: number } | null; progress: number; qualifying: number; unit?: TierUnit }; basis?: TierBasis }) {
+  const rupees = s.unit === 'rupees'
   return (
     <div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="text-[15px] font-extrabold">{s.tier.name}{s.tier.multiplier > 1 && <span className="ml-1.5 text-xs font-bold text-accent">×{s.tier.multiplier} points</span>}</span>
-        <span className="text-xs text-dim">{pts(s.qualifying)} qualifying points{basis === '12m' ? ' in the last 12 months' : ''}</span>
+        <span className="text-xs text-dim">{rupees ? `${tierAmount('rupees', s.qualifying)} of purchases in the last 12 months` : `${pts(s.qualifying)} qualifying points${basis === '12m' ? ' in the last 12 months' : ''}`}</span>
       </div>
       <div className="mt-2 h-2 overflow-hidden rounded-full bg-s2" role="progressbar" aria-valuenow={s.progress} aria-valuemin={0} aria-valuemax={100} aria-label={s.next ? `Progress to ${s.next.name}` : 'Top tier'}>
         <div className="h-full rounded-full bg-accent" style={{ width: `${s.progress}%` }} />
       </div>
-      <p className="mt-1.5 text-xs text-dim">{s.next ? `${pts(s.next.needed)} more points to ${s.next.name}` : 'The top tier'}</p>
+      <p className="mt-1.5 text-xs text-dim">{s.next ? `${rupees ? `${tierAmount('rupees', s.next.needed)} more purchases` : `${pts(s.next.needed)} more points`} to ${s.next.name}` : 'The top tier'}</p>
     </div>
   )
 }

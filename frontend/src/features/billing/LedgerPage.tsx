@@ -6,7 +6,7 @@ import { get, qs } from '@/lib/api'
 import { ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Button, buttonClass } from '@/components/ui/button'
-import { ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
+import { Badge, ErrorState, Panel, SkeletonRows } from '@/components/ui/misc'
 import { DateRange, money, openPdf, periodLabel, type Range } from './kit'
 import { TermsDialog } from './tabs/CustomersTab'
 import { LedgerTable, LedgerViewSwitch, StaffLedger, type LedgerView } from './LedgerView'
@@ -53,15 +53,16 @@ export default function LedgerPage() {
           <ArrowLeft className="h-4 w-4" /> {vendor ? 'Vendors' : 'Customers'}
         </Link>
         <div className="mb-4 flex flex-wrap items-end gap-2">
-          <h1 className="mr-auto text-[26px] font-extrabold tracking-tight">{l?.party.name || 'Ledger'}</h1>
+          <h1 className="mr-auto text-[26px] font-extrabold tracking-tight">{l?.party.name || 'Ledger'}{l?.party.archived && <Badge tone="neutral" className="ml-2 align-middle">Archived</Badge>}</h1>
           <LedgerViewSwitch value={view} onChange={setView} />
           {view === 'list' && <DateRange value={range} onChange={setRange} allowAll />}
-          {!vendor && can('customers.edit') && can('billing.approve') && (
+          {/* An archived customer's account is read only: no new terms or bills. */}
+          {!vendor && !l?.party.archived && can('customers.edit') && can('billing.approve') && (
             <Button variant="secondary" onClick={() => setTerms(true)}>
               <ShieldCheck className="h-4 w-4" /> Terms
             </Button>
           )}
-          {!vendor && can('billing.create') && (
+          {!vendor && !l?.party.archived && can('billing.create') && (
             <Link to={`/billing/new?type=invoice&customer=${id}`} className={buttonClass({ variant: 'secondary' })}>
               <FilePlus2 className="h-4 w-4" /> Invoice
             </Link>

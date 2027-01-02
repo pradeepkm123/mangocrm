@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import mongoose from 'mongoose';
 import { useTestApp, api, newOrg, addMember } from './helpers.js';
 import { parsePhone, parseLanguage, parseAmount, guessMapping, readSheet, readExecution, tick, settle } from '../src/modules/aicalls/service.js';
+import { detailsFor } from '../src/modules/aicalls/brief.js';
 import { runWithTenant } from '../src/utils/tenantContext.js';
 
 useTestApp();
@@ -363,5 +364,20 @@ describe('ai calls · campaigns', () => {
     const s = await api.post(`${V}/ai-calls/campaigns/${demo._id}/start`).set(org.auth);
     expect(s.status).toBe(400);
     expect(s.body.error.message).toMatch(/demo campaign/);
+  });
+});
+
+describe('ai calls · the days in what the assistant is told', () => {
+  it('says the India-time day an invoice is due, not the UTC day (the day before until 05:30)', async () => {
+    const org = await newOrg('Brief days');
+    const c = (await api.post(`${V}/customers`).set(org.auth).send({ name: 'Due Day Stores', phone: '9876500099' })).body.data;
+    const inv = await api.post(`${V}/billing/docs`).set(org.auth).send({
+      type: 'invoice', customerId: c.id, date: '2026-12-01T00:31:00+05:30', dueDate: '2026-12-16T00:31:00+05:30',
+      items: [{ name: 'Service visit', qty: 1, unitPrice: 1000, gstRate: 18 }],
+    });
+    expect(inv.status).toBe(201);
+    const ctx = { tenantId: new mongoose.Types.ObjectId(String(org.user.tenantId)), permissions: new Set(['customers.view', 'billing.view']) };
+    const got = (await runWithTenant(ctx.tenantId, () => detailsFor(ctx, [{ kind: 'customer', id: c.id }]))).get(`customer:${c.id}`);
+    expect(got.outstanding.invoices).toEqual([expect.objectContaining({ number: inv.body.data.number, dueDate: '2026-12-16' })]);
   });
 });

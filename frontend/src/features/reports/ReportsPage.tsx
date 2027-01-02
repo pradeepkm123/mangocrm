@@ -3,7 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { Download, Printer } from 'lucide-react'
 import { get, qs } from '@/lib/api'
-import { cn, downloadBlob, ymd } from '@/lib/utils'
+import { cn, downloadBlob, isRealDay, ymd } from '@/lib/utils'
 import { useCan } from '@/store/auth'
 import { Button } from '@/components/ui/button'
 import { Input, Segmented, Select } from '@/components/ui/form'
@@ -15,8 +15,6 @@ import { PersonView } from './PersonView'
 import { HistoryDialog } from './HistoryDialog'
 import SalesPanels from './SalesPanels'
 import type { StaffReport, StaffRow } from './types'
-
-const isDay = (s: string | null): s is string => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s)
 
 function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: string }) {
   return (
@@ -37,8 +35,8 @@ export default function ReportsPage() {
   const [sp, setSp] = useSearchParams()
   const today = ymd()
   const def = presetRange('month', today)
-  const from = isDay(sp.get('from')) ? sp.get('from')! : def.from
-  const to = isDay(sp.get('to')) ? sp.get('to')! : def.to
+  const from = isRealDay(sp.get('from')) ? sp.get('from')! : def.from
+  const to = isRealDay(sp.get('to')) ? sp.get('to')! : def.to
   const person = sp.get('person') || ''
   const tab = sp.get('tab') === 'sales' ? 'sales' : 'staff'
   const preset = presetOf(from, to, today)
@@ -50,7 +48,7 @@ export default function ReportsPage() {
     setSp(n, { replace: !push })
   }
   const pickPreset = (p: Preset) => set(presetRange(p, today))
-  const pickDates = (f: string, t: string) => isDay(f) && isDay(t) && set({ from: f, to: t })
+  const pickDates = (f: string, t: string) => isRealDay(f) && isRealDay(t) && set({ from: f, to: t })
 
   const rep = useQuery({
     queryKey: ['staff-report', from, to],

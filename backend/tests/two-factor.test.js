@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { useTestApp, api, newOrg, addMember, setOrgPlan } from './helpers.js';
 import { User, LoginEvent, AuditLog, OneTimeToken } from '../src/models/index.js';
 import { base32Encode, hotp, stepAt, totp, verifyTotp } from '../src/utils/totp.js';
+import { clearAll } from '../src/services/sign-in-lock.js';
 
 useTestApp();
 
@@ -125,7 +126,7 @@ describe('two-factor sign-in', () => {
   });
 
   it('counts wrong codes towards the account lock, which ends the sign-in', async () => {
-    await User.updateOne({ tenantId, _id: org.user.id }, { $set: { failedLogins: 0, lockedUntil: null } });
+    await clearAll(org.email); // the lock is per email and address (services/sign-in-lock.js)
     const { challenge } = ok(await signIn(org.email));
     for (let i = 0; i < 4; i += 1) expect((await api.post(`${V}/auth/login/two-factor`).send({ challenge, code: '123456' })).status).toBe(401);
     const fifth = await api.post(`${V}/auth/login/two-factor`).send({ challenge, code: '123456' });
@@ -135,7 +136,7 @@ describe('two-factor sign-in', () => {
     // Locked: the right code does not help, nor does the password.
     expect((await api.post(`${V}/auth/login/two-factor`).send({ challenge, code: nextCode(own.secret) })).status).toBe(401);
     expect((await signIn(org.email)).status).toBe(423);
-    await User.updateOne({ tenantId, _id: org.user.id }, { $set: { failedLogins: 0, lockedUntil: null } });
+    await clearAll(org.email); // the lock is per email and address (services/sign-in-lock.js)
   });
 
   it('only the Super Admin requires it, and only once it is on for them', async () => {

@@ -75,7 +75,7 @@ test('a branch admin works only in their branch and cannot create accounts or ch
 
   await test.step('no branch switcher, and everything stays in Avadi', async () => {
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Branch' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Branch', exact: true })).toHaveCount(0)
     const users = (await (await page.request.get('/api/v1/users', h)).json()).data as { branchId?: { name: string } }[]
     expect(users.length).toBe(10) // admin, sales admin, 6 sales staff, technician, support staff
     expect(users.every((u) => u.branchId?.name === 'Avadi')).toBe(true)
@@ -119,7 +119,7 @@ test('the Kolkata head works on the Super Admin screens, with only Kolkata in th
       await expect(page.locator(`nav a[href="${to}"]`).first()).toBeAttached()
     }
     for (const to of ['/settings', '/audit', '/birthday-automation']) await expect(page.locator(`nav a[href="${to}"]`)).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Branch' })).toHaveCount(0) // no switcher: held to Kolkata
+    await expect(page.getByRole('button', { name: 'Branch', exact: true })).toHaveCount(0) // no switcher: held to Kolkata
   })
 
   await test.step('people, leads and customers are Kolkata’s', async () => {

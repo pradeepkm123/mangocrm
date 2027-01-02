@@ -1,4 +1,5 @@
 import type { BillingDoc, FileRef, Id, LineItem, Payment, Product, Totals } from '@/lib/types'
+import type { VendorIdentity } from './vendor/identity-types'
 
 /** Billing & inventory API shapes (amounts are integer paise). */
 
@@ -45,6 +46,25 @@ export type Delivery = {
   signature?: FileRef | null
 }
 
+/**
+ * The boxes of a tax invoice's details grid that a document has no other field for (invoices, delivery challans and credit notes; all
+ * optional). The three dates are plain days, yyyy-mm-dd, like the other dates of the API. A box left empty prints empty, or prints what
+ * the document already knows (the challan an invoice was made from, the vehicle of the delivery window, the days to pay).
+ */
+export type Dispatch = {
+  deliveryNote?: string
+  deliveryNoteDate?: string
+  paymentTerms?: string
+  referenceDate?: string
+  otherReferences?: string
+  buyerOrderNo?: string
+  buyerOrderDate?: string
+  dispatchDocNo?: string
+  dispatchedThrough?: string
+  destination?: string
+  termsOfDelivery?: string
+}
+
 type AccountRef = { id: Id; name: string; kind: 'cash' | 'bank' } | null
 export type BPayment = Payment & { accountId?: AccountRef | Id }
 
@@ -53,6 +73,9 @@ export type OtherCharges = { label: string; amount: number; gstRate: number; cgs
 export type BDoc = Omit<BillingDoc, 'payments'> & {
   /** 'bos' = bill of supply (no GST); older documents may not have it (= 'gst'). */
   taxMode?: TaxMode
+  /** False when this login cannot open the customer, or their statement. */
+  customerOpen?: boolean
+  customerLedger?: boolean
   reference?: string
   otherCharges?: OtherCharges | null
   /** Round the total to the rupee; missing on older documents = rounded. */
@@ -66,6 +89,8 @@ export type BDoc = Omit<BillingDoc, 'payments'> & {
   againstDocId?: Id | null
   stockMode?: 'auto' | 'none'
   delivery?: Delivery | null
+  /** Invoices, delivery challans and credit notes: the details printed in the tax invoice's grid (Buyer's Order No., Destination, ...). */
+  dispatch?: Dispatch | null
   creditApprovalId?: Id | null
   serviceId?: Id | null
   payments?: BPayment[]
@@ -89,6 +114,9 @@ export type Vendor = {
   /** The credit this vendor gives us: days to pay (sets a bill's due date) and the limit (paise). */
   creditDays?: number
   creditLimit?: number
+  /** The limit in force (its own, else the company's default for a new vendor) and whether it is the default; only on a vendor read from the server. */
+  creditLimitEffective?: number
+  creditLimitIsDefault?: boolean
   /** The vendor's warranty to us on what it supplies, in months from the goods receipt (null = none set). */
   warrantyMonths?: number | null
   notes?: string
@@ -97,7 +125,7 @@ export type Vendor = {
   paid?: number
   balance?: number
   bills?: number
-}
+} & VendorIdentity // what its own tax invoice prints: PIN code, second phone, CIN, Udyam, terms, jurisdiction, bank line
 
 export type Purchase = {
   id: Id
@@ -106,6 +134,8 @@ export type Purchase = {
   date: string
   dueDate?: string | null
   vendorId: Id
+  /** The purchase order this bill was made from (its goods were counted with the order, not again against the vendor's credit limit). */
+  orderId?: Id | null
   vendorSnapshot: { name: string; company?: string; gstin?: string; address?: string; state?: string; phone?: string }
   interState: boolean
   items: (LineItem & { productId?: Id | null })[]
@@ -180,7 +210,7 @@ export type Statement = { account: Account; from: string; to: string; opening: n
 
 export type LedgerRow = { date: string; kind: string; ref: string; refId: Id | null; note: string; debit: number; credit: number; balance: number }
 export type Ledger = {
-  party: { id: Id; name: string; company?: string; phone?: string; gstin?: string; address?: string; state?: string; kind: 'customer' | 'vendor' }
+  party: { id: Id; name: string; company?: string; phone?: string; gstin?: string; address?: string; state?: string; kind: 'customer' | 'vendor'; archived?: boolean }
   from: string | null
   to: string
   opening: number
@@ -244,8 +274,11 @@ export type CreditApproval = {
 }
 
 export type BankDetails = { label?: string; holder?: string; bankName?: string; accountNo?: string; ifsc?: string; branch?: string }
-/** gst: boxed GST layout (tax invoice with HSN summary; quotations and proformas as a price sheet). */
-export type Template = 'classic' | 'modern' | 'thermal' | 'gst'
+/**
+ * gst: boxed GST layout (tax invoice with HSN summary; quotations and proformas as a price sheet).
+ * supplier: the supplier's tax invoice (invoices, challans and credit notes; a quotation or proforma prints as the GST price sheet).
+ */
+export type Template = 'classic' | 'modern' | 'thermal' | 'gst' | 'supplier'
 export type BillingSettings = {
   banks: BankDetails[]
   upiId: string
@@ -259,8 +292,14 @@ export type BillingSettings = {
   color: string
   /** City for "Subject to <city> jurisdiction" at the foot of documents ('' = not printed). */
   jurisdiction?: string
+  /** The "Terms of Delivery" a new invoice starts with ('' = none); the invoice's own text wins. */
+  termsOfDelivery?: string
+  /** The "Declaration" printed on quotations and proformas ('' = the standard sentence). */
+  declaration?: string
   allowNegativeStock: boolean
   credit: { enforceLimit: boolean; blockOverdue: boolean; defaultDays: number; graceDays: number }
+  /** The credit a vendor gives the company: the limit a vendor starts with when it has none of its own, in paise (0: no limit). */
+  vendorCredit: { defaultLimit: number }
   expenseCategories: string[]
   logo: FileRef | null
   signature: FileRef | null
@@ -276,6 +315,8 @@ export type PrintData = {
   upiId: string
   signName: string
   jurisdiction?: string
+  /** The company's own "Declaration" for quotations and proformas ('' = the standard sentence). */
+  declaration?: string
   logo: FileRef | null
   signature: FileRef | null
   seal?: FileRef | null

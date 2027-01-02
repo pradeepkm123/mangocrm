@@ -9,12 +9,13 @@ import { withTxn } from '../../services/billing.service.js';
 import { audit } from '../../services/audit.service.js';
 import { emitToTenant } from '../../realtime/socket.js';
 import { asCompany } from '../../utils/tenantContext.js';
-import { localDate } from '../../services/helpers.js';
 import { vendorBalances } from '../billing-plus/balances.js';
+import { dueDayOf, isLate } from '../billing-plus/bill-due.js';
 import { tellPartner, rs } from '../partners/notices.js';
 import { tellStaff } from '../partners/common.js';
 import { orderMoney, applyOnAccount } from './payments.js';
 import { recordCreditChange } from '../finance/history.js';
+import { defaultVendorLimit } from '../billing-plus/settings.js';
 import { changed, number, vendorOf } from './service.js';
 
 /**
@@ -24,7 +25,23 @@ import { changed, number, vendorOf } from './service.js';
  * part or rejects in its portal. Its limit changes only then. Debit notes (the company's) and the
  * vendor's credit notes lower what is owed once someone with settings.manage approves them.
  * Money is integer paise.
+ *
+ * The limit BINDS (decision 4): an order on credit, or a bill typed in, that would take what the company owes the
+ * vendor past its limit is refused (takeCredit). A vendor with no limit of its own has the company's default
+ * (Billing settings, "Default credit limit with a new vendor"); nothing is written to old vendor rows for it.
  */
+
+/** The code of the refusal: the screen reads `details.credit` from it. */
+export const LIMIT_CODE = 'CREDIT_LIMIT';
+
+/** The limit in force for a vendor: its own, else the company's default (`dflt`, paise; 0: none). */
+export function effectiveLimit(v, dflt) {
+  const own = v?.creditLimit > 0 ? v.creditLimit : 0;
+  return { limit: own || dflt || 0, own, isDefault: !own && dflt > 0 };
+}
+
+/** Says where a limit stands against what is owed and ordered, as whole percent of the limit (null with no limit). */
+const pctOf = (after, limit) => (limit ? Math.round((after / limit) * 100) : null);
 
 const id = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
 const ymd = fields.ymd;
@@ -68,44 +85,48 @@ export async function creditOf(ctx, vendorId) {
   const v = await Vendor.findOne({ tenantId: ctx.tenantId, _id: vendorId }).select('name creditLimit creditDays').lean();
   if (!v) throw ApiError.notFound('Vendor not found');
   const t = { tenantId: ctx.tenantId, vendorId: v._id };
-  const [bal, open, held, orders, partner, pending] = await Promise.all([
+  // What the company owes a vendor is the whole company's, whichever branch is being viewed or held to.
+  const [bal, open, held, orders, partner, pending, dflt] = await Promise.all([
     vendorBalances(ctx, [v._id]),
-    Purchase.find({ ...t, status: { $in: ['Unpaid', 'Partially Paid'] } }).select('number billNo date dueDate totals amountPaid status orderId').sort({ dueDate: 1, date: 1 }).lean(),
+    Purchase.find({ ...t, status: { $in: ['Unpaid', 'Partially Paid'] } }).setOptions({ allBranches: true }).select('number billNo date dueDate totals amountPaid status orderId').sort({ dueDate: 1, date: 1 }).lean(),
     VendorPayment.aggregate([
       { $match: { ...t, purchaseId: null, deletedAt: null } },
       { $group: { _id: { $eq: [{ $ifNull: ['$orderId', null] }, null] }, amount: { $sum: '$amount' } } },
     ]),
-    PurchaseOrder.find({ ...t, status: { $in: ['open', 'partly_received', 'received'] }, terms: { $in: ['credit', null] } }).select('totals status terms creditDays date').lean(),
+    PurchaseOrder.find({ ...t, status: { $in: ['open', 'partly_received', 'received'] }, terms: { $in: ['credit', null] } }).setOptions({ allBranches: true }).select('totals status terms creditDays date').lean(),
     TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' }),
     CreditLimitRequest.findOne({ ...t, status: 'pending' }).lean(),
+    defaultVendorLimit(ctx),
   ]);
   const b = bal.get(String(v._id)) || { balance: 0 };
-  const money = await orderMoney(ctx.tenantId, orders);
+  const money = await orderMoney(ctx.tenantId, orders, { all: true });
   // Ordered on credit and not billed yet: it will be owed once the vendor bills it (none of it once its
   // bills are what it owes: all in and billed, the rest closed as not coming; and only what has come and
   // is not billed yet once the rest is closed as not coming, not the whole order; orderMoney).
   const committed = orders.reduce((a, o) => a + (money.get(String(o._id))?.unbilled || 0), 0);
-  const today = localDate('Asia/Kolkata');
-  const dayOf = (d) => (d ? localDate('Asia/Kolkata', new Date(d)) : null);
-  const late = open.filter((x) => x.dueDate && dayOf(x.dueDate) < today);
+  // Late from the day after its due day, India time; a bill with no pay-by date is due on its own date (billing-plus/bill-due.js: every page's rule).
+  const now = new Date();
+  const late = open.filter((x) => isLate(x, now));
   const notYet = open.filter((x) => !late.includes(x));
-  const limit = v.creditLimit || 0;
+  const { limit, own, isDefault } = effectiveLimit(v, dflt);
   const used = Math.max(0, b.balance);
   const after = used + committed;
   return {
     vendorId: String(v._id), vendorName: v.name, limit, days: v.creditDays || 0,
+    // The vendor's own limit (0: none, so the company's default is the limit) and the default itself.
+    ownLimit: own, defaultLimit: dflt, isDefault,
     outstanding: b.balance, used, committed, after,
     available: limit ? limit - after : null,
-    usedPct: limit ? Math.round((after / limit) * 100) : null,
+    usedPct: pctOf(after, limit),
     over: Boolean(limit && after > limit),
-    near: Boolean(limit && after <= limit && after >= limit * 0.8),
+    near: Boolean(limit && after <= limit && after * 100 >= limit * 80),
     advance: {
       onAccount: held.find((h) => h._id === true)?.amount || 0, // paid ahead, no bill or order yet
       onOrders: held.find((h) => h._id === false)?.amount || 0, // paid against orders not billed yet
     },
     pending: { count: notYet.length, amount: notYet.reduce((a, x) => a + left(x), 0) },
     overdue: { count: late.length, amount: late.reduce((a, x) => a + left(x), 0) },
-    nextDue: notYet.map((x) => dayOf(x.dueDate)).filter(Boolean).sort()[0] || null,
+    nextDue: notYet.map((x) => dueDayOf(x)).filter(Boolean).sort()[0] || null,
     bills: open.slice(0, 30).map((x) => ({
       id: String(x._id), number: x.number, billNo: x.billNo || '', date: x.date, dueDate: x.dueDate || null, status: x.status,
       total: x.totals?.grandTotal || 0, paid: x.amountPaid || 0, balance: left(x), overdue: late.includes(x),
@@ -119,7 +140,8 @@ function requestView(r, { portal = false } = {}) {
   return {
     id: String(r._id), number: r.number, date: r.createdAt, currentLimit: r.currentLimit, additional: r.additional, requestedLimit: r.requestedLimit,
     outstanding: r.outstanding || 0, reason: r.reason || '', status: r.status, approvedLimit: r.approvedLimit ?? null, vendorNote: r.vendorNote || '',
-    decidedAt: r.decidedAt || null, decidedByName: r.decidedByName || '',
+    // A request the company withdrew was withdrawn by one of its staff: the vendor is not told which (it reads the company as the asker).
+    decidedAt: r.decidedAt || null, decidedByName: portal && r.status === 'withdrawn' ? '' : r.decidedByName || '',
     ...(portal ? {} : { raisedByName: r.raisedByName || '' }),
   };
 }
@@ -166,31 +188,113 @@ export async function portalCredit(ctx) {
 }
 
 /**
- * After an order on credit or a bill: when what the company owes and has ordered on credit goes over
- * the vendor's limit, the buyers and the vendor are told (once, when it is crossed). An alert, not a
- * block: the order or bill is made either way. Returns the alert, or null.
+ * Takes the vendor's credit for `adding` paise of new credit (an order on credit, or a bill typed in), INSIDE the
+ * transaction that makes it (`session`): the limit binds.
+ *
+ * Exposure is what the company owes the vendor (unpaid bills, less money paid ahead and notes) plus what is
+ * ordered on credit and not billed yet, for the whole company (creditOf). It counts orders paid in advance or on
+ * delivery only by their unpaid bills, and never an order that is cancelled or declined. Going past the limit is refused
+ * (409, code CREDIT_LIMIT, `details.credit`) with the limit, what is owed, this amount and the room left; the
+ * screen offers paying in full instead, or asking the vendor for a higher limit. No limit (none of its own and no
+ * default): nothing is refused.
+ *
+ * Atomic: the first thing done is a write to the vendor's own record (its gate), so two transactions that take
+ * credit from the same vendor cannot run side by side: the second waits its turn (the database retries it) and
+ * reads what the first made. Returns what the caller tells both sides once the transaction has committed
+ * (tellCrossing): the figures, and whether this crossed 80% of the limit or the limit itself.
  */
-export async function creditAlert(ctx, vendorId, adding) {
+export async function takeCredit(ctx, vendorId, adding, session) {
+  await Vendor.updateOne({ tenantId: ctx.tenantId, _id: vendorId }, { $inc: { creditGate: 1 } }, { session, timestamps: false });
+  const c = await creditOf(ctx, vendorId);
+  const before = c.after;
+  const after = before + Math.max(0, adding);
+  const taken = { vendorId: c.vendorId, vendorName: c.vendorName, limit: c.limit, before, after, adding, usedPct: pctOf(after, c.limit) };
+  if (!c.limit || adding <= 0) return { ...taken, crossed: null };
+  if (after > c.limit) {
+    const room = Math.max(0, c.limit - before);
+    const short = after - c.limit;
+    const why = c.isDefault ? `the company's default limit of ${rs(c.limit)}` : `a limit of ${rs(c.limit)}`;
+    throw new ApiError(409, LIMIT_CODE,
+      `This would take what you owe ${c.vendorName} past ${why}. Owed and ordered on credit: ${rs(before)}; this one: ${rs(adding)}; room left: ${rs(room)}. Pay in full instead, or ask ${c.vendorName} for a higher limit.`,
+      { credit: { vendorId: c.vendorId, vendorName: c.vendorName, limit: c.limit, isDefault: c.isDefault, owed: c.used, ordered: c.committed, used: before, adding, room, short, canAsk: c.portal, requestWaiting: c.pendingRequest ? { number: c.pendingRequest.number, requestedLimit: c.pendingRequest.requestedLimit } : null } });
+  }
+  return { ...taken, crossed: crossing(before, after, c.limit, c.limit) };
+}
+
+/**
+ * How much of `grown` paise (a bill of an order made bigger) is credit the company has not taken yet. The order already counted
+ * what it holds unbilled (goods received and not billed yet, orderMoney `unbilled`: the bill grows into that room); only what goes
+ * past it is new. An order that is not on credit, or billed in full, counted nothing: all of it is new. So an order's bill cannot be
+ * edited up past the limit, the way a bill typed in cannot (billing-plus/purchases.js updatePurchase).
+ */
+export async function beyondOrder(ctx, bill, grown) {
+  if (!bill.orderId || grown <= 0) return Math.max(0, grown);
+  const o = await PurchaseOrder.findOne({ tenantId: ctx.tenantId, _id: bill.orderId, status: { $in: ['open', 'partly_received', 'received'] }, terms: { $in: ['credit', null] } })
+    .setOptions({ allBranches: true }).select('totals status terms creditDays date').lean();
+  if (!o) return grown;
+  const covered = (await orderMoney(ctx.tenantId, [o], { all: true })).get(String(o._id))?.unbilled || 0;
+  return Math.max(0, grown - covered);
+}
+
+/**
+ * After the vendor's own limit was edited by staff (a vendor with no portal login): when it now puts what is owed near the
+ * limit or over it, the buyers are told, once (`limitBefore`: the limit in force before the edit).
+ */
+export async function limitChanged(ctx, vendorId, limitBefore) {
   try {
     const c = await creditOf(ctx, vendorId);
-    if (!c.over) return null;
-    const over = c.after - c.limit;
-    if (c.after - adding <= c.limit) {
+    return await tellCrossing(ctx, { crossed: crossing(c.after, c.after, limitBefore, c.limit), vendorId: c.vendorId, vendorName: c.vendorName, limit: c.limit, before: c.after, after: c.after, usedPct: c.usedPct });
+  } catch {
+    return null; // a notice never undoes the edit it follows
+  }
+}
+
+/** What a move from `before` to `after` owed, under the limit then and the limit now, crossed: 'over' the limit, 'near' (80% of it), or null. */
+export function crossing(before, after, limitBefore, limitAfter) {
+  if (!limitAfter) return null;
+  const was = limitBefore ? (before > limitBefore ? 2 : before * 100 >= limitBefore * 80 ? 1 : 0) : 0;
+  const now = after > limitAfter ? 2 : after * 100 >= limitAfter * 80 ? 1 : 0;
+  return now > was ? (now === 2 ? 'over' : 'near') : null;
+}
+
+/**
+ * After the order or bill is saved: tells the buyers and the vendor's logins when it took the company to 80% of the
+ * limit, or past it. Once per crossing: the figures come from inside the transaction (takeCredit), so two made at
+ * the same moment cannot both say they crossed it. Returns the alert for the screen, or null.
+ */
+export async function tellCrossing(ctx, taken) {
+  if (!taken?.crossed) return null;
+  const alert = { limit: taken.limit, before: taken.before, after: taken.after, usedPct: taken.usedPct, over: Math.max(0, taken.after - taken.limit), near: taken.crossed === 'near' };
+  try {
+    const name = taken.vendorName;
+    if (taken.crossed === 'near') {
       await tellStaff(ctx.tenantId, 'purchases.edit', {
-        type: 'vendor.credit', title: `Over ${c.vendorName}'s credit limit`,
-        body: `${rs(c.after)} owed or ordered on credit against a limit of ${rs(c.limit)}: ${rs(over)} over. Pay a bill or ask ${c.vendorName} for more credit.`,
-        link: ledgerLink(c.vendorId),
+        type: 'vendor.credit', title: `${taken.usedPct}% of ${name}'s credit limit is used`,
+        body: `${rs(taken.after)} owed or ordered on credit against a limit of ${rs(taken.limit)}: ${rs(taken.limit - taken.after)} left. Pay a bill, or ask ${name} for a higher limit.`,
+        link: ledgerLink(taken.vendorId),
       });
-      await tellPartner(ctx.tenantId, { vendorId: c.vendorId }, {
+      await tellPartner(ctx.tenantId, { vendorId: taken.vendorId }, {
+        type: 'portal.credit', title: `${ctx.tenantName} has used ${taken.usedPct}% of your credit limit`,
+        body: `${rs(taken.after)} owed or ordered on credit against the ${rs(taken.limit)} you give: ${rs(taken.limit - taken.after)} left.`,
+        link: '/portal/credit',
+      });
+    } else {
+      const over = taken.after - taken.limit;
+      await tellStaff(ctx.tenantId, 'purchases.edit', {
+        type: 'vendor.credit', title: `Over ${name}'s credit limit`,
+        body: `${rs(taken.after)} owed or ordered on credit against a limit of ${rs(taken.limit)}: ${rs(over)} over. Pay a bill or ask ${name} for a higher limit.`,
+        link: ledgerLink(taken.vendorId),
+      });
+      await tellPartner(ctx.tenantId, { vendorId: taken.vendorId }, {
         type: 'portal.credit', title: `${ctx.tenantName} is over your credit limit`,
-        body: `${rs(c.after)} owed or ordered on credit against the ${rs(c.limit)} you give: ${rs(over)} over.`,
+        body: `${rs(taken.after)} owed or ordered on credit against the ${rs(taken.limit)} you give: ${rs(over)} over.`,
         link: '/portal/credit',
       });
     }
-    return { limit: c.limit, used: c.used, committed: c.committed, after: c.after, over };
   } catch {
-    return null; // an alert never undoes the order or bill it follows
+    // a notice never undoes the order or bill it follows
   }
+  return alert;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -198,7 +302,9 @@ export async function creditAlert(ctx, vendorId, adding) {
 
 /** Staff ask the vendor for more credit; it decides in its portal. */
 export async function raiseCreditRequest(ctx, vendorId, input) {
-  const v = await vendorOf(ctx, vendorId);
+  // The vendor is in the address: one that is another company's, or archived, is not found (as on its other pages), not a bad request.
+  const v = await Vendor.findOne({ tenantId: ctx.tenantId, _id: assertId(vendorId) }).lean();
+  if (!v) throw ApiError.notFound('Vendor not found');
   if (!await TradePartner.exists({ tenantId: ctx.tenantId, vendorId: v._id, status: 'active' })) {
     throw ApiError.conflict(`${v.name} has no portal access: set its credit limit on its page (Edit)`);
   }
@@ -206,13 +312,15 @@ export async function raiseCreditRequest(ctx, vendorId, input) {
     throw ApiError.conflict(`A request to ${v.name} is already waiting for its answer`);
   }
   const bal = (await vendorBalances(ctx, [v._id])).get(String(v._id));
-  const current = v.creditLimit || 0;
+  // More than the limit in force: the vendor's own, or the company's default when it has none of its own.
+  const eff = effectiveLimit(v, await defaultVendorLimit(ctx));
+  const current = eff.limit;
   const { seq, number: num } = await number(ctx.tenantId, 'CLR');
   let r;
   try {
     r = await CreditLimitRequest.create({
       tenantId: ctx.tenantId, number: num, seq, vendorId: v._id, vendorSnapshot: { name: v.name },
-      currentLimit: current, additional: input.additional, requestedLimit: current + input.additional, outstanding: bal?.balance || 0,
+      currentLimit: current, ownLimit: eff.own, additional: input.additional, requestedLimit: current + input.additional, outstanding: bal?.balance || 0,
       reason: input.reason, raisedBy: ctx.userId, raisedByName: ctx.userName,
     });
   } catch (e) {
@@ -250,6 +358,12 @@ export async function decideCreditRequest(ctx, requestId, input) {
   const r = await CreditLimitRequest.findOne({ tenantId: ctx.tenantId, _id: assertId(requestId), vendorId: vid }).lean();
   if (!r) throw ApiError.notFound('Request not found');
   if (r.status !== 'pending') throw ApiError.conflict(`This request is already ${r.status.replace('_', ' ')}`);
+  if (input.decision !== 'reject') {
+    // The limit in force must still be the one the request was made against: the company's default may have moved since, and an
+    // approval "from 5,00,000 to 6,00,000" must never lower a vendor that now has 8,00,000. The company asks again from where it stands.
+    const [now, dflt] = await Promise.all([Vendor.findOne({ tenantId: ctx.tenantId, _id: vid }).select('creditLimit').lean(), defaultVendorLimit(ctx)]);
+    if (effectiveLimit(now, dflt).limit !== r.currentLimit) throw ApiError.conflict('The credit limit changed since this request was made: the company will ask again from the limit now in force');
+  }
   let status = 'rejected';
   let limit = r.currentLimit;
   if (input.decision === 'approve') { status = 'approved'; limit = r.requestedLimit; }
@@ -268,7 +382,9 @@ export async function decideCreditRequest(ctx, requestId, input) {
     if (!claim.modifiedCount) throw ApiError.conflict('This request changed a moment ago: open it again');
     if (status === 'rejected') return;
     // The vendor's record is the company's: the server changes its limit, for this request only.
-    const set = await asCompany(() => Vendor.findOneAndUpdate({ tenantId: ctx.tenantId, _id: vid, creditLimit: r.currentLimit }, { $set: { creditLimit: limit } }, { session, returnDocument: 'after' }).select('creditDays').lean());
+    // Only while the vendor's own limit is still the one the request was made against (none saved: 0 or missing).
+    const was = r.ownLimit ?? r.currentLimit;
+    const set = await asCompany(() => Vendor.findOneAndUpdate({ tenantId: ctx.tenantId, _id: vid, creditLimit: was ? was : { $in: [0, null] } }, { $set: { creditLimit: limit } }, { session, returnDocument: 'after' }).select('creditDays').lean());
     if (!set) throw ApiError.conflict('The credit limit changed since this request was made: it cannot be decided');
     await recordCreditChange(ctx, {
       kind: 'vendor', vendorId: vid, from: { limit: r.currentLimit, days: set.creditDays }, to: { limit, days: set.creditDays },

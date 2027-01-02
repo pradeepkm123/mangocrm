@@ -8,6 +8,10 @@ import { getBillingSettings, getBillingSettingsPublic } from './settings.js';
 import { BillingAccount, Purchase } from './model.js';
 import { rupeesInWords } from './words.js';
 import { gstLayout } from './pdf-gst.js';
+import { SHEET_TYPES, sheetFromBillingDoc } from './invoice-sheet-doc.js';
+import { forPdf } from './invoice-sheet-images.js';
+import { SheetMismatch, sheetFailure } from './invoice-sheet.js';
+import { supplierPdf } from './pdf-supplier.js';
 
 export { rupeesInWords };
 
@@ -62,6 +66,7 @@ export async function printData(ctx, id) {
   return {
     template: s.template, color: s.color, banks: s.banks || [], bank: await docBank(ctx, d, s), upiId: s.upiId || '', signName: s.signName || '',
     jurisdiction: s.jurisdiction || '',
+    declaration: s.declaration || '', // the Declaration of quotations and proformas ('' = the standard sentence)
     logo: s.logo, signature: s.signature, seal: s.seal, showSeal: d.showSeal !== false,
     upi: upi ? { link: upi.link, qr: upi.dataUrl, amount: due } : null,
   };
@@ -74,11 +79,22 @@ export async function renderPdf(ctx, id, { template, kind = 'doc', hideNotes = f
   if (hideNotes) d.notes = undefined; // the vendor portal's copy: our own notes stay ours (never saved)
   const s = await getBillingSettings(ctx);
   const tenant = await Tenant.findById(ctx.tenantId);
-  const org = { name: tenant.settings?.legalName || tenant.name, address: tenant.settings?.address, state: tenant.settings?.state, phone: tenant.settings?.phone, email: tenant.settings?.email, gstin: tenant.settings?.gstin };
+  const org = { name: tenant.settings?.legalName || tenant.name, address: tenant.settings?.address, state: tenant.settings?.state, phone: tenant.settings?.phone, email: tenant.settings?.email, gstin: tenant.settings?.gstin, pan: tenant.settings?.pan };
   const type = kind === 'purchase' ? 'purchase' : d.type;
   const party = kind === 'purchase' ? d.vendorSnapshot : d.customerSnapshot;
   const due = Math.max(0, d.totals.grandTotal - (d.amountPaid || 0) - (d.amountCredited || 0));
-  const tpl = template || s.template || 'classic';
+  const tpl = template || s.template || 'gst'; // the tax invoice unless the company chose another format (a purchase bill is always laid out as Classic, below)
+  if (tpl === 'supplier' && kind !== 'purchase' && SHEET_TYPES.includes(d.type)) {
+    // The supplier format: the same sheet the screen shows (GET /billing/docs/:id/sheet), drawn by pdf-supplier.js. A quotation or a proforma
+    // under this format is not drawn here: it falls through to the GST price sheet, and a purchase bill to Classic, below.
+    try {
+      const sheet = await sheetFromBillingDoc(ctx, d);
+      return await supplierPdf(sheet, await forPdf(sheet, ctx));
+    } catch (err) {
+      if (err instanceof SheetMismatch) throw sheetFailure(err, { docId: String(d._id) });
+      throw err;
+    }
+  }
   const showSeal = kind === 'purchase' || d.showSeal !== false;
   const [logo, sign, seal] = await Promise.all([image(ctx, s.logoId), showSeal ? image(ctx, s.signatureId) : null, showSeal && kind !== 'purchase' ? image(ctx, s.sealId) : null]);
   const upi = ['invoice', 'proforma'].includes(type) && due > 0 ? await upiFor(s, { amount: due, note: d.number, payee: org.name }) : null;
@@ -86,13 +102,13 @@ export async function renderPdf(ctx, id, { template, kind = 'doc', hideNotes = f
   const bank = kind === 'purchase' ? null : await docBank(ctx, d, s);
   const title = type === 'invoice' ? (bos ? 'BILL OF SUPPLY' : party?.gstin ? TITLE.invoice : 'INVOICE') : TITLE[type];
   const data = { d, type, org, party, due, s, logo, sign, seal, upi, bos, bank, title };
-  if (tpl === 'gst' && kind !== 'purchase') {
+  if ((tpl === 'gst' || tpl === 'supplier') && kind !== 'purchase') {
     // The challan an invoice was made from (its delivery note) and the invoice a credit note is against.
     const link = (docId) => (docId ? BillingDoc.findOne({ tenantId: ctx.tenantId, _id: docId }).select('number type date').lean() : null);
     const [source, against] = await Promise.all([link(d.sourceDocId), link(d.againstDocId)]);
     return gstLayout({ ...data, source, against, jurisdiction: s.jurisdiction || '' });
   }
-  return tpl === 'thermal' ? thermal(data) : a4(data, tpl === 'gst' ? 'classic' : tpl);
+  return tpl === 'thermal' ? thermal(data) : a4(data, tpl === 'gst' || tpl === 'supplier' ? 'classic' : tpl);
 }
 
 function collect(doc) {

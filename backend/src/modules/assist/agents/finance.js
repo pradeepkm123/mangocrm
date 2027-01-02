@@ -4,6 +4,7 @@ import { BillingDoc, Customer } from '../../../models/index.js';
 import { can, hasFeature } from '../../../middleware/auth.js';
 import { branchMatch } from '../../../models/plugins.js';
 import { ApiError } from '../../../utils/errors.js';
+import { openableIds } from '../../../services/openable.js';
 import { recordPayment } from '../../../services/billing.service.js';
 import { listApprovals, decideApproval } from '../../billing-plus/credit.js';
 import { listVendors } from '../../billing-plus/parties.js';
@@ -43,6 +44,7 @@ export const outstanding = {
       return { title: 'Outstanding payments', empty: true, say: t(lang, { en: () => 'Nothing is outstanding. Every invoice is paid.', ta: () => 'நிலுவைத் தொகை எதுவும் இல்லை. எல்லா இன்வாய்ஸ்களும் செலுத்தப்பட்டுள்ளன.', hi: () => 'कोई बकाया नहीं है। सभी इनवॉइस का भुगतान हो चुका है।' }) };
     }
     const top = rows.slice(0, 8);
+    const opens = await openableIds(ctx, 'customer', top.map((r) => r._id));
     return {
       title: 'Outstanding payments',
       say: t(lang, {
@@ -60,7 +62,7 @@ export const outstanding = {
         sub: `${plural(r.n, 'invoice')}${r.oldest ? ` · oldest due ${shortDate(r.oldest)}` : ''}`,
         right: inr(r.due),
         tone: r.overdue ? 'bad' : undefined,
-        to: can(ctx, 'customers.view') && r._id ? `/customers/${r._id}` : undefined,
+        to: opens.has(String(r._id)) ? `/customers/${r._id}` : undefined,
       })),
       more: { label: 'Open Billing', to: '/billing?tab=invoice' },
     };
@@ -222,7 +224,7 @@ export const recordPaymentSkill = {
       done: true,
       say: t(lang, { en: () => `Recorded ${inr(p.amount)} from ${doc.customerSnapshot?.name} against ${doc.number}. The invoice is now ${doc.status.toLowerCase()}.`, ta: () => `${doc.customerSnapshot?.name}-இடமிருந்து ${inr(p.amount)} ${doc.number}-க்கு பதிவு செய்யப்பட்டது.`, hi: () => `${doc.customerSnapshot?.name} से ${inr(p.amount)} ${doc.number} पर दर्ज हो गया।` }),
       stats: [{ label: 'Invoice', value: doc.number }, { label: 'Received', value: inr(p.amount) }, { label: 'Status', value: doc.status }],
-      more: { label: `Open ${doc.number}`, to: `/billing/${a.docId}` },
+      more: can(ctx, 'billing.view') ? { label: `Open ${doc.number}`, to: `/billing/${a.docId}` } : undefined,
       audit: { entity: 'Payment', entityId: p._id, summary: `Mango recorded ${inr(p.amount)} against ${doc.number}` },
     };
   },

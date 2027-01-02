@@ -7,13 +7,14 @@ import { cn, ymd } from '@/lib/utils'
 import { useAuth, useCan } from '@/store/auth'
 import { Avatar, ErrorState, Panel, Skeleton } from '@/components/ui/misc'
 import type { BoardPerson, BoardRes, LeaveReq } from '../hr/types'
+import { attendanceTodayAllowed } from './access'
 import { CODE, LATE, RequestCard, SLOT, Stat, WAITING, dayLabel, t12 } from '../hr/ui'
 
 /** Dashboard card for managers: who is in, on leave, on permission or not in yet today. */
 export function AttendanceToday() {
   const can = useCan()
-  const attendance = useAuth((s) => !!s.profile && (s.profile.platformRole === 'superadmin' || s.profile.features.includes('attendance')))
-  if (!attendance || !(can('attendance.view_team') || can('attendance.manage'))) return null
+  const profile = useAuth((s) => s.profile)
+  if (!attendanceTodayAllowed(profile, can)) return null
   return <TodayCard approver={can('leave.approve')} />
 }
 
@@ -27,7 +28,7 @@ function TodayCard({ approver }: { approver: boolean }) {
   const perms = (d?.people || []).filter((p) => p.day.permissions.length)
   const holiday = d?.people.find((p) => p.day.holiday)?.day.holiday
   return (
-    <section className="mb-6">
+    <section>
       <Panel
         title={<span>Today <span className="text-[13px] font-bold text-dim">· {dayLabel(today, { weekday: 'long', day: 'numeric', month: 'short' })}</span></span>}
         actions={<Link to="/attendance" className="inline-flex items-center gap-0.5 text-xs font-bold text-accent hover:underline">Attendance <ChevronRight className="h-3.5 w-3.5" /></Link>}
@@ -36,7 +37,7 @@ function TodayCard({ approver }: { approver: boolean }) {
           <p className="text-[13px] text-dim">No active team members to show.</p>
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+            <div className="grid grid-cols-2 gap-2 @min-[480px]:grid-cols-3 @min-[680px]:grid-cols-5">
               <Stat label="In office" value={<>{d.counts.in + d.counts.late}<small className="text-[13px] font-bold text-faint">/{d.counts.total}</small></>} color={CODE.present.color} sub={d.counts.late ? `${d.counts.late} late` : undefined} />
               <Stat label="On leave" value={d.counts.leave} color={CODE.leave.color} />
               <Stat label="Permission" value={d.counts.permission} color={SLOT.morning.color} />
@@ -50,7 +51,7 @@ function TodayCard({ approver }: { approver: boolean }) {
               )}
             </div>
             {d.counts.off === d.counts.total && <p className="mt-3 text-[13px] text-dim">{holiday ? `${holiday} — the office is closed today.` : 'Everyone has the day off today.'}</p>}
-            <div className="mt-4 grid gap-4 md:grid-cols-2">
+            <div className="mt-4 grid gap-4 @min-[560px]:grid-cols-2">
               <List title="On leave today" empty="Nobody is on leave." people={of('leave')} render={(p) => p.day.leaveType || CODE[p.day.code]?.label || 'Leave'} />
               <List
                 title="Permission today"
@@ -76,7 +77,7 @@ function TodayCard({ approver }: { approver: boolean }) {
               </Fold>
               <Fold title={`Checked in · ${of('in', 'late').length}`}>
                 {of('in', 'late').length ? (
-                  <ul className="grid gap-1 sm:grid-cols-2">
+                  <ul className="grid gap-1 @min-[480px]:grid-cols-2">
                     {of('in', 'late').sort((a, b) => (a.day.in || '').localeCompare(b.day.in || '')).map((p) => (
                       <li key={p.user.id}>
                         <Link to={person(p.user.id)} className="flex items-center gap-2 rounded-xl px-2 py-1.5 text-[13px] hover:bg-hover">
@@ -113,10 +114,10 @@ function WaitingForYou() {
   if (!items.length) return null
   return (
     <div className="mt-4">
-      <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide" style={{ color: WAITING }}>
+      <h4 className="mb-2 flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-warn">
         <Hourglass className="h-3.5 w-3.5" aria-hidden /> Waiting for your approval · {items.length}
       </h4>
-      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-2 @min-[560px]:grid-cols-2 @min-[900px]:grid-cols-3">
         {items.slice(0, WAITING_SHOWN).map((r) => <RequestCard key={r.id} r={r} showPerson />)}
       </div>
       {items.length > WAITING_SHOWN && (

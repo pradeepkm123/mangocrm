@@ -53,6 +53,12 @@ export type OrgSettings = {
   state?: string
   phone?: string
   email?: string
+  /** Printed on tax invoices and ledgers besides the above (Settings > Business & GST details); each may be empty. */
+  pincode?: string
+  altPhone?: string
+  pan?: string
+  cin?: string
+  udyam?: string
   invoiceTerms?: string
   leadSources?: string[]
   /** "Interested in" choices on the lead form (Settings → Lead sources, interests & call reasons). */
@@ -161,7 +167,8 @@ export type Service = {
   branchId?: Id | null
   ticketNo: number
   kind: 'Service' | 'Job'
-  customerId: { id: Id; name: string; company?: string; phone?: string; address?: string }
+  /** null when this login may not see the customer (another branch’s) or it was removed. */
+  customerId: { id: Id; name: string; company?: string; phone?: string; address?: string } | null
   /** One or more issue types, comma-separated ("Camera Issue, Automation Issue"). */
   issueType?: string
   /** The product or model being serviced, as written. */
@@ -216,7 +223,7 @@ export type BillingDoc = {
   dueDate?: string
   validUntil?: string
   customerId: Id
-  customerSnapshot: { name: string; company?: string; gstin?: string; address?: string; shippingAddress?: string; state?: string; phone?: string; email?: string }
+  customerSnapshot: { name: string; company?: string; gstin?: string; address?: string; shippingAddress?: string; city?: string; pincode?: string; state?: string; phone?: string; email?: string }
   status: string
   interState: boolean
   items: LineItem[]
@@ -258,7 +265,8 @@ export type Task = {
   assigneeId: Ref | Id
   done: boolean
   recurrence: 'none' | 'daily' | 'weekly' | 'monthly'
-  related?: { kind: 'lead' | 'customer' | 'service'; id: Id; label: string } | null
+  /** `open: false`: this login cannot open the record, so show its name without a link. */
+  related?: { kind: 'lead' | 'customer' | 'service'; id: Id; label: string; open?: boolean } | null
   createdBy?: Ref | Id
   /** Voice message: signed, time-limited URL of the recording. */
   voiceUrl?: string | null
@@ -295,10 +303,12 @@ export type Member = {
   permRevokes?: string[]
   /** Two-factor sign-in on (the key itself never leaves the server). */
   twoFactor?: { enabled: boolean; enabledAt: string | null }
+  /** The last invitation email to this login (a member who has not joined yet): what happened to it. */
+  lastInviteMail?: { at: string; delivered: boolean; via: 'platform' | 'company' | null; reason: string | null } | null
 }
 
 export type Role = { id: Id; key: string; name: string; system: boolean; scope: RoleScope; permissions: string[]; users: number; worksLike?: string | null }
 
 export type Notification = { id: Id; type: string; title: string; body?: string; link?: string; readAt?: string | null; createdAt: string }
-export type AuditEntry = { id: Id; userName?: string; action: string; entity?: string; entityId?: Id; summary?: string; createdAt: string; changes?: unknown }
+export type AuditEntry = { id: Id; userName?: string; action: string; entity?: string; entityId?: Id; summary?: string; createdAt: string; changes?: unknown; open?: boolean }
 export type SearchHit = { kind: string; id: Id; title: string; sub: string; link: string; docType?: string }

@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
-  CalendarClock, Check, CheckSquare, ChevronLeft, ChevronRight, ClipboardList, Download, ExternalLink, FileText, Fingerprint, Gift, ListTodo, MessageSquare, Mic, MoreHorizontal, Pencil, Phone, Plus, Sparkles, Target, Users, Wrench,
+  CalendarClock, Check, CheckSquare, ChevronLeft, ChevronRight, ClipboardList, Download, ExternalLink, Gift, ListTodo, Mic, MoreHorizontal, Pencil, Phone, Plus, Sparkles, Users,
 } from 'lucide-react'
 import { get, patch, post, qs } from '@/lib/api'
 import { addDays, ago, cn, fmtYmd, greetName, ymd } from '@/lib/utils'
@@ -21,6 +21,8 @@ import { errMsg } from '../shared'
 import { TaskForm } from '../tasks/TaskForm'
 import { SpeakReminder } from '../tasks/SpeakReminder'
 import { useLeadSheet } from '../leads/sheet-store'
+import { promoKind } from './access'
+import { quickShortcuts } from './shortcuts'
 import { useTicketSheet } from '../services/sheet-store'
 
 type Quick = NonNullable<ReturnType<typeof useUi.getState>['quick']>
@@ -74,11 +76,11 @@ export function WelcomeBanner({ sub, greet = 'Hi', meta, actions }: { sub: React
   const setHelp = useUi((s) => s.setHelp)
   const first = greetName(profile?.user.name)
   return (
-    <section aria-label="Welcome" className="relative isolate flex min-h-[250px] min-w-0 items-center gap-6 overflow-hidden rounded-[30px] p-6 text-white shadow-pop ring-1 ring-white/20 md:p-8 xl:min-h-[290px]">
+    <section aria-label="Welcome" className="relative isolate flex min-h-[250px] min-w-0 items-center gap-6 overflow-hidden rounded-[30px] p-6 text-white shadow-pop ring-1 ring-white/20 @min-[600px]:p-8 @min-[700px]:min-h-[290px]">
       <WelcomeArt />
       <div className="relative flex min-w-0 flex-1 flex-col">
         {meta && <p className="mb-3 w-fit rounded-full bg-white/15 px-3 py-1 text-[12px] font-bold text-white/95 ring-1 ring-white/25 backdrop-blur-md">{meta}</p>}
-        <h1 className="text-[27px] font-extrabold leading-[1.12] tracking-tight [text-wrap:balance] md:text-[34px]">
+        <h1 className="text-[27px] font-extrabold leading-[1.12] tracking-tight [text-wrap:balance] @min-[600px]:text-[34px]">
           {greet}, {first}!{' '}
           <span className="block">What are your plans for today?</span>
         </h1>
@@ -93,26 +95,16 @@ export function WelcomeBanner({ sub, greet = 'Hi', meta, actions }: { sub: React
       <button
         type="button"
         onClick={() => setHelp(true)}
-        className="press relative hidden shrink-0 place-items-center rounded-full p-3 md:grid"
+        className="press relative hidden shrink-0 place-items-center rounded-full p-3 @min-[520px]:grid"
         aria-label="Ask Mango, your MangoFlo guide"
         title="Ask Mango"
       >
-        <span className="orb block h-28 w-28 lg:h-36 lg:w-36" />
-        <span className="mt-3 rounded-full bg-white/15 px-3 py-1 text-[11.5px] font-bold ring-1 ring-white/25 backdrop-blur-md">MangoFlo Intelligence</span>
+        <span className="orb block h-28 w-28 @min-[700px]:h-36 @min-[700px]:w-36" />
+        <span className="mt-3 rounded-full bg-black/25 px-3 py-1 text-[11.5px] font-bold text-white ring-1 ring-white/25 backdrop-blur-md">MangoFlo Intelligence</span>
       </button>
     </section>
   )
 }
-
-type Shortcut = { key: string; title: string; sub: string; icon: typeof Target; quick?: Quick; to?: string; perm: string; tone: string }
-const SHORTCUTS: Shortcut[] = [
-  { key: 'lead', title: 'Capture a lead', sub: 'Add an enquiry and its follow-up', icon: Target, quick: 'lead', perm: 'leads.create', tone: 'from-[#7b78f5] to-[#4f4bd8]' },
-  { key: 'service', title: 'Log a service job', sub: 'Create a ticket and assign it', icon: Wrench, quick: 'service', perm: 'services.create', tone: 'from-[#5aa9ff] to-[#3b6fe0]' },
-  { key: 'quote', title: 'Send a quotation', sub: 'Price it with GST in a minute', icon: FileText, quick: 'quotation', perm: 'billing.create', tone: 'from-[#ff8fae] to-[#e5487a]' },
-  { key: 'task', title: 'Plan your day', sub: 'Add a to-do or a reminder', icon: CalendarClock, quick: 'task', perm: 'tasks.create', tone: 'from-[#3cd3a3] to-[#0f9a73]' },
-  { key: 'chat', title: 'Talk to your team', sub: 'Messages, photos and voice notes', icon: MessageSquare, to: '/chat', perm: 'chat.use', tone: 'from-[#7b78f5] to-[#4f4bd8]' },
-  { key: 'attendance', title: 'Mark attendance', sub: 'Check in with your location', icon: Fingerprint, to: '/attendance', perm: 'attendance.mark', tone: 'from-[#5aa9ff] to-[#3b6fe0]' },
-]
 
 /** The three most useful things this person may start, plus the full create menu. */
 export function QuickActions() {
@@ -120,7 +112,7 @@ export function QuickActions() {
   const openQuick = useUi((s) => s.openQuick)
   const navigate = useNavigate()
   const creates = useCreates()
-  const list = SHORTCUTS.filter((s) => can(s.perm)).slice(0, 3)
+  const list = quickShortcuts(can)
   if (!list.length) return null
   return (
     <section aria-labelledby="quick-actions" className="flex min-w-0 flex-col rounded-[30px] border border-card-line bg-surface p-4 shadow-panel md:p-5">
@@ -145,21 +137,21 @@ export function QuickActions() {
           </Menu>
         )}
       </div>
-      <div className="grid flex-1 content-start gap-2.5 sm:grid-cols-3 xl:grid-cols-1">
+      <div className="grid flex-1 content-start gap-2.5 @min-[480px]:grid-cols-3">
         {list.map((s) => (
           <button
             key={s.key}
             onClick={() => (s.quick ? openQuick(s.quick) : navigate(s.to!))}
-            className="press lift group flex min-w-0 items-center gap-3.5 rounded-[22px] border border-card-line bg-[color-mix(in_srgb,var(--surface-opaque)_55%,transparent)] p-3 text-left sm:max-xl:flex-col sm:max-xl:items-start sm:max-xl:gap-2.5"
+            className="press lift group flex min-w-0 items-center gap-3.5 rounded-[22px] border border-card-line bg-[color-mix(in_srgb,var(--surface-opaque)_55%,transparent)] p-3 text-left @max-[17rem]:flex-col @max-[17rem]:items-start @max-[17rem]:gap-2 @min-[480px]:flex-col @min-[480px]:items-start @min-[480px]:gap-2.5"
           >
             <span className={cn('grid h-12 w-12 shrink-0 place-items-center rounded-[16px] bg-gradient-to-br text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_8px_18px_rgba(40,36,140,0.22)]', s.tone)}>
               <s.icon className="h-[22px] w-[22px]" strokeWidth={2} />
             </span>
             <span className="min-w-0 flex-1">
-              <b className="block truncate text-[14.5px] font-extrabold tracking-tight">{s.title}</b>
-              <small className="block truncate text-[12px] text-faint sm:max-xl:line-clamp-2 sm:max-xl:whitespace-normal">{s.sub}</small>
+              <b className="line-clamp-2 block text-[14.5px] font-extrabold leading-snug tracking-tight [overflow-wrap:anywhere]">{s.title}</b>
+              <small className="line-clamp-2 block text-[12px] leading-snug text-faint [overflow-wrap:anywhere]">{s.sub}</small>
             </span>
-            <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-accent sm:max-xl:hidden" />
+            <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-accent @max-[17rem]:hidden @min-[480px]:hidden" />
           </button>
         ))}
       </div>
@@ -237,14 +229,14 @@ function useOpenTask(edit: (t: Task) => void) {
   const navigate = useNavigate()
   return {
     target: (t: Task) => {
-      const r = t.related
+      const r = t.related?.open === false ? null : t.related // no way into a record this login cannot open
       if (r?.kind === 'lead' && allowed(profile, { perm: 'leads.view', feature: 'leads' })) return 'Open lead'
       if (r?.kind === 'service' && allowed(profile, { perm: 'services.view', feature: 'service' })) return 'Open ticket'
       if (r?.kind === 'customer' && allowed(profile, { perm: 'customers.view' })) return 'Open customer'
       return null
     },
     open: (t: Task) => {
-      const r = t.related
+      const r = t.related?.open === false ? null : t.related // no way into a record this login cannot open
       if (r?.kind === 'lead' && allowed(profile, { perm: 'leads.view', feature: 'leads' })) return useLeadSheet.getState().open(r.id)
       if (r?.kind === 'service' && allowed(profile, { perm: 'services.view', feature: 'service' })) return useTicketSheet.getState().open(r.id)
       if (r?.kind === 'customer' && allowed(profile, { perm: 'customers.view' })) return navigate(`/customers/${r.id}`)
@@ -486,7 +478,7 @@ export function TodayTasks() {
         {items.map((t, i) => {
           const overdue = !t.done && t.date < today
           return (
-            <li key={t.id} className={cn('grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-[18px] px-4 py-3 sm:grid-cols-[auto_minmax(0,1.4fr)_minmax(0,0.8fr)_auto]', i === 0 ? 'bg-surface shadow-[0_12px_30px_rgba(76,74,180,0.12)] ring-1 ring-[var(--border)]' : 'hover:bg-s2')}>
+            <li key={t.id} className={cn('grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-[18px] px-4 py-3 @min-[480px]:grid-cols-[auto_minmax(0,1.4fr)_minmax(0,0.8fr)_auto]', i === 0 ? 'bg-surface shadow-[0_12px_30px_rgba(76,74,180,0.12)] ring-1 ring-[var(--border)]' : 'hover:bg-s2')}>
               <input
                 type="checkbox"
                 checked={t.done}
@@ -499,7 +491,7 @@ export function TodayTasks() {
                 <b className={cn('block truncate text-[14px] hover:text-accent', t.done && 'text-faint line-through')}>{t.title}</b>
                 <small className={cn('text-[11.5px]', overdue ? 'font-bold text-bad' : 'text-faint')}>{overdue ? `Overdue since ${fmtYmd(t.date)}` : time12(t.time)}</small>
               </button>
-              <span className="hidden min-w-0 sm:block">
+              <span className="hidden min-w-0 @min-[480px]:block">
                 <small className="block text-[11px] text-faint">Type</small>
                 <b className="block truncate text-[12.5px]">{t.type}{t.related ? ` · ${t.related.label}` : ''}</b>
               </span>
@@ -522,14 +514,13 @@ export function PromoCard() {
   const navigate = useNavigate()
   const installEvent = usePwa((s) => s.installEvent)
   const [speak, setSpeak] = useState(false)
-  const s = profile?.subscription
-  const admin = profile?.permissions.includes('settings.manage') && profile.platformRole !== 'superadmin' && profile.plans !== false
+  const kind = promoKind(profile, !!installEvent)
   let card: { title: string; body: string; cta: string; icon: typeof Gift; go: () => void } | null = null
-  if (admin && s && (s.kind === 'trial' || s.kind === 'free' || (s.daysLeft != null && s.daysLeft <= 14))) {
-    card = { title: s.kind === 'paid' ? 'Renew your plan' : 'Choose your plan', body: 'Keep leads, service, GST billing and field sales on for your whole team.', cta: 'See plans', icon: Gift, go: () => navigate('/plan?renew=1') }
-  } else if (installEvent) {
+  if (kind === 'plan') {
+    card = { title: profile?.subscription?.kind === 'paid' ? 'Renew your plan' : 'Choose your plan', body: 'Keep leads, service, GST billing and field sales on for your whole team.', cta: 'See plans', icon: Gift, go: () => navigate('/plan?renew=1') }
+  } else if (kind === 'install') {
     card = { title: 'Get the app', body: 'Install it on this phone or computer: quicker to open, with notifications.', cta: 'Install', icon: Download, go: () => promptInstall() }
-  } else if (profile?.permissions.includes('tasks.create')) {
+  } else if (kind === 'speak') {
     card = { title: 'Speak a reminder', body: 'Say it in English, Tamil or Hindi — it lands on your to-do list with the time.', cta: 'Try it', icon: Mic, go: () => setSpeak(true) }
   }
   if (!card) return null
@@ -542,7 +533,7 @@ export function PromoCard() {
       </span>
       <div className="my-4">
         <b className="block text-[22px] font-extrabold tracking-tight">{card.title}</b>
-        <p className="mt-2 text-[13px] leading-relaxed text-white/85">{card.body}</p>
+        <p className="mt-2 text-[13px] leading-relaxed text-white">{card.body}</p>
       </div>
       <Button variant="dark" onClick={card.go}>{card.cta}</Button>
       {speak && <SpeakReminder open onOpenChange={setSpeak} />}
@@ -566,7 +557,7 @@ export function Ring({ value, label }: { value: number; label: string }) {
 
 export function RingCard({ kicker, title, value, note, to, action }: { kicker: string; title: string; value: number; note: string; to?: string; action?: string }) {
   return (
-    <div className="rounded-[26px] border border-card-line bg-surface p-5 shadow-panel">
+    <div className="flex flex-col justify-center rounded-[26px] border border-card-line bg-surface p-5 shadow-panel">
       <div className="flex items-center gap-3">
         <Ring value={value} label={title} />
         <div className="min-w-0">

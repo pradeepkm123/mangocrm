@@ -10,6 +10,7 @@ import { Field, Input, Select, Textarea } from '@/components/ui/form'
 import { ErrorState, PageHeader, Panel, SkeletonRows, Badge } from '@/components/ui/misc'
 import { applyServerErrors, errMsg } from '../shared'
 import { GST_STATES, gstinProblem, type GstinLookup } from '../services/ops'
+import { identityProblem, panOfGstin, panProblem } from '../billing/vendor/identity-types'
 import { useSession } from '../auth/session'
 import { Link, useLocation } from 'react-router-dom'
 import { BackupPanel } from '../backup/Backup'
@@ -81,7 +82,7 @@ export default function SettingsPage() {
     if (problem) return setErrors((x) => ({ ...x, gstin: problem }))
     setErrors((x) => ({ ...x, gstin: '' }))
     const state = GST_STATES[g.slice(0, 2)]
-    setV((x) => ({ ...x, gstin: g, ...(state ? { state } : {}) }))
+    setV((x) => ({ ...x, gstin: g, ...(state ? { state } : {}), ...(x.pan?.trim() ? {} : { pan: panOfGstin(g) }) }))
     setFetching(true)
     try {
       const res = await get<GstinLookup>(`/customers/gstin/${g}`)
@@ -100,16 +101,36 @@ export default function SettingsPage() {
     mutationFn: () => patch('/settings/organization', {
       name: v.name, gstin: v.gstin || '', legalName: v.legalName || '', address: v.address || '', state: v.state || '', phone: v.phone || '', email: v.email || '',
       invoiceTerms: v.invoiceTerms || '', leadAutoAssign: v.leadAutoAssign,
+      pincode: v.pincode || '', altPhone: v.altPhone || '', pan: v.pan || '', cin: v.cin || '', udyam: v.udyam || '',
     }),
     onSuccess: async () => { setErrors({}); toast.success('Settings saved'); await reloadProfile(); refetch() },
     onError: (e) => applyServerErrors(e, ((k: string, o: { message?: string }) => setErrors((x) => ({ ...x, [k]: o.message || '' }))) as never),
   })
   if (error) return <ErrorState error={error} onRetry={refetch} />
   if (!data) return <SkeletonRows rows={8} />
-  const s = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setV({ ...v, [k]: e.target.value })
+  // A box that is edited loses its old error: what was said about it no longer describes what is in it.
+  const s = (k: keyof typeof v) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => { setV({ ...v, [k]: e.target.value }); if (errors[k]) setErrors((x) => ({ ...x, [k]: '' })) }
+  /** The details printed on invoices and ledgers are in capitals (PAN, CIN, Udyam). */
+  const caps = (k: 'pan' | 'cin' | 'udyam') => (e: React.ChangeEvent<HTMLInputElement>) => { setV({ ...v, [k]: e.target.value.toUpperCase() }); if (errors[k]) setErrors((x) => ({ ...x, [k]: '' })) }
+  const ofGstin = panOfGstin(v.gstin)
+  /** Says what is wrong with the identity boxes before the save is sent (the server checks them again), and puts the cursor in the first one. */
+  const submit = () => {
+    const found: Record<string, string> = {
+      pincode: identityProblem('pincode', v.pincode) || '', altPhone: identityProblem('altPhone', v.altPhone) || '', pan: panProblem(v.pan, v.gstin) || '',
+      cin: identityProblem('cin', v.cin) || '', udyam: identityProblem('udyam', v.udyam) || '',
+    }
+    const first = Object.keys(found).find((k) => found[k])
+    setErrors((x) => ({ ...x, ...found }))
+    if (first) {
+      toast.error('Some details need a change: see the highlighted boxes')
+      document.getElementById(`org-${first}`)?.focus()
+      return
+    }
+    save.mutate()
+  }
   return (
     <div className="page-in">
-      <PageHeader kicker="Organization" title="Settings" subtitle={plans ? <>Plan: <Badge tone="accent">{data.planInfo.name}</Badge> · <Link to="/plan" className="font-bold text-accent hover:underline">Plan & billing</Link></> : 'Company details, GST, branches, lists and backups'} actions={<Button loading={save.isPending} onClick={() => save.mutate()}>Save settings</Button>} />
+      <PageHeader kicker="Organization" title="Settings" subtitle={plans ? <>Plan: <Badge tone="accent">{data.planInfo.name}</Badge> · <Link to="/plan" className="font-bold text-accent hover:underline">Plan & billing</Link></> : 'Company details, GST, branches, lists and backups'} actions={<Button loading={save.isPending} onClick={submit}>Save settings</Button>} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="Business & GST details" className="lg:row-span-2">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -125,6 +146,22 @@ export default function SettingsPage() {
             <Field label="Phone" error={errors.phone}><Input value={v.phone || ''} onChange={s('phone')} /></Field>
             <Field label="Email" error={errors.email}><Input value={v.email || ''} onChange={s('email')} /></Field>
             <Field label="Address" className="sm:col-span-2"><Textarea value={v.address || ''} onChange={s('address')} /></Field>
+            <p className="text-xs text-faint sm:col-span-2">These are printed on the invoices your distributors and dealers receive, on their ledgers, and on your own invoices when you pick the supplier format in Billing settings. A box left empty prints nothing.</p>
+            <Field label="PIN code" htmlFor="org-pincode" hint="6 digits, printed after the address" error={errors.pincode}>
+              <Input id="org-pincode" inputMode="numeric" autoComplete="postal-code" maxLength={6} value={v.pincode || ''} onChange={s('pincode')} placeholder="600001" />
+            </Field>
+            <Field label="Second phone" htmlFor="org-altPhone" hint="Printed after the phone" error={errors.altPhone}>
+              <Input id="org-altPhone" type="tel" autoComplete="off" maxLength={20} value={v.altPhone || ''} onChange={s('altPhone')} />
+            </Field>
+            <Field label="PAN" htmlFor="org-pan" error={errors.pan} hint={ofGstin && !v.pan?.trim() ? `Leave empty to use the PAN inside the GSTIN (${ofGstin})` : 'Like ABCDE1234F. It must be the one inside the GSTIN'}>
+              <Input id="org-pan" className="uppercase" autoComplete="off" maxLength={10} value={v.pan || ''} onChange={caps('pan')} placeholder={ofGstin || 'ABCDE1234F'} />
+            </Field>
+            <Field label="CIN" htmlFor="org-cin" hint="21 characters. Leave empty if you have none" error={errors.cin}>
+              <Input id="org-cin" className="uppercase" autoComplete="off" maxLength={21} value={v.cin || ''} onChange={caps('cin')} placeholder="U12345TN2010PTC123456" />
+            </Field>
+            <Field label="Udyam number" htmlFor="org-udyam" hint="Like UDYAM-TN-00-0000000. Leave empty if you have none" error={errors.udyam}>
+              <Input id="org-udyam" className="uppercase" autoComplete="off" maxLength={24} value={v.udyam || ''} onChange={caps('udyam')} placeholder="UDYAM-TN-00-0000000" />
+            </Field>
             <Field label="Default invoice terms" className="sm:col-span-2"><Textarea value={v.invoiceTerms || ''} onChange={s('invoiceTerms')} className="min-h-28" /></Field>
           </div>
         </Panel>

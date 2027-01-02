@@ -61,7 +61,14 @@ partnerScope('CreditLimitRequest', { read: vendorRows, write: vendorRows });
 partnerScope('VendorNote', { read: (p) => (p.vendorId ? { vendorId: p.vendorId, status: 'approved' } : null) });
 // What it lists on a dispatch: the serial numbers coming and its invoice (added with the dispatch only).
 partnerScope('DispatchSerial', { read: vendorRows, save: (p, doc) => doc.isNew && p.kind === 'vendor' && same(doc.vendorId, p.vendorId) });
-partnerScope('VendorInvoice', { read: vendorRows, save: (p, doc) => doc.isNew && p.kind === 'vendor' && same(doc.vendorId, p.vendorId) });
+// Its own tax invoice (modules/vendor-invoices) is made with the dispatch or after it, and changed until the company bills it: a new one is its own,
+// an existing one is saved only while unbilled, with the same orders and dispatch (the update itself is held to the unbilled rows by the route).
+partnerScope('VendorInvoice', {
+  read: vendorRows,
+  write: vendorRows,
+  save: (p, doc) => p.kind === 'vendor' && same(doc.vendorId, p.vendorId)
+    && (doc.isNew || (!doc.purchaseId && !doc.isModified('purchaseId') && sidesKept(doc, 'vendorId', 'orderId', 'shipmentId'))),
+});
 // Files it uploads from the portal (its invoices): its own uploads only. Files of its own orders are
 // shown to it by the server (asCompany) after checking the order is its own.
 partnerScope('FileObject', { read: (p) => ({ ownerId: p.userId }), save: (p, doc) => doc.isNew && same(doc.ownerId, p.userId) && /^portal\./.test(doc.purpose || '') });

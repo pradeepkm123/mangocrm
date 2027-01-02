@@ -7,6 +7,7 @@ import { CreditApproval, Expense, Purchase, Vendor } from './model.js';
 import { branchCustomerIds, customerBalances, vendorBalances } from './balances.js';
 import { listAccounts } from './accounts.js';
 import { istStart, monthKeys, ymdBounds } from './util.js';
+import { lateFilter } from './bill-due.js';
 import { PaymentCheck } from '../payproof/model.js';
 
 const OPEN = { type: 'invoice', status: { $in: ['Unpaid', 'Partially Paid'] } };
@@ -77,7 +78,7 @@ export async function overview(ctx) {
   if (can(ctx, 'purchases.view')) {
     jobs.push(Promise.all([
       vendorBalances(ctx),
-      Purchase.aggregate([{ $match: { ...t, ...branchMatch(), status: { $in: ['Unpaid', 'Partially Paid'] }, dueDate: { $lt: new Date() } } }, { $group: { _id: null, v: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 } } }]),
+      Purchase.aggregate([{ $match: { ...t, ...branchMatch(), status: { $in: ['Unpaid', 'Partially Paid'] }, ...lateFilter() } }, { $group: { _id: null, v: { $sum: { $subtract: ['$totals.grandTotal', '$amountPaid'] } }, n: { $sum: 1 } } }]),
       Purchase.aggregate([{ $match: { ...t, ...branchMatch(), status: { $ne: 'Cancelled' }, date: { $gte: month.from, $lt: month.to } } }, { $group: { _id: null, v: { $sum: '$totals.grandTotal' }, n: { $sum: 1 } } }]),
     ]).then(([vb, overdue, mon]) => {
       out.payables = { total: [...vb.values()].reduce((a, r) => a + Math.max(0, r.balance), 0), overdue: overdue[0]?.v || 0, overdueBills: overdue[0]?.n || 0, purchasedThisMonth: mon[0]?.v || 0, bills: mon[0]?.n || 0 };

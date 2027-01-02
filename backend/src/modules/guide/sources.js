@@ -3,6 +3,7 @@ import { OPEN_LEAD_STAGES, LEAD_STAGES } from '../../config/permissions.js';
 import { can, hasFeature, scopeFilter } from '../../middleware/auth.js';
 import { SCOPE as SERVICE_SCOPE } from '../../services/service.service.js';
 import { branchTaskFilter } from '../../services/task.service.js';
+import { openableIds } from '../../services/openable.js';
 import * as attendance from '../hr/attendance.service.js';
 import * as leave from '../hr/leave.service.js';
 import { PayrollRun } from '../hr/models.js';
@@ -89,6 +90,9 @@ async function taskItems(ctx, c) {
     .sort({ date: 1, time: 1 }).limit(80).select('title date time priority type createdBy related');
   const others = [...new Set(rows.filter((t) => t.createdBy && !same(t.createdBy, ctx.userId)).map((t) => sid(t.createdBy)))];
   const names = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: others } }).select('name').setOptions({ withDeleted: true })).map((u) => [sid(u), u.name]));
+  // A to-do can be linked to a record its owner cannot open; such a row leads to the to-do list instead.
+  const linkedTo = (kind) => rows.filter((t) => t.related?.kind === kind && t.related.id).map((t) => t.related.id);
+  const opens = new Set((await Promise.all(['lead', 'service', 'customer'].map(async (k) => [...(await openableIds(ctx, k, linkedTo(k)))].map((id) => `${k}:${id}`)))).flat());
   const out = [];
   for (const t of rows) {
     let priority = dateClass({ due: t.date, today: c.ymd, important: t.priority === 'High' });
@@ -100,14 +104,15 @@ async function taskItems(ctx, c) {
     const by = names.get(sid(t.createdBy)) || null;
     const when = overdueDays ? `Was due ${fmtDate(t.date)}, ${lateText(overdueDays)}` : t.date === c.ymd ? (t.time ? `Today at ${t.time}` : 'Due today') : `Due ${fmtDate(t.date)}${t.time ? ` at ${t.time}` : ''}`;
     const rel = t.related?.kind && t.related?.id ? t.related : null;
-    const to = rel?.kind === 'lead' ? `/leads/${rel.id}` : rel?.kind === 'service' ? `/services/${rel.id}` : rel?.kind === 'customer' ? `/customers/${rel.id}` : '/todo';
+    const link = rel && opens.has(`${rel.kind}:${sid(rel.id)}`) ? rel : null;
+    const to = link ? `/${link.kind}s/${link.id}` : '/todo';
     out.push(item({
       key: `task:${sid(t._id)}:${t.date}`, kind: meeting ? 'meeting' : 'task', priority,
       title: t.title, reason: `${when}${by ? ` · assigned by ${by}` : ''}${t.priority === 'High' ? ' · High priority' : ''}.`,
       params: { title: t.title, type: t.type, date: t.date, time: t.time || null, by, high: t.priority === 'High' },
       due: t.date, time: t.time || null, overdueDays,
       record: { type: 'task', id: sid(t._id), label: t.title, related: rel ? { kind: rel.kind, id: sid(rel.id), label: rel.label || null } : null },
-      module: 'tasks', action: { label: meeting ? 'Open meeting' : rel ? 'Open' : 'Open to-do list', to },
+      module: 'tasks', action: { label: meeting ? 'Open meeting' : link ? 'Open' : 'Open to-do list', to },
       score: score({ overdueDays, assignedByOther: Boolean(by), minutesAway, weight: t.priority === 'High' ? 4 : 0 }),
     }));
   }
@@ -302,6 +307,7 @@ async function serviceItems(ctx, c) {
       }));
     jobs.push(pendingDiscounts(ctx).then((rows) => {
       for (const r of rows) {
+        if (r.open === false) continue; // not this person's to decide: its ticket does not open for them
         out.push(item({
           key: `discount-decide:${r.serviceId}:${r.request?.requestedAt ? new Date(r.request.requestedAt).getTime() : 0}`, kind: 'discount-decide', priority: 'high',
           title: `Decide the discount asked on ticket #${r.ticketNo}`, reason: `${r.request?.requestedByName || 'The technician'} asked for ${rupees(r.request?.amount)} off for ${r.customer || 'the customer'}.`,
@@ -369,6 +375,7 @@ async function materialItems(ctx) {
   if (can(ctx, 'materials.approve')) {
     jobs.push(pendingRequests(ctx).then((rows) => {
       for (const r of rows) {
+        if (r.open === false) continue; // not this person's to issue: its ticket does not open for them
         out.push(item({
           key: `parts-issue:${r.serviceId}:${sid(r.line?.id || r.line?._id)}`, kind: 'parts-issue', priority: 'high',
           title: `Issue ${r.line?.qty || ''} ${r.line?.name || 'parts'} for ticket #${r.ticketNo}`.replace(/\s+/g, ' '),

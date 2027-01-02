@@ -349,6 +349,24 @@ const otherChargesSchema = new Schema({
   gstRate: Number, cgst: Number, sgst: Number, igst: Number, total: Number,
 }, { _id: false });
 
+// "Dispatch and reference details": the boxes of the tax invoice's details grid (delivery note, terms of payment, buyer's order,
+// transport, terms of delivery...) that a document has no other field for. On invoices, challans and credit notes; every box is
+// optional. A date here is a plain day (yyyy-mm-dd), not a moment, so it prints as it was typed in any time zone.
+const dispatchDay = () => ({ type: String, trim: true, match: /^\d{4}-\d{2}-\d{2}$/ });
+const dispatchSchema = new Schema({
+  deliveryNote: { type: String, trim: true, maxlength: 120 },
+  deliveryNoteDate: dispatchDay(),
+  paymentTerms: { type: String, trim: true, maxlength: 120 },
+  referenceDate: dispatchDay(), // the date of `reference`
+  otherReferences: { type: String, trim: true, maxlength: 120 },
+  buyerOrderNo: { type: String, trim: true, maxlength: 120 },
+  buyerOrderDate: dispatchDay(),
+  dispatchDocNo: { type: String, trim: true, maxlength: 120 },
+  dispatchedThrough: { type: String, trim: true, maxlength: 120 },
+  destination: { type: String, trim: true, maxlength: 120 },
+  termsOfDelivery: { type: String, trim: true, maxlength: 500 },
+}, { _id: false });
+
 const billingDocSchema = new Schema({
   type: { type: String, enum: DOC_TYPES, required: true },
   // 'bos' = bill of supply: no GST on any line, numbered in its own series (QT-BOS/2026-27/0001).
@@ -359,7 +377,8 @@ const billingDocSchema = new Schema({
   dueDate: Date,
   validUntil: Date,
   customerId: { type: ObjectId, ref: 'Customer', required: true },
-  customerSnapshot: { name: String, company: String, gstin: String, address: String, shippingAddress: String, state: String, phone: String, email: String },
+  // The billed-to as it stood when the document was made. `city` and `pincode` are newer: a document made before them prints without.
+  customerSnapshot: { name: String, company: String, gstin: String, address: String, shippingAddress: String, city: String, pincode: String, state: String, phone: String, email: String },
   serviceId: { type: ObjectId, ref: 'Service' },
   leadId: { type: ObjectId, ref: 'Lead' },
   sourceDocId: { type: ObjectId, ref: 'BillingDoc' },
@@ -389,6 +408,8 @@ const billingDocSchema = new Schema({
   // service bills whose material was issued on the job, price-only credit notes).
   stockMode: { type: String, enum: ['auto', 'none'], default: 'auto' },
   delivery: deliverySchema,
+  // Invoices, challans and credit notes only (modules/billing-plus/dispatch.js); missing = nothing typed.
+  dispatch: { type: dispatchSchema, default: undefined },
   creditApprovalId: { type: ObjectId, ref: 'CreditApproval' },
   notes: String,
   terms: String,

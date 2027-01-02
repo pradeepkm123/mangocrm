@@ -1,5 +1,6 @@
 import { Service, Payment, Product, Setting, Tenant, User } from '../../models/index.js';
 import * as desk from '../../services/service.service.js';
+import { openableIds } from '../../services/openable.js';
 import { getSetting, setSetting } from '../../services/settings.service.js';
 import { resolveRange, localDate, branchPeopleIds } from '../../services/helpers.js';
 import { hasFeature } from '../../middleware/auth.js';
@@ -187,6 +188,8 @@ export async function engineers(ctx) {
   const needsCheckIn = Boolean(recentPunch);
   const permit = new Map();
   for (const p of permits) if (!permit.has(String(p.userId))) permit.set(String(p.userId), { from: p.fromTime, to: p.toTime, now: p.fromTime <= clock });
+  // The desk sees the crew's whole day; a ticket opens only for a login whose own scope holds it.
+  const opens = await openableIds(ctx, 'service', jobs.map((j) => j._id));
   const byUser = new Map(crew.map((c) => [c.id, []]));
   for (const j of jobs) {
     const tech = j.technicianId?._id ? String(j.technicianId._id) : null;
@@ -196,6 +199,7 @@ export async function engineers(ctx) {
       customer: j.customerId?.name || null, role,
       partner: role === 'tech' ? j.helperId?.name || null : j.technicianId?.name || null,
       scheduledAt: j.scheduledAt || null,
+      ...(opens.has(String(j._id)) ? {} : { open: false }),
     });
     if (tech && byUser.has(tech)) byUser.get(tech).push(chip('tech'));
     if (helper && byUser.has(helper)) byUser.get(helper).push(chip('helper'));
@@ -291,13 +295,16 @@ export async function overview(ctx) {
       .sort({ doneAt: 1, updatedAt: 1 }).limit(100).populate([{ path: 'customerId', select: 'name phone' }, { path: 'technicianId', select: 'name' }]).select('ticketNo customerId technicianId charges discount paid doneAt updatedAt billDocId'),
   ]);
   const ids = [...new Set([...pending.map((p) => String(p._id)), ...items.map((i) => String(i.userId))])];
+  // A ticket listed here can be one this login cannot open (another branch's, or outside its own work): it is named, not linked.
+  const open = await openableIds(ctx, 'service', [...items.map((i) => i.serviceId), ...awaiting.map((s) => s._id)]);
+  const shut = (id) => (open.has(String(id)) ? {} : { open: false });
   const names = new Map((await User.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('name phone')).map((u) => [String(u._id), u]));
   return {
     collectors: pending.map((p) => ({ userId: String(p._id), name: names.get(String(p._id))?.name || 'Former user', phone: names.get(String(p._id))?.phone, amount: p.amount, cash: p.cash, count: p.n, oldest: p.oldest })).sort((a, b) => b.amount - a.amount),
-    items: items.map((i) => ({ id: String(i._id), userId: String(i.userId), collector: names.get(String(i.userId))?.name, amount: i.amount, mode: i.mode, reference: i.reference, ticketNo: i.ticketNo, serviceId: String(i.serviceId), customer: i.customer, receivedAt: i.receivedAt || i.createdAt })),
+    items: items.map((i) => ({ id: String(i._id), userId: String(i.userId), collector: names.get(String(i.userId))?.name, amount: i.amount, mode: i.mode, reference: i.reference, ticketNo: i.ticketNo, serviceId: String(i.serviceId), customer: i.customer, receivedAt: i.receivedAt || i.createdAt, ...shut(i.serviceId) })),
     today: { total: todayRows[0]?.total || 0, count: todayRows[0]?.n || 0 },
     month: { total: monthRows[0]?.total || 0, count: monthRows[0]?.n || 0 },
-    awaiting: awaiting.map((s) => ({ serviceId: String(s._id), ticketNo: s.ticketNo, customer: s.customerId?.name, phone: s.customerId?.phone, technician: s.technicianId?.name, due: s.charges - s.discount - s.paid, since: s.doneAt || s.updatedAt, billed: Boolean(s.billDocId) })),
+    awaiting: awaiting.map((s) => ({ serviceId: String(s._id), ticketNo: s.ticketNo, customer: s.customerId?.name, phone: s.customerId?.phone, technician: s.technicianId?.name, due: s.charges - s.discount - s.paid, since: s.doneAt || s.updatedAt, billed: Boolean(s.billDocId), ...shut(s._id) })),
     awaitingTotal: awaiting.reduce((a, s) => a + (s.charges - s.discount - s.paid), 0),
   };
 }
@@ -321,7 +328,10 @@ export async function confirm(ctx, { ids }) {
   await audit(ctx, 'payments.handover', { entity: 'FieldCollection', summary: `Confirmed ${rows.length} field collection(s) worth ${rupeesText(total)}` });
   const byUser = new Map();
   for (const r of rows) byUser.set(String(r.userId), (byUser.get(String(r.userId)) || 0) + r.amount);
-  for (const [u, amt] of byUser) await notify(ctx.tenantId, u, { type: 'service.collection', title: `${rupeesText(amt)} hand-over confirmed`, body: `Confirmed by ${ctx.userName}`, link: '/jobs' });
+  // Each person who handed money over hears it reached the office (not the one who confirmed it, when that is their own).
+  for (const [u, amt] of byUser) {
+    if (u !== String(ctx.userId)) await notify(ctx.tenantId, u, { type: 'service.collection', title: `${rupeesText(amt)} hand-over confirmed`, body: `Confirmed by ${ctx.userName}`, link: '/jobs' });
+  }
   emitToTenant(ctx.tenantId, 'changed', { entity: 'collections' });
   return { confirmed: rows.length, total };
 }

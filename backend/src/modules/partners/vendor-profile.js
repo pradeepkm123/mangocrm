@@ -2,6 +2,7 @@ import { ApiError } from '../../utils/errors.js';
 import { asCompany } from '../../utils/tenantContext.js';
 import { Vendor, vendorStatus } from '../billing-plus/model.js';
 import { maskedNo } from '../billing-plus/parties.js';
+import { defaultVendorLimit } from '../billing-plus/settings.js';
 import { portalDocs, settleGuards } from '../billing-plus/vendor-docs.js';
 import { partnerCan } from './staff.js';
 
@@ -40,13 +41,15 @@ export async function vendorProfile(ctx, now = new Date()) {
   if ((v.documents || []).some((d) => d.guarded == null)) await asCompany(() => settleGuards(ctx.tenantId, v));
   const status = vendorStatus(v);
   const money = partnerCan(ctx.partner, 'money.view');
+  const dflt = money && !(v.creditLimit > 0) ? await defaultVendorLimit(ctx) : 0;
   return {
     id: String(v._id),
     name: v.name, company: v.company || '', contactPerson: v.contactPerson || '', phone: v.phone || '', email: v.email || '',
     address: v.address || '', city: v.city || '', state: v.state || '',
     gstin: v.gstin || '', pan: v.pan || '', brands: v.brands || [],
     status,
-    credit: money ? { days: v.creditDays || 0, limit: v.creditLimit || 0 } : null,
+    // Its limit is its own, else the company's starting limit for a vendor (procure/credit.js effectiveLimit).
+    credit: money ? { days: v.creditDays || 0, limit: v.creditLimit > 0 ? v.creditLimit : dflt, isDefault: dflt > 0 } : null,
     bank: money ? bankOf(v.bank) : null,
     documents: portalDocs(v, now),
   };

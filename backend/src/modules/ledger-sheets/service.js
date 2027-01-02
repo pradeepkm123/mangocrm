@@ -2,7 +2,7 @@ import { BillingDoc, Customer, Payment } from '../../models/index.js';
 import { ApiError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
 import { asCompany } from '../../utils/tenantContext.js';
-import { findScoped } from '../../services/helpers.js';
+import { findParty, findScoped } from '../../services/helpers.js';
 import { customerBalances, LEDGER_PAYMENT, vendorBalances } from '../billing-plus/balances.js';
 import { customerIdentity, tenantIdentity, vendorIdentity } from '../billing-plus/identity.js';
 import { Purchase, Vendor, VendorPayment } from '../billing-plus/model.js';
@@ -188,7 +188,7 @@ export async function checkedSheet(make, expected, context = {}) {
 
 /** A customer's (a distributor's or dealer's) account with the company, for the company's staff: tally by default. */
 export async function customerSheet(ctx, customerId, q = {}) {
-  const customer = await findScoped(Customer, ctx, customerId);
+  const customer = await findParty(Customer, ctx, customerId);
   const range = periodOf(q);
   const [owner, party] = [(await tenantIdentity(ctx)).ledger, customerIdentity(customer).ledger];
   return checkedSheet(async () => {
@@ -199,7 +199,7 @@ export async function customerSheet(ctx, customerId, q = {}) {
 
 /** A vendor's account, for the company's staff: the account style, in the company's books unless `books=vendor` asks for the vendor's copy. */
 export async function vendorSheet(ctx, vendorId, q = {}) {
-  const vendor = await findScoped(Vendor, ctx, vendorId);
+  const vendor = await findParty(Vendor, ctx, vendorId);
   const range = periodOf(q);
   const books = q.books === 'vendor' ? 'vendor' : 'company';
   const company = (await tenantIdentity(ctx)).ledger;

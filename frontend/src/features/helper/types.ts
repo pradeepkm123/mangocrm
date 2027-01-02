@@ -30,6 +30,11 @@ export type Stage = {
   group: string
   /** What is done, as a short phrase: "Buy stock from a vendor". */
   title: string
+  /**
+   * The question this stage answers, in the asker's own words, when "How do I" + the title would not read right (a title that is a name,
+   * not an action: "Credit: your limit and asking for more"). Start it with "How do I" and speak as the person asking ("my", not "your").
+   */
+  question?: string
   /** Who does it: "You", "Your distributor", "The company", "Your customer" … */
   who: string
   /** One or two plain sentences: what this stage is for. */

@@ -4,10 +4,10 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { toast } from 'sonner'
 import { FileDown, Plus, X } from 'lucide-react'
 import { get, post, qs } from '@/lib/api'
-import { fmtDate } from '@/lib/utils'
+import { cn, fmtDate } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { openPdf } from '@/features/billing/kit'
-import { Button } from '@/components/ui/button'
+import { Button, buttonClass } from '@/components/ui/button'
 import { Field, Segmented, Select, Textarea } from '@/components/ui/form'
 import { Dialog, useConfirm } from '@/components/ui/dialog'
 import { Badge, Empty, ErrorState, PageHeader, Pagination, SkeletonRows, type Tone } from '@/components/ui/misc'
@@ -297,7 +297,7 @@ function NewOrderDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
               <option value="">No coupon</option>
               {usable.map((c) => (
                 <option key={c.id} value={c.code}>
-                  {c.code} · {c.offer}{c.minValue ? ` · on ${money(c.minValue)}+` : ''}
+                  {c.code} · {c.offer}{c.minValue ? ` · on ${money(c.minValue)}+` : ''}{c.purchases === 'credit' ? ' · credit purchases only' : c.purchases === 'full' ? ' · paid in full only' : ''}
                 </option>
               ))}
             </Select>
@@ -572,9 +572,17 @@ function CompanyBills() {
                 <td className={`${th} text-right tabular-nums`} data-label="Total">{money(b.total)}</td>
                 <td className={`${th} text-right tabular-nums ${b.balance > 0 ? 'font-bold text-warn' : ''}`} data-label="Balance">{money(b.balance)}</td>
                 <td className={`${th} text-right`}>
-                  <Button size="icon" variant="ghost" aria-label={`PDF of ${b.number}`} onClick={() => openPdf(`/portal/trade/bills/${b.id}/pdf`)}>
-                    <FileDown className="h-4 w-4" />
-                  </Button>
+                  <div className="flex items-center justify-end gap-1">
+                    {/* The company's tax invoice of this bill in the supplier format (the invoice page has its own Print and Download; it needs Money: see, as this list does). */}
+                    <Can perm="money.view">
+                      <Link to={`/portal/invoice/bill/${b.id}`} aria-label={`Invoice ${b.number}`} className={cn(buttonClass({ variant: 'secondary', size: 'sm' }), 'sm:h-9 lg:h-8')}>
+                        Invoice
+                      </Link>
+                    </Can>
+                    <Button size="icon" variant="ghost" aria-label={`PDF of ${b.number}`} onClick={() => openPdf(`/portal/trade/bills/${b.id}/pdf`)}>
+                      <FileDown className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </td>
               </tr>
             ))}

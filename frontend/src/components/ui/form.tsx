@@ -3,7 +3,7 @@ import { Eye, EyeOff } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const base =
-  'w-full rounded-xl border border-line bg-surface px-3 text-[13.5px] text-fg placeholder:text-faint outline-none transition focus:border-accent focus:ring-4 focus:ring-[var(--ring)] disabled:opacity-60 aria-[invalid=true]:border-bad'
+  'w-full rounded-xl border border-[var(--field-line)] bg-surface px-3 text-[13.5px] text-fg placeholder:text-faint outline-none transition focus:border-accent focus:ring-4 focus:ring-[var(--ring)] disabled:opacity-60 aria-[invalid=true]:border-bad'
 
 /** Set by <Field> so the controls inside it are named by its label and described by its hint/error. */
 const FieldCtx = createContext<{ labelId?: string; descId?: string; invalid?: boolean } | null>(null)
@@ -130,7 +130,7 @@ export function Segmented<T extends string>({ value, onChange, options, classNam
             {...(tabs ? { 'aria-selected': on, tabIndex: on || (picked < 0 && i === 0) ? 0 : -1 } : { 'aria-checked': on })}
             disabled={o.disabled && !on}
             onClick={() => onChange(o.value)}
-            className={cn('flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-dim transition disabled:cursor-not-allowed disabled:opacity-45', on && 'bg-surface text-fg shadow-panel')}
+            className={cn('flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-bold text-dim transition sm:h-8 disabled:cursor-not-allowed disabled:opacity-45', on && 'bg-surface text-fg shadow-panel')}
           >
             {o.label}
           </button>
@@ -170,7 +170,7 @@ export function Switch({ checked, onChange, label, hint, disabled, className }: 
         aria-describedby={hint ? `${uid}-h` : undefined}
         disabled={disabled}
         onClick={() => onChange(!checked)}
-        className={cn('relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--ring)] disabled:opacity-50', checked ? 'bg-accent' : 'bg-faint/40')}
+        className={cn('relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-[\'\'] sm:after:-inset-y-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[var(--ring)] disabled:opacity-50', checked ? 'bg-accent' : 'bg-faint/40')}
       >
         <span className={cn('absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-[left]', checked ? 'left-[22px]' : 'left-0.5')} />
       </button>
