@@ -125,6 +125,8 @@ export const RULES = [
   // Money
   R('GET', p(`trade/(bills|payments|statement)(/${ID}/pdf)?`), ['money.view']),
   R('GET', p(`trade/ledger/months(/${ID})?`), ['money.view']),
+  // The account as a ledger sheet and a PDF (modules/ledger-sheets).
+  R('GET', p('trade/ledger/(sheet|pdf)'), ['money.view']),
   R('POST', p('trade/(payments|payment-reports)'), ['money.manage']),
   R('GET', p(`trade/payment-checks(/${ID})?`), ['money.view']),
   R('POST', p(`trade/payment-checks/${ID}/proof`), ['money.manage']),
@@ -157,6 +159,8 @@ export const RULES = [
   // A vendor's portal
   R('GET', p(`vendor/(orders|quotes)(/${ID})?`), ['orders.view']),
   R('POST', p(`vendor/(orders|quotes)/${ID}/[a-z]+`), ['orders.manage']),
+  // The vendor's own ledger as a sheet and a PDF (modules/ledger-sheets); listed before the bills rule below so it keeps its own rule.
+  R('GET', p('vendor/statement/(sheet|pdf)'), ['money.view']),
   R('GET', p(`vendor/(bills|payments|statement|credit)(/${ID}(/pdf)?)?`), ['money.view']),
   R('GET', p(`vendor/ledger/months(/${ID})?`), ['money.view']),
   R('POST', p(`vendor/credit-requests/${ID}/decide`), ['money.approve']),

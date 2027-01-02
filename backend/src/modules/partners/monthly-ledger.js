@@ -12,15 +12,15 @@ import { me, idOf, tellSuperAdmins } from './common.js';
 import { tellPartner, rs } from './notices.js';
 
 /**
- * The ledger of every distributor and every vendor, month by month, worked out by itself from their statements (nothing to
+ * The ledger of every distributor, every dealer and every vendor, month by month, worked out by itself from their statements (nothing to
  * type in): for each calendar month (the Indian one) what was owed at the start, what was billed, what was paid, what was
  * credited (credit notes, returns, shortages), and what is owed at the end. It is never a copy: a bill or payment
  * corrected in an old month changes that month and every one after it, so the months always add up to the statement.
  *
- * Two people see it: the company's staff, for every distributor and vendor (billing.view, vendors.view), and a distributor
- * or a vendor, for its own account only. Each is told once when a month closes (tellMonthEnd, on the 1st).
+ * Two people see it: the company's staff, for every distributor, dealer and vendor (billing.view, vendors.view), and a distributor,
+ * a dealer or a vendor, for its own account only. Each is told once when a month closes (tellMonthEnd, on the 1st).
  *
- * The sign of the balance follows the statement it comes from: a distributor's is what it OWES the company, a vendor's is
+ * The sign of the balance follows the statement it comes from: a distributor's or a dealer's is what it OWES the company, a vendor's is
  * what the company owes the VENDOR.
  */
 
@@ -93,8 +93,8 @@ async function partyOf(ctx, kind, id) {
     if (!v) throw ApiError.notFound('Vendor not found');
     return { kind, id: String(v._id), ledgerId: String(v._id), name: v.name, code: '' };
   }
-  const tp = await TradePartner.findOne({ tenantId: ctx.tenantId, _id: id, kind: 'distributor' }).select('name code customerId').lean();
-  if (!tp) throw ApiError.notFound('Distributor not found');
+  const tp = await TradePartner.findOne({ tenantId: ctx.tenantId, _id: id, kind: kind === 'dealer' ? 'dealer' : 'distributor' }).select('name code customerId').lean();
+  if (!tp) throw ApiError.notFound(kind === 'dealer' ? 'Dealer not found' : 'Distributor not found');
   if (!tp.customerId) throw ApiError.conflict(`${tp.name} has no billing account yet`);
   return { kind, id: String(tp._id), ledgerId: String(tp.customerId), name: tp.name, code: tp.code || '' };
 }
@@ -119,15 +119,19 @@ export async function partyMonth(ctx, kind, id, ym) {
 export async function listMonthly(ctx, q = {}) {
   const ym = q.month || monthOf();
   assertMonth(ym);
-  const wantV = q.kind !== 'distributor' && can(ctx, 'vendors.view');
-  const wantD = q.kind !== 'vendor';
+  const wantV = (!q.kind || q.kind === 'vendor') && can(ctx, 'vendors.view');
+  const wantD = !q.kind || q.kind === 'distributor';
+  const wantDealers = !q.kind || q.kind === 'dealer';
   const rx = q.q ? new RegExp(escapeRegex(q.q), 'i') : null;
-  const [dists, vendors] = await Promise.all([
-    wantD ? TradePartner.find({ tenantId: ctx.tenantId, kind: 'distributor', customerId: { $ne: null }, ...(rx ? { name: rx } : {}) }).select('name code customerId status').lean() : [],
+  const partners = (kind) => TradePartner.find({ tenantId: ctx.tenantId, kind, customerId: { $ne: null }, ...(rx ? { name: rx } : {}) }).select('name code customerId status').lean();
+  const [dists, dealers, vendors] = await Promise.all([
+    wantD ? partners('distributor') : [],
+    wantDealers ? partners('dealer') : [],
     wantV ? Vendor.find({ tenantId: ctx.tenantId, ...(rx ? { name: rx } : {}) }).select('name').lean() : [],
   ]);
   const all = [
     ...dists.map((d) => ({ kind: 'distributor', id: String(d._id), ledgerId: idOf(d.customerId), name: d.name, code: d.code || '', status: d.status })),
+    ...dealers.map((d) => ({ kind: 'dealer', id: String(d._id), ledgerId: idOf(d.customerId), name: d.name, code: d.code || '', status: d.status })),
     ...vendors.map((v) => ({ kind: 'vendor', id: String(v._id), ledgerId: String(v._id), name: v.name, code: '', status: 'active' })),
   ].sort((a, b) => a.name.localeCompare(b.name));
   const limit = Math.min(100, q.limit || 25);
@@ -136,10 +140,10 @@ export async function listMonthly(ctx, q = {}) {
     const whole = await ledgerOf(ctx, w.kind, w.ledgerId, {});
     const m = byMonth(whole, { months: 1200 }).find((x) => x.month === ym)
       || { month: ym, label: monthLabel(ym), opening: whole.opening, billed: 0, received: 0, credited: 0, closing: whole.opening, entries: 0, current: ym === monthOf() };
-    const { ledgerId, ...rest } = w;
+    const { ledgerId: _ledgerId, ...rest } = w;
     return { ...rest, ...m };
   }));
-  return { month: ym, label: monthLabel(ym), kinds: can(ctx, 'vendors.view') ? ['distributor', 'vendor'] : ['distributor'], items, total: all.length, page: q.page || 1, limit };
+  return { month: ym, label: monthLabel(ym), kinds: can(ctx, 'vendors.view') ? ['distributor', 'dealer', 'vendor'] : ['distributor', 'dealer'], items, total: all.length, page: q.page || 1, limit };
 }
 
 // ------------------------------------------------------------------ a distributor or a vendor, its own account
@@ -179,7 +183,7 @@ const owes = (kind, closing) => (kind === 'vendor'
   : (closing > 0 ? `You owe ${rs(closing)}.` : closing < 0 ? `You are ${rs(-closing)} ahead.` : 'Nothing is owed.'));
 
 /**
- * On and after the 1st, the month that has just closed: each distributor and vendor with a portal login is told once how
+ * On and after the 1st, the month that has just closed: each distributor, dealer and vendor with a portal login is told once how
  * the month ended (opening, billed, paid, closing), and the Super Admins once how many ledgers are ready. Once per account
  * per month, whichever server runs it first and however often it runs (jobs/lease.js).
  */
@@ -187,17 +191,21 @@ export async function tellMonthEnd({ tenantId, now = new Date() }) {
   const ym = prevMonth(monthOf(now));
   const ctx = { tenantId, tenantName: '', userId: null };
   const label = monthLabel(ym);
-  const told = { distributors: 0, vendors: 0 };
+  const told = { distributors: 0, dealers: 0, vendors: 0 };
   let owedByDistributors = 0;
+  let owedByDealers = 0;
   let owedToVendors = 0;
-  const [dists, vendors] = await Promise.all([
+  const [dists, dealers, vendors] = await Promise.all([
     asCompany(() => TradePartner.find({ tenantId, kind: 'distributor', status: 'active', customerId: { $ne: null } }).select('name customerId').lean()),
+    asCompany(() => TradePartner.find({ tenantId, kind: 'dealer', status: 'active', customerId: { $ne: null } }).select('name customerId').lean()),
     asCompany(() => Vendor.find({ tenantId }).select('name').lean()),
   ]);
   const tellOne = async (kind, id, which, whole) => {
     const m = byMonth(whole, { now, months: 2 }).find((x) => x.month === ym);
     if (!m) return 0;
-    if (kind === 'vendor') owedToVendors += Math.max(0, m.closing); else owedByDistributors += Math.max(0, m.closing);
+    if (kind === 'vendor') owedToVendors += Math.max(0, m.closing);
+    else if (kind === 'dealer') owedByDealers += Math.max(0, m.closing);
+    else owedByDistributors += Math.max(0, m.closing);
     if (!m.entries && !m.closing) return 0;
     if (!(await once(`ledger:${tenantId}:${kind}:${id}:${ym}`))) return 0;
     const n = await tellPartner(tenantId, which, {
@@ -211,14 +219,18 @@ export async function tellMonthEnd({ tenantId, now = new Date() }) {
     const whole = await asCompany(() => customerLedger({ ...ctx, tenantId }, idOf(d.customerId), {})).catch(() => null);
     if (whole) told.distributors += await tellOne('distributor', String(d._id), { _id: d._id }, whole);
   }
+  for (const d of dealers) {
+    const whole = await asCompany(() => customerLedger({ ...ctx, tenantId }, idOf(d.customerId), {})).catch(() => null);
+    if (whole) told.dealers += await tellOne('dealer', String(d._id), { _id: d._id }, whole);
+  }
   for (const v of vendors) {
     const whole = await asCompany(() => vendorLedger({ ...ctx, tenantId }, String(v._id), {})).catch(() => null);
     if (whole) told.vendors += await tellOne('vendor', String(v._id), { vendorId: v._id }, whole);
   }
-  if ((dists.length || vendors.length) && (await once(`ledger:${tenantId}:staff:${ym}`))) {
+  if ((dists.length || dealers.length || vendors.length) && (await once(`ledger:${tenantId}:staff:${ym}`))) {
     await tellSuperAdmins(tenantId, {
       type: 'partner.ledger', title: `Monthly ledgers for ${label} are ready`,
-      body: `${dists.length} distributor${dists.length === 1 ? '' : 's'} and ${vendors.length} vendor${vendors.length === 1 ? '' : 's'}. Distributors owe ${rs(owedByDistributors)}; you owe vendors ${rs(owedToVendors)}.`,
+      body: `${dists.length} distributor${dists.length === 1 ? '' : 's'}, ${dealers.length} dealer${dealers.length === 1 ? '' : 's'} and ${vendors.length} vendor${vendors.length === 1 ? '' : 's'}. Distributors owe ${rs(owedByDistributors)}; dealers owe ${rs(owedByDealers)}; you owe vendors ${rs(owedToVendors)}.`,
       link: '/partners',
     });
   }

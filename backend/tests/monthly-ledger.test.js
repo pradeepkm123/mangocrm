@@ -58,8 +58,8 @@ describe('byMonth', () => {
   });
 });
 
-describe('every distributor and vendor, month by month', () => {
-  let org, tenantId, sales, cam, ben, other, vendorX, vendorY, benCustomer, BEN, OTHER, VX;
+describe('every distributor, dealer and vendor, month by month', () => {
+  let org, tenantId, sales, cam, ben, other, corner, vendorX, benCustomer, cornerCustomer, BEN, OTHER, CORNER, VX;
   const M0 = monthOf(); // this month
   const M1 = back(M0, 1);
   const M2 = back(M0, 2);
@@ -70,29 +70,34 @@ describe('every distributor and vendor, month by month', () => {
     tenantId = String(org.user.tenantId);
     sales = await addMember(org, 'sales_executive');
     cam = ok(await api.post(`${V}/products`).set(org.auth).send({ name: 'Camera', sku: 'CAM', price: 2000, gstRate: 18, trackStock: true, openingStock: 1000 }), 201);
-    const partner = async (name, phone) => {
+    const partner = async (name, phone, kind = 'distributor') => {
       const c = ok(await api.post(`${V}/customers`).set(org.auth).send({ name, phone, company: name }), 201);
-      return { c, p: ok(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: c.id, kind: 'distributor' }), 201) };
+      return { c, p: ok(await api.post(`${V}/partners/network`).set(org.auth).send({ customerId: c.id, kind }), 201) };
     };
     const b = await partner('Ben Distributors', '9840095001');
     const o = await partner('Other Distributors', '9840095002');
-    ben = b.p; benCustomer = b.c.id; other = o.p;
+    const d = await partner('Corner Dealers', '9840095005', 'dealer');
+    ben = b.p; benCustomer = b.c.id; other = o.p; corner = d.p; cornerCustomer = d.c.id;
     BEN = await login(org, `${V}/partners/network/${ben.id}/logins`, 'Person at Ben');
     OTHER = await login(org, `${V}/partners/network/${other.id}/logins`, 'Person at Other');
+    CORNER = await login(org, `${V}/partners/network/${corner.id}/logins`, 'Person at Corner');
 
     // 100 units (₹2.36 lakh) in M2; 200 units (₹4.72 lakh) in M1 and ₹1 lakh paid in M1.
-    const sale = async (qty, ym, day) => {
-      const t = ok(await api.post(`${V}/partners/transfers`).set(org.auth).send({ buyerId: ben.id, lines: [{ productId: cam.id, qty }] }), 201);
+    const sale = async (qty, ym, day, buyer = ben) => {
+      const t = ok(await api.post(`${V}/partners/transfers`).set(org.auth).send({ buyerId: buyer.id, lines: [{ productId: cam.id, qty }] }), 201);
       await BillingDoc.updateOne({ tenantId, _id: t.invoice.id }, { $set: { date: noon(ym, day), dueDate: noon(ym, day) } });
       return t;
     };
     await sale(100, M2, 15);
     await sale(200, M1, 10);
     ok(await api.post(`${V}/billing/customers/${benCustomer}/receive`).set(org.auth).send({ amount: 100000, mode: 'UPI', reference: 'UTR-1', date: noon(M1, 20).toISOString() }), 201);
+    // A dealer that buys from the company directly: 10 units (₹23,600) in M1 and ₹10,000 paid in M1.
+    await sale(10, M1, 11, corner);
+    ok(await api.post(`${V}/billing/customers/${cornerCustomer}/receive`).set(org.auth).send({ amount: 10000, mode: 'UPI', reference: 'UTR-C', date: noon(M1, 21).toISOString() }), 201);
 
     // A vendor bought from in M1: one bill of ₹1,180, ₹500 paid. Another with nothing at all.
     vendorX = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Vendor X', phone: '9840095003' }), 201);
-    vendorY = ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Vendor Y', phone: '9840095004' }), 201);
+    ok(await api.post(`${V}/billing/vendors`).set(org.auth).send({ name: 'Vendor Y', phone: '9840095004' }), 201);
     const bill = ok(await api.post(`${V}/billing/purchases`).set(org.auth).send({ vendorId: vendorX.id, billNo: 'X-1', items: [{ name: 'Stock lot', qty: 1, unitPrice: 1000, gstRate: 18 }] }), 201);
     ok(await api.post(`${V}/billing/purchases/${bill.id}/payments`).set(org.auth).send({ amount: 500, mode: 'UPI', reference: 'UTR-X' }), 201);
     await Purchase.updateOne({ tenantId, _id: bill.id }, { $set: { date: noon(M1, 12) } });
@@ -102,12 +107,14 @@ describe('every distributor and vendor, month by month', () => {
 
   const list = (who, query = {}) => api.get(`${V}/partners/ledger/months`).set(who.auth).query(query);
 
-  it('the staff see every distributor and vendor for a month, worked out by itself', async () => {
+  it('the staff see every distributor, dealer and vendor for a month, worked out by itself', async () => {
     const r = ok(await list(org, { month: M1 }));
-    expect(r).toMatchObject({ month: M1, label: expect.stringMatching(/\d{4}$/), total: 4, kinds: ['distributor', 'vendor'] });
+    expect(r).toMatchObject({ month: M1, label: expect.stringMatching(/\d{4}$/), total: 5, kinds: ['distributor', 'dealer', 'vendor'] });
     const by = (name) => r.items.find((x) => x.name === name);
     expect(by('Ben Distributors')).toMatchObject({ kind: 'distributor', opening: 23600000, billed: 47200000, received: 10000000, credited: 0, closing: 60800000, entries: 2 });
     expect(by('Other Distributors')).toMatchObject({ kind: 'distributor', opening: 0, billed: 0, closing: 0, entries: 0 });
+    // A dealer that buys from the company directly is in the list too, with its own account.
+    expect(by('Corner Dealers')).toMatchObject({ kind: 'dealer', id: corner.id, opening: 0, billed: 2360000, received: 1000000, credited: 0, closing: 1360000, entries: 2 });
     expect(by('Vendor X')).toMatchObject({ kind: 'vendor', opening: 0, billed: 118000, received: 50000, closing: 68000 });
     expect(by('Vendor Y')).toMatchObject({ kind: 'vendor', billed: 0, closing: 0 });
     // The month before, and this one (the default): the same balances carried on.
@@ -118,6 +125,9 @@ describe('every distributor and vendor, month by month', () => {
     expect(now.items.find((x) => x.name === 'Ben Distributors')).toMatchObject({ opening: 60800000, billed: 0, closing: 60800000, current: true });
     // Filters.
     expect(ok(await list(org, { month: M1, kind: 'vendor' })).items.map((x) => x.name)).toEqual(['Vendor X', 'Vendor Y']);
+    expect(ok(await list(org, { month: M1, kind: 'dealer' })).items.map((x) => [x.kind, x.name])).toEqual([['dealer', 'Corner Dealers']]);
+    expect(ok(await list(org, { month: M1, kind: 'distributor' })).items.map((x) => x.name)).toEqual(['Ben Distributors', 'Other Distributors']);
+    expect(ok(await list(org, { month: M1, q: 'corner' })).items.map((x) => x.name)).toEqual(['Corner Dealers']);
     expect(ok(await list(org, { month: M1, q: 'ben' })).items.map((x) => x.name)).toEqual(['Ben Distributors']);
     expect(ok(await list(org, { month: M1, limit: 2, page: 2 })).items).toHaveLength(2);
   });
@@ -130,6 +140,11 @@ describe('every distributor and vendor, month by month', () => {
     const statement = ok(await api.get(`${V}/billing/ledger/customer/${benCustomer}`).set(org.auth));
     expect(r.months[0].closing).toBe(statement.closing);
     expect(r.closing).toBe(statement.closing);
+    // a dealer's months end at its customer statement too
+    const dm = ok(await api.get(`${V}/partners/ledger/months/dealer/${corner.id}`).set(org.auth));
+    expect(dm).toMatchObject({ kind: 'dealer', name: 'Corner Dealers', closing: 1360000 });
+    expect(dm.months.map((m) => m.month)).toEqual([M0, M1]);
+    expect(dm.months[0].closing).toBe(ok(await api.get(`${V}/billing/ledger/customer/${cornerCustomer}`).set(org.auth)).closing);
     const v = ok(await api.get(`${V}/partners/ledger/months/vendor/${vendorX.id}`).set(org.auth));
     expect(v.months[0].closing).toBe(ok(await api.get(`${V}/billing/ledger/vendor/${vendorX.id}`).set(org.auth)).closing);
   });
@@ -141,14 +156,23 @@ describe('every distributor and vendor, month by month', () => {
     expect(m.rows[1]).toMatchObject({ credit: 10000000, balance: 60800000 });
     refusedWith(await api.get(`${V}/partners/ledger/months/distributor/${ben.id}/${back(M0, -1)}`).set(org.auth), 400);
     refusedWith(await api.get(`${V}/partners/ledger/months/distributor/${ben.id}/2027-13`).set(org.auth), 422);
-    refusedWith(await api.get(`${V}/partners/ledger/months/dealer/${ben.id}`).set(org.auth), 422);
+    // A dealer's month, entry by entry; a distributor is not a dealer (and the other way round), and only the three kinds exist.
+    const dmo = ok(await api.get(`${V}/partners/ledger/months/dealer/${corner.id}/${M1}`).set(org.auth));
+    expect(dmo).toMatchObject({ opening: 0, closing: 1360000, month: { month: M1, billed: 2360000, received: 1000000 }, party: { kind: 'dealer', id: corner.id, name: 'Corner Dealers' } });
+    expect(dmo.rows.map((r) => r.kind)).toEqual(['invoice', 'payment']);
+    refusedWith(await api.get(`${V}/partners/ledger/months/dealer/${ben.id}`).set(org.auth), 404);
+    refusedWith(await api.get(`${V}/partners/ledger/months/distributor/${corner.id}`).set(org.auth), 404);
+    refusedWith(await api.get(`${V}/partners/ledger/months/customer/${ben.id}`).set(org.auth), 422);
+    refusedWith(await api.get(`${V}/partners/ledger/months?kind=customer`).set(org.auth), 422);
   });
 
-  it('staff who may not see vendors see the distributors only', async () => {
+  it('staff who may not see vendors see the distributors and dealers only', async () => {
     const r = ok(await list(sales, { month: M1 }));
-    expect(r.kinds).toEqual(['distributor']);
-    expect(r.items.map((x) => x.kind)).toEqual(['distributor', 'distributor']);
+    expect(r.kinds).toEqual(['distributor', 'dealer']);
+    expect(r.items.map((x) => x.kind)).toEqual(['distributor', 'dealer', 'distributor']);
+    expect(ok(await list(sales, { month: M1, kind: 'vendor' })).items).toEqual([]); // asking for vendors gives them nothing, not the others
     refusedWith(await api.get(`${V}/partners/ledger/months/vendor/${vendorX.id}`).set(sales.auth), 403);
+    expect(ok(await api.get(`${V}/partners/ledger/months/dealer/${corner.id}`).set(sales.auth)).name).toBe('Corner Dealers');
     // A partner’s login is not staff.
     refusedWith(await list(BEN), 403);
   });
@@ -172,6 +196,17 @@ describe('every distributor and vendor, month by month', () => {
     refusedWith(await api.get(`${V}/portal/trade/ledger/months`).set(org.auth), 403);
   });
 
+  it('a dealer sees its own months with the company, and nobody else’s', async () => {
+    const mine = ok(await api.get(`${V}/portal/trade/ledger/months`).set(CORNER.auth));
+    expect(mine).toMatchObject({ closing: 1360000 });
+    expect(mine.months.map((m) => m.month)).toEqual([M0, M1]);
+    expect(mine.months[1]).toMatchObject({ billed: 2360000, received: 1000000, closing: 1360000 });
+    expect(ok(await api.get(`${V}/portal/trade/ledger/months/${M1}`).set(CORNER.auth)).rows.map((r) => r.kind)).toEqual(['invoice', 'payment']);
+    // a distributor's own page is its own (Ben's balance is not the dealer's)
+    expect(ok(await api.get(`${V}/portal/trade/ledger/months`).set(BEN.auth)).closing).toBe(60800000);
+    refusedWith(await api.get(`${V}/partners/ledger/months`).set(CORNER.auth), 403);
+  });
+
   it('a vendor sees its own months: what the company owes it', async () => {
     const mine = ok(await api.get(`${V}/portal/vendor/ledger/months`).set(VX.auth));
     expect(mine.months.map((m) => m.month)).toEqual([M0, M1]);
@@ -186,20 +221,26 @@ describe('every distributor and vendor, month by month', () => {
     const run = () => runWithTenant(tenantId, () => tellMonthEnd({ tenantId, now }));
     // M1 is what closed (the test’s "now" is M0).
     const told = await run();
-    expect(told).toEqual({ distributors: 1, vendors: 1 });
+    expect(told).toEqual({ distributors: 1, dealers: 1, vendors: 1 });
     const title = `Your ledger for ${monthLabel(M1)} is ready`;
     const got = (userId) => Notification.find({ tenantId, userId, title }).setOptions({ crossTenant: true }).lean();
-    const [toBen, toOther, toVendor] = await Promise.all([got(BEN.id), got(OTHER.id), got(VX.id)]);
+    const [toBen, toOther, toVendor, toDealer] = await Promise.all([got(BEN.id), got(OTHER.id), got(VX.id), got(CORNER.id)]);
     expect(toBen).toHaveLength(1);
+    // The dealer is told the same way, with a link to its own Money page.
+    expect(toDealer).toHaveLength(1);
+    expect(toDealer[0].body).toMatch(/billed ₹23,600.*paid ₹10,000.*You owe ₹13,600/);
+    expect(toDealer[0].link).toBe('/portal/money');
     expect(toBen[0].body).toMatch(/billed ₹4,72,000.*paid ₹1,00,000.*You owe ₹6,08,000/);
     expect(toVendor).toHaveLength(1);
     expect(toVendor[0].body).toMatch(/The company owes you ₹680/);
     expect(toOther).toHaveLength(0); // nothing in its month
     const staff = await Notification.find({ tenantId, title: `Monthly ledgers for ${monthLabel(M1)} are ready` }).setOptions({ crossTenant: true }).lean();
     expect(staff).toHaveLength(1);
+    expect(staff[0].body).toBe('2 distributors, 1 dealer and 2 vendors. Distributors owe ₹6,08,000; dealers owe ₹13,600; you owe vendors ₹680.');
     // Once: running it again (or on another server) tells no one twice.
-    expect(await run()).toEqual({ distributors: 0, vendors: 0 });
+    expect(await run()).toEqual({ distributors: 0, dealers: 0, vendors: 0 });
     expect(await got(BEN.id)).toHaveLength(1);
+    expect(await got(CORNER.id)).toHaveLength(1);
   });
 });
 

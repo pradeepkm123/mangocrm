@@ -12,6 +12,7 @@ import { Checkbox, Field, Input, Segmented, Select } from '@/components/ui/form'
 import { Dialog } from '@/components/ui/dialog'
 import { ErrorState, PageHeader, Pagination, Panel, SkeletonRows } from '@/components/ui/misc'
 import type { Balance, Statement, Transfer } from '@/features/partners/trade'
+import { LedgerPanel } from '@/features/billing/ledger/LedgerSheet'
 import { Owed, Table, money, th, usePage, useTab, type List } from '../ui'
 import { ProofFields, emptyProof, proofBody, type Proof } from '@/features/payproof/ProofFields'
 import { PaymentChecksView } from './PaymentChecks'
@@ -19,19 +20,20 @@ import { PortalMonths } from './Months'
 
 const fail = (e: unknown) => toast.error((e as Error).message)
 const TABS = ['balances', 'statement', 'months', 'payments', 'checks'] as const
-type Supplier = { id: string; name: string; owed: number; billed: number; overdue: { count: number; amount: number }; creditLimit: number; creditDays: number; available: number | null }
+/** `assigned`: a dealer's distributor (the company has none): false for one it bought from before and still owes, whose link has ended. */
+type Supplier = { id: string; name: string; owed: number; billed: number; overdue: { count: number; amount: number }; creditLimit: number; creditDays: number; available: number | null; assigned?: boolean }
 type TradePay = { id: string; amount: number; mode: string; reference: string; paidAt: string; unallocated: number; note: string; reversedAt: string | null; reverseReason: string; allocations: { transferId: string | null; number: string; amount: number }[]; direction: 'in' | 'out'; other: string }
 type Payments = { trade: TradePay[]; total: number; page: number; limit: number; company: { id: string; amount: number; mode: string; reference: string; paidAt: string; against: string | null }[] }
 type DealerRow = { id: string; dealer: { id: string; name: string }; active: boolean }
 
-/** Money with the company and the partners on the other side: balances, statements, payments and their proof. */
+/** Money with the company and the partners on the other side: balances, the ledger, payments and their proof. The tab's address value stays `statement`, so old links keep working. */
 export function TradeMoney() {
   const [tab, setTab] = useTab(TABS, 'balances')
   return (
     <div className="page-in">
-      <PageHeader kicker="Partner portal" title="Money" subtitle="What you owe, what you are owed, statements and payments." />
-      <Segmented className="mb-4" label="Money" value={tab} onChange={setTab} options={[{ value: 'balances', label: 'Balances' }, { value: 'statement', label: 'Statement' }, { value: 'months', label: 'Month by month' }, { value: 'payments', label: 'Payments' }, { value: 'checks', label: 'Proof & reports' }]} />
-      {tab === 'balances' ? <Balances /> : tab === 'statement' ? <StatementView /> : tab === 'months' ? <PortalMonths base="/portal/trade/ledger/months" title="Your ledger with the company, month by month" /> : tab === 'payments' ? <PaymentsView /> : <PaymentChecksView />}
+      <PageHeader kicker="Partner portal" title="Money" subtitle="What you owe, what you are owed, your ledger and payments." />
+      <Segmented className="mb-4" label="Money" value={tab} onChange={setTab} options={[{ value: 'balances', label: 'Balances' }, { value: 'statement', label: 'Ledger' }, { value: 'months', label: 'Month by month' }, { value: 'payments', label: 'Payments' }, { value: 'checks', label: 'Proof & reports' }]} />
+      {tab === 'balances' ? <Balances /> : tab === 'statement' ? <LedgerView /> : tab === 'months' ? <PortalMonths base="/portal/trade/ledger/months" title="Your ledger with the company, month by month" ledger={{ base: '/portal/trade/ledger', withId: 'company' }} /> : tab === 'payments' ? <PaymentsView /> : <PaymentChecksView />}
     </div>
   )
 }
@@ -112,35 +114,78 @@ function Balances() {
   )
 }
 
-/** Everyone this partner has an account with: the company, its distributors (a dealer) or its dealers (a distributor). */
+/**
+ * Everyone this partner may look at an account with: the company, its distributor (a dealer) or its dealers (a distributor), each only while the
+ * link is active (the ledger routes answer 404 for an ended one). A distributor a dealer bought from before and still owes is not among them.
+ */
 function useCounterparts() {
   const kind = useAuth((s) => s.profile?.partner?.kind)
   const sup = useQuery({ queryKey: ['portal', 'trade', 'suppliers'], queryFn: () => get<{ items: Supplier[] }>('/portal/trade/suppliers') })
   const dl = useQuery({ queryKey: ['portal', 'trade', 'dealers'], queryFn: () => get<{ items: DealerRow[] }>('/portal/trade/dealers'), enabled: kind === 'distributor' })
-  return useMemo(() => [...(sup.data?.items || []).map((s) => ({ id: s.id, name: s.name })), ...(dl.data?.items || []).map((d) => ({ id: d.dealer.id, name: `${d.dealer.name} (dealer)` }))], [sup.data, dl.data])
+  const live = useMemo(() => (sup.data?.items || []).filter((s) => s.id === 'company' || s.assigned), [sup.data])
+  const people = useMemo(() => [...live.map((s) => ({ id: s.id, name: s.name })), ...(dl.data?.items || []).filter((d) => d.active).map((d) => ({ id: d.dealer.id, name: `${d.dealer.name} (dealer)` }))], [live, dl.data])
+  // `first`: the first supplier with anything on its account (a dealer that buys from its distributor has nothing with the company).
+  return {
+    people,
+    ready: !sup.isPending && (kind !== 'distributor' || !dl.isPending),
+    error: sup.error || dl.error,
+    retry: () => void Promise.all([sup.refetch(), kind === 'distributor' ? dl.refetch() : null]),
+    first: live.find((s) => s.billed || s.owed)?.id,
+  }
 }
 
-function StatementView() {
-  const people = useCounterparts()
-  const [withId, setWith] = useState(() => new URLSearchParams(window.location.search).get('with') || 'company')
+/** The ledger of the account with the company, or (a distributor, a dealer) with one partner whose link is active, as the paper the server makes (Tally layout). */
+function LedgerView() {
+  const { people, ready, error, retry, first } = useCounterparts()
+  // ?with= and what is picked win; else the first account with anything on it, else the company's.
+  const [picked, setWith] = useState(() => new URLSearchParams(window.location.search).get('with') || '')
+  if (error) return <ErrorState error={error} onRetry={retry} />
+  if (!ready) return <SkeletonRows />
+  // An account whose link has ended is not offered here: a link to it (from Balances) shows what was recorded, as the statement always did.
+  if (picked && !people.some((p) => p.id === picked)) return <ClosedStatement withId={picked} onBack={() => setWith('')} />
+  const withId = picked || first || 'company'
+  return (
+    <div className="space-y-3">
+      <LedgerPanel
+        base="/portal/trade/ledger"
+        extra={{ with: withId }}
+        pdf
+        fileName="Ledger.pdf"
+        controls={
+          people.length > 1 ? (
+            <Field label="With" className="w-full min-[460px]:w-60">
+              <Select value={withId} onChange={(e) => setWith(e.target.value)}>
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          ) : undefined
+        }
+      />
+      <p className="text-xs text-dim">
+        Debit is what was billed; credit is what was paid or credited (receipts, returns, credit notes). When more was billed than paid, the difference is the <b>By Closing Balance</b> line: what the buyer still owes. A credit note for goods sent back works the discount and GST out again on those goods, so it can differ from the return’s value by a few paise.
+      </p>
+    </div>
+  )
+}
+
+/** The statement of an account whose link has ended (a distributor this dealer still owes): what was recorded, for reading. It is not one of the ledger's choices. */
+function ClosedStatement({ withId, onBack }: { withId: string; onBack: () => void }) {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const q = useQuery({ queryKey: ['portal', 'trade', 'statement', withId, from, to], queryFn: () => get<Statement>(`/portal/trade/statement${qs({ with: withId, from: from || undefined, to: to || undefined })}`) })
   return (
     <Panel
       pad={false}
-      title={q.data ? `Statement with ${q.data.with.name}` : 'Statement'}
+      title={q.data ? `Statement with ${q.data.with.name} (account closed)` : 'Statement (account closed)'}
       actions={
         <div className="flex flex-wrap items-end gap-2">
-          <Field label="With">
-            <Select value={withId} onChange={(e) => setWith(e.target.value)}>
-              {people.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
+          <Button variant="secondary" onClick={onBack}>
+            Back to your ledger
+          </Button>
           <Field label="From">
             <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
           </Field>

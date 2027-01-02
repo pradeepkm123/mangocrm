@@ -61,7 +61,7 @@ const VENDOR_NAV: NavItem[] = [
   { to: '/portal/bills', label: 'Bills', icon: Receipt, perm: 'money.view' },
   { to: '/portal/payments', label: 'Payments', icon: Wallet, perm: 'money.view' },
   { to: '/portal/credit', label: 'Credit', icon: Gauge, perm: 'money.view' },
-  { to: '/portal/statement', label: 'Statement', icon: BookOpen, perm: 'money.view' },
+  { to: '/portal/statement', label: 'Ledger', icon: BookOpen, perm: 'money.view' },
   { to: '/portal/profile', label: 'Profile', icon: Building2 },
   { to: '/portal/messages', label: 'Messages', icon: MessagesSquare, perm: 'messages.view' },
   { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -14,6 +14,9 @@ import { Back, Row, Table, Tile, money, th, usePage, usePortalCan, type List } f
 import { OrderDispatches as Dispatches, type Shipment } from './dispatch'
 import { PortalMonths } from './trade/Months'
 import { TwoFactorPanel } from '@/features/auth/TwoFactor'
+
+// The ledger paper is a big file: it is loaded when the Ledger page opens, not with the rest of the portal.
+const LedgerPanel = lazy(() => import('@/features/billing/ledger/LedgerSheet').then((m) => ({ default: m.LedgerPanel })))
 
 /** The vendor portal's pages. Money from the server is integer paise. */
 
@@ -536,83 +539,22 @@ export function PortalPayments() {
   )
 }
 
-type Statement = {
-  from: string | null
-  to: string
-  opening: number
-  closing: number
-  rows: { date: string; kind: 'purchase' | 'payment'; ref: string; refId: string | null; note: string; debit: number; credit: number; balance: number }[]
-  totals: { debit: number; credit: number }
-  company: { name: string }
-}
-
+/**
+ * The vendor's ledger (menu "Ledger"): its account with the company as the Account Ledger paper the server makes (always the vendor's own copy:
+ * a bill is a debit, a payment a credit), for a financial year, a month, From / To or all time, with Print and Download. Each bill's own page is
+ * under Bills; a payment's notes are not printed on a ledger.
+ */
 export function PortalStatement() {
-  const [from, setFrom] = useState('')
-  const [to, setTo] = useState('')
-  const q = useQuery({ queryKey: ['portal', 'statement', from, to], queryFn: () => get<Statement>(`/portal/vendor/statement${qs({ from: from || undefined, to: to || undefined })}`) })
   return (
     <div className="page-in">
-      <PageHeader
-        kicker="Partner portal"
-        title="Statement"
-        subtitle="Bills add to what is due to you; payments take it down."
-        actions={
-          <div className="flex flex-wrap items-end gap-2">
-            <Field label="From">
-              <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
-            </Field>
-            <Field label="To">
-              <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-            </Field>
-          </div>
-        }
-      />
-      {q.error ? <ErrorState error={q.error} onRetry={q.refetch} /> : !q.data ? <SkeletonRows /> : (
-        <Panel pad={false}>
-          <div className="p-4">
-            <Table
-              min={640}
-              head={
-                <tr>
-                  <th className={th}>Date</th>
-                  <th className={th}>Entry</th>
-                  <th className={`${th} text-right`}>Bill</th>
-                  <th className={`${th} text-right`}>Payment</th>
-                  <th className={`${th} text-right`}>Due to you</th>
-                </tr>
-              }
-            >
-              <tr className="border-t border-line bg-s2/50">
-                <td className={`${th} text-dim`}>{q.data.from ? fmtDate(q.data.from) : ''}</td>
-                <td className={`${th} font-semibold`}>Opening balance</td>
-                <td className={th} />
-                <td className={th} />
-                <td className={`${th} text-right font-semibold tabular-nums`}>{money(q.data.opening)}</td>
-              </tr>
-              {q.data.rows.map((r, n) => (
-                <tr key={n} className="border-t border-line">
-                  <td className={`${th} text-dim`}>{fmtDate(r.date)}</td>
-                  <td className={th}>
-                    {r.kind === 'purchase' && r.refId ? <Link className="font-semibold hover:text-accent" to={`/portal/bills/${r.refId}`}>{r.ref}</Link> : <span className="font-semibold">{r.ref}</span>}
-                    {r.note && <span className="block text-xs text-faint">{r.note}</span>}
-                  </td>
-                  <td className={`${th} text-right tabular-nums`}>{r.debit ? money(r.debit) : ''}</td>
-                  <td className={`${th} text-right tabular-nums`}>{r.credit ? money(r.credit) : ''}</td>
-                  <td className={`${th} text-right tabular-nums`}>{money(r.balance)}</td>
-                </tr>
-              ))}
-              <tr className="border-t border-line font-extrabold">
-                <td className={th} />
-                <td className={th}>Closing balance</td>
-                <td className={`${th} text-right tabular-nums`}>{money(q.data.totals.debit)}</td>
-                <td className={`${th} text-right tabular-nums`}>{money(q.data.totals.credit)}</td>
-                <td className={`${th} text-right tabular-nums`}>{money(q.data.closing)}</td>
-              </tr>
-            </Table>
-          </div>
-        </Panel>
-      )}
-      <PortalMonths base="/portal/vendor/ledger/months" words={{ owed: 'Due to you' }} title="Month by month" />
+      <PageHeader kicker="Partner portal" title="Ledger" subtitle="Your account with the company, ready to print. Bills add to what is due to you; payments take it down. Below zero, we have paid ahead." />
+      <Suspense fallback={<SkeletonRows />}>
+        <LedgerPanel base="/portal/vendor/statement" pdf fileName="Ledger.pdf" />
+      </Suspense>
+      <p className="mt-3 text-xs text-dim">
+        Debit is what you billed us; credit is what we paid or credited you. <b>Dr</b> after a balance means we owe you that amount; <b>Cr</b> means we have paid you ahead. It shows the bills we have recorded: an invoice you made and we have not billed yet is not in it.
+      </p>
+      <PortalMonths base="/portal/vendor/ledger/months" words={{ owed: 'Due to you' }} title="Month by month" ledger={{ base: '/portal/vendor/statement' }} />
     </div>
   )
 }

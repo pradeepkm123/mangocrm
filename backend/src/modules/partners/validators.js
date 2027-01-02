@@ -132,9 +132,9 @@ export const V = {
     proofFileIds: z.array(id).max(5).optional(), // proof of payment, uploaded at /portal/trade/files
   }),
   statement: z.object({ with: z.union([id, z.literal('company')]).optional(), from: ymd.optional(), to: ymd.optional() }),
-  // The month-by-month ledger of every distributor and vendor (monthly-ledger.js).
-  ledgerMonths: z.object({ kind: z.enum(['distributor', 'vendor']).optional(), month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month').optional(), q: z.string().trim().max(80).optional(), ...page }),
-  ledgerParty: z.object({ kind: z.enum(['distributor', 'vendor']), id, month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month').optional() }),
+  // The month-by-month ledger of every distributor, dealer and vendor (monthly-ledger.js).
+  ledgerMonths: z.object({ kind: z.enum(['distributor', 'dealer', 'vendor']).optional(), month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month').optional(), q: z.string().trim().max(80).optional(), ...page }),
+  ledgerParty: z.object({ kind: z.enum(['distributor', 'dealer', 'vendor']), id, month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month').optional() }),
   ledgerOwn: z.object({ months: z.coerce.number().int().min(1).max(60).default(12) }),
   ledgerMonth: z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Pick a month') }),
   bills: z.object({ ...page, status: z.enum(['open']).optional() }),
