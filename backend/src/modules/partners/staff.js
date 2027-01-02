@@ -98,6 +98,7 @@ export const RULES = [
 
   // Buying
   R('GET', p('trade/(purchases|suppliers|catalog)'), ['buying.view']),
+  R('GET', p(`trade/catalog/${ID}`), ['buying.view']),
   R('GET', p('trade/orders'), ['buying.view', 'selling.view']),
   R('POST', p('trade/orders'), ['buying.manage']),
   R('POST', p(`trade/orders/${ID}/cancel`), ['buying.manage']),

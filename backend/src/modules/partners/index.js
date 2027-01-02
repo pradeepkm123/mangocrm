@@ -223,6 +223,7 @@ export default {
     });
     r.get('/portal/trade/suppliers', TRADE, async (req, res) => ok(res, await PT.suppliers(req.ctx)));
     r.get('/portal/trade/catalog', TRADE, validate({ query: V.catalog }), async (req, res) => ok(res, await PT.catalog(req.ctx, q(req))));
+    r.get('/portal/trade/catalog/:id', TRADE, validate({ params: V.idParam }), async (req, res) => ok(res, await PT.catalogProduct(req.ctx, req.params.id)));
     r.get('/portal/trade/orders', TRADE, validate({ query: V.list }), async (req, res) => {
       const x = q(req);
       if (x.side === 'to_me' && req.ctx.partner.kind !== 'distributor') throw ApiError.forbidden('Not available for your account');

@@ -6,6 +6,7 @@ import { ok } from '../../utils/errors.js';
 import { toCsv } from '../../services/helpers.js';
 import { anyPerm } from '../serviceops/common.js';
 import * as S from './service.js';
+import { importPreview, importProducts } from './import.js';
 
 const ymd = fields.ymd.optional();
 const text = (n) => z.string().trim().max(n).optional();
@@ -54,6 +55,10 @@ export default {
       await S.disconnect(req.ctx);
       res.status(204).end();
     });
+
+    // The inventory software's products into MangoFlo's product list (what distributors and dealers order from).
+    r.get('/warehouse/import', manage, async (req, res) => ok(res, await importPreview(req.ctx)));
+    r.post('/warehouse/import', manage, async (req, res) => ok(res, await importProducts(req.ctx)));
 
     r.get('/warehouse/stock', view, validate({ query: V.stock }), async (req, res) => ok(res, await S.stock(req.ctx, req.valid.query)));
     r.get('/warehouse/products', view, validate({ query: V.products }), async (req, res) => ok(res, await S.products(req.ctx, req.valid.query)));

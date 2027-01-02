@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Award, Boxes, Building2, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, MessagesSquare, Monitor, Moon, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
+import { Award, Boxes, Building2, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, MessagesSquare, Monitor, Moon, Package, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
 import { api, get } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -28,6 +28,8 @@ import { PortalClaim, PortalClaims } from './claims'
 import { PortalSalesThrough } from './sales'
 import { usePortalCan } from './ui'
 
+const TradeShop = lazy(() => import('./trade/Shop').then((m) => ({ default: m.TradeShop })))
+const TradeProductPage = lazy(() => import('./trade/Shop').then((m) => ({ default: m.TradeProductPage })))
 const TradeHome = lazy(() => import('./trade/Overview').then((m) => ({ default: m.TradeHome })))
 const TradeBuying = lazy(() => import('./trade/Buying').then((m) => ({ default: m.TradeBuying })))
 const TradeTransferPage = lazy(() => import('./trade/Detail').then((m) => ({ default: m.TradeTransferPage })))
@@ -70,7 +72,9 @@ const VENDOR_NAV: NavItem[] = [
   { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },
 ]
 const TRADE_NAV: NavItem[] = [
-  { to: '/portal', label: 'Overview', icon: LayoutDashboard, end: true },
+  // Products first: it is what a distributor's or dealer's login opens on.
+  { to: '/portal', label: 'Products', icon: Package, end: true, perm: 'buying.view' },
+  { to: '/portal/overview', label: 'Overview', icon: LayoutDashboard },
   { to: '/portal/buying', label: 'Buying', icon: ShoppingCart, perm: 'buying.view' },
   { to: '/portal/stock', label: 'Stock', icon: Boxes, perm: 'stock.view' },
   { to: '/portal/selling', label: 'Selling', icon: Store, perm: 'selling.view' },
@@ -83,7 +87,7 @@ const TRADE_NAV: NavItem[] = [
   { to: '/portal/team', label: 'Team', icon: Users, perm: 'users.manage' },
 ]
 // A distributor also keeps its own prices for its dealers (phase H1).
-const DIST_NAV: NavItem[] = [...TRADE_NAV.slice(0, 4), { to: '/portal/prices', label: 'Dealer prices', icon: Tags, perm: 'selling.view' }, ...TRADE_NAV.slice(4)]
+const DIST_NAV: NavItem[] = [...TRADE_NAV.slice(0, 5), { to: '/portal/prices', label: 'Dealer prices', icon: Tags, perm: 'selling.view' }, ...TRADE_NAV.slice(5)]
 /** Unread messages, for the Messages entry (when the role has it). */
 const useUnread = (on: boolean) => useQuery({ queryKey: ['conversations', 'portal', 'unread'], queryFn: async () => (await get<{ unread: number }>('/portal/messages/unread')).unread, enabled: on, refetchInterval: 60_000, staleTime: 10_000 }).data || 0
 const MSG = '/portal/messages'
@@ -110,6 +114,11 @@ function Need({ perm, children }: { perm: string | string[]; children: ReactNode
   )
 }
 
+/** Where a distributor or dealer lands: the products; a role that cannot buy lands on the Overview. */
+function TradeStart() {
+  return usePortalCan()('buying.view') ? <TradeShop /> : <Navigate to="/portal/overview" replace />
+}
+
 function Pill({ id }: { id: string }) {
   return (
     <motion.span
@@ -121,7 +130,7 @@ function Pill({ id }: { id: string }) {
   )
 }
 
-const isOn = (pathname: string, n: NavItem) => (n.end ? pathname === n.to : pathname === n.to || pathname.startsWith(n.to + '/'))
+const isOn = (pathname: string, n: NavItem) => (n.end ? pathname === n.to || (n.label === 'Products' && pathname.startsWith('/portal/products/')) : pathname === n.to || pathname.startsWith(n.to + '/'))
 
 function Sidebar() {
   const { pathname } = useLocation()
@@ -237,26 +246,26 @@ function Topbar() {
 }
 
 function BottomNav() {
+  const { pathname } = useLocation()
   const NAV = useNav()
   const unread = useUnread(NAV.some((n) => n.to === MSG))
   return (
     <LayoutGroup id="portal-bottom">
       {/* A vendor has more pages than fit across a phone: the bar scrolls sideways instead of squeezing them. */}
       <nav className="glass-clear no-print fixed inset-x-3 bottom-[calc(8px+env(safe-area-inset-bottom))] z-30 flex overflow-x-auto rounded-[26px] px-1.5 [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden" aria-label="Portal">
-        {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => cn('press flex min-w-[54px] shrink-0 grow basis-auto flex-col items-center gap-1 whitespace-nowrap px-1 py-2 text-[10.5px] font-bold text-faint', isActive && 'text-accent')}>
-            {({ isActive }) => (
-              <>
-                <span className={cn('relative isolate grid h-8 w-12 place-items-center rounded-2xl', isActive && 'text-accent-fg')}>
-                  {isActive && <Pill id="portal-bottom-pill" />}
-                  <n.icon className="relative z-[1] h-5 w-5" />
-                  {n.to === MSG && unread > 0 && <span className="absolute right-1 top-0.5 z-[2] h-2 w-2 rounded-full bg-bad" aria-label={`${unread} unread`} />}
-                </span>
-                {n.label}
-              </>
-            )}
-          </NavLink>
-        ))}
+        {NAV.map((n) => {
+          const active = isOn(pathname, n)
+          return (
+            <NavLink key={n.to} to={n.to} end={n.end} className={cn('press flex min-w-[54px] shrink-0 grow basis-auto flex-col items-center gap-1 whitespace-nowrap px-1 py-2 text-[10.5px] font-bold text-faint', active && 'text-accent')}>
+              <span className={cn('relative isolate grid h-8 w-12 place-items-center rounded-2xl', active && 'text-accent-fg')}>
+                {active && <Pill id="portal-bottom-pill" />}
+                <n.icon className="relative z-[1] h-5 w-5" />
+                {n.to === MSG && unread > 0 && <span className="absolute right-1 top-0.5 z-[2] h-2 w-2 rounded-full bg-bad" aria-label={`${unread} unread`} />}
+              </span>
+              {n.label}
+            </NavLink>
+          )
+        })}
       </nav>
     </LayoutGroup>
   )
@@ -310,7 +319,9 @@ export default function PortalApp() {
                     </Routes>
                   ) : kind === 'distributor' || kind === 'dealer' ? (
                     <Routes>
-                      <Route index element={<TradeHome />} />
+                      <Route index element={<TradeStart />} />
+                      <Route path="products/:id" element={<Need perm="buying.view"><TradeProductPage /></Need>} />
+                      <Route path="overview" element={<TradeHome />} />
                       <Route path="buying" element={<Need perm="buying.view"><TradeBuying /></Need>} />
                       <Route path="buying/:id" element={<Need perm={TRANSFER}><TradeTransferPage side="buy" /></Need>} />
                       {/* The company's invoice of a sale or a bill to this partner, in the supplier format (the page's own permissions, or Money: see). */}

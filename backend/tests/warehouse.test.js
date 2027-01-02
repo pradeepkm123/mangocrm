@@ -466,4 +466,29 @@ describe('Inventory (the inventory software, read only)', () => {
     expect(sample).not.toBe(127);
     expect(await snapshot(inv)).toBe(before);
   });
+
+  it("brings the inventory's products into the product list once, never overwrites one, and only for the Super Admin", async () => {
+    const shop = await newOrg('Import Co');
+    await setOrgPlan(shop, 'enterprise');
+    const mine = (await api.post(`${V}/products`).set(shop.auth).send({ name: 'Acme AC-IP2', price: 999, gstRate: 18 })).body.data;
+    const products = async () => (await api.get(`${V}/products?limit=100`).set(shop.auth)).body.data;
+    try {
+      process.env.INVENTORY_MONGO_URI = uri;
+      expect((await get('/warehouse/import', shop)).body.data).toEqual({ total: 4, new: 3, already: 1, skipped: 0, noPrice: 0 });
+      expect((await products()).length).toBe(1); // looking adds nothing
+      const first = await api.post(`${V}/warehouse/import`).set(shop.auth);
+      expect(first.body.data, JSON.stringify(first.body)).toMatchObject({ added: 3, failed: [] });
+      const again = await api.post(`${V}/warehouse/import`).set(shop.auth);
+      expect(again.body.data).toMatchObject({ added: 0, already: 4 });
+      const list = await products();
+      expect(list.map((p) => p.name).sort()).toEqual(['Acme AC-IP2', 'Acme AC-IP4', 'Beta BT-HD2', 'Beta BT-N08']);
+      expect(list.find((p) => p.name === 'Acme AC-IP4')).toMatchObject({ price: 210000, sku: 'AC-IP4', brand: 'Acme', category: 'IP (Color)', trackStock: false, active: true, specs: [{ name: 'Warranty', value: '2 years' }, { name: 'MRP', value: '₹9,500' }] });
+      expect(list.find((p) => p.id === mine.id).price).toBe(99900);
+      const other = await addMember(shop, 'sales_executive');
+      expect((await api.post(`${V}/warehouse/import`).set(other.auth)).status).toBe(403);
+    } finally {
+      process.env.INVENTORY_MONGO_URI = '';
+    }
+    expect(await snapshot(inv)).toBe(before);
+  });
 });

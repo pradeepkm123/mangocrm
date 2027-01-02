@@ -16,6 +16,8 @@ import { me, page, partnerNames, sameId, DAY } from './common.js';
 import { noteCreditChange } from '../finance/history.js';
 import { priceBook } from '../pricing/engine.js';
 import { stocksOf, stockRow } from './stock-levels.js';
+import { signedUrl } from '../../services/files.service.js';
+import { planAwards } from '../rewards/engine.js';
 
 /**
  * What a distributor's or dealer's login sees (phase 4). Every query below also passes the partner
@@ -174,6 +176,11 @@ export async function setLowAt(ctx, productId, { lowAt }) {
   return { productId: String(r.productId), lowAt: r.lowAt };
 }
 
+/** What is read of a product for a partner. Never the purchase price or the vendor. */
+const FIELDS = 'name sku hsn unit price gstRate brand category barcode photoId createdAt trackStock stock';
+/** How long a product counts as a new arrival. */
+const NEW_FOR = 30 * DAY;
+
 /**
  * The company's catalogue (names, HSN, the company's list price and GST; never costs), with this
  * partner's stock and its own prices (phase H1): the company's to it, and for a dealer its
@@ -181,7 +188,11 @@ export async function setLowAt(ctx, productId, { lowAt }) {
  */
 export async function catalog(ctx, q) {
   const p = me(ctx, 'distributor', 'dealer');
-  const f = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
+  const base = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
+  const f = { ...base };
+  if (q.category) f.category = q.category;
+  if (q.brand) f.brand = q.brand;
+  if (q.fresh) f.createdAt = { $gte: new Date(Date.now() - NEW_FOR) };
   const branches = q.q ? barcodeBranches(q.q) : [];
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
@@ -189,17 +200,36 @@ export async function catalog(ctx, q) {
     f.$or = [{ name: rx }, { sku: rx }, { brand: rx }, { category: rx }, ...branches];
   }
   const { skip, limit } = page(q);
-  const FIELDS = 'name sku hsn unit price gstRate brand category barcode';
   // A search that is exactly a product's barcode puts that product first (page 1), then the rest by name.
   const { $or: _search, ...others } = f;
   const exact = branches.length ? closestReading(await Product.find({ ...others, $or: branches }).limit(10).select(`${FIELDS} barcodeKeys`).lean(), barcodeKeys(q.q)) : null;
   const first = Boolean(exact) && skip === 0;
   const take = first ? limit - 1 : limit;
   const [found, total] = await Promise.all([
-    take > 0 ? Product.find(exact ? { ...f, _id: { $ne: exact._id } } : f).sort({ name: 1 }).skip(exact && skip ? skip - 1 : skip).limit(take).select(FIELDS).lean() : [],
+    take > 0 ? Product.find(exact ? { ...f, _id: { $ne: exact._id } } : f).sort(q.sort === 'new' ? { createdAt: -1, _id: -1 } : { name: 1 }).skip(exact && skip ? skip - 1 : skip).limit(take).select(FIELDS).lean() : [],
     Product.countDocuments(f),
   ]);
   const rows = first ? [exact, ...found] : found;
+  // The categories and brands to browse by: of everything on sale, whatever is being searched for.
+  const all = await Product.find(base).select('category brand').limit(5000).lean();
+  const names = (k) => [...new Set(all.map((x) => x[k]).filter(Boolean))].sort((x, y) => x.localeCompare(y));
+  return { items: await catalogItems(ctx, p, rows), categories: names('category'), brands: names('brand'), total, page: q.page || 1, limit };
+}
+
+/** One product's page: the same figures as its card in the catalogue, with its description and specifications. */
+export async function catalogProduct(ctx, id) {
+  const p = me(ctx, 'distributor', 'dealer');
+  const row = await Product.findOne({ tenantId: ctx.tenantId, _id: assertId(id), active: true, kind: { $ne: 'service' } }).select(`${FIELDS} description specs`).lean();
+  if (!row) throw ApiError.notFound('Product not found');
+  const [item] = await catalogItems(ctx, p, [row]);
+  return { ...item, description: row.description || '', specs: (row.specs || []).map((s) => ({ name: s.name, value: s.value })) };
+}
+
+/**
+ * Products as this partner may see them: its own prices and stock, what one unit earns it in reward points, and of the company's
+ * stock only whether there is any (never the quantity, the purchase price or the vendor).
+ */
+async function catalogItems(ctx, p, rows) {
   const mine = await StockBalance.find({ tenantId: ctx.tenantId, partnerId: p.id, productId: { $in: rows.map((x) => x._id) } }).select('productId onHand reserved').lean();
   const st = new Map(mine.map((m) => [String(m.productId), m.onHand - m.reserved]));
   const buyer = { id: p.id, kind: p.kind };
@@ -214,17 +244,21 @@ export async function catalog(ctx, q) {
     }
   }
   const offer = (from, supplier, b, fallback) => ({ from, supplier, price: b?.price ?? fallback, list: b?.list?.name || null, until: b?.list?.to || null, tiers: (b?.tiers || []).map((t) => ({ minQty: t.minQty, price: t.price })) });
-  return {
-    items: rows.map((x) => {
+  const plan = rows.length ? await planAwards(ctx, { buyerId: p.id, sellerId: null, date: new Date(), lines: rows.map((x) => ({ productId: x._id, name: x.name, qty: 1, rate: fromCompany.get(String(x._id))?.price ?? x.price ?? 0 })) }) : null;
+  const points = new Map();
+  for (const a of plan?.awards || []) points.set(a.line, (points.get(a.line) || 0) + a.points);
+  return rows.map((x, line) => {
       const id = String(x._id);
       const d = fromDist.get(id);
       return {
+        points: points.get(line) || 0,
+        photo: x.photoId ? signedUrl(x.photoId) : null,
+        isNew: Boolean(x.createdAt) && Date.now() - new Date(x.createdAt).getTime() < NEW_FOR,
+        companyStock: x.trackStock ? ((x.stock || 0) > 0 ? 'in' : 'out') : null,
         id, name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', barcode: x.barcode || '', available: st.get(id) || 0,
         prices: [offer('company', ctx.tenantName, fromCompany.get(id), x.price || 0), ...(dist && d ? [offer('distributor', dist.name, d, null)] : [])],
       };
-    }),
-    total, page: q.page || 1, limit,
-  };
+  });
 }
 
 // ------------------------------------------------------------------ the other side

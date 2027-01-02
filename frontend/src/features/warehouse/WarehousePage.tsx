@@ -11,6 +11,7 @@ import { useConfirm } from '@/components/ui/dialog'
 import { Empty, ErrorState, PageHeader, Panel, SkeletonRows, StatTabs } from '@/components/ui/misc'
 import { errMsg } from '../shared'
 import { ConnectDialog, ConnectForm } from './Connect'
+import { ImportProducts } from './ImportProducts'
 import { KEY, useInventoryConnection, type Connection } from './types'
 
 const StockTab = lazy(() => import('./tabs/StockTab'))
@@ -81,6 +82,7 @@ export default function WarehousePage() {
           manage &&
           c?.connected && (
             <>
+              {!c.demo && <ImportProducts />}
               {!c.server && (
                 <Button variant="ghost" className="text-bad" loading={disconnect.isPending} onClick={askDisconnect}>
                   <Unplug className="h-4 w-4" /> Disconnect

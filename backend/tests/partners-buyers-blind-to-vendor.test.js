@@ -239,6 +239,7 @@ describe('the distributor and the dealer never learn who the vendor is', () => {
       'payment-checks': (await items('/portal/trade/payment-checks')).map((x) => x.id),
       messages: (await items('/portal/messages')).map((x) => x.id),
       lists: (await items('/portal/pricing/lists')).map((x) => x.id),
+      catalog: (await items('/portal/trade/catalog')).map((x) => x.id),
     };
   }
 

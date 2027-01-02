@@ -70,10 +70,10 @@ async function readList(file: File) {
 type Detector = { detect: (src: CanvasImageSource) => Promise<{ rawValue: string }[]> }
 const detectorClass = () => (window as unknown as { BarcodeDetector?: new () => Detector }).BarcodeDetector
 /** The browser reads barcodes from the camera itself (Chrome on Android, for one): no app to install. */
-const cameraScans = () => typeof window !== 'undefined' && Boolean(detectorClass()) && Boolean(navigator.mediaDevices?.getUserMedia)
+export const cameraScans = () => typeof window !== 'undefined' && Boolean(detectorClass()) && Boolean(navigator.mediaDevices?.getUserMedia)
 
 /** The back camera, reading each new barcode it sees into the list until stopped. */
-function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
+export function CameraScan({ onCode, onClose }: { onCode: (code: string) => void; onClose: () => void }) {
   const video = useRef<HTMLVideoElement>(null)
   const latest = useRef(onCode)
   latest.current = onCode
