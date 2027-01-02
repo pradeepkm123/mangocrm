@@ -18,6 +18,7 @@ import { priceBook } from '../pricing/engine.js';
 import { stocksOf, stockRow } from './stock-levels.js';
 import { signedUrl } from '../../services/files.service.js';
 import { planAwards } from '../rewards/engine.js';
+import { ProductFavourite } from './model.js';
 
 /**
  * What a distributor's or dealer's login sees (phase 4). Every query below also passes the partner
@@ -176,8 +177,22 @@ export async function setLowAt(ctx, productId, { lowAt }) {
   return { productId: String(r.productId), lowAt: r.lowAt };
 }
 
+/** The products on sale, narrowed by what is being browsed (not the search box). */
+export function catalogFilter(ctx, q) {
+  const f = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
+  if (q.category) f.category = q.category;
+  if (q.brand) f.brand = q.brand;
+  if (q.fresh) f.createdAt = { $gte: new Date(Date.now() - NEW_FOR) };
+  // A series is the product's own, else (for one without) its brand: as the shelves group them.
+  if (q.series) {
+    const none = { $in: ['', null] };
+    f.$and = [q.series === 'Other' ? { series: none, brand: none } : { $or: [{ series: q.series }, { series: none, brand: q.series }] }];
+  }
+  return f;
+}
+
 /** What is read of a product for a partner. Never the purchase price or the vendor. */
-const FIELDS = 'name sku hsn unit price gstRate brand category barcode photoId createdAt trackStock stock';
+export const FIELDS = 'name sku hsn unit price gstRate brand category series barcode photoId createdAt trackStock stock';
 /** How long a product counts as a new arrival. */
 const NEW_FOR = 30 * DAY;
 
@@ -189,10 +204,8 @@ const NEW_FOR = 30 * DAY;
 export async function catalog(ctx, q) {
   const p = me(ctx, 'distributor', 'dealer');
   const base = { tenantId: ctx.tenantId, active: true, kind: { $ne: 'service' } };
-  const f = { ...base };
-  if (q.category) f.category = q.category;
-  if (q.brand) f.brand = q.brand;
-  if (q.fresh) f.createdAt = { $gte: new Date(Date.now() - NEW_FOR) };
+  const f = catalogFilter(ctx, q);
+  if (q.fav) f._id = { $in: (await ProductFavourite.find({ tenantId: ctx.tenantId, partnerId: p.id }).select('productId').lean()).map((x) => x.productId) };
   const branches = q.q ? barcodeBranches(q.q) : [];
   if (q.q) {
     const rx = new RegExp(escapeRegex(q.q), 'i');
@@ -216,20 +229,11 @@ export async function catalog(ctx, q) {
   return { items: await catalogItems(ctx, p, rows), categories: names('category'), brands: names('brand'), total, page: q.page || 1, limit };
 }
 
-/** One product's page: the same figures as its card in the catalogue, with its description and specifications. */
-export async function catalogProduct(ctx, id) {
-  const p = me(ctx, 'distributor', 'dealer');
-  const row = await Product.findOne({ tenantId: ctx.tenantId, _id: assertId(id), active: true, kind: { $ne: 'service' } }).select(`${FIELDS} description specs`).lean();
-  if (!row) throw ApiError.notFound('Product not found');
-  const [item] = await catalogItems(ctx, p, [row]);
-  return { ...item, description: row.description || '', specs: (row.specs || []).map((s) => ({ name: s.name, value: s.value })) };
-}
-
 /**
  * Products as this partner may see them: its own prices and stock, what one unit earns it in reward points, and of the company's
  * stock only whether there is any (never the quantity, the purchase price or the vendor).
  */
-async function catalogItems(ctx, p, rows) {
+export async function catalogItems(ctx, p, rows) {
   const mine = await StockBalance.find({ tenantId: ctx.tenantId, partnerId: p.id, productId: { $in: rows.map((x) => x._id) } }).select('productId onHand reserved').lean();
   const st = new Map(mine.map((m) => [String(m.productId), m.onHand - m.reserved]));
   const buyer = { id: p.id, kind: p.kind };
@@ -255,7 +259,7 @@ async function catalogItems(ctx, p, rows) {
         photo: x.photoId ? signedUrl(x.photoId) : null,
         isNew: Boolean(x.createdAt) && Date.now() - new Date(x.createdAt).getTime() < NEW_FOR,
         companyStock: x.trackStock ? ((x.stock || 0) > 0 ? 'in' : 'out') : null,
-        id, name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', barcode: x.barcode || '', available: st.get(id) || 0,
+        series: x.series || '', id, name: x.name, sku: x.sku || '', hsn: x.hsn || '', unit: x.unit || 'Nos', price: x.price || 0, gstRate: x.gstRate ?? 18, brand: x.brand || '', category: x.category || '', barcode: x.barcode || '', available: st.get(id) || 0,
         prices: [offer('company', ctx.tenantName, fromCompany.get(id), x.price || 0), ...(dist && d ? [offer('distributor', dist.name, d, null)] : [])],
       };
   });

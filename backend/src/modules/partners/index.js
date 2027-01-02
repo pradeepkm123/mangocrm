@@ -13,6 +13,7 @@ import * as R from './retail.js';
 import { remindDues } from './dues.js';
 import * as W from './warranty.js';
 import * as PT from './portal.js';
+import * as PP from './product-pages.js';
 import * as DL from './dealers.js';
 import * as DS from './downstream.js';
 import * as SL from './stock-levels.js';
@@ -70,6 +71,11 @@ export default {
   key: 'partners',
   feature: 'billing',
   paths: ['/partners', '/portal'],
+  publicRoutes(r) {
+    // A product's shared link (product-pages.js): open to anyone who has it.
+    const perIp = rateLimit({ windowMs: 60_000, limit: env.isTest ? 100000 : 120, standardHeaders: 'draft-7', legacyHeaders: false });
+    r.get('/public/products/:token', perIp, async (req, res) => ok(res, await PP.sharedProduct(req.params.token)));
+  },
   routes(r) {
     // ---------------------------------------------------------------- staff: the dashboard's network figures (CHANNEL_NETWORK_PLAN phase D)
     r.get('/partners/dashboard', P('dashboard.view'), ANY('customers.view', 'vendors.view', 'billing.view', 'purchases.view', 'inventory.view', 'warranty.view', 'payments.verify', 'rewards.view'), validate({ query: rangeQuery }),
@@ -223,7 +229,10 @@ export default {
     });
     r.get('/portal/trade/suppliers', TRADE, async (req, res) => ok(res, await PT.suppliers(req.ctx)));
     r.get('/portal/trade/catalog', TRADE, validate({ query: V.catalog }), async (req, res) => ok(res, await PT.catalog(req.ctx, q(req))));
-    r.get('/portal/trade/catalog/:id', TRADE, validate({ params: V.idParam }), async (req, res) => ok(res, await PT.catalogProduct(req.ctx, req.params.id)));
+    r.get('/portal/trade/catalog/:id', TRADE, validate({ params: V.idParam }), async (req, res) => ok(res, await PP.productPage(req.ctx, req.params.id)));
+    r.get('/portal/trade/shelves', TRADE, validate({ query: V.catalog }), async (req, res) => ok(res, await PP.shelves(req.ctx, q(req))));
+    r.post('/portal/trade/catalog/:id/favourite', TRADE, validate({ params: V.idParam }), async (req, res) => ok(res, await PP.setFavourite(req.ctx, req.params.id, true)));
+    r.delete('/portal/trade/catalog/:id/favourite', TRADE, validate({ params: V.idParam }), async (req, res) => ok(res, await PP.setFavourite(req.ctx, req.params.id, false)));
     r.get('/portal/trade/orders', TRADE, validate({ query: V.list }), async (req, res) => {
       const x = q(req);
       if (x.side === 'to_me' && req.ctx.partner.kind !== 'distributor') throw ApiError.forbidden('Not available for your account');

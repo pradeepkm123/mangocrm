@@ -41,13 +41,21 @@ const stockState = (p) => (!p.trackStock ? null : p.stock <= 0 ? 'out' : p.stock
 
 /** Products with their photo URL and stock state for responses. */
 export async function productsOut(ctx, products) {
-  const ids = products.map((p) => p.photoId).filter(Boolean);
-  const files = ids.length ? await FileObject.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('_id') : [];
-  const have = new Set(files.map((f) => String(f._id)));
+  const ids = products.flatMap((p) => [p.photoId, ...(p.photoIds || []), ...[...(p.manuals || []), ...(p.installDocs || [])].map((d) => d.fileId)]).filter(Boolean);
+  const files = ids.length ? await FileObject.find({ tenantId: ctx.tenantId, _id: { $in: ids } }).select('_id name') : [];
+  const have = new Map(files.map((f) => [String(f._id), f.name]));
+  const picture = (id) => ({ id: String(id), url: signedUrl(id) });
+  const documents = (list) => (list || []).filter((d) => have.has(String(d.fileId))).map((d) => ({ fileId: String(d.fileId), name: d.name || have.get(String(d.fileId)), url: signedUrl(d.fileId) }));
+  // Accessories by name, for the product form.
+  const accIds = products.flatMap((p) => p.accessoryIds || []);
+  const acc = accIds.length ? await Product.find({ tenantId: ctx.tenantId, _id: { $in: accIds } }).select('name') : [];
+  const accName = new Map(acc.map((a) => [String(a._id), a.name]));
   return products.map((p) => {
     const { barcodeKeys: _keys, ...j } = p.toJSON ? p.toJSON() : p; // the keys only repeat the barcode
     // `warning`: what a save did to the barcode that the person should know (only on the product just saved).
-    return { ...j, stockState: stockState(p), photo: p.photoId && have.has(String(p.photoId)) ? { id: String(p.photoId), url: signedUrl(p.photoId) } : null, ...(p.$locals?.barcodeWarning ? { warning: p.$locals.barcodeWarning } : {}) };
+    return { ...j, stockState: stockState(p), photo: p.photoId && have.has(String(p.photoId)) ? picture(p.photoId) : null,
+      photos: [p.photoId, ...(p.photoIds || [])].filter((id) => id && have.has(String(id))).map(picture), manuals: documents(p.manuals), installDocs: documents(p.installDocs),
+      accessories: (p.accessoryIds || []).filter((id) => accName.has(String(id))).map((id) => ({ id: String(id), name: accName.get(String(id)) })), ...(p.$locals?.barcodeWarning ? { warning: p.$locals.barcodeWarning } : {}) };
   });
 }
 
@@ -161,6 +169,23 @@ async function checkPhoto(ctx, photoId) {
 
 const PRICE_FIELDS = [['price', 'priceGross', 'priceInclGst'], ['purchasePrice', 'purchaseGross', 'purchaseInclGst']];
 
+/** The pictures, documents and accessories of its catalogue page: each must be the company's own, of the right kind. */
+async function checkPage(ctx, data, selfId = null) {
+  const { photoIds = [], manuals = [], installDocs = [], accessoryIds = [] } = data;
+  if (photoIds.length) await assertFiles(ctx, photoIds, { purpose: 'product.photo', ownOnly: false });
+  const docIds = [...manuals, ...installDocs].map((d) => d.fileId);
+  if (docIds.length) {
+    const files = await assertFiles(ctx, docIds, { purpose: 'product.document', ownOnly: false });
+    if (files?.some((f) => f.mime !== 'application/pdf')) throw ApiError.badRequest('Manuals and installation documents are PDF files');
+  }
+  if (accessoryIds.length) {
+    if (selfId && accessoryIds.some((a) => String(a) === String(selfId))) throw ApiError.badRequest('A product is not its own accessory');
+    const n = await Product.countDocuments({ tenantId: ctx.tenantId, _id: { $in: accessoryIds } });
+    if (n !== new Set(accessoryIds.map(String)).size) throw ApiError.badRequest('One or more accessories were not found');
+  }
+}
+const pageFiles = (d) => [...(d.photoIds || []), ...[...(d.manuals || []), ...(d.installDocs || [])].map((x) => x.fileId)];
+
 /** A product's price with GST in paise: as typed when it still matches the stored price (a purchase bill may since have changed it), else worked out. */
 export function grossOf(p, net = 'price', gross = 'priceGross') {
   const g = Number(p?.gstRate ?? 18);
@@ -199,10 +224,12 @@ export async function createProduct(ctx, input, { openingNote = 'Opening stock' 
   const barcode = typed ? normalBarcode(typed) : '';
   if (barcode) rest.barcode = barcode; // none: left unset
   await checkPhoto(ctx, photoId);
+  await checkPage(ctx, rest);
   await assertTenantRef(Vendor, ctx, rest.vendorId, 'Vendor');
   await assertBarcodeFree(ctx, barcode);
   const p = await Product.create({ ...rest, stock: 0, photoId: photoId || null, tenantId: ctx.tenantId }).catch((e) => onBarcodeClash(ctx, e, barcode));
-  if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });
+  const attached = [photoId, ...pageFiles(rest)].filter(Boolean);
+  if (attached.length) await linkFiles(ctx, attached, { kind: 'Product', id: p._id });
   if (p.trackStock && Number(openingStock) > 0) {
     await moveStock(ctx, { productId: p._id, qty: Number(openingStock), kind: 'opening', unitCost: p.purchasePrice || 0, ref: { kind: 'Product', id: p._id, label: 'Opening stock' }, note: openingNote });
   }
@@ -220,6 +247,8 @@ export async function updateProduct(ctx, id, data) {
   }
   const { photoId, ...rest } = productInput(data, p);
   await assertTenantRef(Vendor, ctx, rest.vendorId, 'Vendor');
+  await checkPage(ctx, rest, p._id);
+  if (pageFiles(rest).length) await linkFiles(ctx, pageFiles(rest), { kind: 'Product', id: p._id });
   if (photoId !== undefined && String(photoId || '') !== String(p.photoId || '')) {
     await checkPhoto(ctx, photoId);
     if (photoId) await linkFiles(ctx, [photoId], { kind: 'Product', id: p._id });

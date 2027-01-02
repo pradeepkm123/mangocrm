@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Award, Camera, Minus, Package, Plus, RotateCcw, Search, ShoppingCart, Trash2 } from 'lucide-react'
-import { get, post, qs } from '@/lib/api'
+import { Award, Camera, ChevronLeft, ChevronRight, Copy, Minus, MessageCircleQuestion, Plus, RotateCcw, Search, Share2, ShoppingCart, Star, Trash2 } from 'lucide-react'
+import { api, get, post, qs } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/store/auth'
 import { Button } from '@/components/ui/button'
@@ -15,6 +15,7 @@ import type { OrderV } from '@/features/partners/trade'
 import { Back, Can, money, usePage, usePortalCan } from '../ui'
 import { usePortalCoupons } from './RewardCoupons'
 import { unitPrice, useCartLines, useCarts, type Offer } from './cart'
+import { Carousel, Nothing, Picture, Tabs, aboutTabs, type About } from './product-bits'
 
 /**
  * The first page of a distributor's or dealer's login: the products on sale, at its own prices, with a cart
@@ -22,10 +23,11 @@ import { unitPrice, useCartLines, useCarts, type Offer } from './cart'
  * a vendor or another partner's price.
  */
 type Product = {
-  id: string; name: string; sku: string; unit: string; gstRate: number; brand: string; category: string; barcode: string
+  id: string; name: string; sku: string; unit: string; gstRate: number; brand: string; category: string; series: string; barcode: string
   available: number; points: number; photo: string | null; isNew: boolean; companyStock: 'in' | 'out' | null; prices: Offer[]
 }
-type Detail = Product & { hsn: string; description: string; specs: { name: string; value: string }[] }
+type Detail = Product & About & { hsn: string; accessories: Product[]; previousId: string | null; nextId: string | null; favourite: boolean; favourites: number; share: string }
+type Shelves = { categories: string[]; shelves: { series: string; total: number; items: Product[] }[] }
 type Catalog = { items: Product[]; categories: string[]; brands: string[]; total: number; limit: number }
 
 const catalogue = (params: Record<string, unknown>) => ({
@@ -46,16 +48,6 @@ function useAdd() {
     if (ok) toast.success(`${p.name} added to your cart`, { id: 'cart-add' })
     else toast.error('A cart holds up to 100 products. Send this order first.')
   }
-}
-
-function Picture({ src, className }: { src: string | null; className?: string }) {
-  return src ? (
-    <img src={src} alt="" loading="lazy" className={cn('w-full rounded-xl bg-white object-contain', className)} />
-  ) : (
-    <span className={cn('grid w-full place-items-center rounded-xl bg-s2 text-faint', className)}>
-      <Package className="h-8 w-8" aria-hidden />
-    </span>
-  )
 }
 
 const Badges = ({ p }: { p: Product }) => (
@@ -101,6 +93,52 @@ const Grid = ({ items }: { items: Product[] }) => (
 
 const chip = 'press shrink-0 whitespace-nowrap rounded-full border px-3.5 py-1.5 text-[12.5px] font-bold'
 
+/** The categories, down the left. */
+function Rail({ categories, on, pick }: { categories: string[]; on: string; pick: (c: string) => void }) {
+  return (
+    <nav aria-label="Categories" className="sticky top-2 max-h-[72vh] w-[92px] shrink-0 self-start overflow-y-auto rounded-2xl bg-s2 py-1 [scrollbar-width:none] sm:w-[150px] [&::-webkit-scrollbar]:hidden">
+      {['', ...categories].map((c) => (
+        <button
+          key={c}
+          type="button"
+          aria-pressed={on === c}
+          onClick={() => pick(c)}
+          className={cn('press block w-full rounded-xl px-2.5 py-3 text-left text-[12px] font-bold leading-snug [overflow-wrap:anywhere] sm:text-[13px]', on === c ? 'bg-surface text-accent shadow-panel' : 'text-dim hover:bg-hover')}
+        >
+          {c || 'All'}
+        </button>
+      ))}
+    </nav>
+  )
+}
+
+/** One series: its products side by side, and all of them behind its name. */
+function Shelf({ series, total, items, open }: { series: string; total: number; items: Product[]; open: () => void }) {
+  return (
+    <section className="mb-5">
+      <button type="button" onClick={open} className="press mb-2 flex items-center gap-1 text-[15px] font-extrabold" aria-label={`See all ${total} in ${series}`}>
+        {series} <ChevronRight className="h-4 w-4" aria-hidden />
+      </button>
+      <ul className="flex gap-2.5 overflow-x-auto pb-2 [scrollbar-width:thin]">
+        {items.map((p) => {
+          const o = best(p)
+          return (
+            <li key={p.id} className="w-[128px] shrink-0 sm:w-[160px]">
+              <Link to={`/portal/products/${p.id}`} className="press block rounded-panel border border-card-line bg-surface p-2 shadow-panel">
+                <Picture src={p.photo} className="aspect-square" />
+                <b className="mt-1.5 block truncate text-[12.5px]" title={p.name}>
+                  {p.name}
+                </b>
+                <span className="block text-[13px] font-extrabold tabular-nums">{o ? money(o.price) : 'Ask for price'}</span>
+              </Link>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
 export function TradeShop() {
   const can = usePortalCan()
   const [sp, setSp] = useSearchParams()
@@ -108,9 +146,12 @@ export function TradeShop() {
   const term = sp.get('q') || ''
   const category = sp.get('category') || ''
   const brand = sp.get('brand') || ''
+  const series = sp.get('series') || ''
   const fresh = sp.get('new') === '1'
+  const fav = sp.get('fav') === '1'
   const [text, setText] = useState(term)
   const [camera, setCamera] = useState(false)
+  const box = useRef<HTMLInputElement>(null)
   const set = (k: string, v: string) =>
     setSp(
       (s) => {
@@ -126,16 +167,35 @@ export function TradeShop() {
     const t = window.setTimeout(() => set('q', text.trim()), 350)
     return () => window.clearTimeout(t)
   }, [text])
-  const browsing = !term && !category && !brand && !fresh && page === 1
-  const list = useQuery(catalogue({ q: term, category, brand, fresh: fresh ? '1' : '', page, limit: 24 }))
-  const arrivals = useQuery({ ...catalogue({ fresh: '1', sort: 'new', limit: 6 }), enabled: browsing })
+  // The Scan button of the phone's bar lands here.
+  const scan = sp.get('scan') === '1'
+  useEffect(() => {
+    if (!scan) return
+    if (cameraScans()) setCamera(true)
+    else {
+      toast.info('This browser cannot scan. Type the barcode or the model number.', { id: 'no-scan' })
+      box.current?.focus()
+    }
+    set('scan', '')
+  }, [scan])
+  // Shelves while browsing; a flat list once something narrower is asked for.
+  const shelved = !term && !brand && !series && !fresh && !fav
+  const shelves = useQuery({
+    queryKey: ['portal', 'trade', 'catalog', 'shelves', category],
+    queryFn: () => get<Shelves>(`/portal/trade/shelves${qs({ category })}`),
+    enabled: shelved,
+    placeholderData: keepPreviousData,
+  })
+  const list = useQuery({ ...catalogue({ q: term, category, brand, series, fresh: fresh ? '1' : '', fav: fav ? '1' : '', page, limit: 24 }), enabled: !shelved })
+  const arrivals = useQuery({ ...catalogue({ fresh: '1', sort: 'new', limit: 10 }), enabled: shelved && !category })
+  const categories = (shelved ? shelves.data?.categories : list.data?.categories) || shelves.data?.categories || []
+  const error = shelved ? shelves.error : list.error
   const d = list.data
   return (
     <div className="page-in pb-16">
       <PageHeader
         kicker="Partner portal"
         title="Products"
-        subtitle="Search, scan or browse, then send your order."
         actions={
           <>
             <Link to="/portal/buying?tab=orders" className="press inline-flex items-center gap-1.5 rounded-full border border-line px-3.5 py-2 text-[12.5px] font-bold">
@@ -150,14 +210,19 @@ export function TradeShop() {
         }
       />
       <div className="mb-3 flex gap-2">
-        <label className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
-          <Input className="pl-9" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Name, model, brand or barcode" aria-label="Search products" maxLength={100} />
-        </label>
         {cameraScans() && (
           <Button variant="secondary" onClick={() => setCamera((c) => !c)} aria-label="Scan a barcode">
             <Camera className="h-4 w-4" /> <span className="max-sm:hidden">Scan</span>
           </Button>
+        )}
+        <label className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-faint" aria-hidden />
+          <Input ref={box} className="pl-9" type="search" value={text} onChange={(e) => setText(e.target.value)} placeholder="Product name, model or barcode" aria-label="Search products" maxLength={100} />
+        </label>
+        {can('messages.view') && (
+          <Link to="/portal/messages" className="press grid w-11 shrink-0 place-items-center rounded-xl border border-line" aria-label="Ask a question">
+            <MessageCircleQuestion className="h-5 w-5" aria-hidden />
+          </Link>
         )}
       </div>
       {camera && (
@@ -165,60 +230,112 @@ export function TradeShop() {
           <CameraScan onCode={(c) => { setText(c); set('q', c); setCamera(false) }} onClose={() => setCamera(false)} />
         </div>
       )}
-      {d && (
-        <div className="mb-4 flex gap-2 max-sm:flex-col-reverse sm:items-center">
-          <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-1 [scrollbar-width:thin]" role="group" aria-label="Categories">
-            <button type="button" aria-pressed={fresh} onClick={() => set('new', fresh ? '' : '1')} className={cn(chip, fresh ? 'border-accent bg-accent text-accent-fg' : 'border-line')}>
-              New arrivals
-            </button>
-            {d.categories.map((c) => (
-              <button key={c} type="button" aria-pressed={category === c} onClick={() => set('category', category === c ? '' : c)} className={cn(chip, category === c ? 'border-accent bg-accent text-accent-fg' : 'border-line')}>
-                {c}
-              </button>
-            ))}
-          </div>
-          {d.brands.length > 0 && (
-            <Select className="shrink-0 sm:w-36" value={brand} onChange={(e) => set('brand', e.target.value)} aria-label="Brand">
-              <option value="">All brands</option>
-              {d.brands.map((b) => (
-                <option key={b} value={b}>
-                  {b}
-                </option>
-              ))}
-            </Select>
+      <div className="mb-3 flex gap-1.5">
+        <button type="button" aria-pressed={fresh} onClick={() => set('new', fresh ? '' : '1')} className={cn(chip, fresh ? 'border-accent bg-accent text-accent-fg' : 'border-line')}>
+          New arrivals
+        </button>
+        <button type="button" aria-pressed={fav} onClick={() => set('fav', fav ? '' : '1')} className={cn(chip, fav ? 'border-accent bg-accent text-accent-fg' : 'border-line')}>
+          Favourites
+        </button>
+        {(series || brand) && (
+          <button type="button" onClick={() => setSp(category ? { category } : {}, { replace: true })} className={cn(chip, 'border-accent bg-accent text-accent-fg')}>
+            {series || brand} ✕
+          </button>
+        )}
+      </div>
+      <div className="flex gap-2.5">
+        <Rail categories={categories} on={category} pick={(c) => { setText(''); setSp(c ? { category: c } : {}, { replace: true }) }} />
+        <div className="min-w-0 flex-1">
+          {error ? (
+            <ErrorState error={error} onRetry={shelved ? shelves.refetch : list.refetch} />
+          ) : shelved ? (
+            !shelves.data ? (
+              <SkeletonRows />
+            ) : !shelves.data.shelves.length ? (
+              <Empty title="No products yet">Products appear here when the company adds them.</Empty>
+            ) : (
+              <>
+                {!category && !!arrivals.data?.items.length && <Shelf series="New arrivals" total={arrivals.data.total} items={arrivals.data.items} open={() => set('new', '1')} />}
+                {shelves.data.shelves.map((s) => (
+                  <Shelf key={s.series} {...s} open={() => set('series', s.series)} />
+                ))}
+              </>
+            )
+          ) : !d ? (
+            <SkeletonRows />
+          ) : !d.items.length ? (
+            <Empty title="Nothing matches">{fav ? 'Press the star on a product to keep it here.' : 'Try another word or category.'}</Empty>
+          ) : (
+            <>
+              <Grid items={d.items} />
+              <Pagination page={page} pages={Math.ceil(d.total / d.limit)} total={d.total} onPage={setPage} />
+            </>
           )}
         </div>
-      )}
-      {browsing && !!arrivals.data?.items.length && !!d && d.total > arrivals.data.items.length && (
-        <section className="mb-6">
-          <h2 className="mb-2 text-[15px] font-extrabold">New arrivals</h2>
-          <Grid items={arrivals.data.items} />
-          <h2 className="mt-6 text-[15px] font-extrabold">All products</h2>
-        </section>
-      )}
-      {list.error ? (
-        <ErrorState error={list.error} onRetry={list.refetch} />
-      ) : !d ? (
-        <SkeletonRows />
-      ) : !d.items.length ? (
-        <Empty title={browsing ? 'No products yet' : 'Nothing matches'}>{browsing ? 'Products appear here when the company adds them.' : 'Try another word, or clear the category and brand.'}</Empty>
-      ) : (
-        <>
-          <Grid items={d.items} />
-          <Pagination page={page} pages={Math.ceil(d.total / d.limit)} total={d.total} onPage={setPage} />
-        </>
-      )}
+      </div>
       <Cart />
     </div>
   )
 }
 
+/** The link anyone can open: the product without a price or stock. */
+function ShareDialog({ token, name, open, onOpenChange }: { token: string; name: string; open: boolean; onOpenChange: (o: boolean) => void }) {
+  const url = `${window.location.origin}/p/${token}`
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(url)
+      toast.success('Link copied')
+    } catch {
+      toast.error('Could not copy. Select the link and copy it.')
+    }
+  }
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange} title="Sharing link" description="Anyone with this link sees the product, without your price or stock.">
+      <div className="flex gap-2">
+        <Input readOnly value={url} onFocus={(e) => e.currentTarget.select()} aria-label="Sharing link" />
+        <Button variant="secondary" onClick={copy} aria-label="Copy the link">
+          <Copy className="h-4 w-4" />
+        </Button>
+      </div>
+      {!!navigator.share && (
+        <Button className="mt-3" onClick={() => void navigator.share({ title: name, url }).catch(() => {})}>
+          <Share2 className="h-4 w-4" /> Share
+        </Button>
+      )}
+    </Dialog>
+  )
+}
+
+const round = 'press grid h-11 w-11 shrink-0 place-items-center rounded-full border border-line'
+
 export function TradeProductPage() {
   const { id = '' } = useParams()
   const add = useAdd()
+  const qc = useQueryClient()
   const [qty, setQty] = useState(1)
-  const q = useQuery({ queryKey: ['portal', 'trade', 'catalog', 'one', id], queryFn: () => get<Detail>(`/portal/trade/catalog/${id}`) })
+  const [sharing, setSharing] = useState(false)
+  useEffect(() => setQty(1), [id])
+  const key = ['portal', 'trade', 'catalog', 'one', id]
+  const q = useQuery({ queryKey: key, queryFn: () => get<Detail>(`/portal/trade/catalog/${id}`) })
   const p = q.data
+  const star = useMutation({
+    mutationFn: async (on: boolean) => (await api<{ data: { favourite: boolean; favourites: number } }>(`/portal/trade/catalog/${id}/favourite`, { method: on ? 'POST' : 'DELETE' })).data,
+    onSuccess: (r) => {
+      qc.setQueryData<Detail>(key, (old) => old && { ...old, ...r })
+      void qc.invalidateQueries({ queryKey: ['portal', 'trade', 'catalog'], predicate: (x) => x.queryKey[3] !== 'one' })
+    },
+    onError: (e: unknown) => toast.error((e as Error).message),
+  })
+  const arrow = (to: string | null, label: string, Icon: typeof ChevronLeft) =>
+    to ? (
+      <Link to={`/portal/products/${to}`} replace className={round} aria-label={label}>
+        <Icon className="h-5 w-5" aria-hidden />
+      </Link>
+    ) : (
+      <span className={cn(round, 'opacity-30')} aria-hidden>
+        <Icon className="h-5 w-5" />
+      </span>
+    )
   return (
     <div className="page-in pb-16">
       <Back to="/portal">Products</Back>
@@ -227,58 +344,54 @@ export function TradeProductPage() {
       ) : !p ? (
         <SkeletonRows />
       ) : (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
-          <Picture src={p.photo} className="aspect-square max-h-[420px]" />
-          <div className="min-w-0 space-y-4">
-            <div>
-              <h1 className="text-[24px] font-extrabold leading-tight [overflow-wrap:anywhere]">{p.name}</h1>
-              <p className="mt-1 text-[13px] text-dim">{[p.brand, p.category, p.sku && `Model ${p.sku}`, p.hsn && `HSN ${p.hsn}`].filter(Boolean).join(' · ')}</p>
-              <div className="mt-2">
-                <Badges p={p} />
-              </div>
-            </div>
-            <ul className="grid gap-2 sm:grid-cols-2">
-              {p.prices.map((o) => (
-                <li key={o.from} className="rounded-panel border border-card-line bg-surface px-4 py-3 shadow-panel">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-faint [overflow-wrap:anywhere]">Your price from {o.supplier}</p>
-                  <p className="text-[22px] font-extrabold tabular-nums">{o.price != null ? money(o.price) : 'Ask for price'}</p>
-                  <p className="text-xs text-dim">per {p.unit}, + {p.gstRate}% GST</p>
-                  {o.tiers.map((t) => (
-                    <p key={t.minQty} className="text-xs font-semibold text-ok">
-                      {t.minQty} or more: {money(t.price)} each
-                    </p>
-                  ))}
-                </li>
-              ))}
-            </ul>
-            <Can perm="buying.manage">
-              <div className="flex flex-wrap items-center gap-3">
-                <Stepper qty={qty} onChange={setQty} label={p.name} />
-                <Button onClick={() => add(p, qty)}>
-                  <ShoppingCart className="h-4 w-4" /> Add to cart
-                </Button>
-              </div>
-            </Can>
-            {p.description && (
-              <section>
-                <h2 className="text-[15px] font-extrabold">About this product</h2>
-                <p className="mt-1 whitespace-pre-line text-[13.5px] text-dim [overflow-wrap:anywhere]">{p.description}</p>
-              </section>
-            )}
-            {p.specs.length > 0 && (
-              <section>
-                <h2 className="mb-1 text-[15px] font-extrabold">Specifications</h2>
-                <dl className="divide-y divide-line rounded-panel border border-card-line bg-surface px-4 shadow-panel">
-                  {p.specs.map((s, i) => (
-                    <div key={i} className="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 py-2 text-[13px] [overflow-wrap:anywhere]">
-                      <dt className="text-dim">{s.name}</dt>
-                      <dd className="font-semibold">{s.value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            )}
+        <div key={p.id} className="mx-auto max-w-3xl space-y-4">
+          <Carousel photos={p.photos} name={p.name} />
+          <div className="flex items-start justify-end gap-2">
+            <span className="text-center">
+              <button type="button" aria-pressed={p.favourite} aria-label={p.favourite ? 'Remove from favourites' : 'Add to favourites'} disabled={star.isPending} onClick={() => star.mutate(!p.favourite)} className={cn(round, p.favourite && 'border-accent bg-accent text-accent-fg')}>
+                <Star className={cn('h-5 w-5', p.favourite && 'fill-current')} aria-hidden />
+              </button>
+              <span className="block text-[11px] text-faint">{p.favourites}</span>
+            </span>
+            <button type="button" aria-label="Share" onClick={() => setSharing(true)} className={round}>
+              <Share2 className="h-5 w-5" aria-hidden />
+            </button>
           </div>
+          <div className="flex items-center gap-2">
+            {arrow(p.previousId, 'Previous product', ChevronLeft)}
+            <h1 className="min-w-0 flex-1 text-center text-[22px] font-extrabold leading-tight [overflow-wrap:anywhere]">{p.name}</h1>
+            {arrow(p.nextId, 'Next product', ChevronRight)}
+          </div>
+          <div className="text-center">
+            <p className="text-[13px] text-dim">{[p.brand, p.category, p.sku && `Model ${p.sku}`, p.hsn && `HSN ${p.hsn}`].filter(Boolean).join(' · ')}</p>
+            <div className="mt-2 flex justify-center">
+              <Badges p={p} />
+            </div>
+          </div>
+          <ul className="grid gap-2 sm:grid-cols-2">
+            {p.prices.map((o) => (
+              <li key={o.from} className="rounded-panel border border-card-line bg-surface px-4 py-3 shadow-panel">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-faint [overflow-wrap:anywhere]">Your price from {o.supplier}</p>
+                <p className="text-[22px] font-extrabold tabular-nums">{o.price != null ? money(o.price) : 'Ask for price'}</p>
+                <p className="text-xs text-dim">per {p.unit}, + {p.gstRate}% GST</p>
+                {o.tiers.map((t) => (
+                  <p key={t.minQty} className="text-xs font-semibold text-ok">
+                    {t.minQty} or more: {money(t.price)} each
+                  </p>
+                ))}
+              </li>
+            ))}
+          </ul>
+          <Can perm="buying.manage">
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <Stepper qty={qty} onChange={setQty} label={p.name} />
+              <Button onClick={() => add(p, qty)}>
+                <ShoppingCart className="h-4 w-4" /> Add to cart
+              </Button>
+            </div>
+          </Can>
+          <Tabs tabs={aboutTabs(p, p.accessories.length ? <Grid items={p.accessories} /> : <Nothing />)} />
+          <ShareDialog token={p.share} name={p.name} open={sharing} onOpenChange={setSharing} />
         </div>
       )}
       <Cart />

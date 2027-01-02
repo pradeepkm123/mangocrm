@@ -17,6 +17,13 @@ export type BProduct = Product & {
   vendorId?: Id | null
   photoId?: Id | null
   photo?: { id: Id; url: string } | null
+  /** Its catalogue page (what distributors and dealers see). */
+  series?: string
+  sellingPoints?: string
+  photos?: { id: Id; url: string }[]
+  manuals?: { fileId: Id; name: string; url: string }[]
+  installDocs?: { fileId: Id; name: string; url: string }[]
+  accessories?: { id: Id; name: string }[]
   stockState?: StockState | null
   value?: number
 }

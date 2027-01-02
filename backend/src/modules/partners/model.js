@@ -485,3 +485,13 @@ const partnerRoleSchema = new Schema({
 applyCommon(partnerRoleSchema, { soft: false });
 partnerRoleSchema.index({ tenantId: 1, partnerId: 1, key: 1 }, { unique: true });
 export const PartnerRole = model('PartnerRole', partnerRoleSchema);
+
+/** A product a distributor or dealer marked as a favourite (product-pages.js). */
+const favouriteSchema = new Schema({
+  partnerId: { type: ObjectId, ref: 'TradePartner', required: true },
+  productId: { type: ObjectId, ref: 'Product', required: true },
+}, { timestamps: true });
+applyCommon(favouriteSchema, { soft: false });
+favouriteSchema.index({ tenantId: 1, partnerId: 1, productId: 1 }, { unique: true });
+favouriteSchema.index({ tenantId: 1, productId: 1 });
+export const ProductFavourite = model('ProductFavourite', favouriteSchema);

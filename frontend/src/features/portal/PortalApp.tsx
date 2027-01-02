@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react'
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion, LayoutGroup } from 'motion/react'
-import { Award, Boxes, Building2, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, MessagesSquare, Monitor, Moon, Package, PackageX, Receipt, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
+import { Award, Boxes, Building2, FileBarChart, BookOpen, ClipboardList, FileQuestion, Gauge, HandCoins, LayoutDashboard, LogOut, MessagesSquare, Monitor, Moon, Package, PackageX, Receipt, ScanBarcode, ShieldCheck, ShoppingCart, Store, Sun, Tags, TrendingUp, UserCog, Users, Wallet } from 'lucide-react'
 import { api, get } from '@/lib/api'
 import { beforeSignOut } from '@/lib/pwa'
 import { springTab } from '@/lib/motion'
@@ -245,6 +245,57 @@ function Topbar() {
   )
 }
 
+/** A distributor's or dealer's phone bar: Home, Products, Scan in the middle, Support and Profile. The other pages are listed on Profile. */
+function TradeBar() {
+  const { pathname } = useLocation()
+  const can = usePortalCan()
+  const unread = useUnread(can('messages.view'))
+  const item = (to: string, label: string, Icon: typeof LayoutDashboard, active: boolean, dot = false) => (
+    <Link to={to} aria-current={active ? 'page' : undefined} className={cn('press flex flex-1 flex-col items-center gap-1 py-2 text-[10.5px] font-bold text-faint', active && 'text-accent')}>
+      <span className={cn('relative isolate grid h-8 w-12 place-items-center rounded-2xl', active && 'text-accent-fg')}>
+        {active && <Pill id="portal-bottom-pill" />}
+        <Icon className="relative z-[1] h-5 w-5" />
+        {dot && <span className="absolute right-1 top-0.5 z-[2] h-2 w-2 rounded-full bg-bad" aria-label={`${unread} unread`} />}
+      </span>
+      {label}
+    </Link>
+  )
+  const products = pathname === '/portal' || pathname.startsWith('/portal/products/')
+  return (
+    <LayoutGroup id="portal-bottom">
+      <nav className="glass-clear no-print fixed inset-x-3 bottom-[calc(8px+env(safe-area-inset-bottom))] z-30 flex items-end rounded-[26px] px-1.5 md:hidden" aria-label="Portal">
+        {item('/portal/overview', 'Home', LayoutDashboard, pathname === '/portal/overview')}
+        {can('buying.view') && item('/portal', 'Products', Package, products)}
+        {can('buying.view') && (
+          <div className="flex flex-1 justify-center">
+            <Link to="/portal?scan=1" aria-label="Scan a barcode" className="press -mt-5 mb-2 grid h-14 w-14 place-items-center rounded-2xl bg-accent bg-[image:var(--accent-grad)] text-accent-fg shadow-panel">
+              <ScanBarcode className="h-6 w-6" />
+            </Link>
+          </div>
+        )}
+        {can('messages.view') && item(MSG, 'Support', MessagesSquare, pathname.startsWith(MSG), unread > 0)}
+        {item('/portal/account', 'Profile', UserCog, pathname === '/portal/account')}
+      </nav>
+    </LayoutGroup>
+  )
+}
+
+/** On a phone, the pages the bar has no room for (a distributor or dealer). */
+function PhonePages() {
+  const shown = ['/portal/overview', '/portal', MSG]
+  const pages = useNav().filter((n) => !shown.includes(n.to))
+  return (
+    <nav aria-label="More pages" className="mb-4 grid grid-cols-2 gap-2 md:hidden">
+      {pages.map((n) => (
+        <Link key={n.to} to={n.to} className="press flex items-center gap-2.5 rounded-panel border border-card-line bg-surface px-3.5 py-3 text-[13.5px] font-bold shadow-panel">
+          <n.icon className="h-5 w-5 shrink-0 text-accent" aria-hidden />
+          <span className="min-w-0 truncate">{n.label}</span>
+        </Link>
+      ))}
+    </nav>
+  )
+}
+
 function BottomNav() {
   const { pathname } = useLocation()
   const NAV = useNav()
@@ -339,7 +390,7 @@ export default function PortalApp() {
                       <Route path="reports" element={<Need perm="reports.view"><TradeReports /></Need>} />
                       <Route path="messages" element={<Need perm="messages.view"><PortalMessages /></Need>} />
                       <Route path="team" element={<Need perm="users.manage"><PortalTeam /></Need>} />
-                      <Route path="account" element={<PortalAccount />} />
+                      <Route path="account" element={<><PhonePages /><PortalAccount /></>} />
                       <Route path="*" element={<Navigate to="/portal" replace />} />
                     </Routes>
                   ) : (
@@ -353,7 +404,7 @@ export default function PortalApp() {
             </main>
           </div>
         </div>
-        <BottomNav />
+        {kind === 'distributor' || kind === 'dealer' ? <TradeBar /> : <BottomNav />}
         <PortalHelper />
       </div>
     </TipProvider>

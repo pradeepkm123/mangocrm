@@ -37,7 +37,7 @@ export const DEALER: Journey = {
       steps: [
         'Sign in. You land on **Products**.',
         'Search by name, model, brand or barcode, or choose **New arrivals**, a category or a brand.',
-        'Open a product to see your price, quantity prices, the description and the specifications.',
+        'Open a product for its pictures, your price, selling points, specifications, manuals and accessories. The star keeps it under **Favourites**, and **Share** gives a link without prices.',
         'Press **Add** or **Add to cart**, then open the **Cart** button.',
         'Check the quantities, choose a coupon if you have one, and press **Send order**. Follow it under **Buying**, then **My orders**.',
       ],
@@ -53,7 +53,7 @@ export const DEALER: Journey = {
       who: 'You',
       summary: 'The Overview shows where you stand. It shows what you owe, what you sold, your stock and what is waiting for you to act on.',
       steps: [
-        'Sign in. You land on **Products**. Press **Overview** in the menu.',
+        'Sign in. You land on **Products**. Press **Overview** in the menu (**Home** on a phone).',
         'The tiles include **You owe**, **Retail, last 30 days**, **Stock available**, **Shipments to receive**, **Warranty claims** and a credit tile for the company.',
         'Press a tile to go to the page where you act on it.',
         'Below the tiles you see **Latest purchases**, **Who you buy from** and **By month**.',

@@ -130,6 +130,12 @@ partnerScope('ReturnNote', {
   write: trade(eitherSide('buyerId', 'sellerId')),
   save: tradeSave((p, doc) => (doc.isNew ? same(doc.buyerId, p.id) : (same(doc.buyerId, p.id) || same(doc.sellerId, p.id)) && sidesKept(doc, 'buyerId', 'sellerId'))),
 });
+// The products a distributor or dealer marked: its own only.
+partnerScope('ProductFavourite', {
+  read: trade((p) => ({ partnerId: p.id })),
+  write: trade((p) => ({ partnerId: p.id })),
+  save: tradeSave((p, doc) => doc.isNew && same(doc.partnerId, p.id)),
+});
 partnerScope('RetailSale', {
   read: trade((p) => (p.kind === 'dealer' ? { dealerId: p.id } : null)),
   save: tradeSave((p, doc) => p.kind === 'dealer' && doc.isNew && same(doc.dealerId, p.id)),

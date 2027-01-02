@@ -126,6 +126,7 @@ const hrOpenToEveryEmployee = () => hrPurposes().filter((p) => p.uploadBy.includ
 export const GUARDS = [
   { purposes: ['user.photo'], rule: 'Any person of the company once it is someone’s profile photo (avatars are company-wide); before that only the uploader.', check: company('User') },
   { purposes: ['product.photo'], rule: 'Any person of the company once it is on a product (catalogue pictures are company-wide); before that only the uploader.', check: company('Product') },
+  { purposes: ['product.document'], rule: 'Any person of the company once it is on a product (its manuals and installation documents are for everyone who sells it); before that only the uploader.', check: company('Product') },
   // The company's own pictures are printed on every document: only a PNG or JPEG the PDF library can read, and not a huge one (modules/billing-plus/pictures.js).
   { purposes: ['billing.logo'], rule: 'Any person of the company once it is the company logo (it is printed on every document); before that only the uploader. Uploads: a PNG or JPEG picture of up to 2 MB (checked from the file itself).', check: company('BillingSettings'), prepare: preparePicture },
   { purposes: ['billing.signature', 'billing.seal'], rule: 'Holders of billing.view once it is on the billing settings (a signature and a seal can forge a document); before that only the uploader. Uploads: a PNG or JPEG picture of up to 2 MB (checked from the file itself).', check: permitted(['BillingSettings'], ['billing.view']), prepare: preparePicture },

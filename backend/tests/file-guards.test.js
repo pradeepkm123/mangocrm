@@ -90,6 +90,7 @@ beforeAll(async () => {
 const ROWS = [
   { purpose: 'user.photo', company: true, attach: async () => ref('User', oid()) },
   { purpose: 'product.photo', company: true, attach: async () => ref('Product', oid()) },
+  { purpose: 'product.document', company: true, attach: async () => ref('Product', oid()) },
   { purpose: 'billing.logo', company: true, attach: async () => ref('BillingSettings', oid()) },
   { purpose: 'billing.signature', viewer: ['billing.view'], attach: async () => ref('BillingSettings', oid()) },
   { purpose: 'billing.seal', viewer: ['billing.view'], attach: async () => ref('BillingSettings', oid()) },

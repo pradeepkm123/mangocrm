@@ -283,7 +283,15 @@ const productSchema = new Schema({
   purchasePrice: { type: Number, default: 0, min: 0 }, // paise, excl. GST
   brand: { type: String, trim: true, maxlength: 80 },
   photoId: { type: ObjectId, ref: 'FileObject', default: null }, // purpose product.photo
-  description: { type: String, trim: true, maxlength: 1000 },
+  description: { type: String, trim: true, maxlength: 4000 },
+  // Its catalogue page (modules/partners/product-pages.js): the series it is shelved with, further pictures,
+  // selling points, manuals and installation documents (PDF), and the products sold with it.
+  series: { type: String, trim: true, maxlength: 80 },
+  photoIds: [{ type: ObjectId, ref: 'FileObject' }], // purpose product.photo, after photoId
+  sellingPoints: { type: String, trim: true, maxlength: 2000 },
+  manuals: { type: [new Schema({ fileId: { type: ObjectId, ref: 'FileObject', required: true }, name: { type: String, trim: true, maxlength: 160 } }, { _id: false })], default: [] },
+  installDocs: { type: [new Schema({ fileId: { type: ObjectId, ref: 'FileObject', required: true }, name: { type: String, trim: true, maxlength: 160 } }, { _id: false })], default: [] },
+  accessoryIds: [{ type: ObjectId, ref: 'Product' }],
   // 'service' items (labour, AMC, visits) never track stock. Unset on older records: read SAC (HSN 99…) as a service.
   kind: { type: String, enum: ['product', 'service'] },
   // How the prices were typed in. `price` and `purchasePrice` are always stored without GST; a price typed
@@ -293,7 +301,7 @@ const productSchema = new Schema({
   priceGross: { type: Number, default: null, min: 0 },
   purchaseGross: { type: Number, default: null, min: 0 },
   // Specifications (brief §6), in the order typed: up to 30, each name once (validators product.specs).
-  specs: { type: [new Schema({ name: { type: String, trim: true, maxlength: 60 }, value: { type: String, trim: true, maxlength: 200, default: '' } }, { _id: false })], default: [] },
+  specs: { type: [new Schema({ group: { type: String, trim: true, maxlength: 60 }, name: { type: String, trim: true, maxlength: 60 }, value: { type: String, trim: true, maxlength: 200, default: '' } }, { _id: false })], default: [] },
   // Its one barcode: EAN-13 / UPC-A / EAN-8 with a valid check digit, or Code 128 text (utils/barcode.js).
   // Unset on products that have none.
   barcode: { type: String, trim: true, maxlength: 48 },

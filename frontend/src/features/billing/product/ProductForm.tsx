@@ -16,13 +16,14 @@ import type { BProduct } from '../types'
 import { pickLabel, type VendorProfile } from '../vendor/types'
 import { isService, withGst, type ProductFacets, type ProductX } from './lib'
 import { barcodeProblem, isGtin, sameCode } from './scan'
+import { PageFields, blankPage, type PageValue } from './PageFields'
 
 const MAX_SPECS = 30
 /** What an empty value means: the product page shows it as "Yes" (a feature the product simply has). */
 const SPEC_HINT = 'Leave the value empty for a feature the product simply has (shown as Yes).'
-type SpecRow = { key: number; name: string; value: string }
+type SpecRow = { key: number; name: string; value: string; group: string }
 let specKey = 0
-const specRow = (name = '', value = ''): SpecRow => ({ key: ++specKey, name, value })
+const specRow = (name = '', value = '', group = ''): SpecRow => ({ key: ++specKey, name, value, group })
 
 /**
  * Two whole codes in one box: digits that split into two GTINs (EAN-13, UPC-A or EAN-8), each with a right
@@ -96,6 +97,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
   const [v, setV] = useState(blank)
   const [specs, setSpecs] = useState<SpecRow[]>([])
   const [photo, setPhoto] = useState<FileRef[]>([])
+  const [page, setPage] = useState<PageValue>(blankPage)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [newCat, setNewCat] = useState<string | null>(null)
   const [added, setAdded] = useState<string[]>([])
@@ -136,8 +138,9 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
           }
         : { ...blank, name: initialName || '' },
     )
-    setSpecs((p?.specs || []).map((x) => specRow(x.name, x.value || '')))
-    setPhoto(p?.photo ? [{ id: p.photo.id, url: p.photo.url, name: p.name, mime: 'image/jpeg', size: 0 }] : [])
+    setSpecs((p?.specs || []).map((x) => specRow(x.name, x.value || '', x.group || '')))
+    setPhoto((p?.photos || (p?.photo ? [p.photo] : [])).map((x, i) => ({ id: x.id, url: x.url, name: `${p?.name} ${i + 1}`, mime: 'image/jpeg', size: 0 })))
+    setPage(p ? { series: p.series || '', sellingPoints: p.sellingPoints || '', manuals: (p.manuals || []).map(({ fileId, name }) => ({ fileId, name })), installDocs: (p.installDocs || []).map(({ fileId, name }) => ({ fileId, name })), accessories: p.accessories || [] } : blankPage)
   }, [open, product]) // eslint-disable-line react-hooks/exhaustive-deps -- initialName is read when the dialog opens
   const service = v.kind === 'service'
   const tracked = !service && v.trackStock
@@ -150,7 +153,12 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         sku: v.sku || undefined,
         // '' clears it on an edit; the server checks the check digit and that no other product has it.
         barcode: v.barcode.trim() || null,
-        specs: specs.filter((x) => x.name.trim() || x.value.trim()).map((x) => ({ name: x.name.trim(), value: x.value.trim() })),
+        specs: specs.filter((x) => x.name.trim() || x.value.trim()).map((x) => ({ name: x.name.trim(), value: x.value.trim(), group: x.group.trim() })),
+        series: page.series.trim(),
+        sellingPoints: page.sellingPoints,
+        manuals: page.manuals,
+        installDocs: page.installDocs,
+        accessoryIds: page.accessories.map((a) => a.id),
         hsn: v.hsn || undefined,
         category: v.category || undefined,
         brand: v.brand || undefined,
@@ -167,6 +175,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
         ...(!service && (v.vendorId || product?.vendorId) ? { vendorId: v.vendorId || null } : {}),
         active: v.active,
         photoId: photo[0]?.id || null,
+        photoIds: photo.slice(1).map((f) => f.id),
         ...(!product && tracked && v.openingStock ? { openingStock: Number(v.openingStock) } : {}),
       }
       return product ? patch<ProductX>(`/products/${product.id}`, body) : post<ProductX>('/products', body)
@@ -356,14 +365,15 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
           <Input value={v.unit} onChange={s('unit')} maxLength={12} />
         </Field>
         <Field label="Description" error={errors.description} className="sm:col-span-2">
-          <Textarea value={v.description} onChange={s('description')} maxLength={1000} />
+          <Textarea value={v.description} onChange={s('description')} maxLength={4000} />
         </Field>
         <Field label="Specifications" hint={specs.length ? `${specs.length} of ${MAX_SPECS}. ${SPEC_HINT}` : `Resolution, lens, capacity… shown on the product and in the product CSV. ${SPEC_HINT}`} className="sm:col-span-2">
           <div className="grid gap-1.5">
             {specs.map((r, i) => (
               <div key={r.key} className="flex gap-1.5">
+                <Input className="w-1/4 min-w-0" value={r.group} onChange={(e) => setSpec(r.key, { group: e.target.value })} placeholder="Group" aria-label={`Specification ${i + 1} group`} maxLength={60} />
                 <Input
-                  className="w-2/5 min-w-0"
+                  className="w-1/3 min-w-0"
                   value={r.name}
                   onChange={(e) => setSpec(r.key, { name: e.target.value })}
                   placeholder="Name"
@@ -388,7 +398,7 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
               </div>
             ))}
             {specs.length < MAX_SPECS && (
-              <Button variant="soft" size="sm" className="w-fit" onClick={() => setSpecs([...specs, specRow()])}>
+              <Button variant="soft" size="sm" className="w-fit" onClick={() => setSpecs([...specs, specRow('', '', specs[specs.length - 1]?.group || '')])}>
                 <Plus className="h-4 w-4" /> Add a specification
               </Button>
             )}
@@ -427,9 +437,10 @@ export function ProductForm({ product, open, onOpenChange, onSaved, initialName 
             </Select>
           </Field>
         )}
-        <Field label="Photo" className="sm:col-span-2">
-          <PhotoPicker value={photo} onChange={setPhoto} purpose="product.photo" max={1} camera={false} label="Add photo" />
+        <Field label="Photos" hint="Up to 8. The first one is shown in the product list." className="sm:col-span-2">
+          <PhotoPicker value={photo} onChange={setPhoto} purpose="product.photo" max={8} camera={false} label="Add photo" />
         </Field>
+        {!service && <PageFields value={page} onChange={setPage} selfId={product?.id} />}
         {product && (
           <Field className="sm:col-span-2">
             <Checkbox checked={v.active} onChange={(x) => setV({ ...v, active: x })} label="Active (shown when creating documents)" />

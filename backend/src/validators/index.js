@@ -179,7 +179,7 @@ export const service = {
 const productBase = {
   name: str(160).min(1), sku: optStr(60), hsn: optStr(12), category: optStr(80), unit: optStr(12), price: rupees,
   gstRate: z.coerce.number().refine((v) => [0, 0.25, 3, 5, 12, 18, 28].includes(v), 'Invalid GST rate').optional(), active: z.boolean().optional(),
-  brand: optStr(80), description: optStr(1000), purchasePrice: rupees.optional(), trackStock: z.boolean().optional(),
+  brand: optStr(80), description: optStr(4000), purchasePrice: rupees.optional(), trackStock: z.boolean().optional(),
   lowStockAt: z.coerce.number().min(0).max(1e7).optional(), photoId: optId,
   // Reordering (modules/procure): how much to ask for when it runs low, and from whom.
   reorderQty: z.coerce.number().min(0).max(1e7).optional(), vendorId: optId.nullable(),
@@ -188,7 +188,14 @@ const productBase = {
   kind: z.enum(['product', 'service']).optional(), priceInclGst: z.boolean().optional(), purchaseInclGst: z.boolean().optional(),
   // Specifications (Resolution: 4 MP), the whole list each time; ':' in a name and ';' anywhere would break
   // the CSV column "Resolution: 4 MP; Lens: 2.8 mm".
+  // The catalogue page: '' empties a text, and a list is the whole list each time.
+  series: z.string().trim().max(80).optional(), sellingPoints: z.string().trim().max(2000).optional(),
+  photoIds: z.array(id).max(7, 'Up to 8 pictures').optional(),
+  manuals: z.array(z.object({ fileId: id, name: str(160).default('') })).max(10, 'Up to 10 manuals').optional(),
+  installDocs: z.array(z.object({ fileId: id, name: str(160).default('') })).max(10, 'Up to 10 installation documents').optional(),
+  accessoryIds: z.array(id).max(20, 'Up to 20 accessories').optional(),
   specs: z.array(z.object({
+    group: str(60).optional(),
     name: str(60).min(1, 'Give each specification a name').refine((v) => !/[:;]/.test(v), 'A specification name cannot have : or ;'),
     value: str(200).refine((v) => !v.includes(';'), 'Use a comma, not ;, in a specification').default(''),
   })).max(30, 'Up to 30 specifications').refine((l) => new Set(l.map((x) => x.name.toLowerCase())).size === l.length, 'Each specification name only once').optional(),

@@ -39,6 +39,7 @@ const AuditPage = lazy(() => import('@/features/settings/AuditPage'))
 const CompaniesPage = lazy(() => import('@/features/platform/CompaniesPage'))
 const PublicServiceReport = lazy(() => import('@/features/services/PublicServiceReport'))
 const PublicOutreach = lazy(() => import('@/features/outreach/PublicOutreach'))
+const SharedProduct = lazy(() => import('@/features/catalogue/SharedProduct'))
 const SubscriptionInvoice = lazy(() => import('@/features/plan/InvoicePage').then((m) => ({ default: m.SubscriptionInvoice })))
 const PortalApp = lazy(() => import('@/features/portal/PortalApp'))
 const CustomerApp = lazy(() => import('@/features/mypages/CustomerApp'))
@@ -119,6 +120,7 @@ export default function App() {
             {/* The Helper as a full page of its own (no menu): opened by the Helper button in the portal. */}
             <Route path="/portal/helper" element={<PartnerHelperPage />} />
             <Route path="/portal/*" element={<PortalApp />} />
+            <Route path="/p/:token" element={<SharedProduct />} />
             <Route path="*" element={<Navigate to="/portal" replace />} />
           </Routes>
         </Suspense>
@@ -145,6 +147,7 @@ export default function App() {
         <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route path="/r/service/:token" element={<PublicServiceReport />} />
         <Route path="/c/:token" element={<PublicOutreach />} />
+        <Route path="/p/:token" element={<SharedProduct />} />
         {/* The Helper as a full page of its own (no menu): opened by the Helper button. */}
         <Route
           path="/helper"

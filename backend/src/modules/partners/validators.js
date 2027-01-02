@@ -156,7 +156,7 @@ export const V = {
   // Stock and catalogue
   stock: z.object({ q: optStr(100), filter: z.enum(['low', 'in']).optional() }),
   lowAt: z.object({ lowAt: z.coerce.number().int().min(0).max(100000) }),
-  catalog: z.object({ ...page, q: optStr(100), category: optStr(100), brand: optStr(100), sort: z.enum(['name', 'new']).optional(), fresh: z.enum(['1']).optional() }),
+  catalog: z.object({ ...page, q: optStr(100), category: optStr(100), brand: optStr(100), sort: z.enum(['name', 'new']).optional(), fresh: z.enum(['1']).optional(), series: optStr(80), fav: z.enum(['1']).optional() }),
 
   // Retail
   retail: z.object({

@@ -18,7 +18,7 @@ export type ProductX = BProduct & {
   warning?: string
 }
 
-export type Spec = { name: string; value: string }
+export type Spec = { name: string; value: string; group?: string }
 
 export type MoveKind = 'opening' | 'purchase' | 'sale' | 'sale_return' | 'purchase_return' | 'job_issue' | 'job_return' | 'adjustment' | 'transfer'
 
